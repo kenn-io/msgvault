@@ -64,6 +64,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [Matrix](https://msgvault.io/docs/usage/matrix.md)
 - [Slack](https://msgvault.io/docs/usage/slack.md)
 - [Meeting Notes and Transcripts](https://msgvault.io/docs/usage/meetings.md)
+- [Call History](https://msgvault.io/docs/usage/call-history.md)
 - [RSS, Atom and JSON Feeds](https://msgvault.io/docs/usage/feeds.md): follow feeds and archive each item once
 - [Messages from Any Source](https://msgvault.io/docs/usage/message-import.md): archive other messages through the import API
 
