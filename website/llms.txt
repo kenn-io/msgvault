@@ -67,6 +67,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [Meeting Notes and Transcripts](https://msgvault.io/docs/usage/meetings.md)
 - [RSS, Atom and JSON Feeds](https://msgvault.io/docs/usage/feeds.md): follow feeds and archive each item once
 - [Messages from Any Source](https://msgvault.io/docs/usage/message-import.md): archive other messages through the import API or `import-messages` JSONL files
+- [Call History](https://msgvault.io/docs/usage/call-history.md)
 
 ## People and Accounts
 

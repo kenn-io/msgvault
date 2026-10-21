@@ -45,6 +45,8 @@ profiles, contact activity, and relationship curation. Start there when you want
 to connect addresses and handles, maintain contacts, or set up optional profile
 automation. To organize your sources and limit an archive view, use
 [accounts and collections](usage/multi-account.md).
+Use [call history](usage/call-history.md) to inspect call evidence and per-person
+frequency separately from scheduled invitations.
 
 ## Maintain and operate the archive
 
