@@ -1994,7 +1994,7 @@ func cliRunPersonEnrichmentFlags(args []string) (*pflag.FlagSet, bool) {
 			"provider_person_id": "provider-person-id-v1", "name_company": "name-company-v1",
 		}
 		wantVersion, validClass := versionByClass[*class]
-		return flags, found && (kind == "exa" || kind == "sixtyfour") && isLowerSHA256(fingerprint) &&
+		return flags, found && (kind == "exa" || kind == "sixtyfour" || kind == "context") && isLowerSHA256(fingerprint) &&
 			validClass && *version == wantVersion &&
 			isLowerSHA256(*keyID) && isLowerSHA256(*digest) && validReason && *actor == "cli"
 	default:
