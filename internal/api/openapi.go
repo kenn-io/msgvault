@@ -379,8 +379,7 @@ import (
 // 3.24.0 adds authenticated streamed Muesli recording imports.
 // 3.25.0 adds archived chat discovery ranked by the best matching name or title.
 // 3.26.0 adds bounded search-aware deletion resolution with an explicit
-// max_results cap and matched_count for skipped matches, and the owner-only
-// contested person facts report.
+// max_results cap and matched_count for skipped matches.
 // 3.27.0 adds optional attachment text results and recording errors in media search.
 // 3.28.0 adds the typed calendar projection to calendar event message details.
 // 3.29.0 adds literal address filtering to the durable people Directory.
@@ -456,7 +455,8 @@ import (
 // 5.40.0 adds mail account sync settings.
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.
-const APISchemaVersion = "5.42.0"
+// 5.43.0 adds the owner-only contested person facts report.
+const APISchemaVersion = "5.43.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
