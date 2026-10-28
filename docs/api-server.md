@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.50.0**.
+it is separate from the binary release version. The current schema is **5.51.0**.
+
+Schema 5.51.0 adds the owner-only `GET /api/v1/people/{id}/fact-contests` report. For each fact the resolver left unsettled, it lists the current value, the competing claims with the resolver's decision, and their supported citations. Facts the owner has pinned or chosen are left out, and sensitive facts require `include_sensitive=true`.
 
 Schema 5.50.0 lets delegated agent grants with `calendar.event.read` read `GET /api/v1/calendar/events`, scoped to the grant's sources (with optional delegated `account`, `collection`, `source_id`, or `source_ids` narrowing). Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
@@ -303,8 +305,6 @@ Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route 
 Schema 3.30.0 adds `hidden_text_present` to message details and search rows. It is a best-effort flag: true means the stored HTML likely hides readable text, and false does not guarantee that text is visible.
 
 Schema 3.42.0 adds `imessage.media_max_participants` and `imessage.max_media_mb` to the settings catalog and updates.
-
-Schema 3.26.0 also adds the owner-only contested person facts report at `GET /people/{id}/fact-contests`.
 
 Schema 3.19.0 adds pipe-separated OR in full-text message search queries.
 Upgrade clients and daemon together across incompatible schema versions,
