@@ -69,6 +69,7 @@ var topLevelCommandGroups = map[string]string{
 	"backfill-inline-media":    helpGroupSources,
 	"backfill-slack-media":     helpGroupSources,
 	"backfill-teams-media":     helpGroupSources,
+	"beeper":                   helpGroupWrite,
 	"backup":                   helpGroupMaintenance,
 	"build-cache":              helpGroupIndex,
 	"cache-stats":              helpGroupIndex,

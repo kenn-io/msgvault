@@ -148,6 +148,7 @@ Import local exports:
 
 Drafts, calendar, and Kata (write to providers):
   archive       Archive a Gmail message or a Beeper chat
+  beeper        Review msgvault GTD and native Beeper state
   calendar      Read archived events and control live calendars
   comment       Act on archived Facebook and Instagram comments
   draft-compose Create an email, native Beeper, or local chat draft

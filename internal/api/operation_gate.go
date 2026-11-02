@@ -669,6 +669,9 @@ var cliRunReadOnlyCommands = map[string]bool{
 	"embeddings list":          true,
 	"embeddings status":        true,
 	"doctor fts":               true,
+	"beeper labels":            true,
+	"beeper triage":            true,
+	"beeper context":           true,
 	// Tier previews only read.
 	"person tiers preview": true,
 	"person tiers explain": true,
@@ -748,6 +751,7 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 // subcommand name rather than a positional value.
 var cliRunCommandGroups = map[string]bool{
 	"policy":     true,
+	"beeper":     true,
 	"embeddings": true,
 	"backup":     true,
 	"doctor":     true,

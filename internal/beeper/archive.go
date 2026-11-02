@@ -39,9 +39,12 @@ func (c *Client) ArchiveChat(ctx context.Context, chatID string, archived bool) 
 	if err != nil {
 		return err
 	}
+	req.GetBody = nil // never let net/http replay the write on a broken connection
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return &ArchiveWriteError{Err: err}
 	}

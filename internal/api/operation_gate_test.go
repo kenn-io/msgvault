@@ -258,6 +258,9 @@ func TestOperationGateMiddlewareStillGatesMutatingCLIRun(t *testing.T) {
 		{"create-subset", `{"args":["create-subset","subset"]}`},
 		{"policy set", `{"args":["policy","set","1","room","cold"]}`},
 		{"import", `{"args":["import-mbox","archive.mbox"]}`},
+		{"beeper classify", `{"args":["beeper","classify","--conversation","7","--apply"]}`},
+		{"beeper archive", `{"args":["beeper","archive","--conversation","7","--apply"]}`},
+		{"beeper reconcile", `{"args":["beeper","archive","--conversation","7","--reconcile","--apply"]}`},
 		{"unknown flag", `{"args":["embeddings","--account","status","build"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -650,6 +653,10 @@ func TestOperationGateMiddlewareSkipsReadOnlyCLIRunCommands(t *testing.T) {
 		{"list-telegram-chats", `{"args":["list-telegram-chats"]}`},
 		{"policy list", `{"args":["policy","list"]}`},
 		{"embeddings list", `{"args":["embeddings","list"]}`},
+		{"beeper labels", `{"args":["beeper","labels","--source-id","42"]}`},
+		{"beeper triage refresh", `{"args":["beeper","triage","--source-id","42","--refresh"]}`},
+		{"beeper context", `{"args":["beeper","context","--conversation","7"]}`},
+		{"beeper parent logging", `{"args":["beeper","--log-level","warn","triage","--source-id","42"]}`},
 		{"embeddings value flag before status", `{"args":["embeddings","--source","42","--json=true","status"]}`},
 		{"person tiers preview", `{"args":["person","tiers","preview","--json"]}`},
 		{"person tiers explain", `{"args":["person","tiers","explain","7"]}`},
