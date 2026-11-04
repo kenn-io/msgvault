@@ -325,7 +325,6 @@ func (s *Store) applyIMAPMailboxDeltas(
 		}
 
 		affected := make(map[int64]struct{})
-<<<<<<< ours
 		if fullTopology {
 			if err := s.captureUntrackedIMAPMessageIDs(ctx, tx, sourceID, len(generations) != 0, affected); err != nil {
 				return err
@@ -349,24 +348,6 @@ func (s *Store) applyIMAPMailboxDeltas(
 				ctx, tx, sourceID, currentMailboxes, generations, affected,
 			); err != nil {
 				return err
-			}
-=======
-		// Only a complete account scan can infer absence outside the supplied
-		// mailboxes. A scoped scan has no evidence about skipped or legacy rows.
-		if fullTopology {
-			if err := s.captureUntrackedIMAPMessageIDs(tx, sourceID, len(generations) != 0, affected); err != nil {
-				return err
-			}
-			currentMailboxes := make(map[string]struct{}, len(normalizedDeltas))
-			for _, normalized := range normalizedDeltas {
-				currentMailboxes[normalized.mailbox] = struct{}{}
-			}
-			if err := retireAbsentIMAPMailboxes(
-				tx, sourceID, currentMailboxes, generations, affected,
-			); err != nil {
-				return err
-			}
->>>>>>> theirs
 		}
 		for _, normalized := range normalizedDeltas {
 			delta := normalized.delta
