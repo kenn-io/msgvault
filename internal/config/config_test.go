@@ -2700,3 +2700,16 @@ func TestMicrosoftNamedApps(t *testing.T) {
 	_, err = cfg.App("empty")
 	require.ErrorContains(t, err, "[microsoft.apps.empty]")
 }
+
+func TestLoadIMAPReconcileFilteredDeletions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	const account = "imaps://user@example.com@imap.example.com:993"
+	const content = `[sync]
+imap_reconcile_filtered_deletions = { "imaps://user@example.com@imap.example.com:993" = true }
+`
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(path, []byte(content), 0o600))
+	cfg, err := Load(path, "")
+	require.NoError(err)
+	assert.True(cfg.Sync.IMAPReconcileFilteredDeletions[account])
+}
