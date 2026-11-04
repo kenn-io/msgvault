@@ -155,7 +155,6 @@ type Client struct {
 
 	reconcileFilteredDeletions bool
 	scopedMailboxSnapshot      bool
-	listedMailboxes            []string
 
 	forceFullEnumeration  bool
 	priorFolderStates     map[string]FolderState // saved states from the last completed sync
@@ -1261,7 +1260,6 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	// this listing additive rather than authoritative.
 	c.labelMapComplete = false
 	c.scopedMailboxSnapshot = c.scannedMailboxSnapshotLocked()
-	c.listedMailboxes = nil
 	c.seenRFC822IDs = nil
 	c.seenTrustedRFC822IDs = nil
 	c.relocationTargets = nil
@@ -1283,9 +1281,6 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 			}
 		}
 
-		if c.scopedMailboxSnapshot {
-			c.listedMailboxes = c.retainedMailboxesLocked(mailboxes)
-		}
 		allMailboxes = filterMailboxes(
 			mailboxes,
 			c.effectiveFolderIncludeLocked(),
@@ -1386,9 +1381,8 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	scopedSnapshot := c.scopedMailboxSnapshot
 	authoritativeSnapshot := trackFolders && (!c.labelsSnapshotFilteredLocked() || scopedSnapshot)
 	if authoritativeSnapshot {
-		// Publish every selected mailbox, including a non-nil empty set. The
-		// caller uses the unfiltered LIST to distinguish skipped mailboxes
-		// from mailboxes that no longer exist.
+		// Publish every selected mailbox, including a non-nil empty set.
+		// Scoped applies preserve every mailbox outside this set.
 		c.observedMailboxDeltas = make([]MailboxDelta, 0, len(allMailboxes))
 	}
 
