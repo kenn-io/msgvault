@@ -230,6 +230,8 @@ Schema 5.61.0 adds PST import omissions to source status: the `folders` and `att
 
 Schema 5.60.0 adds unresolved mail by cause to source status.
 
+Schema 5.58.0 adds owner-only call evidence import, inspection, and person summaries.
+
 Schema 5.59.0 adds optional approval state fencing to CardDAV writes (`expected` on `PATCH /api/v1/carddav/books/{id}` returning `409 carddav_roles_changed`, `review_revision` on conflict detail and `expected_review_revision` on `POST /api/v1/carddav/conflicts/{id}/resolve` returning `409 carddav_conflict_stale`, and `expected_address_book_id` on `DELETE /api/v1/carddav/publications/{person_id}` returning `409 carddav_publication_changed`; see [CardDAV Contacts](usage/people-carddav.md#resolve-competing-edits)). It also keeps saved CardDAV books and sync runs readable after a connection is removed from configuration and returns empty lists for configured connections before initial discovery.
 
 Schema 5.57.0 lets agents with `search.read` read the
@@ -348,7 +350,6 @@ Schema 3.46.0 adds `has_more` to CLI full-text search and optional `ranking_limi
 
 Schema 3.45.0 adds optional `sender_label` to message and file results, including person files. It identifies the sender separately from the conversation participants.
 
-Schema 3.44.0 adds owner-only call evidence import, inspection, and person summaries.
 
 Schema 3.40.0 adds timezone-aware daily message grouping and `sent_only` group filtering. It also filters participant timelines to events and meetings attended by the owner.
 
