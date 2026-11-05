@@ -3749,7 +3749,6 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
 -- Current normalized source evidence, rebuilt from authoritative meeting raw.
 CREATE TABLE IF NOT EXISTS call_details (
     message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    projection_version INTEGER NOT NULL,
     canonical_key TEXT NOT NULL,
     kind TEXT NOT NULL,
     direction TEXT NOT NULL,
