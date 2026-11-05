@@ -105,14 +105,10 @@ func (c Config) validate() error {
 	if c.Tier1.BreadthMinMeetingDaysLong < 0 || c.Tier2.MinMeetingDaysLong < 0 {
 		return errors.New("people.tiers meeting thresholds must be 0 (disabled) or at least 1")
 	}
-	for i, patterns := range [][]string{c.ExcludeAddressPatterns, c.ExcludeDomainPatterns} {
+	for _, patterns := range [][]string{c.ExcludeAddressPatterns, c.ExcludeDomainPatterns} {
 		for _, p := range patterns {
-			plain := strings.TrimSuffix(p, "*")
-			if i == 1 && strings.HasPrefix(p, "*.") {
-				plain = strings.TrimPrefix(p, "*.")
-			}
-			if p == "" || p == "*." || p != strings.ToLower(p) || strings.ContainsAny(p, "@ \t\r\n") || strings.Contains(plain, "*") {
-				return fmt.Errorf("people.tiers exclusion pattern %q must be nonempty lower-case with no @ and at most one trailing * (or leading *. for domains)", p)
+			if p == "" || p != strings.ToLower(p) || strings.ContainsAny(p, "@ \t\r\n") || strings.Contains(strings.TrimSuffix(p, "*"), "*") {
+				return fmt.Errorf("people.tiers exclusion pattern %q must be nonempty lower-case with at most one trailing * and no @", p)
 			}
 		}
 	}
@@ -129,15 +125,6 @@ func matches(value string, patterns []string) bool {
 	return false
 }
 
-func matchesDomain(domain string, patterns []string) bool {
-	for _, p := range patterns {
-		if strings.HasPrefix(p, "*.") && strings.HasSuffix(domain, strings.TrimPrefix(p, "*")) {
-			return true
-		}
-	}
-	return matches(domain, patterns)
-}
-
 // ExcludesAddress returns "calendar_room" or "automated_address" for an
 // excluded email address, or an empty string. Patterns match case-insensitively
 // against the domain and local part, respectively. Owner and phone/chat
@@ -147,7 +134,7 @@ func (c Config) ExcludesAddress(address string) string {
 	if !ok {
 		return ""
 	}
-	if matchesDomain(domain, c.ExcludeDomainPatterns) {
+	if matches(domain, c.ExcludeDomainPatterns) {
 		return "calendar_room"
 	}
 	if matches(local, c.ExcludeAddressPatterns) {
