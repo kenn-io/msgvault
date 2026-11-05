@@ -77,10 +77,8 @@ CREATE TABLE IF NOT EXISTS communication_service_discoveries (
     PRIMARY KEY (service_id, provider, discovery_kind)
 );
 
--- ============================================================================
--- SOURCES & IDENTITY
--- ============================================================================
-
+-- =====================================================================-- SOURCES & IDENTITY
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS sources (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source_type TEXT NOT NULL,
@@ -1280,10 +1278,8 @@ CREATE INDEX IF NOT EXISTS idx_person_uid_aliases_survivor
     ON person_uid_aliases(surviving_person_id)
     WHERE surviving_person_id IS NOT NULL;
 
--- ============================================================================
--- CONVERSATIONS & MESSAGES
--- ============================================================================
-
+-- =====================================================================-- CONVERSATIONS & MESSAGES
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS conversations (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source_id BIGINT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -1425,10 +1421,8 @@ CREATE TABLE IF NOT EXISTS message_recipients (
     -- constraint dropped first.
 );
 
--- ============================================================================
--- REACTIONS
--- ============================================================================
-
+-- =====================================================================-- REACTIONS
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS reactions (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -1489,10 +1483,8 @@ CREATE TABLE IF NOT EXISTS matrix_pending_edits (
 CREATE INDEX IF NOT EXISTS idx_matrix_pending_edits_event
     ON matrix_pending_edits(event_id);
 
--- ============================================================================
--- ATTACHMENTS
--- ============================================================================
-
+-- =====================================================================-- ATTACHMENTS
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS attachments (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -1529,10 +1521,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
--- ============================================================================
--- LABELS
--- ============================================================================
-
+-- =====================================================================-- LABELS
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS labels (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     source_id BIGINT REFERENCES sources(id) ON DELETE CASCADE,
@@ -1553,10 +1543,8 @@ CREATE TABLE IF NOT EXISTS message_labels (
     PRIMARY KEY (message_id, label_id)
 );
 
--- ============================================================================
--- RAW DATA
--- ============================================================================
-
+-- =====================================================================-- RAW DATA
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS message_bodies (
     message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     body_text TEXT,
@@ -1774,10 +1762,8 @@ CREATE TABLE IF NOT EXISTS visual_work_claims (
     PRIMARY KEY (generation_id, message_id, blob_hash, media_input_key, proposed_revision)
 );
 
--- ============================================================================
--- SYNC STATE
--- ============================================================================
-
+-- =====================================================================-- SYNC STATE
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS sync_operations (
     id TEXT PRIMARY KEY,
     source_id BIGINT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -2041,10 +2027,8 @@ CREATE TABLE IF NOT EXISTS source_import_items (
     UNIQUE(source_id, provider, provider_id)
 );
 
--- ============================================================================
--- COLLECTIONS
--- ============================================================================
-
+-- =====================================================================-- COLLECTIONS
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS collections (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -2061,10 +2045,8 @@ CREATE TABLE IF NOT EXISTS collection_sources (
 CREATE INDEX IF NOT EXISTS idx_collection_sources_source_id
     ON collection_sources(source_id);
 
--- ============================================================================
--- ORGANIZATIONS & EMPLOYMENT
--- ============================================================================
-CREATE TABLE IF NOT EXISTS organizations (
+-- =====================================================================-- ORGANIZATIONS & EMPLOYMENT
+-- =====================================================================CREATE TABLE IF NOT EXISTS organizations (
     id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name            TEXT NOT NULL,
     name_normalized TEXT NOT NULL,
@@ -2378,10 +2360,8 @@ CREATE TABLE IF NOT EXISTS participant_links (
 CREATE INDEX IF NOT EXISTS idx_participant_links_b
     ON participant_links(participant_b);
 
--- ============================================================================
--- PERSON RELATIONSHIPS
--- ============================================================================
-
+-- =====================================================================-- PERSON RELATIONSHIPS
+-- =====================================================================
 -- Relationship type metadata. A type is presentation and interchange
 -- metadata, never a second copy of an edge: forward_label and reverse_label
 -- let ONE person_relationships row render correctly from both endpoints, so
@@ -2575,10 +2555,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_person_relationship_reviews_occurrence_uni
 CREATE INDEX IF NOT EXISTS idx_person_relationship_reviews_status
     ON person_relationship_reviews(status, person_id, id);
 
--- ============================================================================
--- PORTABLE FIELD METADATA AND TYPED ATTRIBUTES
--- ============================================================================
-
+-- =====================================================================-- PORTABLE FIELD METADATA AND TYPED ATTRIBUTES
+-- =====================================================================
 -- Portable field-definition registry; vocabulary columns intentionally carry
 -- no CHECK so both backends reject growing vocabularies through the same Go
 -- validation. There is deliberately no is_unique column.
@@ -2873,10 +2851,8 @@ CREATE INDEX IF NOT EXISTS idx_organization_attribute_values_current_text
     WHERE value_text IS NOT NULL
       AND active_until IS NULL AND superseded_at IS NULL;
 
--- ============================================================================
--- PEOPLE PROFILE PRIMITIVES
--- ============================================================================
-
+-- =====================================================================-- PEOPLE PROFILE PRIMITIVES
+-- =====================================================================
 -- Structured, ordered person-name forms with the shared provenance and
 -- two-axis history envelope.
 CREATE TABLE IF NOT EXISTS person_names (
@@ -3391,14 +3367,10 @@ CREATE TABLE IF NOT EXISTS attachment_packs (
     created_at   TEXT NOT NULL
 );
 
--- ============================================================================
--- INDEXES
--- ============================================================================
-
--- ============================================================================
--- DATED ACTIVITY SPINE
--- ============================================================================
-
+-- =====================================================================-- INDEXES
+-- =====================================================================
+-- =====================================================================-- DATED ACTIVITY SPINE
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS activity_events (
     message_id                         BIGINT PRIMARY KEY
                                                   REFERENCES messages(id) ON DELETE CASCADE,
@@ -3503,10 +3475,8 @@ CREATE INDEX IF NOT EXISTS idx_person_contact_state_dirty
 CREATE INDEX IF NOT EXISTS idx_person_contact_state_last_contact
     ON person_contact_state(last_contact_at DESC);
 
--- ============================================================================
--- AUTHORED DAILY NOTES
--- ============================================================================
-
+-- =====================================================================-- AUTHORED DAILY NOTES
+-- =====================================================================
 CREATE TABLE IF NOT EXISTS daily_note_day_sequences (
     local_date TEXT PRIMARY KEY CHECK (
         LENGTH(local_date) = 10
@@ -3796,6 +3766,7 @@ CREATE TABLE IF NOT EXISTS call_details (
 CREATE INDEX IF NOT EXISTS idx_call_details_identity ON call_details(canonical_key, message_id);
 CREATE INDEX IF NOT EXISTS idx_call_details_time ON call_details(occurred_at, message_id);
 
+-- Current normalized source evidence, rebuilt from authoritative meeting raw.
 CREATE TABLE IF NOT EXISTS meeting_details (
     message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     projection_version INTEGER NOT NULL,
