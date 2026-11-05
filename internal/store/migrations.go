@@ -181,7 +181,6 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 			if closeErr != nil {
 				return fmt.Errorf("close hidden text backfill IDs: %w", closeErr)
 			}
-<<<<<<< HEAD
 			for _, id := range ids {
 				// Body writers take the same lock before reading or replacing HTML.
 				// Hold it through the flag update so a rewrite cannot make it stale.
