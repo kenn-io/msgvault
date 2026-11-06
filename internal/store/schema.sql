@@ -2290,7 +2290,8 @@ CREATE TABLE IF NOT EXISTS source_import_items (
     UNIQUE(source_id, provider, provider_id)
 );
 
--- =====================================================================-- INDEXES
+-- ============================================================================
+-- INDEXES
 -- =====================================================================
 -- Sources
 CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(source_type);
@@ -3843,7 +3844,8 @@ CREATE INDEX IF NOT EXISTS idx_employments_organization_current_edge
     ON employments(organization_id, id) WHERE is_current = 1;
 CREATE INDEX IF NOT EXISTS idx_employments_address ON employments(address_id) WHERE address_id IS NOT NULL;
 
--- =====================================================================-- DATED ACTIVITY SPINE
+-- ============================================================================
+-- DATED ACTIVITY SPINE
 -- =====================================================================
 -- One row per archived communication projected into the date-indexed spine.
 -- The native stable reference is derived as "<ref_kind>:<message_id>".
@@ -3953,7 +3955,8 @@ CREATE INDEX IF NOT EXISTS idx_person_contact_state_dirty
 CREATE INDEX IF NOT EXISTS idx_person_contact_state_last_contact
     ON person_contact_state(last_contact_at DESC);
 
--- =====================================================================-- AUTHORED DAILY NOTES
+-- ============================================================================
+-- AUTHORED DAILY NOTES
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS daily_note_day_sequences (
     local_date TEXT NOT NULL PRIMARY KEY CHECK (

@@ -3367,9 +3367,11 @@ CREATE TABLE IF NOT EXISTS attachment_packs (
     created_at   TEXT NOT NULL
 );
 
--- =====================================================================-- INDEXES
+-- ============================================================================
+-- INDEXES
 -- =====================================================================
--- =====================================================================-- DATED ACTIVITY SPINE
+-- ============================================================================
+-- DATED ACTIVITY SPINE
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS activity_events (
     message_id                         BIGINT PRIMARY KEY
@@ -3475,7 +3477,8 @@ CREATE INDEX IF NOT EXISTS idx_person_contact_state_dirty
 CREATE INDEX IF NOT EXISTS idx_person_contact_state_last_contact
     ON person_contact_state(last_contact_at DESC);
 
--- =====================================================================-- AUTHORED DAILY NOTES
+-- ============================================================================
+-- AUTHORED DAILY NOTES
 -- =====================================================================
 CREATE TABLE IF NOT EXISTS daily_note_day_sequences (
     local_date TEXT PRIMARY KEY CHECK (
@@ -3750,14 +3753,6 @@ CREATE TABLE IF NOT EXISTS voice_transcripts (
     PRIMARY KEY (message_id, attachment_id, vault_uid, source_id, source_version_id, content_version_id)
 );
 
--- Current normalized source evidence, rebuilt from authoritative meeting raw.
-CREATE TABLE IF NOT EXISTS call_details (
-    message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    outcome TEXT NOT NULL,
-    owner_participation TEXT NOT NULL,
-    occurred_at TIMESTAMPTZ NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_call_details_time ON call_details(occurred_at, message_id);
 
 -- Current normalized source evidence, rebuilt from authoritative meeting raw.
 CREATE TABLE IF NOT EXISTS meeting_details (
