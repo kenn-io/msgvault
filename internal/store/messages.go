@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/callhistory"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
@@ -1695,18 +1694,6 @@ type bodylessMessageJournalState struct {
 }
 
 // upsertMessageWith reports whether the row was newly inserted.
-// clearReclassifiedCallWith drops the scalar projection of a call that an
-// upsert rewrote as another type. Without a prior read it clears blindly.
-func clearReclassifiedCallWith(q querier, id int64, known bool, prior bodylessMessageJournalState, msg *Message) error {
-	if msg.MessageType == callhistory.MessageType || (known && prior.messageType.String != callhistory.MessageType) {
-		return nil
-	}
-	if _, err := q.Exec(`DELETE FROM call_details WHERE message_id = ?`, id); err != nil {
-		return fmt.Errorf("clear reclassified call projection: %w", err)
-	}
-	return nil
-}
-
 func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) {
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
@@ -1779,9 +1766,6 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 		).Scan(&id); err != nil {
 			return 0, false, err
 		}
-	}
-	if err := clearReclassifiedCallWith(q, id, prior.found, prior, msg); err != nil {
-		return 0, false, err
 	}
 	if journalCandidate && needsBodylessMessageJournal(prior, msg) {
 		if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
