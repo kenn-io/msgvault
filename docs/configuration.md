@@ -135,8 +135,10 @@ captures two-way contact in the long window or meetings.
 Contact counts include meetings, sent or received email and chat messages, and
 Synctech and Google Voice calls that stayed connected for at least
 `min_call_seconds`. Each counted call adds one message in each direction,
-regardless of who dialed. Drafts, texts that never left your phone, missed
-calls, voicemails, and shorter calls do not count.
+regardless of who dialed. The same email held in more than one account counts
+once, matched by Message-ID. Matrix messages still waiting to be decrypted don't
+count. Drafts, texts that never left your phone, missed calls, voicemails, and
+shorter calls do not count.
 
 If your archive was imported before call and unsent-text filtering shipped, it
 continues counting unsent texts and skips calls until you re-import the backup.
