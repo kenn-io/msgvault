@@ -454,6 +454,7 @@ var (
 		58: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
 		59: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
 		60: "3968016b63778e461bf2a41a1984c33e0fcc7625beaec5da9679c5462554e9d0",
+		61: "PLACEHOLDER",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -511,6 +512,7 @@ var (
 		58: "02bc7b6ba5adb96d796869cda3dc6c035eea61d24ef38aa4ebc78a460db9c9c1",
 		59: "652d7e38714e9de61c8af73a8b9cdf4e061ed0f088b8752788d86a54254da962",
 		60: "8acf22c84be0c36927982e7122bbd0ad59280cd1ff00ebae2588d918e0bf56ba",
+		61: "PLACEHOLDER",
 	}
 )
 
