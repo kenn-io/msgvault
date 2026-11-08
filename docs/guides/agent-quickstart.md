@@ -331,6 +331,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_messages` | read | — | search.read |
 | `list_open_loops` | read | — | owner-only |
 | `list_operation_runs` | read | — | owner-only |
+| `list_organizations` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
 | `list_person_brief_versions` | read | — | owner-only |
 | `list_saved_views` | read | — | owner-only |
@@ -350,6 +351,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `search_metadata` | read | — | search.read |
 | `search_people` | read | — | owner-only |
 | `search_person_files` | read | — | owner-only |
+| `search_semantic_people` | read | — | owner-only |
 | `search_tools` | read | — | metadata-only |
 | `search_visual_attachments` | read | — | owner-only |
 | `semantic_search_messages` | read | — | owner-only |

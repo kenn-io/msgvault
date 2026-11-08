@@ -32,7 +32,7 @@ func personDirectoryTestResponse(t *testing.T, status int, payload string) (<-ch
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/health" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"3.29.0"}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"status":"ok","api_schema_version":%q}`, api.APISchemaVersion))
 			return
 		}
 		requests <- r
@@ -83,6 +83,7 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 		want url.Values
 	}{
 		{name: "default recent ordering", want: url.Values{"sort": {"last_contact_desc"}}},
+		{name: "organization scope and page size", args: []string{"--organization-id", "13", "--organization", "Example Cooperative", "--category", "colleague", "--contact-state", "active", "--limit", "2"}, want: url.Values{"organization_id": {"13"}, "organization": {"Example Cooperative"}, "category": {"colleague"}, "contact_state": {"active"}, "limit": {"2"}, "sort": {"last_contact_desc"}}},
 		{
 			name: "saved name and literal address",
 			args: []string{"--query", "Curated École", "--address", `ÉCOLE+%_\&@example.test`},
@@ -127,7 +128,6 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 			assert.Equal(http.MethodGet, request.Method)
 			assert.Equal("/api/v1/people/directory", request.URL.Path)
 			assert.Equal(tc.want, request.URL.Query())
-			assert.False(request.URL.Query().Has("limit"))
 			assert.JSONEq(`{"people":[]}`, output)
 		})
 	}

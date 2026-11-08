@@ -39,6 +39,9 @@ func (b *PeopleBrowser) ListDirectoryPeople(
 		days := int64(*query.DueWithinDays)
 		options.Query.DueWithinDays = &days
 	}
+	if query.OrganizationID > 0 {
+		options.Query.OrganizationID = &query.OrganizationID
+	}
 	if query.Sort != "" {
 		sort := generated.ListDirectoryPeopleQuerySort(query.Sort)
 		options.Query.Sort = &sort

@@ -460,7 +460,8 @@ import (
 // 5.45.0 lists .mbox and .pst files in Downloads at GET /api/v1/mail-files.
 // 5.46.0 adds accelerator and phase timings to GET /api/v1/search/similar and structured search deadline details on 503 search errors.
 // 5.47.0 adds paged person brief history and enrollment state to MCP-facing routes.
-const APISchemaVersion = "5.47.0"
+// 5.48.0 adds organization-scoped people discovery and organization alias lookup.
+const APISchemaVersion = "5.48.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
