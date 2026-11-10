@@ -18,7 +18,7 @@ func sourceScopedOperation(r *http.Request, operation Operation) bool {
 		return true
 	}
 	switch operation.ID {
-	case "listMessages", "getMessage", "getConversation", "getAttachment", "listCLIAccounts", "getMeetingRecord", "suggestMeetingLinks", "listCalendarEvents":
+	case "listMessages", "getMessage", "getConversation", "getAttachment", "listCLIAccounts", "getMeetingRecord", "suggestMeetingLinks":
 		return true
 	case "getHealth":
 		return true // It reports the server, not archive content.
