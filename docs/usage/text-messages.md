@@ -567,7 +567,7 @@ Newly archived PM subjects or Chat channel names update their conversation title
 when nonempty. Subreddit titles use canonical `r/<normalized subreddit>` spelling.
 A Chat `channel_url` groups records without inferring a conversation kind;
 `channel_name` supplies its title. Without an observed grouping key, a Chat row
-stays an isolated item. Post URLs are appended to displayed/searchable bodies;
+stays an isolated item until its known parent is imported. Post URLs are appended to displayed/searchable bodies;
 raw evidence retains the original cells. Comment parent/link values remain raw,
 without an invented cross-kind reply mapping.
 
