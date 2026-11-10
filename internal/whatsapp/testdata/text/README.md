@@ -37,13 +37,9 @@ Other dialects are not promised.
 
 Recognized English notices retain their entire payload without an asserted author.
 Other colon payloads keep their exact prefix as an unverified scoped label.
-Supported headers inside message text start new records. Other lines beginning
-with a bracketed prefix and text, a comma-bearing prefix and a spaced dash, or
-a prefix and a spaced dash followed by a `sender:` label are rejected. Unicode
-spaces and dashes count. Ordinary text such as `Meet at 10:01` stays in the
-body; `[todo] buy seeds` is rejected. Unknown headers outside these envelopes
-can remain continuation text. The unit tests cover time interpretation, invalid
-input, bounded parsing, repeated and overlapping windows and media containment.
+Supported headers inside message text start new records. A continuation line that begins with a date (for example `2026-06-14` or `13 Jun 2026,`) fails; edit that line to import it. Other unfamiliar headers stay in the preceding message.
+The unit tests cover time interpretation, invalid input, bounded parsing,
+repeated and overlapping windows and media containment.
 
 The U+200E-marked English iPhone `… omitted` placeholders and English group-creation and
 subject-change notice structures were also checked against the
