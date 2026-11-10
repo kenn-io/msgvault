@@ -190,7 +190,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		sentKey = "m.sent_at"
 	}
 	anchor := `(SELECT a.id FROM chat_anchors ca JOIN messages a ON a.id = ca.message_id
-			WHERE ca.conversation_id = c.id AND a.conversation_id = c.id AND ` + LiveMessagesWhere("a", false) + `)`
+			WHERE ca.conversation_id = c.id AND a.conversation_id = c.id AND ` + LiveMessagesWhere("a", false) + ` AND ` + chatDiscoveryMessageSQL("a.message_type", "c.conversation_type") + `)`
 	members := `SELECT cp.conversation_id, cp.participant_id FROM conversation_participants cp JOIN eligible e ON e.id = cp.conversation_id
 		UNION SELECT cm.conversation_id, cm.participant_id FROM chat_members cm JOIN eligible e ON e.id = cm.conversation_id`
 	aliases := `SELECT b.conversation_id, cm.alias FROM members b JOIN chat_members cm ON cm.conversation_id = b.conversation_id AND cm.participant_id = b.participant_id WHERE cm.alias <> ''`
@@ -206,10 +206,10 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 			c.conversation_type, anchor.id AS message_id, anchor.sent_at AS last_at
 		FROM conversations c
 		JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
-			SELECT m.id FROM messages m WHERE m.conversation_id = c.id AND ` + LiveMessagesWhere("m", false) + `
+			SELECT m.id FROM messages m WHERE m.conversation_id = c.id AND ` + LiveMessagesWhere("m", false) + ` AND ` + chatDiscoveryMessageSQL("m.message_type", "c.conversation_type") + `
 			ORDER BY ` + sentKey + ` DESC NULLS LAST, m.id DESC LIMIT 1
 		))
-		WHERE c.conversation_type IN ` + chatConversationTypesSQL
+		WHERE ` + chatDiscoveryMessageSQL("anchor.message_type", "c.conversation_type")
 	args := []any{}
 	if q.SourceID != 0 {
 		statement += ` AND c.source_id = ?`
@@ -277,7 +277,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		` + aliases + `
 	)
 	SELECT e.id, e.message_id, e.source_id, COALESCE(e.source_conversation_id, ''),
-		COALESCE(e.title, ''), e.conversation_type, e.last_at,
+		COALESCE(e.title, ''), COALESCE(e.conversation_type, ''), e.last_at,
 		s.source_type, s.identifier, COALESCE(s.display_name, ''),
 		COALESCE(n.value, '')
 	FROM eligible e JOIN sources s ON s.id = e.source_id
