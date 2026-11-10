@@ -2970,7 +2970,8 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 ## import-whatsapp
 
 Import messages from a decrypted Android `msgstore.db` or Apple
-`ChatStorage.sqlite` WhatsApp database. Apple imports include text and URL
+`ChatStorage.sqlite` WhatsApp database, or one unpacked per-chat TXT file with `--format text`.
+Apple imports include text and URL
 messages, participants, and available names. They link text and URL replies to
 quoted messages archived from the same Apple source, including messages imported
 in the same run. Native Apple attachments are skipped.
@@ -2983,9 +2984,15 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 
 | Flag | Required | Description |
 |---|---|---|
+| `--format` | No | `database` (default) or `text` |
+| `--chat-id` | Text | Stable caller-chosen key for this chat |
+| `--chat-type` | Text | `direct` or `group` |
+| `--chat-title` | No | Text only: display title |
+| `--date-order` | Text | `dmy`, `mdy` or `ymd`; no guessing |
+| `--timezone` | Text | Concrete IANA zone or UTC; caller assumption |
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--contacts` | No | Path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Path to decrypted Media folder for attachments |
+| `--media-dir` | No | Android Media folder or explicitly supplied TXT media root |
 | `--limit` | No | Limit number of messages (for testing) |
 | `--after` | No | Apple only: import messages on or after this date (`YYYY-MM-DD`, local time) |
 | `--before` | No | Apple only: import messages before this date (`YYYY-MM-DD`, local time) |
@@ -2995,6 +3002,12 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
+
+`text` requires all flags marked Text and rejects database-only flags
+`--contacts`, `--limit`, `--display-name`, `--full`, `--after` and `--before`.
+Text-specific flags require `--format text`. TXT support is available on newer
+`main` builds. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
+for supported grammar, bounds, timestamp assumptions, media and repeat-import limits.
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
