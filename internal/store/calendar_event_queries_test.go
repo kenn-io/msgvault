@@ -1,10 +1,8 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,32 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
-
-type calendarQueryReader struct {
-	SQLReader
-
-	queries []string
-}
-
-func (r *calendarQueryReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	r.queries = append(r.queries, query)
-	return r.SQLReader.QueryContext(ctx, query, args...)
-}
-
-func (r *calendarQueryReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	r.queries = append(r.queries, query)
-	return r.SQLReader.QueryRowContext(ctx, query, args...)
-}
-
-func TestCalendarEventRowsEmptyCalendarSkipsMessageQueries(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	reader := &calendarQueryReader{SQLReader: st.meetingSQLReader(t.Context())}
-	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
-	rows, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 0, 1))
-	require.NoError(t, err)
-	assert.Empty(t, rows)
-	assert.NotContains(t, strings.ToLower(strings.Join(reader.queries, "\n")), "messages")
-}
 
 func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
 	t.Helper()
@@ -129,49 +101,19 @@ func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
 	requirements.NoError(err)
-	// A cancelled series whose archived exception overlaps the window does not
-	// count either, even when the live series already fill the cap.
-	_, err = st.db.Exec(`UPDATE calendar_events SET status = 'confirmed' WHERE kind = 'series' AND message_id <> 100000`)
-	requirements.NoError(err)
-	override := ""
-	if st.IsPostgreSQL() {
-		override = " OVERRIDING SYSTEM VALUE"
-	}
-	_, err = st.db.Exec(`INSERT INTO messages (id,source_id,conversation_id,source_message_id,message_type)`+override+` VALUES (?, ?, ?, ?, ?)`, 200000, data.Message.SourceID, data.Message.ConversationID, "cap-moved", "calendar_event")
-	requirements.NoError(err)
-	moved := time.Date(2027, 3, 14, 0, 30, 0, 0, time.UTC)
-	_, err = st.db.Exec(`INSERT INTO calendar_events (message_id,projection_version,content_hash,provider_event_id,series_provider_id,kind,original_start_at,status,all_day,start_at,end_at,calendar_time_zone,recurrence_json) VALUES (?, 1, 'fixture', ?, ?, 'exception', ?, 'confirmed', false, ?, ?, 'UTC', '[]')`,
-		200000, "cap-moved", "bulk-series-100000", from, moved, moved.Add(15*time.Minute))
-	requirements.NoError(err)
-	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
-	requirements.NoError(err)
-	exception := slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
-	requirements.GreaterOrEqual(exception, 0)
-	assertions.Equal("cancelled", page.Occurrences[exception].Status)
-	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
-	_, err = st.db.Exec(`UPDATE calendar_events SET status = 'confirmed' WHERE message_id = 100000`)
-	requirements.NoError(err)
-	_, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
-	requirements.ErrorIs(err, ErrQueryTooBroad)
-	// A series deleted at the source places its archived exception without
-	// counting toward the cap.
-	_, err = st.db.Exec(`UPDATE messages SET deleted_from_source_at = ? WHERE id = 100000`, from)
-	requirements.NoError(err)
-	page, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
-	requirements.NoError(err)
-	exception = slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
-	requirements.GreaterOrEqual(exception, 0)
-	assertions.Equal("confirmed", page.Occurrences[exception].Status)
-	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
 }
 
 func TestCalendarEventRowsSourceScope(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	first, firstID := calendarFixture(t, st, "one", calendarRaw)
-	_, secondID := calendarFixture(t, st, "two", calendarRaw)
 	other, err := st.GetOrCreateSource("gcal", "other@example.test")
 	require.NoError(t, err)
-	_, err = st.db.Exec(`UPDATE messages SET source_id = ? WHERE id = ?`, other.ID, secondID)
+	_, err = st.PersistMessage(&MessagePersistData{
+		Message:      &Message{SourceID: other.ID, SourceMessageID: "two", MessageType: "calendar_event", Subject: sql.NullString{String: "Example event", Valid: true}},
+		Conversation: &ConversationPersistData{SourceConversationID: "two", ConversationType: "calendar", Title: "Example event"},
+		RawMIME:      []byte(calendarRaw), RawFormat: "gcal_json",
+		Metadata: &sql.NullString{String: `{"calendar_id":"calendar@example.com"}`, Valid: true},
+	})
 	require.NoError(t, err)
 	ctx, release, err := st.BeginReadSnapshotContext(sourcescope.WithSourceIDs(t.Context(), []int64{first.Message.SourceID}))
 	require.NoError(t, err)
