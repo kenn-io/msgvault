@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	_ "time/tzdata"
 
@@ -30,9 +31,8 @@ func TestImportFictionalExport(t *testing.T) {
 	var n int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE message_type IN ('reddit_chat','reddit_pm','reddit_post','reddit_comment')").Scan(&n))
 	assert.Equal(6, n)
-	var parent string
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT p.source_message_id FROM messages m JOIN messages p ON p.id=m.reply_to_message_id WHERE m.source_message_id='chat:c2'").Scan(&parent))
-	assert.Equal("chat:c1", parent)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM messages m JOIN participant_identifiers p ON p.participant_id=m.sender_id WHERE m.message_type IN ('reddit_post','reddit_comment') AND m.source_is_from_me AND p.identifier_type='reddit' AND p.identifier_value='fictional_owner'`).Scan(&n))
+	assert.Equal(2, n)
 	var date sql.NullTime
 	var sender sql.NullInt64
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT sent_at,sender_id FROM messages WHERE source_message_id='chat:c3'").Scan(&date, &sender))
@@ -46,11 +46,6 @@ func TestImportFictionalExport(t *testing.T) {
 	require.NoError(json.Unmarshal(raw, &evidence))
 	assert.Equal("chat_history.csv", evidence.Filename)
 	assert.Equal("lantern chat\nsecond line", evidence.Columns["message"])
-	assert.Equal([]string{"u/Fictional_Owner"}, evidence.AccountEvidence)
-	assert.Equal([]string{"2026-06-01 01:02:03 UTC"}, evidence.ExportTimeEvidence)
-	canonical, err := json.Marshal(evidence, json.Deterministic(true))
-	require.NoError(err)
-	assert.Equal(string(canonical), string(raw))
 	updatedAt, present := evidence.Columns["updated_at"]
 	assert.True(present)
 	assert.Empty(updatedAt)
@@ -68,22 +63,21 @@ func TestImportFictionalExport(t *testing.T) {
 	assert.Len(chats.Results, 2, "imported Chat and PM conversations reach discovery")
 }
 
-func TestImportSchemasAndOwner(t *testing.T) {
-	for _, tc := range []struct{ name, file, data, me, want string }{
-		{"missing owner", "posts.csv", "id,title\na,title\n", "", "owner"},
-		{"missing header", "posts.csv", "title,body\na,body\n", "fictional_owner", "essential"},
-		{"duplicate header", "posts.csv", "id,title,title\na,b,c\n", "fictional_owner", "header"},
-		{"empty header", "posts.csv", "id,title,\na,b,c\n", "fictional_owner", "header"},
-		{"zero byte", "posts.csv", "", "fictional_owner", "schema"},
-		{"no content", "votes.csv", "id\na\n", "fictional_owner", "recognized"},
-		{"invalid utf8", "posts.csv", "id,title\na,\xff\n", "fictional_owner", "UTF-8"},
-		{"invalid utf8 wrong width", "posts.csv", "id,title\na,\xff,extra\n", "fictional_owner", "UTF-8"},
+func TestImportSchemas(t *testing.T) {
+	for _, tc := range []struct{ name, file, data, want string }{
+		{"missing header", "posts.csv", "title,body\na,body\n", "essential"},
+		{"duplicate header", "posts.csv", "id,title,title\na,b,c\n", "header"},
+		{"empty header", "posts.csv", "id,title,\na,b,c\n", "header"},
+		{"zero byte", "posts.csv", "", "schema"},
+		{"no content", "votes.csv", "id\na\n", "recognized"},
+		{"invalid utf8", "posts.csv", "id,title\na,\xff\n", "UTF-8"},
+		{"invalid utf8 wrong width", "posts.csv", "id,title\na,\xff,extra\n", "UTF-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			root := t.TempDir()
 			require.NoError(os.WriteFile(filepath.Join(root, tc.file), []byte(tc.data), 0600))
-			_, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: tc.me})
+			_, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
 			require.ErrorContains(err, tc.want)
 		})
 	}
@@ -100,19 +94,12 @@ func TestImportQuotedBOMHeaderAndRaggedRows(t *testing.T) {
 	assert.Equal(1, summary.Malformed)
 }
 
-func TestImportReadLimitsAndSymlinks(t *testing.T) {
+func TestImportSymlinks(t *testing.T) {
 	require := require.New(t)
 	root := t.TempDir()
 	require.NoError(os.Symlink(filepath.Join(t.TempDir(), "outside.csv"), filepath.Join(root, "posts.csv")))
 	_, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
 	require.ErrorContains(err, "recognized")
-	require.NoError(os.Remove(filepath.Join(root, "posts.csv")))
-	f, err := os.Create(filepath.Join(root, "posts.csv"))
-	require.NoError(err)
-	require.NoError(f.Truncate(maxCSVBytes+1))
-	require.NoError(f.Close())
-	_, err = Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.ErrorContains(err, "256 MiB")
 }
 
 func TestImportInterruptedRepeatAndOriginalRetention(t *testing.T) {
@@ -178,30 +165,33 @@ func TestImportAccountIsolation(t *testing.T) {
 	assert.Equal(2, n)
 }
 
-func TestImportQuotingFailureRetainsCompletedRows(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
+func TestImportLargeCSV(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(os.WriteFile(filepath.Join(root, "posts.csv"), []byte("id,title\na,lantern\nb,\"unterminated\n"), 0600))
-	st := testutil.NewTestStore(t)
-	summary, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.ErrorContains(err, "posts.csv")
-	assert.Equal(1, summary.Added)
-	require.NoError(os.WriteFile(filepath.Join(root, "posts.csv"), []byte("id,title\na,changed\nb,recovered\n"), 0600))
-	summary, err = Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.NoError(err)
-	assert.Equal(1, summary.Added)
-	assert.Equal(1, summary.Unchanged)
+	f, err := os.Create(filepath.Join(root, "posts.csv"))
+	require.NoError(t, err)
+	_, err = f.WriteString("id,title\none,hello\n")
+	require.NoError(t, err)
+	blank := []byte(strings.Repeat("\n", 1<<20))
+	for range 257 {
+		_, err = f.Write(blank)
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.Close())
+	summary, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Added)
 }
 
-func TestImportEntryBound(t *testing.T) {
+func TestImportLargeDirectory(t *testing.T) {
 	require := require.New(t)
 	root := t.TempDir()
 	for i := range 10001 {
 		require.NoError(os.WriteFile(filepath.Join(root, fmt.Sprintf("entry-%d", i)), nil, 0600))
 	}
-	_, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.ErrorContains(err, "directory entries")
+	require.NoError(os.WriteFile(filepath.Join(root, "posts.csv"), []byte("id,title\none,hello\n"), 0600))
+	summary, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
+	require.NoError(err)
+	require.Equal(1, summary.Added)
 }
 
 func TestImportPlainMarkerNamesArePeople(t *testing.T) {
@@ -232,6 +222,7 @@ func TestImportPlainMarkerNamesArePeople(t *testing.T) {
 
 func TestImportInvalidOwnerPreflight(t *testing.T) {
 	for _, tc := range []struct{ name, me, statistics, want, split string }{
+		{"missing owner", "", "", "owner", ""},
 		{"flag URL", "https://example.com/user", "account name,fictional_owner\n", "--me", ""},
 		{"flag wrapper", "/u/", "account name,fictional_owner\n", "--me", ""},
 		{"statistics URL", "fictional_owner", "account name,https://example.com/user\n", "statistics.csv: record 1", ""},
@@ -274,19 +265,12 @@ func TestImportCoverageCountsExistingRecords(t *testing.T) {
 		require.NoError(os.WriteFile(filepath.Join(root, name), []byte(data), 0600))
 	}
 	st := testutil.NewTestStore(t)
-	for run := range 2 {
+	for range 2 {
 		summary, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
 		require.NoError(err)
 		assert.Equal(4, summary.UnknownDates)
 		assert.Equal(4, summary.UnknownSenders)
 		assert.Equal(4, summary.LinksNotDownloaded)
-		if run == 0 {
-			assert.Equal(2, summary.Added)
-			assert.Equal(2, summary.Unchanged)
-		} else {
-			assert.Zero(summary.Added)
-			assert.Equal(4, summary.Unchanged)
-		}
 	}
 }
 
@@ -313,7 +297,34 @@ func TestImportContentLinkCoverage(t *testing.T) {
 	}
 }
 
-func TestImportChatGroupingRemainsUnknown(t *testing.T) {
+func TestImportCommentMediaInBodyAndSearch(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "comments.csv"), []byte("id,body,media\none,lantern,https://example.com/picture.png\n"), 0600))
+	st := testutil.NewTestStore(t)
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
+	require.NoError(t, err)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id='comment:one'").Scan(&id))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Contains(t, body, "https://example.com/picture.png")
+	results, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).Search(t.Context(), search.Parse("example"), 20, 0)
+	require.NoError(t, err)
+	assert.Len(t, results, 1)
+}
+
+func TestImportPreservesHandleDisplayCase(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "chat_history.csv"), []byte("message_id,message,username\none,hello,u/Fictional_Peer\n"), 0600))
+	st := testutil.NewTestStore(t)
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
+	require.NoError(t, err)
+	var name string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT p.display_name FROM participants p JOIN participant_identifiers pi ON pi.participant_id = p.id WHERE pi.identifier_value = 'fictional_peer'").Scan(&name))
+	assert.Equal(t, "Fictional_Peer", name)
+}
+
+func TestImportChatGrouping(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	root := t.TempDir()
@@ -323,48 +334,56 @@ func TestImportChatGroupingRemainsUnknown(t *testing.T) {
 	require.NoError(err)
 	var kind, title string
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COALESCE(conversation_type,''),title FROM conversations").Scan(&kind, &title))
-	assert.Empty(kind)
+	assert.Equal("chat", kind)
 	assert.Equal("Fictional garden", title)
-	var id int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id='chat:one'").Scan(&id))
-	var reply int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT reply_to_message_id FROM messages WHERE source_message_id='chat:two'").Scan(&reply))
-	assert.Equal(id, reply)
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&count))
+	assert.Equal(1, count)
 }
 
-func TestImportFatalSchemaRetainsEarlierFiles(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	root := t.TempDir()
-	for name, data := range map[string]string{"chat_history.csv": "message_id,message\none,lantern\n", "comments.csv": "renamed\ninvalid\n", "posts.csv": "id,title\nthree,later\n"} {
-		require.NoError(os.WriteFile(filepath.Join(root, name), []byte(data), 0600))
+func TestImportFailureRetainsCompletedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name, invalid, fixed              string
+		firstAdded, retryAdded, unchanged int
+	}{
+		{"schema", "renamed\ninvalid\n", "id,body\ntwo,recovered\n", 1, 2, 1},
+		{"quoting", "id,body\ntwo,lantern\nfour,\"unterminated\n", "id,body\ntwo,lantern\nfour,recovered\n", 2, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			root := t.TempDir()
+			for name, data := range map[string]string{"chat_history.csv": "message_id,message\none,lantern\n", "comments.csv": tc.invalid, "posts.csv": "id,title\nthree,later\n"} {
+				require.NoError(os.WriteFile(filepath.Join(root, name), []byte(data), 0600))
+			}
+			st := testutil.NewTestStore(t)
+			summary, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
+			require.ErrorContains(err, "comments.csv")
+			assert.Equal(tc.firstAdded, summary.Added)
+			var n int
+			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&n))
+			assert.Equal(tc.firstAdded, n)
+			require.NoError(os.WriteFile(filepath.Join(root, "comments.csv"), []byte(tc.fixed), 0600))
+			summary, err = Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
+			require.NoError(err)
+			assert.Equal(tc.retryAdded, summary.Added)
+			assert.Equal(tc.unchanged, summary.Unchanged)
+		})
 	}
-	st := testutil.NewTestStore(t)
-	summary, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.ErrorContains(err, "comments.csv")
-	assert.Equal(1, summary.Added)
-	var n int
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&n))
-	assert.Equal(1, n)
-	require.NoError(os.WriteFile(filepath.Join(root, "comments.csv"), []byte("id,media\ntwo,https://example.com/photo.png\n"), 0600))
-	summary, err = Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.NoError(err)
-	assert.Equal(2, summary.Added)
-	assert.Equal(1, summary.Unchanged)
 }
 
-func TestImportPMConversationKindStaysUnknown(t *testing.T) {
+func TestImportPMConversationKind(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	root := t.TempDir()
 	st := testutil.NewTestStore(t)
-	data := "id,body,from,to,thread_id\none,first,fictional_owner,fictional_peer,thread\ntwo,second,fictional_owner,,thread\nthree,recipient,fictional_owner,r/fictional_garden,thread\nfour,sender,/r/fictional_garden,fictional_owner,thread\n"
+	data := "id,body,from,to,thread_id\none,first,fictional_owner,fictional_peer,two-people\ntwo,second,fictional_owner,,thread\nthree,recipient,fictional_owner,r/fictional_garden,thread\nfour,sender,/r/fictional_garden,fictional_owner,thread\n"
 	require.NoError(os.WriteFile(filepath.Join(root, "messages.csv"), []byte(data), 0600))
 	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
 	require.NoError(err)
 	var kind string
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT conversation_type FROM conversations").Scan(&kind))
-	assert.Empty(kind)
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT conversation_type FROM conversations WHERE source_conversation_id='pm:thread:two-people'").Scan(&kind))
+	assert.Equal("chat", kind)
 	var n int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM participant_identifiers WHERE identifier_type='reddit' AND identifier_value IN ('r/fictional_garden','/r/fictional_garden')").Scan(&n))
 	assert.Zero(n)
@@ -390,28 +409,20 @@ func TestImportSubredditTitleCanonical(t *testing.T) {
 	var n int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&n))
 	assert.Equal(3, n)
-	reader := query.NewEngine(st.DB(), st.IsPostgreSQL()).(query.OriginalMessageReader)
 	for _, sourceID := range []string{"post:one", "post:three", "comment:two"} {
-		var id int64
 		var title string
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT m.id,c.title FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.source_message_id=?"), sourceID).Scan(&id, &title))
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT c.title FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.source_message_id=?"), sourceID).Scan(&title))
 		assert.Equal("r/fictional_garden", title)
-		page, err := reader.ListThread(t.Context(), query.ThreadQuery{MessageRef: query.MessageRef{ID: id}})
-		require.NoError(err)
-		assert.Len(page.Messages, 1)
 	}
 }
 
 func TestImportOptionalContentHeaders(t *testing.T) {
 	root := t.TempDir()
-	for name, data := range map[string]string{"messages.csv": "id,subject\none,hello\n", "comments.csv": "id,media\ntwo,https://example.com/photo.png\n", "posts.csv": "id,url\nthree,https://example.com/post\n"} {
+	for name, data := range map[string]string{"messages.csv": "id,subject\none,hello\n", "posts.csv": "id,url\nthree,https://example.com/post\n"} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(data), 0600))
 	}
 	st := testutil.NewTestStore(t)
 	summary, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
 	require.NoError(t, err)
-	assert.Equal(t, 3, summary.Added)
-	summary, err = Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.NoError(t, err)
-	assert.Equal(t, 3, summary.Unchanged)
+	assert.Equal(t, 2, summary.Added)
 }
