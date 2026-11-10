@@ -61,6 +61,15 @@ func (imp *Importer) ImportText(ctx context.Context, path string, opts TextOptio
 	if opts.MediaDir != "" && opts.AttachmentsDir == "" {
 		return summary, errors.New("attachment storage directory is required with media")
 	}
+	if opts.MediaDir != "" {
+		root, err := os.OpenRoot(opts.MediaDir)
+		if err != nil {
+			return nil, fmt.Errorf("open media directory: %w", err)
+		}
+		if err := root.Close(); err != nil {
+			return nil, fmt.Errorf("open media directory: %w", err)
+		}
+	}
 	info, err := os.Stat(path) // #nosec G703 -- The local CLI caller selects the TXT file to import.
 	if err != nil {
 		return summary, fmt.Errorf("open TXT: %w", err)
