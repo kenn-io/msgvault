@@ -14,7 +14,7 @@ import (
 func TestTextPersistedKeys(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
-	_, err := NewImporter(st, nil).ImportText(t.Context(), textFile(t, "13/6/26, 10:00 - Mira: asters\n13/6/26, 10:01 - You: fictional garden note\n13/6/26, 10:02 - You changed the group description: garden\n"), textOptions())
+	_, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, "13/6/26, 10:00 - Mira: asters\n13/6/26, 10:01 - You: fictional garden note\n13/6/26, 10:02 - You changed the group description: garden\n"), textOptions())
 	require.NoError(err)
 	// Fixed SHA-256 values independently calculated from byte-length-framed fields.
 	var chat, message, senderKey string
@@ -39,12 +39,6 @@ func TestTextPersistedKeys(t *testing.T) {
 	assert.Equal("earlier", provenance.AmbiguousTimePolicy)
 	assert.Equal("asters", provenance.Body)
 	assert.Equal("13/6/26, 10:00 - Mira: asters", provenance.Raw)
-	require.True(st.FTS5Available(), "full-text search must be available")
-	hits, total, err := st.SearchMessagesContext(t.Context(), "asters", 0, 10)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
-	require.Len(hits, 1)
-	assert.Equal(messageID, hits[0].ID)
 	var sender sql.NullInt64
 	var fromMe bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT sender_id,is_from_me FROM messages WHERE snippet = 'fictional garden note'").Scan(&sender, &fromMe))
@@ -64,7 +58,7 @@ func TestTextPayloadKeyIgnoresClassification(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			rows, _, err := parseText(t.Context(), strings.NewReader("13/6/26, 10:00 - "+tc.payload), "dmy", "UTC", textLimitsDefault)
+			rows, _, err := parseTextForTest(t.Context(), strings.NewReader("13/6/26, 10:00 - "+tc.payload), "dmy", "UTC", textLimitsDefault)
 			require.NoError(err)
 			require.Len(rows, 1)
 			require.Equal(tc.kind, rows[0].Kind)
@@ -75,15 +69,22 @@ func TestTextPayloadKeyIgnoresClassification(t *testing.T) {
 }
 
 func TestTextSearchSenderAfterRebuild(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
-	_, err := importTextForTest(NewImporter(st, nil), t.Context(), textFile(t, "13/6/26, 10:00 - Mira: asters\n"), textOptions())
-	require.NoError(t, err)
-	_, total, err := st.SearchMessagesContext(t.Context(), "Mira", 0, 10)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, total)
-	_, err = st.RebuildFTSContext(t.Context(), nil)
-	require.NoError(t, err)
+	_, err := importTextForTest(t.Context(), NewImporter(st, nil), textFile(t, "13/6/26, 10:00 - Mira: asters\n"), textOptions())
+	require.NoError(err)
+	require.True(st.FTS5Available(), "full-text search must be available")
+	hits, total, err := st.SearchMessagesContext(t.Context(), "asters", 0, 10)
+	require.NoError(err)
+	require.EqualValues(1, total)
+	require.Len(hits, 1)
+	assert.Equal("asters", hits[0].Snippet)
 	_, total, err = st.SearchMessagesContext(t.Context(), "Mira", 0, 10)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, total)
+	require.NoError(err)
+	require.EqualValues(1, total)
+	_, err = st.RebuildFTSContext(t.Context(), nil)
+	require.NoError(err)
+	_, total, err = st.SearchMessagesContext(t.Context(), "Mira", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, total)
 }
