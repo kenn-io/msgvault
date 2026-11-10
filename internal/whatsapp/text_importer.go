@@ -63,10 +63,10 @@ func (imp *Importer) ImportText(ctx context.Context, path string, opts TextOptio
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("open TXT: %w", err)
+		return summary, fmt.Errorf("open TXT: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("TXT input must be a regular file")
+		return summary, errors.New("TXT input must be a regular file")
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -81,7 +81,12 @@ func (imp *Importer) ImportText(ctx context.Context, path string, opts TextOptio
 		_ = f.Close()
 		return summary, errors.New("TXT input must be a regular file")
 	}
-	rows, digest, err := parseText(ctx, f, opts.DateOrder, opts.Timezone, textLimitsDefault)
+	loc, err := textLocation(opts.DateOrder, opts.Timezone)
+	if err != nil {
+		_ = f.Close()
+		return summary, err
+	}
+	rows, digest, err := parseText(ctx, f, opts.DateOrder, loc, textLimitsDefault)
 	closeErr := f.Close()
 	if err != nil {
 		return summary, err
