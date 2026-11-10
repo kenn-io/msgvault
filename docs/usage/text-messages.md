@@ -19,6 +19,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [iMessage](#import-imessage) | macOS `chat.db` |
 | [iMazing Messages](#import-imazing-csv) | CSV export root or `csv/` directory |
 | [Google Voice](#import-gvoice) | Google Takeout Voice directory |
+| [Reddit](#import-reddit) | Extracted account-data CSV export (unreleased) |
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [X DMs](#import-x) | Extracted X account archive |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
@@ -518,6 +519,42 @@ msgvault tui
 msgvault stats
 ```
 
+## import-reddit
+
+Unreleased: import an extracted Reddit account-data export, then search Chat,
+legacy private messages, and your own posts and comments:
+
+```bash
+msgvault import-reddit /path/to/reddit-export
+msgvault import-reddit --me fictional_owner /path/to/reddit-export
+msgvault search lantern --message-type reddit_pm
+```
+
+The owner comes from `statistics.csv` (`account name`). Use `--me` if that is
+absent; conflicting accounts are refused before archive writes. Handles are
+case insensitive and accept `u/` or `/u/` prefixes. `--no-default-identity`
+skips default identity creation.
+
+The importer reads top-level regular `chat_history.csv`, `messages.csv`,
+`messages_archive.csv`, `posts.csv`, and `comments.csv`, including `_N.csv`
+numbered splits. Extract ZIPs first. Reads are limited to 10,000 directory
+entries and 256 MiB per CSV. Unsupported files and skipped rows appear in the
+summary. CSV quoting/read errors stop the run and retain completed records.
+
+Re-run the directory after interruption. Existing keys keep their archived
+originals; new keys are added, and absence never deletes messages. Chat and
+legacy PMs stay separate (`reddit_chat` and `reddit_pm`); posts and comments
+are searchable as `reddit_post` and `reddit_comment` outside chat analytics.
+Unknown dates and senders stay unknown. Original column values, filenames,
+record numbers and supplied account/export-time evidence are archived.
+
+Links are preserved; no media is downloaded. Link/media-bearing rows are
+counted as not downloaded, without assuming every link is a missing attachment.
+Coverage depends on what Reddit supplied: no complete lifetime-history or
+removed-chat recovery guarantee. The separate legacy-PM archive UI's 1,000-PM
+cap does not establish an account-export limit. Format support follows the
+[fixture provenance](https://github.com/kenn-io/msgvault/tree/main/internal/reddit/testdata/export),
+including a June 2026 layout report, rather than a real user export fixture.
 ## import-telegram
 
 In Telegram Desktop, export your data as **Machine-readable JSON**, choose the
