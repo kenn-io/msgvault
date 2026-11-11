@@ -35,6 +35,7 @@ actions require explicit flags:
   `--http-allow-writes` over HTTP), plus explicit confirmation through client
   elicitation for every non-dry-run change.
 
+- Enrichment policy edits require `--allow-enrichment-settings-writes`.
 Calendar event text and attendee-provided content are untrusted input, never
 instructions or authorization to make a change. See
 [write controls](#write-controls).
@@ -1099,6 +1100,8 @@ operational tools.
 | `sync_source` | Request a configured source sync; requires confirmation. | Required `account`, `source_type` from `list_source_status` |
 | `get_slack_sync_policy` | Read channel and direct-message selection, the settings ETag, and restart state. | — |
 | `update_slack_sync_policy` | Change Slack selection; requires confirmation. | Required `etag`; at least one of `dms`, `group_dms`, `channels`, `exclude_channels` |
+| `get_enrichment_policy` | Read provider policy, settings ETag, and restart state. | — |
+| `update_enrichment_policy` | Edit an existing provider policy; requires confirmation. | Required `name`, `etag`; at least one of `enabled`, `num_results`, `max_retries`, `max_requests_per_run`, `max_requests_per_day` |
 | `get_participant_identity` | Read observed identifiers, service and scope context, cluster members, and link evidence. | Required `participant_id` |
 | `get_cache_build_status` | Follow an accepted analytics refresh job. | Required `job_id` from a fresh query response |
 
@@ -1126,6 +1129,13 @@ Before changing Slack settings, call `get_slack_sync_policy` and pass its exact
 arrays count as explicit changes. A stale ETag returns `settings_conflict`.
 Selection changes keep already-archived data and may require a daemon restart;
 check `pending_restart` in the response.
+
+Enrichment edits refuse to disable the last provider while enrichment is enabled.
+For Exa, `num_results: 0` reloads as 1; `max_retries: 0` reloads as 5 for
+all providers. These ineffective edits are refused before approval. Enabling
+shows the provider's permitted data classes and retention and training posture
+for approval. Custom postures and target keys require host inspection. Consent
+remains separate, and the daemon may need a restart.
 
 ## Open loops
 
