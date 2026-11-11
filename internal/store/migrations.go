@@ -125,6 +125,8 @@ const (
 	// Hard deletes erase the message text person fact evidence quoted; this
 	// erases text left behind by deletes that ran before they did.
 	migrationPersonFactEvidenceErase = "person_fact_evidence_erase_v1"
+	// The person-sweep direct-chat roster fallback tests ownership with IS TRUE.
+	migrationPersonSweepUnknownDirectionScope = "person_sweep_unknown_direction_scope_v1"
 )
 
 // hiddenTextBackfillCursorKey is the archive_metadata key holding the last
