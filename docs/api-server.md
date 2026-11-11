@@ -2869,7 +2869,6 @@ envelope. Save `content` directly; `content_bytes`, `truncated`, and
 SRT and VTT require one distinct meeting ID and API schema 5.44.0. See
 [subtitle export](usage/meetings.md#export-subtitles) for timing and format limits.
 
-
 A direct `scope` supports `message_ids`, `source_ids`, `participant_id` or
 `participant_ids`, `person_id`, `domains`, `after`, `before`, and `deletion`.
 You cannot combine person and participant scopes. Different filter groups
