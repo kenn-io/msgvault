@@ -15,6 +15,8 @@ import (
 const subtitleInteger = `[ \t\r\n\f\x0b]*[+-]?[0-9]+`
 const subtitleClock = subtitleInteger + ":" + subtitleInteger + ":" + subtitleInteger + "[,.]" + subtitleInteger
 
+var srtTag = regexp.MustCompile(`<[^ \t\r\n][^>\r\n]*>`)
+
 var srtTimingHeader = regexp.MustCompile("^" + subtitleClock + `[ \t\r\n\f\x0b]*-->` + subtitleClock)
 
 type subtitleSegment struct {
@@ -50,7 +52,6 @@ func renderSubtitles(segments []subtitleSegment, format string) (string, error) 
 		if strings.TrimSpace(s.Text) == "" {
 			continue
 		}
-		s.Text = strings.TrimSpace(s.Text)
 		s.Speaker = strings.TrimSpace(s.Speaker)
 		text := strings.ReplaceAll(strings.ReplaceAll(s.Text, "\r\n", "\n"), "\r", "\n")
 		if strings.ContainsAny(s.Speaker, "\r\n") {
@@ -69,13 +70,17 @@ func renderSubtitles(segments []subtitleSegment, format string) (string, error) 
 		if endMS <= startMS {
 			return "", fmt.Errorf("subtitle timing insufficient at segment %d: zero millisecond interval", i+1)
 		}
+		sourceText := text
 		if s.Speaker != "" {
 			text = s.Speaker + ": " + text
 		}
 		if format == "vtt" {
 			text = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(text)
 		} else {
-			unsafe := strings.ContainsAny(text, "<{}\\")
+			unsafe := strings.ContainsAny(text, "{}\\") || srtTag.MatchString(text)
+			for line := range strings.SplitSeq(sourceText, "\n") {
+				unsafe = unsafe || strings.Trim(line, " \t\r\f\v") != line
+			}
 			for line := range strings.SplitSeq(text, "\n") {
 				// FFmpeg splits SRT input after 4095 UTF-8 bytes, exposing new headers.
 				unsafe = unsafe || len(line) > 4095 || srtTimingHeader.MatchString(line) || strings.Trim(line, " \t\r\f\v") != line
