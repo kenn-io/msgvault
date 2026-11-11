@@ -59,12 +59,12 @@ func mcpRouteDescriptors(doc *huma.OpenAPI) []apiprotocol.MCPRouteDescriptor {
 	return descriptors
 }
 
-// Advertise only routes consumed by MCP tools, and only when their real routes
-// are registered.
+// Advertise only routes consumed by the source, profile, search, and loop MCP
+// tools, and only when their real routes are registered.
 func mcpOperationDescribed(operationID string) bool {
 	switch operationID {
 	case "listChangedMessages", "listSourceStatus", "listSourceIdentities", "getSchedulerStatus", "triggerSync", "runCLI",
-		"getSettings", "patchSettings", "getParticipant", "getCacheBuildStatus",
+		"getSettings", "patchSettings", "putSettingsPersonEnrichmentProvider", "getParticipant", "getCacheBuildStatus",
 		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
 		"listDeletions", "getDeletion",
 		"createImportJob", "getImportJob",
