@@ -42,7 +42,12 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 				return nil, errors.New("transcript changed")
 			}
 			seg := content.Transcript.Segments[i]
-			cues = append(cues, subtitleSegment{seg.Speaker, seg.Text, *item.Start, *item.End})
+			speaker := seg.Speaker
+			if strings.TrimSpace(item.Name) == "" && item.SpeakerID == nil {
+				speaker = ""
+			}
+			cues = append(cues, subtitleSegment{speaker, item.Text, *item.Start, *item.End})
+
 		}
 	case "pocket_json":
 		var recording struct {
@@ -94,28 +99,8 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 				if !hasOrigin {
 					return nil, errors.New("recording start is unknown")
 				}
-				if !hasStart {
-					stamp, ok := rawTime(startStamp["absolute"], false)
-					if !ok {
-						return nil, errors.New("transcript needs start and end times")
-					}
-					var err error
-					start, err = subtitleSeconds(origin, stamp)
-					if err != nil {
-						return nil, err
-					}
-				}
-				if !hasEnd {
-					stamp, ok := rawTime(endStamp["absolute"], false)
-					if !ok {
-						return nil, errors.New("transcript needs start and end times")
-					}
-					var err error
-					end, err = subtitleSeconds(origin, stamp)
-					if err != nil {
-						return nil, err
-					}
-				}
+				start, end = startTime.Sub(origin).Seconds(), endTime.Sub(origin).Seconds()
+
 			}
 			seg := content.Transcript.Segments[i]
 			cues = append(cues, subtitleSegment{seg.Speaker, seg.Text, start, end})
