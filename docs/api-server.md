@@ -2947,12 +2947,17 @@ It returns the canonical refs and `state` (`link`, `split`, or `automatic`).
 `link` and `unlink` replace the saved choice, while `clear` restores automatic
 matching; a conflicting choice returns 409.
 
-`POST /api/v1/meetings/context` accepts 1–100 meetings, `format: "json"` or
-`"markdown"`, `include_transcript` (default `false`), and `max_bytes` (default
-131072, range 4096–1048576). The byte budget applies to the UTF-8 bytes of
-`content`, not the HTTP envelope. Save `content` directly; `content_bytes`,
-`truncated`, and `omitted_message_ids` describe that exact payload. Mixed
-selections fail with `selection_not_all_meetings`.
+`POST /api/v1/meetings/context` accepts 1–100 meetings, `format: "json"`,
+`"markdown"`, `"srt"`, or `"vtt"`, `include_transcript` (default `false`), and
+`max_bytes` (default 131072, range 4096–1048576). The byte budget applies to
+the UTF-8 bytes of `content`, not the HTTP envelope. Save `content` directly;
+`content_bytes`, `truncated`, and `omitted_message_ids` describe that exact
+payload. Mixed selections fail with `selection_not_all_meetings`.
+
+SRT and VTT require one distinct meeting ID. They require complete segment
+timing and a known recording start for leading silence. Missing or ambiguous
+timing returns an explicit error instead of estimated cues. See [subtitle
+export](usage/meetings.md#export-subtitles) for format limits.
 
 A direct `scope` supports `message_ids`, `source_ids`, `participant_id` or
 `participant_ids`, `person_id`, `domains`, `after`, `before`, and `deletion`.
