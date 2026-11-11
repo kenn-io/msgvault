@@ -264,6 +264,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `close_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `reopen_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `snooze_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
+| `update_enrichment_policy` | enrichment_settings_write | `--allow-enrichment-settings-writes` | owner-only |
 | `merge_person` | person_merge | `--allow-person-merges` | owner-only |
 | `create_person` | profile_write | `--allow-profile-writes` | owner-only |
 | `promote_person` | profile_write | `--allow-profile-writes` | owner-only |
@@ -291,6 +292,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_docbank_attachment_status` | read | — | owner-only |
 | `get_email_family` | read | — | owner-only |
 | `get_embeddings_status` | read | — | owner-only |
+| `get_enrichment_policy` | read | — | owner-only |
 | `get_identity_match` | read | — | owner-only |
 | `get_identity_scoring_status` | read | — | owner-only |
 | `get_import_job` | read | — | owner-only |

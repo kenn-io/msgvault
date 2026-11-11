@@ -41,12 +41,13 @@ func (e *OperationRefusalError) Error() string { return e.Code }
 type OperationFamily string
 
 const (
-	OperationFamilySources    OperationFamily = "sources"
-	OperationFamilyRecords    OperationFamily = "records"
-	OperationFamilyLoops      OperationFamily = "loops"
-	OperationFamilyImports    OperationFamily = "imports"
-	OperationFamilyCurated    OperationFamily = "curated"
-	OperationFamilyAttributes OperationFamily = "attributes"
+	OperationFamilySources            OperationFamily = "sources"
+	OperationFamilyRecords            OperationFamily = "records"
+	OperationFamilyLoops              OperationFamily = "loops"
+	OperationFamilyEnrichmentSettings OperationFamily = "enrichment_settings"
+	OperationFamilyImports            OperationFamily = "imports"
+	OperationFamilyCurated            OperationFamily = "curated"
+	OperationFamilyAttributes         OperationFamily = "attributes"
 )
 
 type operationalDefinition struct {
@@ -63,7 +64,8 @@ type chunkedOperation struct {
 // Roots are built once, independent of capability combinations. Selecting any
 // subset retains pointer identity for the official SDK's shared schema cache.
 var fixedOperationalDefinitions = sync.OnceValue(func() []operationalDefinition {
-	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions())
+	definitions := slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions())
+	return append(definitions, enrichmentSettingsDefinitions()...)
 })
 
 func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefinition {
