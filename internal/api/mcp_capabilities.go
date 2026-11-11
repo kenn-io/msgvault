@@ -66,6 +66,7 @@ func mcpOperationDescribed(operationID string) bool {
 	case "listChangedMessages", "listSourceStatus", "listSourceIdentities", "getSchedulerStatus", "triggerSync", "runCLI",
 		"getSettings", "patchSettings", "getParticipant", "getCacheBuildStatus",
 		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
+
 		"listDeletions", "getDeletion",
 		"createImportJob", "getImportJob",
 		"listLoops", "markLoopDone", "snoozeLoop", "reopenLoop",
@@ -75,6 +76,10 @@ func mcpOperationDescribed(operationID string) bool {
 		"getPersonStructuredProfile", "patchPersonStructuredProfile", "getPersonProfileHistory", "getPersonProfileMediaContent",
 		"getOperationStatus", "listOperationRuns", "getOperationRun",
 		"getDocbankAttachmentStatus":
+
+		"listLoops", "markLoopDone", "snoozeLoop", "reopenLoop",
+		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment", "generatePersonBrief", "rejectPersonBrief":
+ e2b74c4c08 (feat(mcp): expose person brief operations)
 		return true
 	default:
 		return false

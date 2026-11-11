@@ -51,11 +51,15 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	if hasRoute("triggerSync", http.MethodPost, "/api/v1/sync/{account}", "source_type") && hasRoute("listSourceStatus", http.MethodGet, "/api/v1/sources/status", "source_type") {
 		backend.supported = append(backend.supported, "sync_source")
 	}
+
 	backend.supported = append(backend.supported, deletionReviewMCPCapabilities(hasRoute)...)
 	backend.supported = append(backend.supported, importJobMCPCapabilities(hasRoute, capabilities)...)
 	if hasRoute("runCLI", http.MethodPost, "/api/v1/cli/run") {
 		backend.supported = append(backend.supported, "export_person_messages")
 	}
+
+	backend.supported = append(backend.supported, personBriefMCPCapabilities(hasRoute, capabilities)...)
+ e2b74c4c08 (feat(mcp): expose person brief operations)
 	backend.supported = append(backend.supported, loopMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, sourceMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, personRecordCapabilities(hasRoute, capabilities)...)
@@ -83,6 +87,7 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 		}
 		return readMCPOperationJSON[generated.TriggerSyncResponse](ctx, b.client, http.MethodPost, "/api/v1/sync/{account}", &generated.TriggerSyncRequestOptions{PathParams: &generated.TriggerSyncPath{Account: account}, Query: &generated.TriggerSyncQuery{SourceType: &sourceType}}, http.StatusAccepted)
 	default:
+
 		if result, handled, err := b.executePersonRecord(ctx, name, args); handled {
 			return result, err
 		}
@@ -99,6 +104,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 			return result, err
 		}
 		if result, handled, err := b.executeDocumentOperation(ctx, name, args); handled {
+
+		if result, handled, err := b.executePersonBriefOperation(ctx, name, args); handled {
+ e2b74c4c08 (feat(mcp): expose person brief operations)
 			return result, err
 		}
 		if result, handled, err := b.executeLoopOperation(ctx, name, args); handled {
@@ -113,6 +121,7 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 
 func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name string, args map[string]any) (string, error) {
 	if slices.Contains(b.supported, name) {
+
 		if disclosure, handled, err := importJobDisclosure(name, args); handled {
 			return disclosure, err
 		}
@@ -120,6 +129,9 @@ func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name stri
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.recordAttributeDisclosure(ctx, name, args); handled {
+
+		if disclosure, handled, err := b.personBriefDisclosure(name, args); handled {
+ e2b74c4c08 (feat(mcp): expose person brief operations)
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.loopOperationDisclosure(name, args); handled {

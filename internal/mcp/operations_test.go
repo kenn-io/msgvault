@@ -164,6 +164,7 @@ func TestLoopCatalogGatesSchemasAndAnnotations(t *testing.T) {
 	assertions.Empty(operationalCatalog(opts, true))
 }
 
+
 func TestPersonRecordCatalogRequiresCuratedWriteOptIn(t *testing.T) {
 	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: []string{"get_person_record", "get_person_record_history", "get_person_record_media", "patch_person_record"}}
 	names := func(opts ServeOptions, allowWrites bool) []string {
@@ -176,4 +177,21 @@ func TestPersonRecordCatalogRequiresCuratedWriteOptIn(t *testing.T) {
 	assert.ElementsMatch(t, []string{"get_person_record", "get_person_record_history", "get_person_record_media"}, names(opts, true))
 	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyCurated}
 	assert.Contains(t, names(opts, true), "patch_person_record")
+
+func TestBriefCatalogIsOwnerOnlyAndIndependentlyGated(t *testing.T) {
+	names := []string{"list_person_brief_versions", "get_person_brief_enrollment", "set_person_brief_enrollment", "generate_person_brief", "reject_person_brief"}
+	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: names}
+	tools := toolsByName(t, rawListTools(t, opts, true))
+	assert.Contains(t, tools, names[0])
+	assert.Contains(t, tools, names[1])
+	assert.NotContains(t, tools, names[2])
+	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyBriefs}
+	tools = toolsByName(t, rawListTools(t, opts, true))
+	for _, name := range names {
+		assert.Contains(t, tools, name)
+	}
+	assert.NotContains(t, toolsByName(t, rawListTools(t, opts, false)), names[2])
+	opts.DelegatedOnly = true
+	assert.Empty(t, rawListTools(t, opts, true))
+ e2b74c4c08 (feat(mcp): expose person brief operations)
 }
