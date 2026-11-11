@@ -334,10 +334,10 @@ meeting_owners AS (
 	    OR (p.message_type <> 'meeting_transcript' AND p.with_owner))
 ), relationship_interactions AS (
 	SELECT p.*,
-	       CASE WHEN p.is_from_me IS TRUE
+	       CASE WHEN p.is_from_me
 	                 AND p.entry_kind IN ('email','conversation','item')
 	            THEN 1::BIGINT ELSE 0::BIGINT END AS sent_units,
-	       CASE WHEN p.is_from_me IS FALSE
+	       CASE WHEN NOT p.is_from_me
 	                 AND (p.entry_kind = 'conversation'
 	                      OR (p.entry_kind IN ('email','item') AND p.is_author))
 	            THEN 1::BIGINT ELSE 0::BIGINT END AS received_units,
@@ -346,9 +346,9 @@ meeting_owners AS (
 	       CASE
 	           WHEN p.entry_kind IN ('event','meeting') AND p.meeting_rank = 1
 	               THEN ` + strconv.FormatUint(uint64(identityindex.ModalityMeeting), 10) + `::UTINYINT
-	           WHEN p.entry_kind = 'conversation'
+	           WHEN p.entry_kind = 'conversation' AND p.is_from_me IS NOT NULL
 	               THEN ` + strconv.FormatUint(uint64(identityindex.ModalityChat), 10) + `::UTINYINT
-	           WHEN p.entry_kind IN ('email','item')
+	           WHEN p.entry_kind IN ('email','item') AND p.is_from_me IS NOT NULL
 	               THEN ` + strconv.FormatUint(uint64(identityindex.ModalityEmail), 10) + `::UTINYINT
 	           ELSE 0::UTINYINT
 	       END AS modality_mask,
