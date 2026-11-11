@@ -70,7 +70,7 @@ WITH message_owner AS (
 	      (f.entry_kind IN ('event', 'meeting'))
 	      OR (f.is_chat AND lower(f.conversation_type) = 'direct_chat'
 	          AND (f.is_conversation_member OR f.is_direct)
-	          AND (f.is_from_me OR f.is_author))
+	          AND f.is_from_me IS NOT NULL AND (f.is_from_me OR f.is_author))
 	      OR (f.is_chat AND lower(f.conversation_type) <> 'direct_chat'
 	          AND ((f.is_from_me IS FALSE AND f.is_author)
 	               OR (f.is_from_me IS TRUE AND f.is_direct)))
@@ -92,7 +92,7 @@ WITH message_owner AS (
 	               ELSE owner_present END
 	           WHEN is_chat AND lower(conversation_type) = 'direct_chat' THEN
 	               owner_present AND (is_conversation_member OR is_direct)
-	               AND (is_from_me OR is_author)
+	               AND is_from_me IS NOT NULL AND (is_from_me OR is_author)
 	           WHEN is_chat THEN
 	               owner_present AND (
 	                   (is_from_me IS FALSE AND is_author)
