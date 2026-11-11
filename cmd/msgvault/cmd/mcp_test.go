@@ -108,6 +108,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	savedAllowCardDAVWrites := mcpAllowCardDAVWrites
 	savedAllowCalendarWrites := mcpAllowCalendarWrites
 	savedAllowLoops, savedAllowSources, savedAllowImports, savedAllowCurated := mcpAllowLoopWrites, mcpAllowSourceWrites, mcpAllowImportWrites, mcpAllowCuratedWrites
+	savedAllowEnrichment := mcpAllowEnrichmentSettingsWrites
 	savedConfirmSensitiveDrafts := mcpConfirmSensitiveDrafts
 	savedServeHTTP := serveMCPHTTPWithOptions
 	allowWritesFlag := mcpCmd.Flags().Lookup("http-allow-writes")
@@ -128,6 +129,9 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	curatedWritesFlag := mcpCmd.Flags().Lookup("allow-curated-writes")
 	require.NotNil(curatedWritesFlag)
 	require.NoError(curatedWritesFlag.Value.Set("true"))
+	enrichmentWritesFlag := mcpCmd.Flags().Lookup("allow-enrichment-settings-writes")
+	require.NotNil(enrichmentWritesFlag)
+	require.NoError(enrichmentWritesFlag.Value.Set("true"))
 	mcpAllowSourceWrites = false
 	mcpAllowProfileWrites = true
 	mcpAllowIdentityDecisions = true
@@ -147,6 +151,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 		mcpAllowCalendarWrites = savedAllowCalendarWrites
 		mcpAllowLoopWrites, mcpAllowSourceWrites, mcpAllowImportWrites = savedAllowLoops, savedAllowSources, savedAllowImports
 		mcpAllowCuratedWrites = savedAllowCurated
+		mcpAllowEnrichmentSettingsWrites = savedAllowEnrichment
 		mcpConfirmSensitiveDrafts = savedConfirmSensitiveDrafts
 		serveMCPHTTPWithOptions = savedServeHTTP
 	})
@@ -164,7 +169,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	err := mcpCmd.RunE(mcpCmd, nil)
 
 	require.ErrorIs(err, wantErr)
-	assert.ElementsMatch([]mcpserver.OperationFamily{mcpserver.OperationFamilyRecords, mcpserver.OperationFamilyLoops, mcpserver.OperationFamilyImports, mcpserver.OperationFamilyCurated}, gotServeOpts.OperationWriteFamilies)
+	assert.ElementsMatch([]mcpserver.OperationFamily{mcpserver.OperationFamilyRecords, mcpserver.OperationFamilyLoops, mcpserver.OperationFamilyImports, mcpserver.OperationFamilyCurated, mcpserver.OperationFamilyEnrichmentSettings}, gotServeOpts.OperationWriteFamilies)
 	assert.True(gotServeOpts.AllowProfileWrites)
 	assert.True(gotServeOpts.AllowIdentityDecisions)
 	assert.True(gotServeOpts.AllowIdentityScoring)
