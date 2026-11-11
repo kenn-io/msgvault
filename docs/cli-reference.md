@@ -133,13 +133,16 @@ the previous choice. To clear your choice and restore automatic matching, run
 | Flag | Contract |
 |---|---|
 | `--id` | Required meeting message IDs, repeatable; at most 100 |
-| `--format` | `markdown` (default) or `json` |
+| `--format` | `markdown` (default), `json`, `srt`, or `vtt` |
 | `--include-transcript` | Include archived transcript evidence; off by default |
 | `--max-bytes` | UTF-8 content budget, default 131072; range 4096–1048576 |
 | `--output`, `-o` | Output file; omitted or `-` writes the exact packet content to stdout |
 
-Mixed or invalid selections fail. If a packet is truncated, the output
-identifies the omitted content and meetings.
+SRT and VTT require one distinct meeting ID and load the transcript. See [subtitle export](usage/meetings.md#export-subtitles) for timing and format limits.
+
+Mixed or invalid selections fail. Truncated packets identify omitted content
+and meetings.
+
 
 ### meetings actions and meetings metrics
 

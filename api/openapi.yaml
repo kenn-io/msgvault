@@ -8267,6 +8267,8 @@ components:
           enum:
             - json
             - markdown
+            - srt
+            - vtt
           type: string
         include_transcript:
           type: boolean
