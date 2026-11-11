@@ -3977,3 +3977,5 @@ draft output can include verification content; these known limits are covered
 by later slices for search confirmation and draft quotes. Grant
 `verification.read` only when the delegated reader should receive verification
 content.
+
+Meeting context exports also support `srt` and `vtt` for one distinct meeting ID with retained timing. See [subtitle export](usage/meetings.md#export-subtitles) for limits and failure behavior. Subtitle formats require API schema 5.44.0.
