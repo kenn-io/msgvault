@@ -14,22 +14,25 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return nil, errors.New("invalid raw transcript")
 	}
-	if format == "twilio_call_json" {
-		return twilioSubtitleTiming(fields)
-	}
 	var cues []subtitleSegment
 	switch format {
 	case "omi_json":
+		origin, ok := rawTime(fields["started_at"], false)
+		if !ok || origin.IsZero() {
+			return nil, errors.New("recording start is unknown")
+		}
+		transcript, _ := decodeOmiTranscript(fields)
+		if transcript.State != StateAvailable {
+			return nil, errors.New("invalid transcript")
+		}
 		var items []struct {
-			Text      *string  `json:"text"`
-			Name      string   `json:"speaker_name"`
-			SpeakerID *int     `json:"speaker_id"`
-			Start     *float64 `json:"start"`
-			End       *float64 `json:"end"`
+			Text *string  `json:"text"`
+			End  *float64 `json:"end"`
 		}
 		if json.Unmarshal(fields["transcript_segments"], &items) != nil {
 			return nil, errors.New("invalid transcript")
 		}
+		cursor := 0
 		for _, item := range items {
 			if item.Text == nil {
 				return nil, errors.New("invalid transcript")
@@ -37,15 +40,12 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 			if strings.TrimSpace(*item.Text) == "" {
 				continue
 			}
-			if item.Start == nil || item.End == nil {
+			seg := transcript.Segments[cursor]
+			cursor++
+			if seg.OffsetSeconds == nil || item.End == nil {
 				return nil, errors.New("transcript needs start and end times")
 			}
-			speaker := strings.TrimSpace(item.Name)
-			if speaker == "" && item.SpeakerID != nil {
-				speaker = fmt.Sprintf("Speaker %d", *item.SpeakerID)
-			}
-			cues = append(cues, subtitleSegment{speaker, *item.Text, *item.Start, *item.End})
-
+			cues = append(cues, subtitleSegment{seg.Speaker, *item.Text, *seg.OffsetSeconds, *item.End})
 		}
 
 	case "pocket_json":
@@ -62,7 +62,6 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 		if transcript.State != StateAvailable || transcript.Reason != "" || len(transcript.Segments) == 0 {
 			return nil, errors.New("a complete timed transcript is unavailable")
 		}
-
 		var recording struct {
 			TranscriptError string `json:"transcript_error"`
 			Transcript      *struct {
@@ -90,7 +89,7 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 			return nil, errors.New("invalid recording")
 		}
 		entries, ok := twentyEntries(recording["transcript"])
-		if !ok || len(entries) != len(content.Transcript.Segments) {
+		if !ok {
 			return nil, errors.New("invalid transcript")
 		}
 		origin, hasOrigin := rawTime(recording["startedAt"], false)
@@ -98,17 +97,17 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 			return nil, errors.New("recording start is unknown")
 		}
 		for _, entry := range entries {
-
 			startStamp, endStamp := entry.words[0].start, entry.words[len(entry.words)-1].end
 			start, hasStart := twentyOffset(startStamp)
 			end, hasEnd := twentyOffset(endStamp)
 			relative := hasStart && hasEnd
 			if !hasStart || !hasEnd {
-				if !hasOrigin {
-					return nil, errors.New("recording start is unknown")
+				startTime, startOK := rawTime(startStamp["absolute"], false)
+				endTime, endOK := rawTime(endStamp["absolute"], false)
+				if !startOK || !endOK {
+					return nil, errors.New("transcript needs matching start and end times")
 				}
 				start, end = startTime.Sub(origin).Seconds(), endTime.Sub(origin).Seconds()
-
 			}
 			words := make([]string, 0, len(entry.words))
 			for _, word := range entry.words {
@@ -120,7 +119,6 @@ func subtitleTiming(format string, raw []byte) ([]subtitleSegment, error) {
 				words = append(words, word.text)
 			}
 			cues = append(cues, subtitleSegment{entry.speaker, strings.Join(words, " "), start, end})
-
 		}
 	default:
 		return nil, fmt.Errorf("recording start is unknown or timing is unavailable for %s", format)
