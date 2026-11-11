@@ -2858,29 +2858,16 @@ user workflow and coverage meanings.
 | `POST /api/v1/meetings/actions` | Optional `scope` or `explore`, plus action filters; returns rows, coverage, count, and cursor |
 | `POST /api/v1/meetings/metrics` | Optional `scope` or `explore`; returns totals, duration bases, monthly rows, and undated count |
 
-Call `GET /api/v1/meetings/suggestions?ref=...` (API schema 5.11.0) to rank
-overlapping meeting notes and calendar events, and post to
-`POST /api/v1/meetings/links/decisions` to link a suggested pair. Without
-`verification.read`, withheld titles contribute no title words and withheld
-partner titles are masked.
+Context accepts 1–100 meetings, `format: "json"`, `"markdown"`, `"srt"`, or `"vtt"`,
+`include_transcript` (default false), and `max_bytes` (default 131072, range
+4096–1048576). The budget applies to the UTF-8 bytes of `content`, not the HTTP
+envelope. Save `content` directly; `content_bytes`, `truncated`, and
+`omitted_message_ids` describe that exact download. Mixed selections fail with
+`selection_not_all_meetings`.
 
-Call `GET /api/v1/meetings/record?ref=...` (API schema 5.9.0) to fetch the
-notes and calendar copies for a `msg:<id>` or `evt:<id>[@occurrence key]`
-reference. A `message.read` grant returns notes and calendar copies from its
-authorized sources.
 
-Post owner requests to `POST /api/v1/meetings/links/decisions` (API schema
-5.10.0) with `left`, `right`, and `decision` (`link`, `unlink`, or `clear`).
-It returns the canonical refs and `state` (`link`, `split`, or `automatic`).
-`link` and `unlink` replace the saved choice, while `clear` restores automatic
-matching; a conflicting choice returns 409.
-
-`POST /api/v1/meetings/context` accepts 1–100 meetings, `format: "json"` or
-`"markdown"`, `include_transcript` (default `false`), and `max_bytes` (default
-131072, range 4096–1048576). The byte budget applies to the UTF-8 bytes of
-`content`, not the HTTP envelope. Save `content` directly; `content_bytes`,
-`truncated`, and `omitted_message_ids` describe that exact payload. Mixed
-selections fail with `selection_not_all_meetings`.
+SRT and VTT require one distinct meeting ID and API schema 5.1.0. See
+[subtitle export](usage/meetings.md#export-subtitles) for timing and format limits.
 
 A direct `scope` supports `message_ids`, `source_ids`, `participant_id` or
 `participant_ids`, `person_id`, `domains`, `after`, `before`, and `deletion`.
