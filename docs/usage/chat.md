@@ -316,6 +316,7 @@ budget to complete subtitle output only. See [subtitle timing and format
 limits](meetings.md#export-subtitles).
 
 
+
 You can also call `get_meeting_context` with `{"message_ids":[42],"format":"json"}`
 (adding `"include_transcript":true` only when needed) or `get_meeting_metrics`
 with `{"domains":["example.com"]}`. Unlike the HTTP API's `scope` object, MCP

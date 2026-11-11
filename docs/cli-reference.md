@@ -138,8 +138,6 @@ the previous choice. To clear your choice and restore automatic matching, run
 | `--max-bytes` | UTF-8 content budget, default 131072; range 4096–1048576 |
 | `--output`, `-o` | Output file; omitted or `-` writes the exact packet content to stdout |
 
-See [subtitle export](usage/meetings.md#export-subtitles) for SRT and VTT limits.
-
 Mixed or invalid selections fail. Truncated packets identify omitted content
 and meetings.
 
