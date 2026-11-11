@@ -1130,7 +1130,7 @@ arrays count as explicit changes. A stale ETag returns `settings_conflict`.
 Selection changes keep already-archived data and may require a daemon restart;
 check `pending_restart` in the response.
 
-Enrichment edits refuse to disable the last provider while enrichment is enabled.
+Native validation refuses to disable the last provider while enrichment is enabled.
 For Exa, `num_results: 0` reloads as 1; `max_retries: 0` reloads as 5 for
 all providers. These ineffective edits are refused before approval. Enabling
 shows the provider's permitted data classes and retention and training posture
