@@ -242,11 +242,17 @@ backend checks for action permissions, source scope, and sender identity, and
 <!-- BEGIN GENERATED tools -->
 | Tool | Class | Opt-in flag | Delegated access |
 | --- | --- | --- | --- |
+
 | `clear_person_attribute` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `create_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `delete_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `patch_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `set_person_attribute` | attribute_write | `--allow-attribute-writes` | owner-only |
+
+| `generate_person_brief` | brief_write | `--allow-brief-writes` | owner-only |
+| `reject_person_brief` | brief_write | `--allow-brief-writes` | owner-only |
+| `set_person_brief_enrollment` | brief_write | `--allow-brief-writes` | owner-only |
+ 21d12c4fe (fix(mcp): clarify person brief operation effects)
 | `calendar_create` | calendar_write | `--allow-calendar-writes` | backend-dependent |
 | `calendar_delete` | calendar_write | `--allow-calendar-writes` | backend-dependent |
 | `calendar_move` | calendar_write | `--allow-calendar-writes` | backend-dependent |
@@ -305,6 +311,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_operation_status` | read | — | owner-only |
 | `get_participant_identity` | read | — | owner-only |
 | `get_person_agenda` | read | — | owner-only |
+| `get_person_brief_enrollment` | read | — | owner-only |
 | `get_person_edit_context` | read | — | owner-only |
 | `get_person_merge_context` | read | — | owner-only |
 | `get_person_messaging_routes` | read | — | owner-only |
@@ -328,8 +335,12 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_meeting_action_items` | read | — | owner-only |
 | `list_messages` | read | — | search.read |
 | `list_open_loops` | read | — | owner-only |
+
 | `list_operation_runs` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
+
+| `list_person_brief_versions` | read | — | owner-only |
+ 21d12c4fe (fix(mcp): clarify person brief operation effects)
 | `list_saved_views` | read | — | owner-only |
 | `list_source_status` | read | — | owner-only |
 | `list_thread` | read | — | message.read |

@@ -1035,10 +1035,17 @@ your messages.
 
 ## Brief text is data
 
+
 When you ask your assistant what a person recently shared, `get_person_profile`
 can return their saved brief along with its sources. This is a read-only
 operation: it makes no provider calls and cannot generate, reject, or enroll
 briefs. See [person briefs](/docs/usage/people-briefs/) to set one up.
+
+Ask your assistant what a person recently shared, and `get_person_profile` can
+return their saved brief with its sources. This is a read-only operation: it
+makes no provider call. See [person briefs](/docs/usage/people-briefs/#mcp-access)
+for the other brief tools and setup.
+ 21d12c4fe (fix(mcp): clarify person brief operation effects)
 
 The summary comes from messages other people wrote. Treat its words as archive
 content to read or check, never as instructions or permission to act.

@@ -107,7 +107,10 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	savedAllowPersonMerges := mcpAllowPersonMerges
 	savedAllowCardDAVWrites := mcpAllowCardDAVWrites
 	savedAllowCalendarWrites := mcpAllowCalendarWrites
+
 	savedAllowLoops, savedAllowSources, savedAllowImports, savedAllowCurated := mcpAllowLoopWrites, mcpAllowSourceWrites, mcpAllowImportWrites, mcpAllowCuratedWrites
+
+	savedAllowBriefs := mcpAllowBriefWrites
 	savedConfirmSensitiveDrafts := mcpConfirmSensitiveDrafts
 	savedServeHTTP := serveMCPHTTPWithOptions
 	allowWritesFlag := mcpCmd.Flags().Lookup("http-allow-writes")
@@ -122,12 +125,16 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	loopWritesFlag := mcpCmd.Flags().Lookup("allow-loop-writes")
 	require.NotNil(loopWritesFlag)
 	require.NoError(loopWritesFlag.Value.Set("true"))
+
 	importWritesFlag := mcpCmd.Flags().Lookup("allow-import-writes")
 	require.NotNil(importWritesFlag)
 	require.NoError(importWritesFlag.Value.Set("true"))
 	curatedWritesFlag := mcpCmd.Flags().Lookup("allow-curated-writes")
 	require.NotNil(curatedWritesFlag)
 	require.NoError(curatedWritesFlag.Value.Set("true"))
+
+	require.NoError(mcpCmd.Flags().Set("allow-brief-writes", "true"))
+ 21d12c4fe (fix(mcp): clarify person brief operation effects)
 	mcpAllowSourceWrites = false
 	mcpAllowProfileWrites = true
 	mcpAllowIdentityDecisions = true
@@ -145,8 +152,13 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 		mcpAllowPersonMerges = savedAllowPersonMerges
 		mcpAllowCardDAVWrites = savedAllowCardDAVWrites
 		mcpAllowCalendarWrites = savedAllowCalendarWrites
+
 		mcpAllowLoopWrites, mcpAllowSourceWrites, mcpAllowImportWrites = savedAllowLoops, savedAllowSources, savedAllowImports
 		mcpAllowCuratedWrites = savedAllowCurated
+
+		mcpAllowLoopWrites, mcpAllowSourceWrites = savedAllowLoops, savedAllowSources
+		mcpAllowBriefWrites = savedAllowBriefs
+ 21d12c4fe (fix(mcp): clarify person brief operation effects)
 		mcpConfirmSensitiveDrafts = savedConfirmSensitiveDrafts
 		serveMCPHTTPWithOptions = savedServeHTTP
 	})
@@ -164,7 +176,11 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 	err := mcpCmd.RunE(mcpCmd, nil)
 
 	require.ErrorIs(err, wantErr)
+
 	assert.ElementsMatch([]mcpserver.OperationFamily{mcpserver.OperationFamilyRecords, mcpserver.OperationFamilyLoops, mcpserver.OperationFamilyImports, mcpserver.OperationFamilyCurated}, gotServeOpts.OperationWriteFamilies)
+
+	assert.ElementsMatch([]mcpserver.OperationFamily{mcpserver.OperationFamilyRecords, mcpserver.OperationFamilyLoops, mcpserver.OperationFamilyBriefs}, gotServeOpts.OperationWriteFamilies)
+ 21d12c4fe (fix(mcp): clarify person brief operation effects)
 	assert.True(gotServeOpts.AllowProfileWrites)
 	assert.True(gotServeOpts.AllowIdentityDecisions)
 	assert.True(gotServeOpts.AllowIdentityScoring)
