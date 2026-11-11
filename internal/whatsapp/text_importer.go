@@ -126,7 +126,7 @@ func (imp *Importer) ImportText(ctx context.Context, path string, opts TextOptio
 		post := context.WithoutCancel(ctx)
 		retErr = errors.Join(retErr, st.RecomputeConversationStatsContext(post, source.ID))
 		if retErr == nil {
-			retErr = imp.store.CompleteSyncContext(ctx, syncID, "")
+			retErr = imp.store.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, source.ID, "")
 		}
 		if retErr != nil {
 			retErr = errors.Join(retErr, imp.store.FailSyncWithCheckpointContext(post, syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added)}))
