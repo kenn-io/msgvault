@@ -35,6 +35,8 @@ func TestDaemonProxyCatalogCoversCapabilities(t *testing.T) {
 func daemonProxyMemoryOptions() ServeOptions {
 	return ServeOptions{
 		EmailFamilyBackend:        struct{ EmailFamilyBackend }{},
+		Operations:                operationalTestBackend{},
+		OperationCapabilities:     []string{"stage_deletion_selection"},
 		EmbeddingStatus:           struct{ EmbeddingStatusReader }{},
 		Engine:                    &collectionTestEngine{Engine: &querytest.MockEngine{}},
 		CollectionScopesAvailable: true,
