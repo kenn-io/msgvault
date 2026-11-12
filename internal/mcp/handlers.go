@@ -1581,9 +1581,6 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 	if err != nil {
 		return dependencyError("resolve message collection", err)
 	}
-	if selection.sourceIDs != nil && len(selection.sourceIDs) == 0 {
-		return toolErrorResult("message not found"), nil
-	}
 	msg, err := h.engine.GetMessage(ctx, id)
 	if err != nil {
 		return messageLookupError("load message", err)
