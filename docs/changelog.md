@@ -10,6 +10,7 @@ All notable changes to msgvault, grouped by release.
 
 ### New features
 - MCP owners can preflight an exact revision-bound deletion selection and stage the reviewed selection with client confirmation. Staging creates a manifest without deleting remotely.
+- Owner MCP clients can list message collections with `list_message_collections` and pass `collection` to message searches, `list_messages`, `get_message` and `aggregate` to read only that collection's sources, when the daemon advertises collection discovery.
 - Automatic attachment maintenance no longer queues follow-ups to verify healthy packed blobs without loose copies.
 
 - Read the order, delivery, invoice and reservation details an email carries as schema.org markup with the MCP tool `get_message_records`, without sending the message anywhere.
