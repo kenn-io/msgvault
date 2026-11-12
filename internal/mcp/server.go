@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 // Tool name constants.
@@ -534,12 +535,26 @@ func newMCPServerWithPolicy(
 		registerAttachmentResources(s, h)
 	}
 
+<<<<<<< HEAD
 	for _, definition := range operations {
 		if definition.family == OperationFamilyAttributes {
 			s.AddTool(definition.definition.tool(), exactAttributeToolHandler(definition, opts.Operations, opts.downloads, confirmation))
 		} else {
 			sdkmcp.AddTool[map[string]any, any](s, definition.definition.tool(), officialToolHandler(definition.bind(opts.Operations, opts.downloads), confirmation))
 		}
+=======
+	for _, definition := range operationalCatalog(opts, allowWrites) {
+		handler := definition.bind(opts.Operations)
+		if definition.definition.name == "explore_deletion_selection" {
+			handler = h.exploreDeletionSelection
+			if capabilitiesFor(opts).collections {
+				input := outputSchemaFor[generated.ExploreHTTPRequest]()
+				input.Properties["collection"] = collectionProperty()
+				definition.definition.inputSchema = input
+			}
+		}
+		sdkmcp.AddTool[map[string]any, any](s, definition.definition.tool(), officialToolHandler(handler, confirmation))
+>>>>>>> 5712536c41 (fix(mcp): validate deletion selections before confirmation)
 	}
 
 	return s

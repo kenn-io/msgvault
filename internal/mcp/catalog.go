@@ -41,6 +41,7 @@ const (
 
 type catalogCapabilities struct {
 	collections          bool
+	deletionSelection    bool
 	sqlQuery             bool
 	semanticSearch       bool
 	vectorInMessage      bool
@@ -139,6 +140,7 @@ func capabilitiesFor(opts ServeOptions) catalogCapabilities {
 	_, collections := opts.Engine.(query.CollectionScopeLister)
 	return catalogCapabilities{
 		collections:          collections && opts.CollectionScopesAvailable && !opts.DelegatedOnly,
+		deletionSelection:    opts.Operations != nil && !opts.DelegatedOnly && slices.Contains(opts.OperationCapabilities, "stage_deletion_selection"),
 		sqlQuery:             opts.ArchiveSQLQuerier != nil,
 		semanticSearch:       opts.HybridEngine != nil || opts.HybridSearcher != nil,
 		vectorInMessage:      opts.HybridEngine != nil && opts.Backend != nil,
@@ -306,7 +308,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 		searchVisualAttachmentsDefinition(),
 		embeddingStatusDefinition(),
 		semanticSearchMessagesDefinition(nil, capabilities.semanticSearch),
-		stageDeletionDefinition(nil),
+		stageDeletionDefinitionForCapability(capabilities.deletionSelection),
 		promotePersonDefinition(nil),
 		createPersonDefinition(capabilities.personCreateIfExists),
 		acceptIdentityMatchDefinition(),
@@ -948,6 +950,10 @@ func searchByDomainsDefinition(_ *handlers) toolDefinition {
 }
 
 func stageDeletionDefinition(_ *handlers) toolDefinition {
+	return stageDeletionDefinitionForCapability(false)
+}
+
+func stageDeletionDefinitionForCapability(available bool) toolDefinition {
 	selectionInput := selectionInputSchema()
 	selection := selectionInput.Properties["selection"]
 	input := closedObject(map[string]*jsonschema.Schema{
@@ -955,9 +961,12 @@ func stageDeletionDefinition(_ *handlers) toolDefinition {
 		toolArgFrom: stringSchema("Filter by sender email address"), "domain": stringSchema("Filter by sender domain (e.g. 'linkedin.com')"),
 		"label": stringSchema("Filter by Gmail label (e.g. 'CATEGORY_PROMOTIONS')"), toolArgAfter: afterProperty(), toolArgBefore: beforeProperty(),
 		"has_attachment": booleanSchema("Only messages with attachments"),
-		"selection":      selection, "operation_token": stringSchema("Exact native operation token from preflight"),
 	})
-	input.Defs, input.Definitions = selectionInput.Defs, selectionInput.Definitions
+	if available {
+		input.Properties["selection"] = selection
+		input.Properties["operation_token"] = stringSchema("Exact native operation token from preflight")
+		input.Defs, input.Definitions = selectionInput.Defs, selectionInput.Definitions
+	}
 	return writeDefinition(
 		ToolStageDeletion,
 		fmt.Sprintf("Stage deletion without deleting immediately. Queries select Gmail, Microsoft Graph, and IMAP mail, report undeletable matches in skipped_count, and refuse above %d matches or when none are deletable. Structured filters select eligible Gmail and Microsoft Graph mail. ", maxStageDeletionResults)+
