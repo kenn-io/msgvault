@@ -276,6 +276,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `draft_get` | read | — | backend-dependent |
 | `draft_send_as` | read | — | backend-dependent |
 | `explain_person_tier` | read | — | owner-only |
+| `explore_deletion_selection` | read | — | owner-only |
 | `export_eml` | read | — | owner-only |
 | `export_person_messages` | read | — | owner-only |
 | `find_chat` | read | — | owner-only |
@@ -334,6 +335,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_source_status` | read | — | owner-only |
 | `list_thread` | read | — | message.read |
 | `msgvault_skills` | read | — | guidance-only |
+| `preflight_deletion_selection` | read | — | owner-only |
 | `prepare_kata_evidence` | read | — | owner-only |
 | `preview_carddav_publication` | read | — | owner-only |
 | `preview_person_tiers` | read | — | owner-only |

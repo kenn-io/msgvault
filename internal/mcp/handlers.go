@@ -134,6 +134,8 @@ func listLimitArg(args map[string]any) int {
 
 type handlers struct {
 	toolDiscovery        toolDiscovery
+	operations           OperationBackend
+	operationCapabilities []string
 	embeddingStatus      EmbeddingStatusReader
 	delegatedOnly        bool
 	sensitiveConfirm     bool
@@ -2287,6 +2289,12 @@ const maxStageDeletionResults = query.MaxDeletionTargetSearchResults - 1
 
 func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
+	if _, ok := args["selection"]; ok {
+		return h.stageDeletionSelection(ctx, req)
+	}
+	if _, ok := args["operation_token"]; ok {
+		return toolErrorResult("operation_token requires selection"), nil
+	}
 
 	// Look up account filter
 	account, _ := args[toolArgAccount].(string)

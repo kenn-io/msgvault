@@ -515,7 +515,8 @@ func newMCPServerWithPolicy(
 		drafts:               opts.Drafts,
 		contactRoutesBackend: opts.ContactRoutesBackend,
 		chatDiscoveryBackend: opts.ChatDiscoveryBackend,
-		emailFamilyBackend:   opts.EmailFamilyBackend,
+		operations:            opts.Operations,
+		operationCapabilities: opts.OperationCapabilities,
 	}
 
 	definitions := authorizedOperationCatalog(opts, allowWrites)
