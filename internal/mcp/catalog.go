@@ -40,33 +40,28 @@ const (
 )
 
 type catalogCapabilities struct {
-	sqlQuery             bool
-	semanticSearch       bool
-	vectorInMessage      bool
-	similarMessages      bool
-	mediaSearch          bool
-	people               bool
-	directoryPeople      bool
-	chatDiscovery        bool
-	visualSearch         bool
-	embeddingStatus      bool
-	savedViews           bool
-	meetings             bool
-	meetingRecords       bool
-	meetingSuggestions   bool
-	meetingDecisions     bool
-	personAgenda         bool
-	personTier           bool
-	kata                 bool
-	kataLookup           bool
-	kataDocbank          bool
-	contactRoutes        bool
-	emailFamily          bool
-	identityReview       bool
-	personCardDAV        bool
-	messageTags          bool
-	personCreate         bool
-	personCreateIfExists bool
+	collections     bool
+	sqlQuery        bool
+	semanticSearch  bool
+	vectorInMessage bool
+	similarMessages bool
+	mediaSearch     bool
+	people          bool
+	directoryPeople bool
+	chatDiscovery   bool
+	visualSearch    bool
+	embeddingStatus bool
+	savedViews      bool
+	meetings        bool
+	personAgenda    bool
+	personTier      bool
+	kata            bool
+	kataLookup      bool
+	kataDocbank     bool
+	contactRoutes   bool
+	identityReview  bool
+	personCardDAV   bool
+	messageTags     bool
 }
 
 func visualSearchAvailable(capabilities catalogCapabilities) bool {
@@ -135,34 +130,30 @@ func (d toolDefinition) bind(h *handlers) func(context.Context, toolRequest) (*t
 }
 
 func capabilitiesFor(opts ServeOptions) catalogCapabilities {
+	_, collections := opts.Engine.(query.CollectionScopeLister)
 	return catalogCapabilities{
-		sqlQuery:             opts.ArchiveSQLQuerier != nil,
-		semanticSearch:       opts.HybridEngine != nil || opts.HybridSearcher != nil,
-		vectorInMessage:      opts.HybridEngine != nil && opts.Backend != nil,
-		similarMessages:      opts.Backend != nil || opts.SimilarSearcher != nil,
-		mediaSearch:          opts.MediaSearcher != nil,
-		people:               opts.PeopleBackend != nil,
-		directoryPeople:      opts.DirectoryBackend != nil,
-		chatDiscovery:        opts.ChatDiscoveryBackend != nil,
-		visualSearch:         opts.VisualSearcher != nil,
-		embeddingStatus:      opts.EmbeddingStatus != nil,
-		savedViews:           opts.SavedViews != nil,
-		meetings:             opts.Meetings != nil,
-		meetingRecords:       opts.Meetings != nil && opts.MeetingRecords,
-		meetingSuggestions:   opts.Meetings != nil && opts.MeetingSuggestions,
-		meetingDecisions:     opts.Meetings != nil && opts.MeetingDecisions,
-		personAgenda:         opts.PersonAgendaBackend != nil,
-		personTier:           opts.PersonTierBackend != nil,
-		kata:                 opts.Kata != nil,
-		kataLookup:           opts.Kata != nil && opts.KataLookup,
-		kataDocbank:          opts.Kata != nil && opts.KataDocbank,
-		contactRoutes:        opts.ContactRoutesBackend != nil,
-		emailFamily:          opts.EmailFamilyBackend != nil,
-		identityReview:       opts.IdentityReview != nil,
-		personCardDAV:        opts.PersonCardDAV != nil,
-		messageTags:          opts.MessageTags != nil,
-		personCreate:         opts.PersonCreator != nil,
-		personCreateIfExists: opts.PersonCreateIfExists,
+		collections:     collections && opts.CollectionScopesAvailable,
+		sqlQuery:        opts.ArchiveSQLQuerier != nil,
+		semanticSearch:  opts.HybridEngine != nil || opts.HybridSearcher != nil,
+		vectorInMessage: opts.HybridEngine != nil && opts.Backend != nil,
+		similarMessages: opts.Backend != nil || opts.SimilarSearcher != nil,
+		mediaSearch:     opts.MediaSearcher != nil,
+		people:          opts.PeopleBackend != nil,
+		directoryPeople: opts.DirectoryBackend != nil,
+		chatDiscovery:   opts.ChatDiscoveryBackend != nil,
+		visualSearch:    opts.VisualSearcher != nil,
+		embeddingStatus: opts.EmbeddingStatus != nil,
+		savedViews:      opts.SavedViews != nil,
+		meetings:        opts.Meetings != nil,
+		personAgenda:    opts.PersonAgendaBackend != nil,
+		personTier:      opts.PersonTierBackend != nil,
+		kata:            opts.Kata != nil,
+		kataLookup:      opts.Kata != nil && opts.KataLookup,
+		kataDocbank:     opts.Kata != nil && opts.KataDocbank,
+		contactRoutes:   opts.ContactRoutesBackend != nil,
+		identityReview:  opts.IdentityReview != nil,
+		personCardDAV:   opts.PersonCardDAV != nil,
+		messageTags:     opts.MessageTags != nil,
 	}
 }
 
@@ -246,6 +237,7 @@ func buildOperationCatalog(capabilities catalogCapabilities) []toolDefinition {
 func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 	definitions := []toolDefinition{
 		aggregateDefinition(nil),
+		listMessageCollectionsDefinition(),
 		createSavedViewDefinition(nil),
 		deleteSavedViewDefinition(nil),
 		exportAttachmentDefinition(nil),
@@ -593,6 +585,7 @@ func searchMetadataDefinition(_ *handlers) toolDefinition {
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:   stringSchema(queryDesc),
 			toolArgAccount: accountProperty(),
+			"collection":   collectionProperty(),
 			toolArgLimit:   searchLimitProperty(),
 			toolArgOffset:  offsetProperty(),
 		}, toolArgQuery),
@@ -609,6 +602,7 @@ func searchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDefinition 
 			"Search query; omit mode for metadata search or set mode=vector|hybrid for semantic search",
 		),
 		toolArgAccount: accountProperty(),
+		"collection":   collectionProperty(),
 		toolArgLimit:   searchLimitProperty(),
 		toolArgOffset:  offsetProperty(),
 	}
@@ -654,6 +648,7 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:   stringSchema(queryDesc),
 			toolArgAccount: accountProperty(),
+			"collection":   collectionProperty(),
 			toolArgLimit:   searchLimitProperty(),
 			toolArgOffset:  offsetProperty(),
 		}, toolArgQuery),
@@ -874,6 +869,7 @@ func listMessagesDefinition(_ *handlers) toolDefinition {
 			"total=-1 because the full count is not computed; use has_more for paging.",
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgAccount:    accountProperty(),
+			"collection":      collectionProperty(),
 			toolArgFrom:       stringSchema("Filter by sender email address"),
 			"to":              stringSchema("Filter by recipient email address"),
 			"label":           stringSchema("Filter by Gmail label"),
@@ -907,6 +903,7 @@ func aggregateDefinition(_ *handlers) toolDefinition {
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgGroupBy: stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", toolArgSender, "recipient", "domain", "label", toolArgList, "time"),
 			toolArgAccount: accountProperty(),
+			"collection":   collectionProperty(),
 			toolArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
 			toolArgAfter:   afterProperty(),
 			toolArgBefore:  beforeProperty(),
