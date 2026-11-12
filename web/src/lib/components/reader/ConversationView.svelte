@@ -26,6 +26,7 @@
     client,
     conversationId,
     anchorId,
+    paneTitle = undefined,
     titleAnchorId,
     anchorTitle = $bindable(''),
     onAnchorChange = undefined,
@@ -41,6 +42,7 @@
     onOpenMeeting?: (meeting: import('../../api/generated/models').MeetingRef) => void;
     conversationId: number;
     anchorId: number;
+    paneTitle?: string;
     /** Stable message ID whose title names the selected thread. */
     titleAnchorId: number;
     /** Title of the selected message; empty until the window loads. */
@@ -451,6 +453,7 @@
           {onOpenMeeting}
           client={apiClient}
           message={archiveDetail(message)}
+          {paneTitle}
           expanded={expanded.has(message.id)}
           showTaskSetup={message.id === taskSetupMessageID}
           anchor={message.id === activeAnchor}
