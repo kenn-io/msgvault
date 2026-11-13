@@ -10,7 +10,7 @@ memory on what was going on and what you might ask about next.
 
 Briefs draw from the person's own messages across supported chat and text
 sources: Apple Messages/iMessage, Beeper, Discord, Facebook Messenger, Google
-Messages, iMazing Messages, Inline, Matrix, Slack/Slackdump, SyncTech SMS,
+Messages, iMazing Messages, Inline, Matrix, Signal, Slack/Slackdump, SyncTech SMS,
 Teams, Telegram, and WhatsApp. Email, meeting transcripts, documents, and your
 own replies are excluded, and an email-only contact cannot receive a brief yet.
 
