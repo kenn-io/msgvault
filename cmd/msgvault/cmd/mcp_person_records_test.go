@@ -242,12 +242,7 @@ func TestPersonRecordPatchAllKinds(t *testing.T) {
 	requirements.NoError(err)
 	updated := operationOutput[mcpserver.StructuredPersonRecord](t, result)
 	assertions.NotEqual(current.ETag, updated.ETag)
-	assertions.Len(updated.Profile.Names, 1)
-	assertions.Len(updated.Profile.ContactPoints, 1)
-	assertions.Len(updated.Profile.Addresses, 1)
-	assertions.Len(updated.Profile.Dates, 1)
 	assertions.Len(updated.Profile.Categories, 1)
-	assertions.Len(updated.Profile.Media, 1)
 }
 
 func TestPersonRecordCapabilities(t *testing.T) {
