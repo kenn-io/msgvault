@@ -11714,12 +11714,15 @@ components:
       type: object
     PersonBriefVersionsResponse:
       properties:
+        has_more:
+          type: boolean
         versions:
           items:
             $ref: "#/components/schemas/PersonBrief"
           type: array
       required:
         - versions
+        - has_more
       type: object
     PersonCategory:
       properties:
@@ -17626,7 +17629,9 @@ components:
       type: apiKey
 info:
   title: msgvault API
+
   version: 5.43.0
+ 63998f722b (fix(mcp): page brief history and confirm enrollment)
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -30029,6 +30034,13 @@ paths:
           name: limit
           schema:
             format: int64
+            type: integer
+        - description: Only versions older than this one
+          in: query
+          name: before_version
+          schema:
+            format: int64
+            minimum: 1
             type: integer
       responses:
         "200":

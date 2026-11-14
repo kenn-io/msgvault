@@ -67,6 +67,7 @@ func mcpOperationDescribed(operationID string) bool {
 		"getSettings", "patchSettings", "getParticipant", "getCacheBuildStatus",
 		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
 
+
 		"listDeletions", "getDeletion",
 		"createImportJob", "getImportJob",
 		"listLoops", "markLoopDone", "snoozeLoop", "reopenLoop",
@@ -79,7 +80,9 @@ func mcpOperationDescribed(operationID string) bool {
 
 		"listLoops", "markLoopDone", "snoozeLoop", "reopenLoop",
 		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment", "generatePersonBrief", "rejectPersonBrief":
- e2b74c4c08 (feat(mcp): expose person brief operations)
+		"listDeletions", "getDeletion", "listLoops", "markLoopDone", "snoozeLoop", "reopenLoop",
+		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment":
+ f23110482 (fix(mcp): page brief history and confirm enrollment)
 		return true
 	default:
 		return false

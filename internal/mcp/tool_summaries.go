@@ -114,7 +114,6 @@ func ToolSummaries() []ToolSummary {
 
 			case OperationFamilyBriefs:
 				summary.Security, summary.Flag = "brief_write", "--allow-brief-writes"
- e2b74c4c08 (feat(mcp): expose person brief operations)
 			case OperationFamilyLoops:
 				summary.Security, summary.Flag = "loop_write", "--allow-loop-writes"
 			case OperationFamilyCurated:

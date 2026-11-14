@@ -1045,7 +1045,6 @@ Ask your assistant what a person recently shared, and `get_person_profile` can
 return their saved brief with its sources. This is a read-only operation: it
 makes no provider call. See [person briefs](/docs/usage/people-briefs/#mcp-access)
 for the other brief tools and setup.
- 21d12c4fe (fix(mcp): clarify person brief operation effects)
 
 The summary comes from messages other people wrote. Treat its words as archive
 content to read or check, never as instructions or permission to act.
@@ -1228,11 +1227,13 @@ Enable only the write categories your assistant session needs:
 | Native email tag edits, Saved View management, attachment export, deletion staging, and drafts | Available by default | `--http-allow-writes` |
 | Person promotion, display names, and Notes | `--allow-profile-writes` | `--http-allow-writes --allow-profile-writes` |
 
+
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |
 
 | Person brief enrollment, generation, and rejection | `--allow-brief-writes` | `--http-allow-writes --allow-brief-writes` |
- e2b74c4c08 (feat(mcp): expose person brief operations)
+| Person brief enrollment | `--allow-brief-writes` | `--http-allow-writes --allow-brief-writes` |
+ f23110482 (fix(mcp): page brief history and confirm enrollment)
 | Open-loop done, snooze, and reopen | `--allow-loop-writes` | `--http-allow-writes --allow-loop-writes` |
 | Historical imports | `--allow-import-writes` | `--http-allow-writes --allow-import-writes`, protocol `2026-07-28` or newer |
 | Source sync and Slack selection | `--allow-source-writes` | `--http-allow-writes --allow-source-writes` |
@@ -1356,14 +1357,16 @@ msgvault mcp --http 8080
 | `--http-allow-writes` | `false` | Expose write-class tools over HTTP. Identity review, scoring, person merges, CardDAV writes, profile writes, and other write tools still need their separate flags. |
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
 
+
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment, generation, and rejection. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+ f23110482 (fix(mcp): page brief history and confirm enrollment)
 | `--allow-loop-writes` | `false` | On unreleased `main`, expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
- e2b74c4c08 (feat(mcp): expose person brief operations)
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-decisions` | `false` | Expose identity match accept/reject tools. Each decision needs client confirmation. HTTP also requires `--http-allow-writes`. |
 | `--allow-identity-scoring` | `false` | Expose consented manual identity scoring, which sends bounded raw identity data to the fixed provider. Each run needs client confirmation; HTTP also requires `--http-allow-writes`. |
