@@ -63,7 +63,7 @@ func mcpRouteDescriptors(doc *huma.OpenAPI) []apiprotocol.MCPRouteDescriptor {
 // are registered.
 func mcpOperationDescribed(operationID string) bool {
 	switch operationID {
-	case "listCLICollections", "listSourceStatus", "listSourceIdentities", "getSchedulerStatus", "triggerSync",
+	case "listCLICollections", "getCLICollectionMembers", "listSourceStatus", "listSourceIdentities", "getSchedulerStatus", "triggerSync",
 		"getSettings", "patchSettings", "getParticipant", "getCacheBuildStatus",
 		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
 		"listDeletions", "getDeletion",

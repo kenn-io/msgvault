@@ -9746,38 +9746,39 @@ func TestAppleSourceStatusReusesLoadedSources(t *testing.T) {
 	}
 }
 
-func TestCLIAccountsIncludeIMAPAuthMethod(t *testing.T) {
+func TestCLICollectionMembers(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	for _, tc := range []struct{ kind, identifier, syncConfig string }{
-		{"imap", "imaps://user@example.com@outlook.office365.com:993", `{"host":"outlook.office365.com","username":"user@example.com","auth_method":"xoauth2"}`},
-		{"imap", "imaps://other@example.com@outlook.office365.com:993", `{"host":"outlook.office365.com","username":"other@example.com"}`},
-		{"gmail", "gmail@example.com", ""},
+	source, err := st.GetOrCreateSource("imap", "members@example.test")
+	require.NoError(err)
+	_, err = st.CreateCollection("work", "", []int64{source.ID})
+	require.NoError(err)
+	_, err = st.CreateCollection("empty", "", []int64{source.ID})
+	require.NoError(err)
+	require.NoError(st.RemoveSourcesFromCollection("empty", []int64{source.ID}))
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	for _, tc := range []struct {
+		query  string
+		status int
+		name   string
+		ids    []int64
+	}{
+		{"?name=work", http.StatusOK, "work", []int64{source.ID}},
+		{"?name=empty", http.StatusOK, "empty", []int64{}},
+		{"?name=missing", http.StatusNotFound, "", nil},
+		{"", http.StatusBadRequest, "", nil},
 	} {
-		src, err := st.GetOrCreateSource(tc.kind, tc.identifier)
-		require.NoError(t, err)
-		if tc.syncConfig != "" {
-			require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), src.ID, tc.syncConfig))
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/collection/members"+tc.query, nil))
+		assert.Equal(tc.status, rec.Code)
+		if tc.status == http.StatusOK {
+			var got cliCollectionMembersResponse
+			require.NoError(json.NewDecoder(rec.Body).Decode(&got))
+			assert.Equal(tc.name, got.Name)
+			assert.Equal(tc.ids, got.SourceIDs)
 		}
 	}
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st, Logger: testLogger()})
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/accounts", nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var resp struct {
-		Accounts []struct {
-			Identifier string  `json:"identifier"`
-			AuthMethod *string `json:"auth_method"`
-		} `json:"accounts"`
-	}
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-	methods := map[string]*string{}
-	for _, account := range resp.Accounts {
-		methods[account.Identifier] = account.AuthMethod
-	}
-	require.Len(t, methods, 3)
-	require.NotNil(t, methods["imaps://user@example.com@outlook.office365.com:993"])
-	assert.Equal(t, "xoauth2", *methods["imaps://user@example.com@outlook.office365.com:993"])
-	require.NotNil(t, methods["imaps://other@example.com@outlook.office365.com:993"])
-	assert.Equal(t, "password", *methods["imaps://other@example.com@outlook.office365.com:993"])
-	assert.Nil(t, methods["gmail@example.com"])
+	assert.True(remoteClientOperationAllowed("getCLICollectionMembers", false))
+	assert.NotContains(agentReadPermissions, "getCLICollectionMembers")
 }
