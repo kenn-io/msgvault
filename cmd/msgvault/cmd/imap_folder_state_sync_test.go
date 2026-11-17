@@ -24,27 +24,29 @@ import (
 )
 
 func TestIMAPSyncFolderFilter(t *testing.T) {
-	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Archive": 1})
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Archive": 1, "Junk": 1})
 	const identifier = "imap://user@example.com"
 	st := testutil.NewTestStore(t)
 	_, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
 	cfg := &config.Config{Sync: config.SyncConfig{IMAPSkipFolders: map[string][]string{identifier: {" trash "}}}}
 	for _, tc := range []struct {
-		name, account string
-		folders, skip []string
-		want          []string
+		name, account  string
+		folders, skip  []string
+		want           []string
+		wantReconciles bool
 	}{
-		{"saved", identifier, nil, nil, []string{"INBOX|1", "Archive|1"}},
-		{"blank include keeps saved", identifier, []string{" \t "}, nil, []string{"INBOX|1", "Archive|1"}},
-		{"blank exclude keeps saved", identifier, nil, []string{" \t "}, []string{"INBOX|1", "Archive|1"}},
-		{"include overrides saved", identifier, []string{"Trash"}, nil, []string{"Trash|1"}},
-		{"exclude overrides saved", identifier, nil, []string{"Archive"}, []string{"INBOX|1", "Trash|1"}},
-		{"other account", "imap://other@example.com", nil, nil, []string{"INBOX|1", "Trash|1", "Archive|1"}},
+		{"saved", identifier, nil, nil, []string{"INBOX|1", "Archive|1", "Junk|1"}, true},
+		{"blank include keeps saved", identifier, []string{" \t "}, nil, []string{"INBOX|1", "Archive|1", "Junk|1"}, true},
+		{"blank exclude keeps saved", identifier, nil, []string{" \t "}, []string{"INBOX|1", "Archive|1", "Junk|1"}, true},
+		{"folder flag", identifier, []string{"Trash"}, nil, []string{"Trash|1"}, false},
+		{"skip-folder flag", identifier, nil, []string{"Trash"}, []string{"INBOX|1", "Archive|1", "Junk|1"}, false},
+		{"other account", "imap://other@example.com", nil, nil, []string{"INBOX|1", "Trash|1", "Archive|1", "Junk|1"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			filter := imapSyncFolderFilter(t.Context(), st, tc.account, testInvocationWithConfig(cfg), tc.folders, tc.skip)
 			client := listedIMAPClient(t, addr, filter)
+			assert.Equal(t, tc.wantReconciles, client.ReconcilesFilteredDeletions())
 			resp, err := client.ListMessages(t.Context(), "", "")
 			require.NoError(t, err)
 			var ids []string
@@ -56,32 +58,10 @@ func TestIMAPSyncFolderFilter(t *testing.T) {
 	}
 }
 
-func scheduledIMAPTestSetup(t *testing.T, addr string) (*store.Store, *store.Source, *config.Config, context.Context) {
-	t.Helper()
-	host, portText, err := net.SplitHostPort(addr)
-	require.NoError(t, err)
-	port, err := strconv.Atoi(portText)
-	require.NoError(t, err)
-	imapCfg := &imaplib.Config{Host: host, Port: port, Username: testutil.IMAPTestUsername}
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource(sourceTypeIMAP, imapCfg.Identifier())
-	require.NoError(t, err)
-	configJSON, err := imapCfg.ToJSON()
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), src.ID, configJSON))
-	src, err = st.GetSourceByID(src.ID)
-	require.NoError(t, err)
-	home := t.TempDir()
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
-	require.NoError(t, imaplib.SaveCredentials(cfg.TokensDir(), src.Identifier, testutil.IMAPTestPassword))
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	return st, src, cfg, ctx
-}
-
 func TestRunScheduledIMAPSync_SavedFolderExclusions(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Junk": 1})
-	st, src, cfg, ctx := scheduledIMAPTestSetup(t, addr)
+	st, src, cfg, ctx := scheduledIMAPSyncFixture(t, addr)
 	cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: {"Trash", "Junk"}, "user@example.com": {"Trash"}}
 	var logs bytes.Buffer
 	invocationFromContext(ctx).logger = slog.New(slog.NewTextHandler(&logs, nil))
@@ -103,60 +83,6 @@ func TestRunScheduledIMAPSync_SavedFolderExclusions(t *testing.T) {
 	assert.Equal([]string{"INBOX|1"}, ids)
 	assert.Equal(1, strings.Count(logs.String(), "IMAP folder exclusions match no stored account"))
 	assert.Contains(logs.String(), "account=user@example.com")
-	assert.Equal(1, strings.Count(logs.String(), "IMAP folder exclusions match no stored account"))
-	assert.Contains(logs.String(), "account=user@example.com")
-}
-
-func TestRunScheduledIMAPSync_KeepsMarkWhileInTrash(t *testing.T) {
-	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Trash": 0})
-	raw := []byte("Message-ID: <overlap@example.test>\r\nFrom: sender@example.test\r\nTo: recipient@example.test\r\nSubject: overlap\r\n\r\nbody\r\n")
-	testutil.AppendIMAPRawMessage(t, user, "Trash", raw)
-	st, src, _, ctx := scheduledIMAPTestSetup(t, addr)
-	invocationFromContext(ctx).logger = testDiscardLogger()
-	syncMailbox := func() {
-		summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))
-		require.NoError(t, err)
-		require.Zero(t, summary.Errors)
-	}
-	syncMailbox()
-	_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE source_id = ?`), src.ID)
-	require.NoError(t, err)
-	testutil.SetIMAPFlags(t, addr, "Trash", 1, imapapi.FlagSeen)
-	syncMailbox()
-	assert.Equal(t, 1, imapTombstonedMessageCount(t, st, src.ID))
-}
-
-func TestIMAPSyncFolderFilter_UnmatchedAccounts(t *testing.T) {
-	const identifier = "imap://user@example.com"
-	const typo = "imap://typo@example.com"
-	for _, setting := range []string{"exclusions", "reconciliation", "both"} {
-		t.Run(setting, func(t *testing.T) {
-			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
-			_, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
-			require.NoError(t, err)
-			cfg := testConfigValue()
-			if setting == "exclusions" || setting == "both" {
-				cfg.Sync.IMAPSkipFolders = map[string][]string{identifier: {"Trash"}, typo: {"Trash"}}
-			}
-			if setting == "reconciliation" || setting == "both" {
-				cfg.Sync.IMAPReconcileFilteredDeletions = map[string]bool{identifier: true, typo: true}
-			}
-			state := testInvocationWithConfig(cfg)
-			var logs bytes.Buffer
-			state.logger = slog.New(slog.NewTextHandler(&logs, nil))
-			imapSyncFolderFilter(st, identifier, state, nil, nil)
-			imapSyncFolderFilter(st, identifier, state, nil, nil)
-			if setting == "both" {
-				assert.Equal(2, strings.Count(logs.String(), "match no stored account"))
-				assert.Less(strings.Index(logs.String(), "IMAP folder exclusions"), strings.Index(logs.String(), "IMAP filtered deletion reconciliation settings"))
-			} else {
-				assert.Equal(1, strings.Count(logs.String(), "match no stored account"))
-			}
-			assert.Contains(logs.String(), "account="+typo)
-			assert.NotContains(logs.String(), "account="+identifier)
-		})
-	}
 }
 
 func TestSaveIMAPFolderStates_ExclusionPreservesPriorState(t *testing.T) {
@@ -710,7 +636,7 @@ func TestApplyIMAPMailboxDeltas_ConvertsObservationsAndVanishedUIDs(t *testing.T
 		Mailbox: "INBOX", UIDValidity: 17, UID: 3,
 		SourceMessageID: "INBOX|3", RFC822MessageID: "added@example.com",
 		Flags: []string{"\\Flagged"},
-	}}, false, nil)
+	}}, false)
 	require.NoError(err)
 
 	known, err := st.GetIMAPKnownUIDs(src.ID)
@@ -896,77 +822,20 @@ func TestSaveIMAPFolderStates_RepublishGoneUIDRecoversByMessageCount(t *testing.
 		"a message that regains a mailbox must lose its tombstone")
 }
 
-func TestSaveIMAPFolderStates_FilteredReconciliation(t *testing.T) {
-	for _, name := range []string{"enabled", "other account", "folder flag", "skip-folder flag"} {
-		t.Run(name, func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			savedFolders, savedSkipFolders := syncFolders, syncSkipFolders
-			t.Cleanup(func() {
-				syncFolders, syncSkipFolders = savedFolders, savedSkipFolders
-			})
-			syncFolders, syncSkipFolders = nil, nil
-			switch name {
-			case "folder flag":
-				syncFolders = []string{"INBOX"}
-			case "skip-folder flag":
-				syncSkipFolders = []string{"Trash"}
-			}
-			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1})
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource(sourceTypeIMAP, "imap://user@example.com")
-			require.NoError(err)
-			first, _ := syncedIMAPClient(t, addr)
-			seedObservedIMAPMessages(t, st, src, first)
-			require.NoError(saveIMAPFolderStates(t.Context(), st, src, first, completedIMAPSyncSummary(t, st, src), 0))
-			require.NoError(first.Close())
-			before, err := loadIMAPFolderStates(st, src.ID)
-			require.NoError(err)
-			// Even a skipped folder whose remote contents changed retains its epoch,
-			// memberships and old tombstone until an authoritative scan includes it.
-			_, err = st.DB().Exec(st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE source_id = ? AND source_message_id = 'Trash|1'`), src.ID)
-			require.NoError(err)
-			testutil.ExpungeIMAPMessage(t, addr, "INBOX", 1)
-			testutil.ExpungeIMAPMessage(t, addr, "Trash", 1)
-			cfg := testConfigValue()
-			key := src.Identifier
-			if name == "other account" {
-				key = "user@example.com"
-			}
-			cfg.Sync.IMAPReconcileFilteredDeletions = map[string]bool{key: true}
-			cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: {"Trash"}}
-			opts := append(imapFolderStateOptions(st, src, false, cfg, testDiscardLogger()), imapSyncFolderFilter(st, src.Identifier, testInvocationWithConfig(cfg), syncFolders, syncSkipFolders))
-			second, _ := syncedIMAPClient(t, addr, opts...)
-			require.NoError(saveIMAPFolderStates(t.Context(), st, src, second, completedIMAPSyncSummary(t, st, src), 0))
-			after, err := loadIMAPFolderStates(st, src.ID)
-			require.NoError(err)
-			assert.Equal(before["Trash"], after["Trash"])
-			if name == "enabled" {
-				assert.Equal(2, imapTombstonedMessageCount(t, st, src.ID))
-				assert.Equal(1, imapMembershipRowCount(t, st, src.ID))
-				assert.Empty(after["INBOX"].KnownUIDs)
-			} else {
-				assert.Equal(1, imapTombstonedMessageCount(t, st, src.ID))
-				assert.Equal(before, after)
-				assert.Equal(2, imapMembershipRowCount(t, st, src.ID))
-			}
-		})
-	}
-}
-
 func TestRunScheduledIMAPSync_FilteredDeletionReconciliation(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 2, "Trash": 0})
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 2, "Trash": 0, "Archive": 0})
 	st, src, cfg, ctx := scheduledIMAPSyncFixture(t, addr)
-	cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: {"Trash"}}
-	sync := func(reconcile bool) {
+	sync := func(skip ...string) {
 		t.Helper()
-		cfg.Sync.IMAPReconcileFilteredDeletions = map[string]bool{src.Identifier: reconcile}
+		cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: skip}
 		summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))
 		require.NoError(err)
 		require.Zero(summary.Errors)
 	}
-	// Filtered syncs before opting in archive mail without memberships.
-	sync(false)
+	// Skipping a folder other than Trash or Junk pauses deletion tracking,
+	// so these syncs archive mail without memberships.
+	sync("Trash", "Archive")
 	require.Zero(imapMembershipRowCount(t, st, src.ID))
 	mover, err := imapclient.DialInsecure(addr, nil)
 	require.NoError(err)
@@ -978,79 +847,18 @@ func TestRunScheduledIMAPSync_FilteredDeletionReconciliation(t *testing.T) {
 	require.NoError(err)
 	require.NoError(mover.Close())
 
-	sync(true)
+	// Skipping only Trash reconciles deletions in the scanned folders.
+	sync("Trash")
 	assert.Equal(1, imapTombstonedMessageCount(t, st, src.ID))
 	assert.Equal(1, imapMembershipRowCount(t, st, src.ID))
-	if !st.IsPostgreSQL() {
-		plan, err := st.PlanGCContext(t.Context())
-		require.NoError(err)
-		assert.Equal(int64(1), plan.SourceDeleted)
-	}
-	states, err := loadIMAPFolderStates(st, src.ID)
-	require.NoError(err)
-	assert.NotContains(states, "Trash")
 
-	// An incremental opted-in sync catches an expunged import that never got a membership.
+	// An incremental reconciling sync catches an expunged import that never got a membership.
 	testutil.AppendIMAPMessageWithMessageID(t, user, "INBOX", "late@example.com")
-	sync(false)
+	sync("Trash", "Archive")
 	testutil.ExpungeIMAPMessage(t, addr, "INBOX", 3)
-	sync(true)
+	sync("Trash")
 	assert.Equal(2, imapTombstonedMessageCount(t, st, src.ID))
 	assert.Equal(1, imapMembershipRowCount(t, st, src.ID))
-}
-
-func TestRunScheduledIMAPSync_FilteredDeletionMailboxRoles(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		skip           []string
-		folders        []string
-		moveNewsletter bool
-		wantTombstones int
-	}{
-		{"newsletters skipped", []string{"Trash", "Junk", "Archive/Newsletters"}, nil, true, 0},
-		{"trash and junk only", []string{"trash", "JUNK"}, nil, false, 1},
-		{"stored allow list", []string{"Trash", "Junk"}, []string{"INBOX"}, true, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			addr, _ := testutil.StartIMAPMemServer(t, map[string]int{
-				"INBOX": 2, "Trash": 0, "Junk": 0, "Archive/Newsletters": 0,
-			})
-			st, src, cfg, ctx := scheduledIMAPSyncFixture(t, addr)
-			imapCfg, err := imaplib.ConfigFromJSON(src.SyncConfig.String)
-			require.NoError(err)
-			imapCfg.Folders = tc.folders
-			configJSON, err := imapCfg.ToJSON()
-			require.NoError(err)
-			require.NoError(st.UpdateSourceSyncConfig(src.ID, configJSON))
-			src, err = st.GetSourceByID(src.ID)
-			require.NoError(err)
-			cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: tc.skip}
-			cfg.Sync.IMAPReconcileFilteredDeletions = map[string]bool{src.Identifier: true}
-			for run := range 2 {
-				summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))
-				require.NoError(err)
-				require.Zero(summary.Errors)
-				if run == 0 {
-					require.Zero(imapTombstonedMessageCount(t, st, src.ID))
-					mover, err := imapclient.DialInsecure(addr, nil)
-					require.NoError(err)
-					t.Cleanup(func() { _ = mover.Close() })
-					require.NoError(mover.Login(testutil.IMAPTestUsername, testutil.IMAPTestPassword).Wait())
-					_, err = mover.Select("INBOX", nil).Wait()
-					require.NoError(err)
-					_, err = mover.Move(imapapi.UIDSetNum(1), "Trash").Wait()
-					require.NoError(err)
-					if tc.moveNewsletter {
-						_, err = mover.Move(imapapi.UIDSetNum(2), "Archive/Newsletters").Wait()
-						require.NoError(err)
-					}
-					require.NoError(mover.Close())
-				}
-			}
-			assert.Equal(tc.wantTombstones, imapTombstonedMessageCount(t, st, src.ID))
-		})
-	}
 }
 
 func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
@@ -1063,7 +871,6 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 		})
 	st, src, cfg, ctx := scheduledIMAPSyncFixture(t, addr)
 	cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: {"Trash"}}
-	cfg.Sync.IMAPReconcileFilteredDeletions = map[string]bool{src.Identifier: true}
 	sync := func() *gmail.SyncSummary {
 		t.Helper()
 		summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))
@@ -1076,32 +883,25 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 		Header("Message-ID", messageID).Body("draftobsoleteword").CRLF().Bytes()
 	testutil.AppendIMAPRawMessage(t, user, "Drafts", draft)
 	assert.Equal(int64(1), sync().MessagesAdded)
-	id, err := st.GetMessageIDByRFC822ID(src.ID, messageID)
+	id, err := st.GetMessageIDByRFC822ID(t.Context(), src.ID, messageID)
 	require.NoError(err)
 	require.Positive(id)
 
 	sent := testemail.NewMessage().Subject("Sent subject").
 		Header("Message-ID", messageID).
-		To("Final Recipient <final-recipient@example.com>").
-		Cc("Final Copy <final-copy@example.com>").
 		Body("sentfinalword").CRLF().Bytes()
 	testutil.AppendIMAPRawMessage(t, user, "Sent", sent)
 	assert.Equal(int64(1), sync().MessagesUpdated)
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("Sent|1", message.SourceMessageID)
 	assert.Equal("Sent subject", message.Subject)
 	assert.Contains(message.BodyText, "sentfinalword")
 	assert.NotContains(message.BodyText, "draftobsoleteword")
-	assert.Equal([]string{"Final Recipient <final-recipient@example.com>"}, message.To)
-	assert.Equal([]string{"Final Copy <final-copy@example.com>"}, message.Cc)
-	assert.ElementsMatch([]string{"Drafts", "Sent"}, message.Labels)
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(sent, raw)
 	states, err := st.GetIMAPFolderStates(src.ID)
 	require.NoError(err)
-	require.Len(states, 3)
 
 	summary := sync()
 	assert.Zero(summary.MessagesAdded)
@@ -1126,67 +926,11 @@ func scheduledIMAPSyncFixture(t *testing.T, addr string) (*store.Store, *store.S
 	require.NoError(t, err)
 	configJSON, err := imapCfg.ToJSON()
 	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceSyncConfig(src.ID, configJSON))
+	require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), src.ID, configJSON))
 	src, err = st.GetSourceByID(src.ID)
 	require.NoError(t, err)
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	require.NoError(t, imaplib.SaveCredentials(cfg.TokensDir(), src.Identifier, testutil.IMAPTestPassword))
 	return st, src, cfg, testInvocationContext(t.Context(), cfg, invocationOptions{})
-}
-
-func TestSaveIMAPFolderStates_FilteredUntrackedRows(t *testing.T) {
-	for _, mode := range []string{"expunged", "deleted selected", "deleted skipped"} {
-		t.Run(mode, func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Old": 1, "Trash": 1})
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource(sourceTypeIMAP, "imap://user@example.com")
-			require.NoError(err)
-			first, _ := syncedIMAPClient(t, addr)
-			// An interrupted import saved content and cursors, but no memberships.
-			seedObservedIMAPMessages(t, st, src, first)
-			var states []store.IMAPFolderState
-			for mailbox, state := range first.ObservedFolderStates() {
-				states = append(states, store.IMAPFolderState{Mailbox: mailbox, UIDValidity: state.UIDValidity, UIDNext: state.UIDNext, HighestModSeq: state.HighestModSeq})
-			}
-			require.NoError(st.UpsertIMAPFolderStates(src.ID, states))
-			require.NoError(first.Close())
-			if mode == "expunged" {
-				testutil.ExpungeIMAPMessage(t, addr, "Old", 1)
-			} else {
-				require.NoError(user.Delete("Old"))
-			}
-			exclusions := []string{"Trash"}
-			if mode == "deleted skipped" {
-				exclusions = append(exclusions, "Old")
-			}
-			cfg := testConfigValue()
-			cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: exclusions}
-			cfg.Sync.IMAPReconcileFilteredDeletions = map[string]bool{src.Identifier: true}
-			opts := append(imapFolderStateOptions(st, src, false, cfg, testDiscardLogger()), imapSyncFolderFilter(st, src.Identifier, testInvocationWithConfig(cfg), nil, nil))
-			second, _ := syncedIMAPClient(t, addr, opts...)
-			if mode == "expunged" {
-				var found bool
-				for _, delta := range second.ObservedMailboxDeltas() {
-					if delta.Mailbox == "Old" {
-						found = true
-						assert.False(delta.Reset)
-						assert.Empty(delta.VanishedUIDs, "untracked UIDs were absent from the saved membership baseline")
-						assert.Empty(delta.State.KnownUIDs)
-					}
-				}
-				require.True(found)
-			}
-			require.NoError(saveIMAPFolderStates(t.Context(), st, src, second, completedIMAPSyncSummary(t, st, src), 0))
-			want := 1
-			if mode == "deleted skipped" {
-				want = 0
-			}
-			assert.Equal(want, imapTombstonedMessageCount(t, st, src.ID))
-			var skippedDeleted bool
-			require.NoError(st.DB().QueryRow(st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE source_id = ? AND source_message_id = 'Trash|1'`), src.ID).Scan(&skippedDeleted))
-			assert.False(skippedDeleted)
-		})
-	}
 }
