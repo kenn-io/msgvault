@@ -721,9 +721,9 @@ Passwords and Google tokens stay in the configured token directory outside
 
 ### `[microsoft]`
 
-This section configures Microsoft 365 / Outlook.com OAuth and Microsoft Teams
-Graph sync. It is required only if you use `add-o365`, `add-teams`, or
-`sync-teams`.
+This section configures Microsoft 365 / Outlook.com OAuth, Microsoft Teams
+Graph sync, and Microsoft calendars. It is required only if you use `add-o365`,
+`add-teams`, `sync-teams`, or `add-calendar --microsoft`.
 
 | Key | Default | Description |
 |---|---|---|
@@ -737,14 +737,15 @@ To archive a mailbox in another organization, add a separate app under
 table defaults above rather than inheriting from `[microsoft]`. Restart the
 daemon after editing Microsoft app settings so scheduled syncs pick up the
 changes. Bind a mail source with
-`msgvault add-o365 user@org-b.example --oauth-app orgb`. Teams, contacts, and
-the Web add-source template always use `[microsoft]`.
+`msgvault add-o365 user@org-b.example --oauth-app orgb`. Teams, contacts,
+calendars, and the Web add-source template always use `[microsoft]`.
 
 For app registration steps, see
 [OAuth Setup: Microsoft 365](/docs/guides/oauth-setup/#microsoft-365-outlook-hotmail).
 Teams uses the default `client_id` with Microsoft Graph scopes and saves tokens
 to `tokens/teams_<email>.json`, while Outlook/Hotmail IMAP OAuth with the
-default app saves tokens to `tokens/microsoft_<email>.json`.
+default app saves tokens to `tokens/microsoft_<email>.json`. Microsoft calendars
+save tokens to `tokens/mscalendar_<email>.json`.
 
 ### `[[fastmail]]`
 
@@ -1571,6 +1572,8 @@ Add top-level `[[gcal]]` entries to schedule Google Calendar syncs. Authorize
 each account first with `msgvault add-calendar`, then add one entry per OAuth
 account. `msgvault serve` runs each entry on its cron schedule. The first run
 performs a full sync and registers calendars, and later runs are incremental.
+
+An entry whose `email` was added with `add-calendar --microsoft` also syncs that mailbox's registered Microsoft calendars on the same schedule (unreleased). The other keys, such as `calendars` and `oauth_app`, apply only to Google calendars. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom-unreleased).
 
 ```toml
 [[gcal]]
