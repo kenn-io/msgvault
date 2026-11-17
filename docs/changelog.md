@@ -8,6 +8,8 @@ All notable changes to msgvault, grouped by release.
 
 ## Unreleased
 
+- MCP `get_message` with `include_segments: true` now labels quoted history in HTML-only email. It returns text derived from the HTML with `body_format: "html_text"`, and ranges refer to that text. See [Available Tools](usage/chat.md#available-tools).
+
 ## 0.26.0
 <small>2026-11-19</small>
 
