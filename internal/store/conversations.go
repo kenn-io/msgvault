@@ -528,7 +528,7 @@ func (s *Store) SetConversationMetadata(conversationID int64, metadata sql.NullS
 
 // SetConversationMetadataContext honors cancellation during SetConversationMetadata.
 func (s *Store) SetConversationMetadataContext(ctx context.Context, conversationID int64, metadata sql.NullString) error {
-	err := s.withSyncConversationWriteContext(ctx, conversationID, func(q querier) error {
+	err := s.withConversationPolicyActivityWriteContext(ctx, conversationID, func(q querier) error {
 		_, err := q.Exec(fmt.Sprintf(`
 			UPDATE conversations
 			SET metadata = %s
@@ -629,16 +629,14 @@ func sameJSONValue(left, right jsontext.Value) bool {
 }
 
 // updateConversationMetadataContext reads and updates one conversation's JSON
-// metadata atomically inside a single transaction (when sync-scoped) without
-// writing a dead tuple when mutate reports no change.
+// metadata atomically inside a single transaction without writing a dead tuple
+// when mutate reports no change. The transaction also carries the room's
+// policy refresh request, so a change never commits without it.
 func (s *Store) updateConversationMetadataContext(
 	ctx context.Context,
 	conversationID int64,
 	mutate func(map[string]jsontext.Value) (bool, error),
 ) error {
-	if s.syncGeneration == nil {
-		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: s.db}, conversationID, false, mutate)
-	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, mutate)
 	})
@@ -691,7 +689,9 @@ func (s *Store) updateConversationMetadataWith(
 	if err != nil {
 		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
 	}
-	return nil
+	// Roster and route metadata feed the room's tier; the guarded refresh
+	// re-evaluates it.
+	return markConversationPolicyActivityDirtyWith(q, conversationID)
 }
 
 // ConversationMetadataRow carries one archived conversation's ID and metadata

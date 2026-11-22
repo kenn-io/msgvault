@@ -446,7 +446,8 @@ import (
 // 5.29.0 fails backup freeze begin with backup_readers_busy when daemon archive readers do not stop.
 // 5.30.0 allows Kit and Vertex visual embedding settings.
 // 5.31.0 adds the Kit text embedding format setting.
-const APISchemaVersion = "5.31.0"
+// 5.32.0 accepts include:cold in lexical message search to include Cold rooms.
+const APISchemaVersion = "5.32.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
