@@ -469,7 +469,8 @@ import (
 // 5.54.0 adds temporary event states, quotes, and exact-source sentence citations to person briefs.
 // 5.55.0 lists the people sweep CLI contract in MCP capabilities.
 // 5.56.0 adds owner-only Hex meeting imports and optional separate recording track uploads.
-const APISchemaVersion = "5.56.0"
+// 5.57.0 admits search.read agent grants to the message change feed for their granted sources.
+const APISchemaVersion = "5.57.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

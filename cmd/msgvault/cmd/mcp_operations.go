@@ -24,6 +24,7 @@ type daemonMCPOperations struct {
 	now       func() time.Time
 	client    *daemonclient.Client
 	supported []string
+	delegated bool
 }
 
 func mcpHasRoute(capabilities *apiprotocol.MCPCapabilities, id, method, path string, query ...string) bool {

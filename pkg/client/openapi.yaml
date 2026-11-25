@@ -17968,7 +17968,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.56.0
+  version: 5.57.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -26669,6 +26669,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
           description: Error
         "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
           content:
             application/json:
               schema:
