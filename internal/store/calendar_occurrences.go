@@ -291,8 +291,8 @@ func expandCalendarSeries(ctx context.Context, row CalendarEventRow, exceptionRo
 	if prepared == nil || err != nil {
 		return bounded, 0, "unsupported recurrence", nil //nolint:nilerr // Report an unsupported series alongside readable occurrences.
 	}
-	// A cancelled series keeps only its archived exceptions.
-	if row.Event.Kind == calendarSingleKind || row.Event.Status == calendarCancelledStatus {
+	// A cancelled series, or one deleted at the source, keeps only its archived exceptions.
+	if row.Event.Kind == calendarSingleKind || row.DeletedFromSource || row.Event.Status == calendarCancelledStatus {
 		return resolved, 0, "", nil
 	}
 	if remaining <= 0 {

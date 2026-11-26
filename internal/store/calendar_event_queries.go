@@ -182,9 +182,9 @@ func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect
 	lower, upper := from.UTC().Add(-calendarCandidateMargin), to.UTC().Add(calendarCandidateMargin)
 	// RDATE can precede DTSTART by any amount. Retain those masters for exact
 	// expansion rather than treating their stored start as the earliest instance.
-	// A cancelled series keeps only its archived exceptions, so it never counts
-	// toward the series cap.
-	masters, err := queryCalendarSeriesWithinBudget(ctx, r, `e.kind = 'series' AND e.status <> 'cancelled' AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)`, []any{upper, lower})
+	// A cancelled series, or one deleted at the source, keeps only its archived
+	// exceptions, so it never counts toward the series cap.
+	masters, err := queryCalendarSeriesWithinBudget(ctx, r, `e.kind = 'series' AND m.deleted_from_source_at IS NULL AND e.status <> 'cancelled' AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)`, []any{upper, lower})
 	if err != nil {
 		return nil, err
 	}
