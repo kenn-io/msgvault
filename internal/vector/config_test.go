@@ -858,7 +858,7 @@ func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 	assert.True(t, cfg.EffectiveAPIFormat().PerMessage())
 	cfg.APIFormat = "unknown"
-	assert.ErrorContains(t, cfg.Validate(), `"kit"`)
+	require.ErrorContains(t, cfg.Validate(), `"kit"`)
 
 	for _, endpoint := range []string{"https://server.example/v1/embed", "https://server.example/v1/embeddings/"} {
 		t.Run(endpoint, func(t *testing.T) {
