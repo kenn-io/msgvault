@@ -561,12 +561,8 @@ func (c *Config) GenerationFingerprint() string {
 // generation identity follows the server without recording its URL.
 func (e EmbeddingsConfig) destinationFingerprint() string {
 	destination := strings.TrimSpace(e.IdentityDestination())
-	if u, err := url.Parse(destination); err == nil && u.Host != "" {
-		u.Scheme = strings.ToLower(u.Scheme)
-		u.Host = strings.ToLower(u.Host)
-		u.Path = strings.TrimRight(u.Path, "/")
-		u.RawPath = ""
-		destination = u.String()
+	if canonical, err := embedconfig.CanonicalEndpoint(destination, true); err == nil {
+		destination = canonical
 	}
 	digest := sha256.Sum256([]byte("embedding-destination-v1:" + destination))
 	return hex.EncodeToString(digest[:])

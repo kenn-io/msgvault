@@ -849,6 +849,11 @@ func TestKitTextFormatFingerprint(t *testing.T) {
 
 	cfg.Embeddings.Endpoint = "http://server-b.example:8080/v1"
 	assert.NotEqual(t, serverA, cfg.GenerationFingerprint(), "switching servers stales the generation")
+
+	cfg.Embeddings.Endpoint = "https://server.example/tenant/a%2Fb/v1"
+	escaped := cfg.GenerationFingerprint()
+	cfg.Embeddings.Endpoint = "https://server.example/tenant/a/b/v1"
+	assert.NotEqual(t, escaped, cfg.GenerationFingerprint(), "escaped path separators distinguish destinations")
 }
 
 func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
