@@ -796,6 +796,6 @@ func TestClientKitPostsEmbedWithRolesAndDimensions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/v1/embed", path)
 	assert.Equal(t, "test-model", body["model"])
-	assert.Equal(t, float64(2), body["dimensions"])
+	assert.InDelta(t, float64(2), body["dimensions"], 0.001)
 	assert.Equal(t, []any{map[string]any{"role": "document", "text": "text"}}, body["inputs"])
 }

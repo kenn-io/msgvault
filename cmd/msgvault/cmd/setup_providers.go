@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -27,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 const (
@@ -169,7 +171,7 @@ func defaultSetupProvidersDeps(contexts ...context.Context) setupProvidersDeps {
 		},
 		restart: runServeRestart,
 		textBuild: func(cmd *cobra.Command) error {
-			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--full-rebuild", "--yes"}, nil, false, false)
+			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--setup-if-needed", "--yes"}, nil, false, false)
 		},
 		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true) },
 		personConsent: func(cmd *cobra.Command) error {
@@ -462,6 +464,10 @@ func validateSetupProvidersOptions(options setupProvidersOptions) error {
 		}
 		if err := (embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: options.embeddingServer, TrustPrivateNetwork: true}).Validate(); err != nil {
 			return fmt.Errorf("--embedding-server: %w", err)
+		}
+		endpoint, err := url.Parse(options.embeddingServer)
+		if err != nil || strings.HasSuffix(strings.TrimRight(endpoint.Path, "/"), "/embed") || strings.HasSuffix(strings.TrimRight(endpoint.Path, "/"), "/embeddings") {
+			return errors.New("--embedding-server must be a base URL, without /embed or /embeddings")
 		}
 	}
 
@@ -966,6 +972,9 @@ The people sweep can send archive excerpts and infer personal attributes.
 func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options setupProvidersOptions) error {
 	options.embeddingServer = strings.TrimSpace(options.embeddingServer)
 	options.embeddingModel = strings.TrimSpace(options.embeddingModel)
+	if (command.Flags().Changed("embedding-server") || command.Flags().Changed("embedding-model") || command.Flags().Changed("embedding-dimensions")) && (options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0) {
+		return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
+	}
 	if err := validateSetupProvidersOptions(options); err != nil {
 		return err
 	}
@@ -1286,9 +1295,9 @@ func followUpRank(step string) int {
 	switch {
 	case strings.Contains(step, " probe"):
 		return 0
-	case strings.Contains(step, " consent"):
-		return 1
 	case step == "msgvault daemon restart":
+		return 1
+	case strings.Contains(step, " consent"):
 		return 2
 	case strings.Contains(step, "setup providers"):
 		return 3
@@ -1432,7 +1441,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	doc, query := "", ""
 	switch {
 	case strings.HasPrefix(options.embeddingModel, setupGeminiModel):
-		doc, query = setupGeminiDocPrefix, setupGeminiQueryPrefix
+		doc, query = setupGeminiDocPrefix, visual.GeminiQueryPrefix
 	case strings.HasPrefix(options.embeddingModel, setupOllamaTextModel):
 		doc, query = setupOllamaDocPrefix, setupOllamaQueryPrefix
 	}
@@ -1441,7 +1450,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	if loaded.Vector.People.Enabled {
 		lane.Reason += ", plus one attribute document per person"
 	}
-	lane.Reason += "; the whole message index rebuilds"
+	lane.Reason += "; the whole message index rebuilds; semantic search is unavailable until it finishes"
 	if key == "" && e.APIKeyEnv != "" {
 		lane.Reason += "; api_key_env " + e.APIKeyEnv + " is cleared"
 	}
@@ -1511,9 +1520,9 @@ func sameProviderOrigin(a, b string) bool {
 	return err == nil && first == second
 }
 
-// runSetupServerSteps finishes a saved server switch. Every run repeats the
-// whole sequence; a full rebuild resumes the generation an earlier run left
-// building. The moved lanes list what is left until every step succeeds.
+// runSetupServerSteps finishes a saved server switch. The text build resumes
+// a matching generation or creates one when the active index is stale.
+// The moved lanes list what is left until every step succeeds.
 func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *setupProvidersPlan, loaded *config.Config) error {
 	var moved []*setupLanePlan
 	textMoved, visualMoved := false, false

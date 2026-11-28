@@ -147,17 +147,19 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	}
 	defer func() { _ = closeFn() }()
 
-	gen, rebuildInProgress, err := pickEmbedGeneration(ctx, backend, embedGenerationOpts{
-		FullRebuild: opts.fullRebuild,
-		Model:       cfg.Vector.Embeddings.Model,
-		Dimension:   cfg.Vector.Embeddings.Dimension,
-		Fingerprint: cfg.Vector.GenerationFingerprint(),
+	genOpts := embedGenerationOpts{
+		FullRebuild:   opts.fullRebuild,
+		SetupIfNeeded: opts.setupIfNeeded,
+		Model:         cfg.Vector.Embeddings.Model,
+		Dimension:     cfg.Vector.Embeddings.Dimension,
+		Fingerprint:   cfg.Vector.GenerationFingerprint(),
 		Confirm: func() bool {
 			return opts.yes ||
 				confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. ")
 		},
 		Stderr: errOut,
-	})
+	}
+	gen, rebuildInProgress, err := pickEmbedGeneration(ctx, backend, genOpts)
 	if err != nil {
 		return err
 	}
@@ -386,10 +388,11 @@ func activateBuiltGeneration(
 // Externalized so tests can drive the logic without the command-line
 // globals.
 type embedGenerationOpts struct {
-	FullRebuild bool
-	Model       string
-	Dimension   int
-	Fingerprint string // must equal Model:Dimension
+	FullRebuild   bool
+	SetupIfNeeded bool
+	Model         string
+	Dimension     int
+	Fingerprint   string // must equal Model:Dimension
 	// Confirm is only called when FullRebuild is true. Returns
 	// true if the user agreed to proceed.
 	Confirm func() bool
@@ -469,6 +472,10 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	}
 
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, opts.Fingerprint)
+	if opts.SetupIfNeeded && (errors.Is(err, vector.ErrIndexStale) || errors.Is(err, vector.ErrNotEnabled)) {
+		opts.FullRebuild = true
+		return pickEmbedGeneration(ctx, backend, opts)
+	}
 	switch {
 	case err == nil:
 		_, _ = fmt.Fprintf(opts.Stderr, "Using active generation %d (%s).\n", active.ID, active.Fingerprint)

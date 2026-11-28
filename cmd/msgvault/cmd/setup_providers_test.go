@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1584,7 +1585,7 @@ capabilities_file = "{{DIR}}/capabilities.json"
 
 func serverSetupArgs(model string, dimensions int, extra ...string) []string {
 	return append([]string{"providers", "--embedding-server", "https://server.example/v1",
-		"--embedding-model", model, "--embedding-dimensions", fmt.Sprint(dimensions)}, extra...)
+		"--embedding-model", model, "--embedding-dimensions", strconv.Itoa(dimensions)}, extra...)
 }
 
 func serverSetupOptions(model string, dimensions int) setupProvidersOptions {
@@ -1610,7 +1611,7 @@ func (s *serverSetupSteps) install(deps *setupProvidersDeps) {
 	deps.visualBuild = func(*cobra.Command) error { return s.record("visual") }
 }
 
-func runServerSetup(t *testing.T, deps setupProvidersDeps, input io.Reader, args ...string) (string, string, error) {
+func runServerSetup(t *testing.T, deps setupProvidersDeps, input io.Reader, args ...string) (string, error) {
 	t.Helper()
 	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
 	setup := &cobra.Command{Use: "setup"}
@@ -1625,7 +1626,7 @@ func runServerSetup(t *testing.T, deps setupProvidersDeps, input io.Reader, args
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	err := root.ExecuteContext(t.Context())
-	return stdout.String(), stderr.String(), err
+	return stdout.String(), err
 }
 
 func TestEmbeddingServerPlansEachLane(t *testing.T) {
@@ -1642,19 +1643,19 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 	}{
 		{name: "gemini moves Ollama text and Voyage photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			manifest: []string{voyage.CapabilityQueryText, voyage.CapabilityImagePNG}, model: "gemini-embedding-2", dimensions: 1024,
-			wantText: planActionEnable, wantVisual: planActionEnable, doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+			wantText: planActionEnable, wantVisual: planActionEnable, doc: setupGeminiDocPrefix, query: visual.GeminiQueryPrefix},
 		{name: "text-only model leaves photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			manifest: []string{voyage.CapabilityQueryText}, model: "nomic-embed-text", dimensions: 768,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "does not embed images", doc: setupOllamaDocPrefix, query: setupOllamaQueryPrefix},
 		{name: "3072 dimensions leave photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			manifest: []string{voyage.CapabilityQueryText}, model: "gemini-embedding-2", dimensions: 3072,
-			wantText: planActionEnable, wantVisual: planActionKeep, reason: "1024", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "1024", doc: setupGeminiDocPrefix, query: visual.GeminiQueryPrefix},
 		{name: "still GIF manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			manifest: []string{voyage.CapabilityQueryText, voyage.CapabilityImageGIFStill}, model: "gemini-embedding-2", dimensions: 1024,
-			wantText: planActionEnable, wantVisual: planActionKeep, reason: "still GIFs", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "still GIFs", doc: setupGeminiDocPrefix, query: visual.GeminiQueryPrefix},
 		{name: "unreadable manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			model: "gemini-embedding-2", dimensions: 1024,
-			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: visual.GeminiQueryPrefix},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
 			wantText: planActionEnable, wantVisual: planActionSkip},
 		{name: "Voyage contextual text stays", config: `[vector]
@@ -1713,7 +1714,7 @@ api_key_env = "SERVER_KEY"
 	options := serverSetupOptions("nomic-embed-text", 768)
 	options.embeddingServer = "https://other.example/v1"
 	lane = planServerText(f.load(t), options)
-	assert.Equal(t, "", lane.edits[0].Values["api_key_env"])
+	assert.Empty(t, lane.edits[0].Values["api_key_env"])
 	assert.Contains(t, lane.Reason, "api_key_env SERVER_KEY is cleared")
 }
 
@@ -1723,6 +1724,9 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 		{"providers", "--embedding-server", "https://server.example/v1", "--embedding-model", "m"},
 		serverSetupArgs(" ", 3),
 		serverSetupArgs("m", 0),
+		{"providers", "--embedding-server", "", "--embedding-model", "", "--embedding-dimensions", "0"},
+		{"providers", "--embedding-server", "https://server.example/v1/embed", "--embedding-model", "m", "--embedding-dimensions", "3"},
+		{"providers", "--embedding-server", "https://server.example/v1/embeddings", "--embedding-model", "m", "--embedding-dimensions", "3"},
 		serverSetupArgs("m", 3, "--local-embeddings"),
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -1743,7 +1747,7 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	require.NoError(t, err)
 	_, err = providercredentials.Put(tokens, snapshot.ETag, providercredentials.VectorEmbeddingsID, "https://old.example/v1", "synthetic-key")
 	require.NoError(t, err)
-	stdout, _, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
+	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
 	require.NoError(t, err)
 	var result setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
@@ -1753,6 +1757,7 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	}
 	assert.Contains(t, reasons[laneTextSearch], "https://server.example/v1/embed")
 	assert.Contains(t, reasons[laneTextSearch], "rebuilds")
+	assert.Contains(t, reasons[laneTextSearch], "semantic search is unavailable until it finishes")
 	assert.Contains(t, reasons[laneTextSearch], "stored credential for vector.embeddings will be removed")
 	assert.Contains(t, reasons[laneTextSearch], "msgvault credentials set vector.embeddings --stdin")
 	assert.Contains(t, reasons[laneVisualSearch], "https://server.example/v1/embed")
@@ -1811,7 +1816,7 @@ func TestEmbeddingServerRemovesStaleKeyOnlyAfterSave(t *testing.T) {
 			} else {
 				args = append(args, "--yes")
 			}
-			_, _, err = runServerSetup(t, deps, input, args...)
+			_, err = runServerSetup(t, deps, input, args...)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				assert.Empty(t, steps.calls)
@@ -1850,7 +1855,7 @@ training_posture = "provider-declared"
 				steps.fail[all[failed]] = errors.New("step failed")
 			}
 			steps.install(&deps)
-			stdout, _, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
+			stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
 			var result setupProvidersOutput
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout holds one JSON document")
 			if failed == len(all) {
@@ -1865,6 +1870,9 @@ training_posture = "provider-declared"
 			for _, step := range all[failed:] {
 				assert.Contains(t, result.FollowUps, commands[step])
 			}
+			if failed == 0 {
+				assert.Equal(t, commands["restart"], result.FollowUps[0])
+			}
 			for _, step := range all[:failed] {
 				assert.NotContains(t, result.FollowUps, commands[step])
 			}
@@ -1872,17 +1880,17 @@ training_posture = "provider-declared"
 	}
 }
 
-func TestEmbeddingServerRerunRepeatsRestartAndFullRebuild(t *testing.T) {
+func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
 	f := newSetupProvidersFixture(t, serverSetupOllamaText)
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
 	args := serverSetupArgs("gemini-embedding-2", 1024, "--yes")
-	_, _, err := runServerSetup(t, deps, nil, args...)
+	_, err := runServerSetup(t, deps, nil, args...)
 	require.NoError(t, err)
 	saved := f.readConfig(t)
 	steps.calls = nil
-	_, _, err = runServerSetup(t, deps, nil, args...)
+	_, err = runServerSetup(t, deps, nil, args...)
 	require.NoError(t, err)
 	assert.Equal(t, saved, f.readConfig(t))
 	assert.Equal(t, []string{"restart", "text"}, steps.calls)
@@ -1900,7 +1908,7 @@ func TestEmbeddingServerIncompleteBuildFails(t *testing.T) {
 		_, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: incomplete}, 7, vector.APIFormatKit, io.Discard)
 		return err
 	}
-	stdout, _, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
+	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
 	require.ErrorContains(t, err, setupServerTextBuild+" failed")
 	assert.Contains(t, err.Error(), "3 message(s) needing embedding")
 	var result setupProvidersOutput

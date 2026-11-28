@@ -142,6 +142,6 @@ func TestNewQueryEmbeddingClientKitRole(t *testing.T) {
 	require.NoError(t, err)
 	path, body := rec.seen()
 	assert.Equal(t, "/v1/embed", path)
-	assert.Equal(t, float64(3), body["dimensions"])
+	assert.InDelta(t, float64(3), body["dimensions"], 0.001)
 	assert.Equal(t, []any{map[string]any{"role": "query", "text": "task: search result | query: hello"}}, body["inputs"])
 }

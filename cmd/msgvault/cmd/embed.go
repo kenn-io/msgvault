@@ -22,11 +22,11 @@ var (
 )
 
 type managedEmbedOptions struct {
-	fullRebuild, yes, backstop bool
-	accounts, collections      []string
-	lookupEnv                  func(string) (string, bool)
-	passContext                func(context.Context) (context.Context, func())
-	yield                      func() error
+	fullRebuild, yes, backstop, setupIfNeeded bool
+	accounts, collections                     []string
+	lookupEnv                                 func(string) (string, bool)
+	passContext                               func(context.Context) (context.Context, func())
+	yield                                     func() error
 }
 
 const (

@@ -48,7 +48,7 @@ capability profile.`,
 			return errors.New("configuration is unavailable")
 		}
 		cfg := state.cfg
-		if cfg.Vector.Multimodal.Provider != "voyage" {
+		if cfg.Vector.Multimodal.Provider != gateVoyage {
 			return errors.New("multimodal probe requires the voyage provider")
 		}
 		if strings.TrimSpace(multimodalProbeSeeds) == "" {

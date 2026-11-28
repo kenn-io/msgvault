@@ -730,6 +730,20 @@ func openStderrSink(t *testing.T) *os.File {
 	return f
 }
 
+func TestSetupGenerationReusesCompletedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "server", Dimension: 4, Fingerprint: "server:4", Stderr: openStderrSink(t)}
+	gen, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	require.NoError(t, backend.ActivateGeneration(ctx, gen, true))
+	retried, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.Equal(t, gen, retried)
+	assert.False(t, building)
+}
+
 // TestPickEmbedGeneration_ResumesBuildingGeneration covers the main
 // recovery path: after a partial full-rebuild, running `msgvault
 // embed` (without --full-rebuild) must return the existing building

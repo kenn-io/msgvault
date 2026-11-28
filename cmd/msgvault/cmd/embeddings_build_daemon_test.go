@@ -32,6 +32,7 @@ import (
 func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 	for _, args := range [][]string{
 		{"embeddings", "build", "--full-rebuild", "--yes"},
+		{"embeddings", "build", "--setup-if-needed", "--yes"},
 		{"embeddings", "resume", "--backstop"},
 		{"build-embeddings", "--yes"},
 	} {

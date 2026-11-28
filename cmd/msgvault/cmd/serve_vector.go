@@ -492,7 +492,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 		return nil, fmt.Errorf("load provider credentials: %w", err)
 	}
 	var multimodalAPIKey string
-	if vecCfg.Multimodal.Enabled && vecCfg.Multimodal.Provider == "voyage" {
+	if vecCfg.Multimodal.Enabled && vecCfg.Multimodal.Provider == gateVoyage {
 		multimodalAPIKey, err = resolveProviderCredentialFromSnapshot(
 			credentialSnapshot, providercredentials.VectorMultimodalID,
 			vecCfg.Multimodal.Endpoint, vecCfg.Multimodal.APIKeyEnv,
