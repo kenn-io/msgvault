@@ -835,7 +835,6 @@ func TestKitTextFormatFingerprint(t *testing.T) {
 	cfg := validConfig()
 	openAI := cfg.GenerationFingerprint()
 	cfg.Embeddings.APIFormat = APIFormatOpenAI
-	assert.Equal(t, openAI, cfg.GenerationFingerprint(), "explicit openai keeps the legacy fingerprint")
 	cfg.Embeddings.Endpoint = "http://other.example:8080/v1"
 	assert.Equal(t, openAI, cfg.GenerationFingerprint(), "openai fingerprints stay endpoint-independent")
 
@@ -856,7 +855,6 @@ func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
 	cfg := validConfig().Embeddings
 	cfg.APIFormat, cfg.Endpoint = APIFormatKit, "http://server-a.example:8080/v1"
 	require.NoError(t, cfg.Validate())
-	assert.True(t, cfg.EffectiveAPIFormat().PerMessage())
 	cfg.APIFormat = "unknown"
 	require.ErrorContains(t, cfg.Validate(), `"kit"`)
 

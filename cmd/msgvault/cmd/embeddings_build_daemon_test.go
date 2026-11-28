@@ -37,7 +37,7 @@ func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 		{"embeddings", "resume", "--backstop"},
 		{"build-embeddings", "--yes"},
 	} {
-		t.Run(args[0]+"/"+args[len(args)-1], func(t *testing.T) {
+		t.Run(strings.Join(args, "/"), func(t *testing.T) {
 			adapter := &storeAPIAdapter{config: &config.Config{}}
 			childCalled := false
 			err := adapter.runCLICommandWithRunner(adapter.invocationContext(t.Context()), api.CLIRunRequest{Args: args}, nil,

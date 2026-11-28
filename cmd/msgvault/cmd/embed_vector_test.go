@@ -741,6 +741,31 @@ func openStderrSink(t *testing.T) *os.File {
 	return f
 }
 
+func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
+	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4")
+	require.NoError(t, err)
+	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
+	first, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	current, err := backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+	opts.Model, opts.Fingerprint = "corrected", "corrected:4"
+	second, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	assert.NotEqual(t, first, second)
+	current, err = backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+}
+
 func TestSetupGenerationReusesCompletedBuild(t *testing.T) {
 	ctx := t.Context()
 	backend := openTestBackend(t)
