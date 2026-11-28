@@ -412,3 +412,38 @@ func checkPackageRunCounts(t *testing.T, st *store.Store, summary *PackageSummar
 	checks.Equal(summary.MessagesAdded, added)
 	checks.Equal(summary.MessagesUpdated, updated)
 }
+
+// A package import records the owner's name and Discord IDs as evidence of
+// the rooms it imports, as a live import does, so people features can use
+// them while those rooms are Full.
+func TestPackageImportSupportsOwnerAndPeerIdentity(t *testing.T) {
+	requirements := require.New(t)
+	checks := assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := packageFixture(t, `[{"ID":"300000000000000001","Contents":"sent history"}]`)
+	testutil.WriteFile(t, root, "Account/user.json", []byte(`{"id":"100000000000000001","username":"synthetic-owner"}`))
+	_, err := ImportPackage(t.Context(), st, root)
+	requirements.NoError(err)
+	identifierWhere := store.FullParticipantIdentifierWhereSQLite("pi")
+	if st.IsPostgreSQL() {
+		identifierWhere = store.FullParticipantIdentifierWherePostgres("pi")
+	}
+	for _, tc := range []struct {
+		value, name string
+	}{
+		{"100000000000000001", "synthetic-owner"},
+		{"100000000000000002", ""},
+	} {
+		var participant int64
+		var name sql.NullString
+		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.id,
+			CASE WHEN `+store.FullParticipantNameWhere("p.id", "p.display_name")+` THEN p.display_name END
+			FROM participants p JOIN participant_identifiers pi ON pi.participant_id=p.id
+			WHERE pi.identifier_type='discord_user_id' AND pi.identifier_value=?`), tc.value).Scan(&participant, &name))
+		checks.Equal(tc.name, name.String, "eligible name for %s", tc.value)
+		var identified bool
+		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT EXISTS(SELECT 1 FROM participant_identifiers pi
+			WHERE pi.participant_id=? AND pi.identifier_value=? AND `+identifierWhere+`)`), participant, tc.value).Scan(&identified))
+		checks.True(identified, "eligible Discord ID %s", tc.value)
+	}
+}

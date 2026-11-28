@@ -418,10 +418,13 @@ func fullParticipantIdentifierWhere(alias string, postgres bool) string {
 		 AND ` + source + `.source_type='beeper'
 	 AND SUBSTR(` + observation + `.source_ref,1,LENGTH(` + prefix + `))=` + prefix + `
 	 AND LENGTH(` + user + `)>0 AND ` + alias + `.identifier_value=` + anchor + `)`
+	// A Slack export or Discord data package records the service's own IDs
+	// under its own source type.
 	provider := alias + `.identifier_type<>'beeper' AND ` + observation + `.provider_user_id=` + alias + `.identifier_value
  AND (` + source + `.source_type=` + alias + `.identifier_type
  OR (` + source + `.source_type='slackdump' AND ` + alias + `.identifier_type='slack')
- OR EXISTS(SELECT 1 FROM communication_services identifier_service WHERE identifier_service.id=` + alias + `.service_id AND identifier_service.slug=` + source + `.source_type))`
+ OR EXISTS(SELECT 1 FROM communication_services identifier_service WHERE identifier_service.id=` + alias + `.service_id
+ AND (identifier_service.slug=` + source + `.source_type OR (identifier_service.slug='discord' AND ` + source + `.source_type='discord_package'))))`
 	address := observation + `.normalized_value=` + alias + `.identifier_value AND ` + observation + `.address_kind=` + alias + `.identifier_type`
 	return `(NOT ` + participantChatProvenanceWhere(alias+".participant_id") + ` OR ` + nativeParticipantIdentifierHistoryWhere(alias) + ` OR EXISTS(
  SELECT 1 FROM participant_contact_observations ` + observation + `
