@@ -831,7 +831,7 @@ func TestKitVisualFingerprintIgnoresContext(t *testing.T) {
 	assert.Equal(t, before, cfg.MultimodalGenerationFingerprint())
 }
 
-func TestKitTextFormatValidationAndFingerprint(t *testing.T) {
+func TestKitTextFormatFingerprint(t *testing.T) {
 	cfg := validConfig()
 	openAI := cfg.GenerationFingerprint()
 	cfg.Embeddings.APIFormat = APIFormatOpenAI
@@ -841,8 +841,6 @@ func TestKitTextFormatValidationAndFingerprint(t *testing.T) {
 
 	cfg.Embeddings.APIFormat = APIFormatKit
 	cfg.Embeddings.Endpoint = "http://server-a.example:8080/v1"
-	require.NoError(t, cfg.Embeddings.Validate())
-	assert.True(t, cfg.Embeddings.EffectiveAPIFormat().PerMessage())
 	serverA := cfg.GenerationFingerprint()
 	assert.True(t, strings.HasPrefix(serverA, openAI+":akit:d"), serverA)
 	assert.NotContains(t, serverA, "server-a.example")
@@ -852,12 +850,16 @@ func TestKitTextFormatValidationAndFingerprint(t *testing.T) {
 
 	cfg.Embeddings.Endpoint = "http://server-b.example:8080/v1"
 	assert.NotEqual(t, serverA, cfg.GenerationFingerprint(), "switching servers stales the generation")
-
-	cfg.Embeddings.APIFormat = "unknown"
-	assert.ErrorContains(t, cfg.Embeddings.Validate(), `"kit"`)
 }
 
 func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
+	cfg := validConfig().Embeddings
+	cfg.APIFormat, cfg.Endpoint = APIFormatKit, "http://server-a.example:8080/v1"
+	require.NoError(t, cfg.Validate())
+	assert.True(t, cfg.EffectiveAPIFormat().PerMessage())
+	cfg.APIFormat = "unknown"
+	assert.ErrorContains(t, cfg.Validate(), `"kit"`)
+
 	for _, endpoint := range []string{"https://server.example/v1/embed", "https://server.example/v1/embeddings/"} {
 		t.Run(endpoint, func(t *testing.T) {
 			cfg := validConfig().Embeddings

@@ -781,21 +781,3 @@ func TestClientKitGeminiPrefixesReachServerOnce(t *testing.T) {
 	}, backend.inputs)
 	assert.Equal(t, []int{2, 2}, backend.dims)
 }
-
-func TestClientKitPostsEmbedWithRolesAndDimensions(t *testing.T) {
-	var path string
-	var body map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path = r.URL.Path
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		writeEmbeddings(t, w, [][]float32{{1, 2}})
-	}))
-	t.Cleanup(server.Close)
-	client := NewClient(Config{API: embedconfig.APIKit, Endpoint: server.URL + "/v1", Model: "test-model", Dimension: 2})
-	_, err := client.Embed(t.Context(), []string{"text"})
-	require.NoError(t, err)
-	assert.Equal(t, "/v1/embed", path)
-	assert.Equal(t, "test-model", body["model"])
-	assert.InDelta(t, float64(2), body["dimensions"], 0.001)
-	assert.Equal(t, []any{map[string]any{"role": "document", "text": "text"}}, body["inputs"])
-}

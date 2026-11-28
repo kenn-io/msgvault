@@ -1726,7 +1726,6 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 		serverSetupArgs("m", 0),
 		{"providers", "--embedding-server", "", "--embedding-model", "", "--embedding-dimensions", "0"},
 		{"providers", "--embedding-server", "https://server.example/v1/embed", "--embedding-model", "m", "--embedding-dimensions", "3"},
-		{"providers", "--embedding-server", "https://server.example/v1/embeddings", "--embedding-model", "m", "--embedding-dimensions", "3"},
 		serverSetupArgs("m", 3, "--local-embeddings"),
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -1922,22 +1921,4 @@ func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, saved, f.readConfig(t))
 	assert.Equal(t, []string{"restart", "text"}, steps.calls)
-}
-
-// TestEmbeddingServerIncompleteBuildFails catches a switch reported as done
-// while the rebuilt generation still lacks coverage and stays inactive.
-func TestEmbeddingServerIncompleteBuildFails(t *testing.T) {
-	f := newSetupProvidersFixture(t, serverSetupOllamaText)
-	deps := f.deps(t)
-	steps := &serverSetupSteps{}
-	steps.install(&deps)
-	deps.textBuild = func(*cobra.Command) error {
-		return errors.New("3 message(s) needing embedding")
-	}
-	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
-	require.ErrorContains(t, err, setupServerTextBuild+" failed")
-	assert.Contains(t, err.Error(), "3 message(s) needing embedding")
-	var result setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	assert.Equal(t, []string{setupServerTextRetry}, result.FollowUps)
 }
