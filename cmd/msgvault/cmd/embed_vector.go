@@ -464,6 +464,9 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	}
 	if building != nil {
 		if opts.SetupIfNeeded && building.Fingerprint != opts.Fingerprint {
+			if vector.NewerGenerationPolicy(building.Fingerprint) {
+				return 0, false, fmt.Errorf("unfinished generation %d uses a newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
+			}
 			if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
 				return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
 			}

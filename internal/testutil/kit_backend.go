@@ -9,10 +9,11 @@ import (
 
 // KitBackend records requests and returns a configurable vector for each input.
 type KitBackend struct {
-	Vector []float32
-	mu     sync.Mutex
-	dims   []int
-	inputs []embedclient.Input
+	Vector         []float32
+	VectorForInput func(embedclient.Input, int) []float32
+	mu             sync.Mutex
+	dims           []int
+	inputs         []embedclient.Input
 }
 
 func (b *KitBackend) Encode(_ context.Context, dim int, inputs []embedclient.Input) ([][]float32, error) {
@@ -23,7 +24,9 @@ func (b *KitBackend) Encode(_ context.Context, dim int, inputs []embedclient.Inp
 	vectors := make([][]float32, len(inputs))
 	for i := range vectors {
 		vectors[i] = make([]float32, dim)
-		if len(b.Vector) == 0 {
+		if b.VectorForInput != nil {
+			copy(vectors[i], b.VectorForInput(inputs[i], dim))
+		} else if len(b.Vector) == 0 {
 			vectors[i][0] = 1
 		} else {
 			copy(vectors[i], b.Vector)

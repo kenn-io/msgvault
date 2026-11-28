@@ -766,6 +766,31 @@ func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
 	assert.Equal(t, active, current.ID)
 }
 
+func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
+	for _, fingerprint := range []string{
+		"model:4:p2-111111:c100:e1",
+		"model:4:p1-111111:c100:e2",
+		"model:4:p1-111111:c100:e1:avoyage-contextual:v3",
+	} {
+		t.Run(fingerprint, func(t *testing.T) {
+			backend := openTestBackend(t)
+			original, err := backend.CreateGeneration(t.Context(), "model", 4, fingerprint)
+			require.NoError(t, err)
+			opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
+			_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
+			require.ErrorContains(t, err, "newer embedding policy")
+			building, err := backend.BuildingGeneration(t.Context())
+			require.NoError(t, err)
+			require.NotNil(t, building)
+			assert.Equal(t, original, building.ID)
+			opts.Fingerprint = fingerprint
+			resumed, _, err := pickEmbedGeneration(t.Context(), backend, opts)
+			require.NoError(t, err)
+			assert.Equal(t, original, resumed)
+		})
+	}
+}
+
 func TestSetupGenerationReusesCompletedBuild(t *testing.T) {
 	ctx := t.Context()
 	backend := openTestBackend(t)

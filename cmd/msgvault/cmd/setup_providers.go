@@ -951,7 +951,6 @@ The people sweep can send archive excerpts and infer personal attributes.
 	flags.StringVar(&options.embeddingModel, "embedding-model", "", "Embedding server model")
 	flags.IntVar(&options.embeddingDimensions, "embedding-dimensions", 0, "Embedding vector dimensions")
 	flags.BoolVar(&options.localEmbeddings, "local-embeddings", false, "Use the shared local embedding server for search by meaning")
-	command.MarkFlagsRequiredTogether("embedding-server", "embedding-model", "embedding-dimensions")
 	command.MarkFlagsMutuallyExclusive("embedding-server", "local-embeddings")
 	flags.BoolVar(&options.yes, "yes", false, "Accept every provider disclosure without prompting")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "Print the plan and the current lane report without writing anything")

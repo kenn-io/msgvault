@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/voyage"
+	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
@@ -35,7 +36,18 @@ import (
 
 func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	ctx := t.Context()
-	backend := &testutil.KitBackend{}
+	photoVectors := map[[32]byte]int{}
+	backend := &testutil.KitBackend{VectorForInput: func(input embedclient.Input, dim int) []float32 {
+		v := make([]float32, dim)
+		if input.MediaType != "" {
+			v[photoVectors[sha256.Sum256(input.Data)]] = 1
+		} else if input.Role == "query" {
+			v[1] = 1
+		} else {
+			v[0] = 1
+		}
+		return v
+	}}
 	server := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2", "nomic-embed-text"}))
 	t.Cleanup(server.Close)
 	oldCount := 0
@@ -58,6 +70,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		var data bytes.Buffer
 		require.NoError(t, png.Encode(&data, pic))
 		digest := sha256.Sum256(data.Bytes())
+		photoVectors[digest] = i
 		hash := hex.EncodeToString(digest[:])
 		path := filepath.Join(attachmentsDir, hash[:2], hash)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -132,7 +145,8 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	response, err := client.SearchVisualAttachments(ctx, "image", nil, 5)
 	require.NoError(t, err)
-	assert.Len(t, response.Results, 3)
+	require.Len(t, response.Results, 3)
+	assert.Equal(t, "message-1", response.Results[0].SourceMessageID)
 	visualConfig := f.load(t).Vector.Multimodal
 	args = []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "nomic-embed-text", "--embedding-dimensions", "768", "--yes"}
 	_, err = runServerSetup(t, deps, nil, args...)
@@ -145,5 +159,6 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	t.Cleanup(func() { _ = newClient.Close() })
 	response, err = newClient.SearchVisualAttachments(ctx, "image", nil, 5)
 	require.NoError(t, err)
-	assert.Len(t, response.Results, 3)
+	require.Len(t, response.Results, 3)
+	assert.Equal(t, "message-1", response.Results[0].SourceMessageID)
 }
