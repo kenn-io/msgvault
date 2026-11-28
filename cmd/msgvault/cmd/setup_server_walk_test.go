@@ -106,7 +106,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	attempts := 0
 	var daemon *httptest.Server
 	startDaemon := func(c *config.Config) error {
-		b, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: c.DatabaseDSN(), MainDB: st.DB(), Dimension: 1024})
+		b, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: c.DatabaseDSN(), MainDB: st.DB(), Dimension: c.Vector.Embeddings.Dimension})
 		if err != nil {
 			return err
 		}
@@ -128,9 +128,6 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 			return errors.New("synthetic visual interruption")
 		}
 		c := f.load(t)
-		if err := startDaemon(c); err != nil {
-			return err
-		}
 		c.Remote.URL, c.Remote.AllowInsecure = daemon.URL, true
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))

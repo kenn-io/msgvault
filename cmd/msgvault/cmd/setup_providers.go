@@ -323,7 +323,7 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 	}
 	if needsLocalText && !detection.localEmbeddings && detection.ollamaLoopback && detection.ollama.Reachable && detection.ollama.hasModel(setupOllamaTextModel) {
 		detection.embeddingEndpoint = detection.ollamaEndpoint
-	} else if options.embeddingServer == "" && (detection.localEmbeddings || needsLocalText) {
+	} else if detection.localEmbeddings || needsLocalText {
 		dir, err := localEmbeddingsDir()
 		if err != nil {
 			detection.embeddingError = fmt.Errorf("local embedding directory: %w", err)
