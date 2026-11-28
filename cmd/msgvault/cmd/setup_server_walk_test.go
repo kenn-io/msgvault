@@ -95,23 +95,17 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = opener.Close() })
 	deps := f.deps(t)
-	deps.restart = func(*cobra.Command, *config.Config) error { return nil }
 	deps.textBuild = func(command *cobra.Command) error {
 		c := f.load(t)
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))
 		cmd.SetOut(io.Discard)
 		cmd.SetErr(io.Discard)
-		return runEmbedWithOptions(cmd, managedEmbedOptions{setupIfNeeded: true, yes: true})
+		return runEmbedWithOptions(cmd, managedEmbedOptions{setupIfNeeded: true, backstop: true, yes: true})
 	}
 	attempts := 0
 	var daemon *httptest.Server
-	deps.visualBuild = func(command *cobra.Command) error {
-		attempts++
-		if attempts == 1 {
-			return errors.New("synthetic visual interruption")
-		}
-		c := f.load(t)
+	startDaemon := func(c *config.Config) error {
 		b, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: c.DatabaseDSN(), MainDB: st.DB(), Dimension: 1024})
 		if err != nil {
 			return err
@@ -125,6 +119,18 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		publishVisualVectorFeatures(st, apiServer, scheduler.New(nil), &vectorFeatures{Visual: vf}, testInvocationWithConfig(c))
 		daemon = httptest.NewServer(apiServer.Router())
 		t.Cleanup(daemon.Close)
+		return nil
+	}
+	deps.restart = func(_ *cobra.Command, c *config.Config) error { return startDaemon(c) }
+	deps.visualBuild = func(command *cobra.Command) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("synthetic visual interruption")
+		}
+		c := f.load(t)
+		if err := startDaemon(c); err != nil {
+			return err
+		}
 		c.Remote.URL, c.Remote.AllowInsecure = daemon.URL, true
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))
@@ -155,7 +161,10 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, visualConfig, f.load(t).Vector.Multimodal)
 	assert.Equal(t, 3, backend.media)
-	response, err = client.SearchVisualAttachments(ctx, "image", nil, 5)
+	newClient, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = newClient.Close() })
+	response, err = newClient.SearchVisualAttachments(ctx, "image", nil, 5)
 	require.NoError(t, err)
 	assert.Len(t, response.Results, 3)
 }

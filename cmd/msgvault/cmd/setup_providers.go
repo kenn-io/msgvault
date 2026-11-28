@@ -168,7 +168,7 @@ func defaultSetupProvidersDeps(contexts ...context.Context) setupProvidersDeps {
 		},
 		restart: runServeRestart,
 		textBuild: func(cmd *cobra.Command) error {
-			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--setup-if-needed", "--yes"}, nil, false, false)
+			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--setup-if-needed", "--backstop", "--yes"}, nil, false, false)
 		},
 		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true) },
 		personConsent: func(cmd *cobra.Command) error {

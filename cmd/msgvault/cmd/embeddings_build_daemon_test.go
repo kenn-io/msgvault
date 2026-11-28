@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,7 +33,7 @@ import (
 func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 	for _, args := range [][]string{
 		{"embeddings", "build", "--full-rebuild", "--yes"},
-		{"embeddings", "build", "--setup-if-needed", "--yes"},
+		{"embeddings", "build", "--setup-if-needed", "--backstop", "--yes"},
 		{"embeddings", "resume", "--backstop"},
 		{"build-embeddings", "--yes"},
 	} {
@@ -48,6 +49,24 @@ func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 			assert.False(t, childCalled)
 		})
 	}
+}
+
+func TestSetupTextBuildRequestsBackstop(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
+		var request daemonclient.CLIRunRequest
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+			return
+		}
+		assert.Equal(t, []string{"embeddings", "build", "--setup-if-needed", "--backstop", "--yes"}, request.Args)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte("{\"type\":\"complete\"}\n"))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	cmd := &cobra.Command{}
+	cmd.SetContext(configureRemoteSyncTest(t, server.URL))
+	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
 }
 
 func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
