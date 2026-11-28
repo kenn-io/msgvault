@@ -26,7 +26,6 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/vector"
-	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 const (
@@ -1433,7 +1432,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 		return lane
 	}
 	if e.EffectiveAPIFormat() == vector.APIFormatVoyageContextual {
-		lane.Action, lane.Provider, lane.Model, lane.Reason = planActionKeep, "voyage", e.Model, "contextual embeddings stay with Voyage"
+		lane.Action, lane.Provider, lane.Model, lane.Reason = planActionKeep, gateVoyage, e.Model, "contextual embeddings stay with Voyage"
 		return lane
 	}
 	key := ""
@@ -1445,7 +1444,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	doc, query := "", ""
 	switch {
 	case strings.HasPrefix(options.embeddingModel, setupGeminiModel):
-		doc, query = setupGeminiDocPrefix, visual.GeminiQueryPrefix
+		doc, query = setupGeminiDocPrefix, setupGeminiQueryPrefix
 	case strings.HasPrefix(options.embeddingModel, setupOllamaTextModel):
 		doc, query = setupOllamaDocPrefix, setupOllamaQueryPrefix
 	}
@@ -1485,7 +1484,7 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 		lane.Action, lane.Reason = planActionKeep, err.Error()
 		return lane
 	}
-	if m.Provider == "voyage" && m.ImagesEnabled() {
+	if m.Provider == gateVoyage && m.ImagesEnabled() {
 		provider, err := visualVoyageConfig(loaded.Vector)
 		if err != nil {
 			lane.Action, lane.Reason = planActionKeep, err.Error()

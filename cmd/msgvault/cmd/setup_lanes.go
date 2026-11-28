@@ -60,6 +60,7 @@ const (
 	setupOllamaQueryPrefix = "search_query: "
 	setupGeminiModel       = "gemini-embedding-2"
 	setupGeminiDocPrefix   = "title: none | text: "
+	setupGeminiQueryPrefix = "task: search result | query: "
 	setupServerTextBuild   = "text index build"
 	setupServerTextRetry   = "rerun the same `msgvault setup providers` command"
 	setupServerVisualBuild = "msgvault multimodal build --yes"
@@ -266,7 +267,7 @@ func setupVisualConsent(ctx context.Context, cfg *config.Config, st *store.Store
 		return false
 	}
 	policyFingerprint := vecCfg.MultimodalGenerationFingerprint()
-	if vecCfg.Multimodal.Provider == gateVoyage {
+	if vecCfg.Multimodal.Provider == "voyage" {
 		providerConfig, err := visualVoyageConfig(vecCfg)
 		if err != nil {
 			return false

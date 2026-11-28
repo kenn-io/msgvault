@@ -285,7 +285,7 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		}
 		if !activated {
 			activated, err = activateBuiltGeneration(ctx, backend, runtime.Convergence, gen,
-				cfg.Vector.Embeddings.EffectiveAPIFormat(), out, activationOptions{strict: opts.setupIfNeeded, stderr: errOut})
+				cfg.Vector.Embeddings.EffectiveAPIFormat(), out, errOut, opts.setupIfNeeded)
 			if err != nil {
 				return err
 			}
@@ -347,11 +347,6 @@ func runEmbeddingPasses(
 	}
 }
 
-type activationOptions struct {
-	strict bool
-	stderr io.Writer
-}
-
 func activateBuiltGeneration(
 	ctx context.Context,
 	backend vector.Backend,
@@ -359,7 +354,8 @@ func activateBuiltGeneration(
 	gen vector.GenerationID,
 	apiFormat vector.EmbeddingAPIFormat,
 	stdout io.Writer,
-	options activationOptions,
+	stderr io.Writer,
+	strict bool,
 ) (bool, error) {
 	state, err := checker.CheckConvergence(ctx, gen)
 	if err != nil {
@@ -372,10 +368,10 @@ func activateBuiltGeneration(
 		} else {
 			incomplete = convergenceError(gen, state)
 		}
-		if options.strict {
+		if strict {
 			return false, incomplete
 		}
-		_, _ = fmt.Fprintln(options.stderr, incomplete)
+		_, _ = fmt.Fprintln(stderr, incomplete)
 		return false, nil
 	}
 	if apiFormat.PerMessage() {

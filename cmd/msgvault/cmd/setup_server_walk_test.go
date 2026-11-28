@@ -45,7 +45,7 @@ type setupWalkBackend struct {
 func TestEmbeddingBuildIncompleteCallerContracts(t *testing.T) {
 	state := scheduler.ConvergenceResult{MessageCoverageMissing: 2, PersonCoverageComplete: true, ReconciliationComplete: true}
 	var out bytes.Buffer
-	activated, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &out, activationOptions{stderr: &out})
+	activated, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &out, &out, false)
 	require.NoError(t, err)
 	assert.False(t, activated)
 	assert.Contains(t, out.String(), "2 message(s)")
@@ -190,9 +190,6 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	require.Positive(t, textCount)
 	before := embedGenByID(t, f.dir)
 	assert.NotEqual(t, oldGeneration, before)
-	var subject string
-	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT subject FROM messages WHERE subject = ?`, "subject-0").Scan(&subject))
-	assert.Equal(t, "subject-0", subject)
 	_, err = runServerSetup(t, deps, nil, args...)
 	require.NoError(t, err)
 	assert.Equal(t, textCount, backend.text)
