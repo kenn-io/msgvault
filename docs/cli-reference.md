@@ -4957,7 +4957,7 @@ msgvault embeddings build [flags]
 
 | Flag | Description |
 |---|---|
-| `--full-rebuild` | Create a new index generation and rebuild from scratch. The new generation is activated atomically once coverage reaches zero. Same-model rebuilds keep serving the previous active generation in the meantime, but active-generation top-ups are frozen until activation; model or dimension changes return `index_stale` for vector/hybrid search until the new generation activates. If the daemon started before the settings changed, run `msgvault daemon restart` after the rebuild. |
+| `--full-rebuild` | Create a new index generation and rebuild from scratch. The new generation is activated atomically once coverage reaches zero; if coverage is still incomplete when the run ends, the command exits with an error that names the remaining work. Same-model rebuilds keep serving the previous active generation in the meantime, but active-generation top-ups are frozen until activation; model or dimension changes return `index_stale` for vector/hybrid search until the new generation activates. If the daemon started before the settings changed, run `msgvault daemon restart` after the rebuild. |
 | `--yes` | Skip the confirmation prompt that `--full-rebuild` otherwise requires. |
 | `--backstop` | Run a full-scan pass that ignores the per-generation watermark to recover missing coverage skipped by incremental scans. Already-covered messages are skipped. |
 | `--account <identifier>` | Limit embedding to this account, by identifier or display name — numeric source IDs are rejected (repeatable). Overrides `[vector.embed.scope] accounts` for this run; configured `message_types` still apply. After activating this one-off scope, add the equivalent accounts to config and restart the daemon before searching. |
@@ -5675,7 +5675,15 @@ and runtime files, or accepts that download automatically with `--yes`.
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
 
-Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move enabled search lanes to an embedding server and rebuild them. Use its API base URL; msgvault sends text, images, and video to the server's Kit `/embed` route, tagging text as documents or queries and requesting the configured dimensions. The server applies Gemini task prefixes, so setup leaves msgvault's text prefixes empty for Gemini models and keeps the Nomic prefixes for `nomic-embed-text`. Visual search uses `gemini-embedding-2` at 1024 dimensions; other models or dimensions leave the visual lane unchanged. Setup starts the daemon if needed, and clears the old API key environment setting when the server has a different origin. A stored credential for a different server is removed after the settings are saved. If the new server needs a key, use `msgvault credentials set vector.embeddings --stdin` or `msgvault credentials set vector.multimodal --stdin` after switching. Voyage contextual text and a Voyage visual lane that indexes still GIFs stay on Voyage.
+Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route.
+
+1. Setup prints the plan. Each moved lane names the server, what it sends, any stored key it will remove, and that its index rebuilds. One `server` consent covers the switch.
+2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the Gemini task prefixes for `gemini-embedding-2` and the Nomic prefixes for `nomic-embed-text`, and no prefix for other models.
+3. Visual search moves only with `gemini-embedding-2` at 1024 dimensions. It stays on Voyage when Voyage's probe manifest authorizes still GIFs or cannot be read. The server skips videos over 120 seconds.
+4. Setup saves the config, clears an `api_key_env` setting for a different origin, and removes a stored credential bound to a different origin. If the server needs a key, add one with `msgvault credentials set vector.embeddings --stdin` or `msgvault credentials set vector.multimodal --stdin`.
+5. Setup restarts the daemon, records people search consent when people search is on, then runs `msgvault embeddings build --full-rebuild --yes` and `msgvault multimodal build --yes` for the moved lanes. Semantic search is unavailable until the new index finishes.
+
+If a step fails, setup stops and names it. Run the same command again: it repeats the restart and rebuilds, resuming an unfinished text index.
 
 Without `--local-embeddings` or `--embedding-server`, setup preserves any existing text model or
 endpoint even if the feature is disabled, and does not replace it when a
@@ -5693,7 +5701,7 @@ msgvault setup providers --yes
 
 | Flag                   | Default             | Description                                                                                                                                                                                                       |
 | ---------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--embedding-server` | absent | Embedding server API base URL; requires `--embedding-model` and `--embedding-dimensions` |
+| `--embedding-server` | absent | Embedding server API base URL; requires `--embedding-model` and `--embedding-dimensions`; cannot be combined with `--local-embeddings` |
 | `--embedding-model` | absent | Server embedding model |
 | `--embedding-dimensions` | absent | Positive vector width |
 | `--provider` | absent | Explicit people inference preset: `openai`, `openrouter`, or `venice`; requires model and privacy decisions |

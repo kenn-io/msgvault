@@ -58,6 +58,11 @@ const (
 	setupOllamaTextDim     = 768
 	setupOllamaDocPrefix   = "search_document: "
 	setupOllamaQueryPrefix = "search_query: "
+	setupGeminiModel       = "gemini-embedding-2"
+	setupGeminiDocPrefix   = "title: none | text: "
+	setupGeminiQueryPrefix = "task: search result | query: "
+	setupServerTextBuild   = "msgvault embeddings build --full-rebuild --yes"
+	setupServerVisualBuild = "msgvault multimodal build --yes"
 	setupOllamaMaxInput    = 2000
 	setupEmbedCron         = "*/15 * * * *"
 	setupOllamaProfile     = "ollama"

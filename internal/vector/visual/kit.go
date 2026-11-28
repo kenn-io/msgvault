@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
-	"go.kenn.io/msgvault/internal/vector"
 )
 
 // KitProvider sends visual inputs through Kit's embedding client.
@@ -24,11 +24,8 @@ type KitProvider struct {
 
 func NewKitProvider(api, endpoint, model string, dimension int, key string, client *http.Client, fingerprint string) (*KitProvider, error) {
 	roles := embedconfig.Roles{}
-	// Direct Vertex calls need the Gemini query task prefix. A Kit server
-	// applies its configured prefixes to role-tagged inputs itself, so adding
-	// one here would format the query twice.
-	if api == string(embedconfig.APIVertex) && vector.GeminiEmbeddingModel(model) {
-		roles.QueryPrefix = vector.GeminiQueryPrefix
+	if strings.HasPrefix(model, "gemini-embedding-2") {
+		roles.QueryPrefix = "task: search result | query: "
 	}
 	c, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: model, Dimensions: dimension, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true}, Roles: roles,
@@ -78,14 +75,7 @@ func (p *KitProvider) EmbedQuery(ctx context.Context, query QueryInput) ([]float
 		input.MediaType = query.Image.MIMEType
 		input.Data = query.Image.Bytes
 	}
-	var vectors [][]float32
-	var err error
-	if p.api == string(embedconfig.APIKit) {
-		// The Kit server applies its configured task prefix to the query role.
-		vectors, err = p.client.Encode(ctx, 0, []embedclient.Input{input})
-	} else {
-		vectors, err = p.client.EmbedInputs(ctx, []embedclient.Input{input})
-	}
+	vectors, err := p.client.EmbedInputs(ctx, []embedclient.Input{input})
 	if err != nil {
 		return nil, Usage{}, kitError(err)
 	}

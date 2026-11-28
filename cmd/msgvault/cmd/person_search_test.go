@@ -561,7 +561,7 @@ func TestCompletedBuildActivatesWithoutPersonRequestsAfterLivePolicyDrift(t *tes
 			var stdout bytes.Buffer
 			activated, err := activateBuiltGeneration(
 				t.Context(), features.Backend, features.Convergence, generation,
-				vector.APIFormatOpenAI, &stdout, &stderr,
+				vector.APIFormatOpenAI, &stdout,
 			)
 			require.NoError(err, stderr.String())
 			assert.True(activated)

@@ -155,16 +155,7 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 		return nil, fmt.Errorf("embed: %w", err)
 	}
 	started := time.Now()
-	var vectors [][]float32
-	if c.cfg.API == embedconfig.APIKit {
-		// The Kit route carries the role, and the server applies its own
-		// task prefixes. EmbedTexts would demand client-side Gemini prefixes,
-		// so send msgvault's configured prefixes, if any, once and the text
-		// otherwise as given.
-		vectors, err = client.EncodeFunc(role)(ctx, kitRoleTexts(role, inputs, c.cfg.DocumentPrefix, c.cfg.QueryPrefix))
-	} else {
-		vectors, err = client.EmbedTexts(ctx, role, inputs)
-	}
+	vectors, err := client.EmbedTexts(ctx, role, inputs)
 	if c.cfg.Builtin && batchSize > 1 {
 		transport, timeout := errors.AsType[*embedclient.TransportError](err)
 		// A yield can cancel Kit after it has already split a timed-out request.
@@ -177,22 +168,6 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 		}
 	}
 	return c.mapResult(ctx, role, inputs, vectors, err)
-}
-
-// kitRoleTexts applies the configured client-side role prefix.
-func kitRoleTexts(role embedconfig.Role, inputs []string, documentPrefix, queryPrefix string) []string {
-	prefix := documentPrefix
-	if role == embedconfig.RoleQuery {
-		prefix = queryPrefix
-	}
-	if prefix == "" {
-		return inputs
-	}
-	texts := make([]string, len(inputs))
-	for i, input := range inputs {
-		texts[i] = prefix + input
-	}
-	return texts
 }
 
 func (c *Client) mapResult(ctx context.Context, role embedconfig.Role, inputs []string, vectors [][]float32, err error) ([][]float32, error) {

@@ -135,6 +135,7 @@ func TestNewQueryEmbeddingClient_RejectsFormatsItCannotBuild(t *testing.T) {
 func TestNewQueryEmbeddingClientKitRole(t *testing.T) {
 	rec, endpoint := embedTestServer(t, `{"data":[{"index":0,"embedding":[0.25,0.5,0.75]}]}`)
 	cfg := queryClientTestConfig(endpoint, vector.APIFormatKit, "gemini-embedding-2")
+	cfg.Embeddings.DocumentPrefix, cfg.Embeddings.QueryPrefix = "title: none | text: ", "task: search result | query: "
 	client, err := newQueryEmbeddingClient(cfg, "")
 	require.NoError(t, err)
 	_, err = client.EmbedQuery(t.Context(), "hello")
@@ -142,5 +143,5 @@ func TestNewQueryEmbeddingClientKitRole(t *testing.T) {
 	path, body := rec.seen()
 	assert.Equal(t, "/v1/embed", path)
 	assert.Equal(t, float64(3), body["dimensions"])
-	assert.Equal(t, []any{map[string]any{"role": "query", "text": "hello"}}, body["inputs"])
+	assert.Equal(t, []any{map[string]any{"role": "query", "text": "task: search result | query: hello"}}, body["inputs"])
 }

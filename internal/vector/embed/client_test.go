@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -740,28 +742,60 @@ func TestClientHostKitMapsPermanentError(t *testing.T) {
 	assert.ErrorIs(t, err, ErrPermanent4xx)
 }
 
-func TestClientKitRolesAndDimensions(t *testing.T) {
-	var bodies []map[string]any
+type recordingKitBackend struct {
+	mu     sync.Mutex
+	dims   []int
+	inputs []embedclient.Input
+}
+
+func (b *recordingKitBackend) Encode(_ context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dims = append(b.dims, dims)
+	b.inputs = append(b.inputs, inputs...)
+	vectors := make([][]float32, len(inputs))
+	for i := range vectors {
+		vectors[i] = []float32{0.6, 0.8}
+	}
+	return vectors, nil
+}
+
+// TestClientKitGeminiPrefixesReachServerOnce catches a Kit text client that
+// sends Gemini role prefixes twice or not at all. The Kit server's /embed
+// route encodes text as given, so the client must add each prefix once.
+func TestClientKitGeminiPrefixesReachServerOnce(t *testing.T) {
+	backend := &recordingKitBackend{}
+	server := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2"}))
+	t.Cleanup(server.Close)
+	client := NewClient(Config{
+		API: embedconfig.APIKit, Endpoint: server.URL + "/v1", Model: "gemini-embedding-2", Dimension: 2,
+		DocumentPrefix: "title: none | text: ", QueryPrefix: "task: search result | query: ",
+	})
+	_, err := client.Embed(t.Context(), []string{"x"})
+	require.NoError(t, err)
+	_, err = client.EmbedQuery(t.Context(), "q")
+	require.NoError(t, err)
+	assert.Equal(t, []embedclient.Input{
+		{Role: embedconfig.RoleDocument, Text: "title: none | text: x"},
+		{Role: embedconfig.RoleQuery, Text: "task: search result | query: q"},
+	}, backend.inputs)
+	assert.Equal(t, []int{2, 2}, backend.dims)
+}
+
+func TestClientKitPostsEmbedWithRolesAndDimensions(t *testing.T) {
+	var path string
+	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/v1/embed", r.URL.Path)
-		var body map[string]any
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
-			return
-		}
-		bodies = append(bodies, body)
+		path = r.URL.Path
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		writeEmbeddings(t, w, [][]float32{{1, 2}})
 	}))
 	t.Cleanup(server.Close)
-	client := NewClient(Config{API: embedconfig.APIKit, Endpoint: server.URL + "/v1", Model: "test-model", Dimension: 2, DocumentPrefix: "doc: ", QueryPrefix: "query: "})
+	client := NewClient(Config{API: embedconfig.APIKit, Endpoint: server.URL + "/v1", Model: "test-model", Dimension: 2})
 	_, err := client.Embed(t.Context(), []string{"text"})
 	require.NoError(t, err)
-	_, err = client.EmbedQuery(t.Context(), "text")
-	require.NoError(t, err)
-	require.Len(t, bodies, 2)
-	for _, body := range bodies {
-		assert.Equal(t, "test-model", body["model"])
-		assert.Equal(t, float64(2), body["dimensions"])
-	}
-	assert.Equal(t, []any{map[string]any{"role": "document", "text": "doc: text"}}, bodies[0]["inputs"])
-	assert.Equal(t, []any{map[string]any{"role": "query", "text": "query: text"}}, bodies[1]["inputs"])
+	assert.Equal(t, "/v1/embed", path)
+	assert.Equal(t, "test-model", body["model"])
+	assert.Equal(t, float64(2), body["dimensions"])
+	assert.Equal(t, []any{map[string]any{"role": "document", "text": "text"}}, body["inputs"])
 }

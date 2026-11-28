@@ -2579,7 +2579,7 @@ being embedded.
 
 | Key | Default | Description |
 |---|---|---|
-| `api_format` | `openai` | Request contract: `openai` (OpenAI-compatible `/embeddings`, one vector per message chunk), `kit` (Kit embedding server `/embed`, one vector per message chunk with document and query roles and requested dimensions), or `voyage-contextual` (Voyage `/contextualizedembeddings`; pins `model = "voyage-context-4"` and embeds chat conversation windows and turn-aware meeting chunks as contextual documents). |
+| `api_format` | `openai` | Request contract: `openai` (OpenAI-compatible `/embeddings`, one vector per message chunk), `kit` (Kit embedding server `/embed`, one vector per message chunk with document and query roles and requested dimensions; the server encodes text as sent, so set the model's prefixes, such as `"title: none | text: "` and `"task: search result | query: "` for `gemini-embedding-2`), or `voyage-contextual` (Voyage `/contextualizedembeddings`; pins `model = "voyage-context-4"` and embeds chat conversation windows and turn-aware meeting chunks as contextual documents). |
 | `local_only` | `false` | Use the shared local server, even while Ollama is running. Setup installs its model and runtime; subsequent commands reuse them. |
 | `endpoint` | (required unless `local_only = true`) | HTTP(S) base URL for an OpenAI-compatible embeddings API. msgvault appends `/embeddings`, or `/embed` with `api_format = "kit"` (for example, set `http://localhost:11434/v1`, not `.../embeddings`). |
 | `model` | (required) | Model name or serving alias to pass in each request (e.g., `nomic-embed-text`). Use a new alias when the served weights or vector recipe change; msgvault does not verify the checkpoint behind an alias. |

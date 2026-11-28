@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -99,7 +98,7 @@ type setupProvidersDeps struct {
 	consentState      func(context.Context, *config.Config) *setupConsentState
 	daemonAlive       func(context.Context, *config.Config) bool
 	restart           func(*cobra.Command, *config.Config) error
-	textBuild         func(*cobra.Command, bool) error
+	textBuild         func(*cobra.Command) error
 	visualBuild       func(*cobra.Command) error
 	personConsent     func(*cobra.Command) error
 	personProvider    func() personProviderCommandDeps
@@ -169,12 +168,8 @@ func defaultSetupProvidersDeps(contexts ...context.Context) setupProvidersDeps {
 			return findAnyDaemonRuntimeContext(ctx, loaded.Data.DataDir) != nil
 		},
 		restart: runServeRestart,
-		textBuild: func(cmd *cobra.Command, full bool) error {
-			args := []string{"embeddings", "build", "--yes"}
-			if full {
-				args = append(args, "--full-rebuild")
-			}
-			return runDaemonCLICommandHTTPWithEnv(cmd, args, nil, false, false)
+		textBuild: func(cmd *cobra.Command) error {
+			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--full-rebuild", "--yes"}, nil, false, false)
 		},
 		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true) },
 		personConsent: func(cmd *cobra.Command) error {
@@ -365,7 +360,6 @@ type setupInferencePlan struct {
 
 type setupProvidersPlan struct {
 	server            string
-	model             string
 	serverCredentials map[string]string
 	restarted         bool
 	Lanes             []setupLanePlan
@@ -462,19 +456,12 @@ func (p *setupProvidersPlan) mergedEdits() []config.TableEdit {
 }
 
 func validateSetupProvidersOptions(options setupProvidersOptions) error {
-	if options.embeddingServer != "" {
-		if options.embeddingModel == "" || options.embeddingDimensions <= 0 {
-			return errors.New("--embedding-server, --embedding-model, and positive --embedding-dimensions are required together")
-		}
-		if options.localEmbeddings {
-			return errors.New("--embedding-server and --local-embeddings are mutually exclusive")
+	if options.embeddingServer != "" || options.embeddingModel != "" || options.embeddingDimensions != 0 {
+		if options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0 {
+			return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
 		}
 		if err := (embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: options.embeddingServer, TrustPrivateNetwork: true}).Validate(); err != nil {
 			return fmt.Errorf("--embedding-server: %w", err)
-		}
-		u, err := url.Parse(options.embeddingServer)
-		if err != nil || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embed") || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embeddings") {
-			return errors.New("--embedding-server must be a base URL without /embed or /embeddings")
 		}
 	}
 
@@ -509,7 +496,7 @@ func planSetupProviders(loaded *config.Config, detection setupDetection, options
 	if options.embeddingServer != "" {
 		text = planServerText(loaded, options)
 	}
-	plan := setupProvidersPlan{Lanes: []setupLanePlan{text}, server: options.embeddingServer, model: options.embeddingModel}
+	plan := setupProvidersPlan{Lanes: []setupLanePlan{text}, server: options.embeddingServer}
 	person := planPersonSearch(loaded, &plan, options)
 	visual := planVisualSearch(loaded, detection)
 	if options.embeddingServer != "" {
@@ -828,28 +815,8 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 	lines := localSwitchDisclosure(gate)
 	switch gate {
 	case gateServer:
-		lines = append(lines, "The embedding server at "+plan.server+" uses model "+plan.model+" and receives:")
-		for _, lane := range plan.Lanes {
-			if lane.Gate != gateServer || lane.Action != planActionEnable {
-				continue
-			}
-			switch lane.Lane {
-			case laneTextSearch:
-				lines = append(lines, "  - message text")
-				if plan.laneOn(lanePersonSearch) {
-					lines = append(lines, "  - one attribute document per person")
-				}
-			case laneVisualSearch:
-				lines = append(lines, "  - eligible images and video; videos over 120 seconds are not indexed")
-			}
-		}
-		for _, lane := range plan.Lanes {
-			id := serverCredentialID(lane.Lane)
-			if _, ok := plan.serverCredentials[id]; ok && lane.Gate == gateServer && lane.Action == planActionEnable {
-				lines = append(lines, "Setup removes the stored credential for "+id+". If the server needs a key, set it afterward with `msgvault credentials set "+id+" --stdin`, then run `msgvault daemon restart`.")
-			}
-		}
-		lines = append(lines, "Setup starts or restarts the daemon, then rebuilds. Semantic search may be unavailable until the rebuild finishes.")
+		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.",
+			"Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
 	case gateVoyage:
 		lines = append(lines, "Voyage AI ("+setupVoyageEndpoint+") receives:")
 		if plan.laneOn(laneTextSearch) && textLaneProvider(plan) == "voyage" {
@@ -925,13 +892,12 @@ func writeSetupPlan(w io.Writer, configPath string, plan *setupProvidersPlan) {
 }
 
 type setupProvidersOutput struct {
-	Plan        []setupLanePlan   `json:"plan"`
-	Disclosures map[string]string `json:"disclosures,omitempty"`
-	Applied     bool              `json:"applied"`
-	DryRun      bool              `json:"dry_run"`
-	Declined    []string          `json:"declined,omitempty"`
-	FollowUps   []string          `json:"follow_ups,omitempty"`
-	Report      laneReport        `json:"report"`
+	Plan      []setupLanePlan `json:"plan"`
+	Applied   bool            `json:"applied"`
+	DryRun    bool            `json:"dry_run"`
+	Declined  []string        `json:"declined,omitempty"`
+	FollowUps []string        `json:"follow_ups,omitempty"`
+	Report    laneReport      `json:"report"`
 }
 
 func newSetupProvidersCommand(deps setupProvidersDeps) *cobra.Command {
@@ -979,6 +945,8 @@ The people sweep can send archive excerpts and infer personal attributes.
 	flags.StringVar(&options.embeddingModel, "embedding-model", "", "Embedding server model")
 	flags.IntVar(&options.embeddingDimensions, "embedding-dimensions", 0, "Embedding vector dimensions")
 	flags.BoolVar(&options.localEmbeddings, "local-embeddings", false, "Use the shared local embedding server for search by meaning")
+	command.MarkFlagsRequiredTogether("embedding-server", "embedding-model", "embedding-dimensions")
+	command.MarkFlagsMutuallyExclusive("embedding-server", "local-embeddings")
 	flags.BoolVar(&options.yes, "yes", false, "Accept every provider disclosure without prompting")
 	flags.BoolVar(&options.dryRun, "dry-run", false, "Print the plan and the current lane report without writing anything")
 	flags.BoolVar(&options.jsonOutput, flagJSON, false, "Output structured JSON")
@@ -996,19 +964,8 @@ The people sweep can send archive excerpts and infer personal attributes.
 }
 
 func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options setupProvidersOptions) error {
+	options.embeddingServer = strings.TrimSpace(options.embeddingServer)
 	options.embeddingModel = strings.TrimSpace(options.embeddingModel)
-	count := 0
-	for _, name := range []string{"embedding-server", "embedding-model", "embedding-dimensions"} {
-		if command.Flags().Changed(name) {
-			count++
-		}
-	}
-	if count != 0 && count != 3 {
-		return errors.New("--embedding-server, --embedding-model, and --embedding-dimensions are required together")
-	}
-	if count == 3 && (strings.TrimSpace(options.embeddingServer) == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0) {
-		return errors.New("--embedding-server, --embedding-model, and positive --embedding-dimensions are required together")
-	}
 	if err := validateSetupProvidersOptions(options); err != nil {
 		return err
 	}
@@ -1126,11 +1083,8 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 		return err
 	}
 	var runErr error
-	if options.embeddingServer != "" && slices.Contains(plan.gates(), gateServer) {
-		runErr = removeServerCredentials(loaded, &plan)
-		if runErr == nil {
-			runErr = runSetupServerBuilds(command, deps, &plan, loaded)
-		}
+	if slices.Contains(plan.gates(), gateServer) {
+		runErr = runSetupServerSteps(command, deps, &plan, loaded)
 	}
 	resultErr := writeSetupProvidersResult(command, deps, nil, &plan, options, plan.writes(), declined)
 	return errors.Join(runErr, resultErr)
@@ -1276,12 +1230,8 @@ func writeSetupProvidersResult(
 	if options.jsonOutput {
 		encoder := jsontext.NewEncoder(command.OutOrStdout(), jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
 
-		disclosures := make(map[string]string)
-		if slices.Contains(plan.gates(), gateServer) {
-			disclosures[gateServer] = gateDisclosure(gateServer, plan)
-		}
 		return json.MarshalEncode(encoder, setupProvidersOutput{
-			Plan: plan.Lanes, Disclosures: disclosures, Applied: applied, DryRun: options.dryRun,
+			Plan: plan.Lanes, Applied: applied, DryRun: options.dryRun,
 			Declined: declined, FollowUps: followUps, Report: report,
 		}, json.Deterministic(true))
 	}
@@ -1462,15 +1412,6 @@ func consentSetupInferenceProfile(
 	return deps.proxy(leaf, []string{name}, nil)
 }
 
-func sameProviderOrigin(a, b string) bool {
-	first, err := providercredentials.EndpointOrigin(a)
-	if err != nil {
-		return false
-	}
-	second, err := providercredentials.EndpointOrigin(b)
-	return err == nil && first == second
-}
-
 func planServerText(loaded *config.Config, options setupProvidersOptions) setupLanePlan {
 	e := loaded.Vector.Embeddings
 	lane := setupLanePlan{Lane: laneTextSearch, Label: "Search by meaning", Provider: "custom", Model: options.embeddingModel}
@@ -1486,25 +1427,28 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	if sameProviderOrigin(e.Endpoint, options.embeddingServer) {
 		key = e.APIKeyEnv
 	}
-	// Kit text requests carry document and query roles. The server applies
-	// its configured Gemini task prefixes per role, so msgvault sends none;
-	// Nomic prefixes stay client-side because the server does not add them.
+	// The server's /embed route encodes text as given, so the client adds
+	// each role's prefix once.
 	doc, query := "", ""
-	if strings.HasPrefix(options.embeddingModel, "nomic-embed-text") {
+	switch {
+	case strings.HasPrefix(options.embeddingModel, setupGeminiModel):
+		doc, query = setupGeminiDocPrefix, setupGeminiQueryPrefix
+	case strings.HasPrefix(options.embeddingModel, setupOllamaTextModel):
 		doc, query = setupOllamaDocPrefix, setupOllamaQueryPrefix
 	}
-	lane.Action, lane.Gate, lane.Reason = planActionEnable, gateServer, "switch and rebuild message embeddings"
+	lane.Action, lane.Gate = planActionEnable, gateServer
+	lane.Reason = "sends message text to " + serverEmbedURL(options.embeddingServer)
+	if loaded.Vector.People.Enabled {
+		lane.Reason += ", plus one attribute document per person"
+	}
+	lane.Reason += "; the whole message index rebuilds"
 	if key == "" && e.APIKeyEnv != "" {
-		lane.Reason += "; previous API key setting will be cleared"
+		lane.Reason += "; api_key_env " + e.APIKeyEnv + " is cleared"
 	}
 	if e.EffectiveAPIFormat() != vector.APIFormatKit || e.Endpoint != options.embeddingServer || e.Model != options.embeddingModel || e.Dimension != options.embeddingDimensions || e.APIKeyEnv != key || e.LocalOnly || e.DocumentPrefix != doc || e.QueryPrefix != query {
 		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
 	}
-	lane.next = []string{"msgvault embeddings build --full-rebuild --yes"}
-	if len(lane.edits) == 0 {
-		lane.next = []string{"msgvault embeddings build --yes"}
-		lane.Reason += "; retries with --full-rebuild only if no current generation matches the configured server"
-	}
+	lane.next = []string{setupServerTextBuild}
 	return lane
 }
 
@@ -1515,8 +1459,8 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 		lane.Action, lane.Reason = planActionSkip, "visual search is disabled"
 		return lane
 	}
-	if !vector.GeminiEmbeddingModel(options.embeddingModel) {
-		lane.Action, lane.Reason = planActionKeep, "model does not support visual embeddings"
+	if !strings.HasPrefix(options.embeddingModel, setupGeminiModel) {
+		lane.Action, lane.Reason = planActionKeep, "the server model does not embed images; photos stay on "+dash(m.Provider)
 		return lane
 	}
 	candidate := m
@@ -1540,45 +1484,59 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 			return lane
 		}
 		if _, err := policy.Authorize(provider.Manifest, voyage.CapabilityImageGIFStill); err == nil {
-			lane.Action, lane.Reason = planActionKeep, "server model cannot embed still GIFs; photos stay on Voyage"
+			lane.Action, lane.Reason = planActionKeep, "Voyage indexes still GIFs, which the server cannot embed; photos stay on Voyage"
 			return lane
 		}
 	}
-	lane.Action, lane.Gate, lane.Provider, lane.Model, lane.Reason = planActionEnable, gateServer, "kit", candidate.Model, "switch and rebuild visual embeddings"
+	lane.Action, lane.Gate, lane.Provider, lane.Model = planActionEnable, gateServer, "kit", candidate.Model
+	lane.Reason = "sends eligible images and video to " + serverEmbedURL(options.embeddingServer) + "; videos over 120 seconds are not indexed; the photo index rebuilds"
 	if candidate.APIKeyEnv == "" && m.APIKeyEnv != "" {
-		lane.Reason += "; previous API key setting will be cleared"
+		lane.Reason += "; api_key_env " + m.APIKeyEnv + " is cleared"
 	}
 	if m.Provider != candidate.Provider || m.Endpoint != candidate.Endpoint || m.Model != candidate.Model || m.Dimension != candidate.Dimension || m.APIKeyEnv != candidate.APIKeyEnv {
 		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "multimodal"}, Values: map[string]any{"provider": "kit", "endpoint": candidate.Endpoint, "model": candidate.Model, "dimension": candidate.Dimension, "api_key_env": candidate.APIKeyEnv}}}
 	}
-	lane.next = []string{"msgvault multimodal build --yes"}
+	lane.next = []string{setupServerVisualBuild}
 	return lane
 }
 
-func runSetupServerBuilds(command *cobra.Command, deps setupProvidersDeps, plan *setupProvidersPlan, loaded *config.Config) error {
-	type step struct {
-		command string
-		run     func() error
+func serverEmbedURL(server string) string { return strings.TrimRight(server, "/") + "/embed" }
+
+func sameProviderOrigin(a, b string) bool {
+	first, err := providercredentials.EndpointOrigin(a)
+	if err != nil {
+		return false
 	}
+	second, err := providercredentials.EndpointOrigin(b)
+	return err == nil && first == second
+}
+
+// runSetupServerSteps finishes a saved server switch. Every run repeats the
+// whole sequence; a full rebuild resumes the generation an earlier run left
+// building. The moved lanes list what is left until every step succeeds.
+func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *setupProvidersPlan, loaded *config.Config) error {
+	var moved []*setupLanePlan
+	textMoved, visualMoved := false, false
+	for i := range plan.Lanes {
+		lane := &plan.Lanes[i]
+		if lane.Gate != gateServer || lane.Action != planActionEnable {
+			continue
+		}
+		moved = append(moved, lane)
+		textMoved = textMoved || lane.Lane == laneTextSearch
+		visualMoved = visualMoved || lane.Lane == laneVisualSearch
+	}
+	// Progress goes to stderr so --json stdout stays one document.
 	progress := &cobra.Command{Use: command.Use}
 	progress.SetContext(command.Context())
 	progress.SetOut(command.ErrOrStderr())
 	progress.SetErr(command.ErrOrStderr())
 	progress.SetIn(command.InOrStdin())
-	var steps []step
-	var textLane, visualLane *setupLanePlan
-	for i := range plan.Lanes {
-		lane := &plan.Lanes[i]
-		if lane.Gate == gateServer && lane.Action == planActionEnable {
-			if lane.Lane == laneTextSearch {
-				textLane = lane
-			}
-			if lane.Lane == laneVisualSearch {
-				visualLane = lane
-			}
-		}
+	type step struct {
+		command string
+		run     func() error
 	}
-	steps = append(steps, step{"msgvault daemon restart", func() error {
+	steps := []step{{"msgvault daemon restart", func() error {
 		snapshot, err := deps.readConfigFile()
 		if err != nil {
 			return err
@@ -1592,54 +1550,37 @@ func runSetupServerBuilds(command *cobra.Command, deps setupProvidersDeps, plan 
 		}
 		plan.restarted = true
 		return nil
-	}})
-	if textLane != nil && loaded.Vector.People.Enabled {
+	}}}
+	if textMoved && loaded.Vector.People.Enabled {
 		steps = append(steps, step{"msgvault person provider consent --semantic-embeddings --yes", func() error { return deps.personConsent(progress) }})
 	}
-	if textLane != nil {
-		buildCommand := "msgvault embeddings build --full-rebuild --yes"
-		if len(textLane.edits) == 0 {
-			buildCommand = "msgvault embeddings build --yes"
-		}
-		steps = append(steps, step{buildCommand, func() error {
-			if len(textLane.edits) == 0 {
-				err := deps.textBuild(progress, false)
-				if err == nil {
-					return nil
-				}
-				if !needsFullRebuild(err) {
-					return err
-				}
-				_, _ = fmt.Fprintln(command.ErrOrStderr(), "No current generation matches the server; running msgvault embeddings build --full-rebuild --yes.")
-				if err := deps.textBuild(progress, true); err != nil {
-					return fmt.Errorf("msgvault embeddings build --full-rebuild --yes: %w", err)
-				}
-				return nil
-			}
-			return deps.textBuild(progress, true)
-		}})
+	if textMoved {
+		steps = append(steps, step{setupServerTextBuild, func() error { return deps.textBuild(progress) }})
 	}
-	if visualLane != nil {
-		steps = append(steps, step{"msgvault multimodal build --yes", func() error { return deps.visualBuild(progress) }})
+	if visualMoved {
+		steps = append(steps, step{setupServerVisualBuild, func() error { return deps.visualBuild(progress) }})
+	}
+	fail := func(failed int, name string, err error) error {
+		var remaining []string
+		for _, next := range steps[failed:] {
+			remaining = append(remaining, next.command)
+		}
+		for _, lane := range moved {
+			lane.next = remaining
+		}
+		return fmt.Errorf("%s failed: %w; run the same `msgvault setup providers` command again to finish the switch", name, err)
+	}
+	if err := removeServerCredentials(loaded, plan); err != nil {
+		return fail(0, "removing stored credentials", err)
 	}
 	for i, item := range steps {
 		_, _ = fmt.Fprintln(command.ErrOrStderr(), item.command)
 		if err := item.run(); err != nil {
-			var remaining []string
-			for _, next := range steps[i:] {
-				remaining = append(remaining, next.command)
-			}
-			if strings.Contains(item.command, " build ") {
-				return fmt.Errorf("%s: %w; remaining commands: %s; after setting a provider credential, run `msgvault daemon restart` before retrying", item.command, err, strings.Join(remaining, "; "))
-			}
-			return fmt.Errorf("%s: %w; remaining commands: %s", item.command, err, strings.Join(remaining, "; "))
+			return fail(i, item.command, err)
 		}
 	}
-	if textLane != nil {
-		textLane.next = nil
-	}
-	if visualLane != nil {
-		visualLane.next = nil
+	for _, lane := range moved {
+		lane.next = nil
 	}
 	return nil
 }
@@ -1655,6 +1596,8 @@ func serverCredentialID(lane string) string {
 	}
 }
 
+// planServerCredentialRemoval names each moved lane's stored key bound to
+// another origin and captures its revision, so only that record is removed.
 func planServerCredentialRemoval(loaded *config.Config, plan *setupProvidersPlan) error {
 	snapshot, err := providercredentials.Read(loaded.TokensDir())
 	if err != nil {
@@ -1680,7 +1623,7 @@ func planServerCredentialRemoval(loaded *config.Config, plan *setupProvidersPlan
 				return fmt.Errorf("read %s credential revision: %w", id, err)
 			}
 			plan.serverCredentials[id] = revision
-			lane.Reason += "; stored credential will be removed; if needed, set a new key with `msgvault credentials set " + id + " --stdin`, then run `msgvault daemon restart`"
+			lane.Reason += "; stored credential for " + id + " will be removed; add a key with `msgvault credentials set " + id + " --stdin`"
 		}
 	}
 	return nil
@@ -1694,7 +1637,7 @@ func removeServerCredentials(loaded *config.Config, plan *setupProvidersPlan) er
 			continue
 		}
 		if _, err := providercredentials.DeleteIfRevision(loaded.TokensDir(), revision, id, func() error { return nil }); err != nil {
-			return fmt.Errorf("remove stored credential for %s: %w; rerun setup providers", id, err)
+			return fmt.Errorf("remove stored credential for %s: %w", id, err)
 		}
 	}
 	return nil

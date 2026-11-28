@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -282,7 +283,7 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		}
 		if !activated {
 			activated, err = activateBuiltGeneration(ctx, backend, runtime.Convergence, gen,
-				cfg.Vector.Embeddings.EffectiveAPIFormat(), out, errOut)
+				cfg.Vector.Embeddings.EffectiveAPIFormat(), out)
 			if err != nil {
 				return err
 			}
@@ -351,19 +352,17 @@ func activateBuiltGeneration(
 	gen vector.GenerationID,
 	apiFormat vector.EmbeddingAPIFormat,
 	stdout io.Writer,
-	stderr io.Writer,
 ) (bool, error) {
 	state, err := checker.CheckConvergence(ctx, gen)
 	if err != nil {
 		return false, fmt.Errorf("check generation convergence: %w", err)
 	}
 	if !state.Complete() {
+		// An incomplete build must fail so callers never report it as done.
 		if apiFormat.PerMessage() && state.PersonCoverageComplete {
-			_, _ = fmt.Fprint(stderr, remainingCoverageHint(gen, state.MessageCoverageMissing))
-		} else {
-			_, _ = fmt.Fprintln(stderr, convergenceError(gen, state))
+			return false, errors.New(strings.TrimSpace(remainingCoverageHint(gen, state.MessageCoverageMissing)))
 		}
-		return false, nil
+		return false, convergenceError(gen, state)
 	}
 	if apiFormat.PerMessage() {
 		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
@@ -474,10 +473,14 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	case err == nil:
 		_, _ = fmt.Fprintf(opts.Stderr, "Using active generation %d (%s).\n", active.ID, active.Fingerprint)
 		return active.ID, false, nil
-	case errors.Is(err, vector.ErrIndexStale), errors.Is(err, vector.ErrNotEnabled), errors.Is(err, vector.ErrIndexBuilding):
-		return 0, false, fmt.Errorf("resolve active generation: %w (hint: %s)", err, fullRebuildHint)
+	case errors.Is(err, vector.ErrIndexBuilding):
+		// Building row vanished between our BuildingGeneration call
+		// and ResolveActive's lookup (e.g. concurrent activation).
+		// Surface the underlying sentinel so the caller can hint at
+		// --full-rebuild.
+		return 0, false, fmt.Errorf("resolve active generation: %w (hint: run with --full-rebuild to start)", err)
 	default:
-		return 0, false, fmt.Errorf("resolve active generation: %w", err)
+		return 0, false, fmt.Errorf("resolve active generation: %w (hint: run with --full-rebuild to start)", err)
 	}
 }
 

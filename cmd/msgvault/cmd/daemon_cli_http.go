@@ -150,16 +150,6 @@ func (e proxiedChildError) reported(err error) bool {
 	return bytes.Contains(e.stderr.tail, []byte(setting))
 }
 
-const fullRebuildHint = "run with --full-rebuild to start"
-
-// needsFullRebuild recognizes the generation hint from a local or proxied build.
-func needsFullRebuild(err error) bool {
-	if child, ok := errors.AsType[proxiedChildError](err); ok {
-		return bytes.Contains(child.stderr.tail, []byte(fullRebuildHint))
-	}
-	return strings.Contains(err.Error(), fullRebuildHint)
-}
-
 func daemonCLIRunCwd(info HTTPStoreInfo, requiresLocalFiles bool) (string, error) {
 	if info.Kind != HTTPStoreLocalDaemon {
 		if requiresLocalFiles {

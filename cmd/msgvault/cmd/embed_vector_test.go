@@ -199,33 +199,32 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 			state := complete
 			tt.mutate(&state)
 			backend := &cliActivationBackend{}
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
 			activated, err := activateBuiltGeneration(t.Context(), backend,
 				cliConvergenceChecker{state: state}, 7, vector.APIFormatVoyageContextual,
-				&stdout, &stderr)
-			require.NoError(err)
+				&stdout)
+			require.Error(err)
 			assert.False(activated)
 			assert.Empty(backend.activateCalls)
 			assert.Empty(stdout.String())
-			assert.Contains(stderr.String(), tt.want)
-			assert.Contains(stderr.String(), "generation 7 has not converged")
+			assert.Contains(err.Error(), tt.want)
+			assert.Contains(err.Error(), "generation 7 has not converged")
 		})
 	}
 
 	backend := &cliActivationBackend{}
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
 		cliConvergenceChecker{state: complete}, 7, vector.APIFormatVoyageContextual,
-		&stdout, &stderr)
+		&stdout)
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
 	assert.Equal([]int64{9}, backend.sequences)
 	assert.Equal("Generation 7 activated.\n", stdout.String())
-	assert.Empty(stderr.String())
 }
 
-func TestActivateBuiltGeneration_OpenAILegacyHintUnchanged(t *testing.T) {
+func TestActivateBuiltGeneration_OpenAIIncompleteFailsWithHint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	backend := &cliActivationBackend{}
@@ -235,13 +234,13 @@ func TestActivateBuiltGeneration_OpenAILegacyHintUnchanged(t *testing.T) {
 		PersonCoverageComplete:  true,
 		ReconciliationComplete:  true,
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
-	require.NoError(err)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout)
+	require.Error(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
-	assert.Equal(remainingCoverageHint(7, 3), stderr.String())
+	assert.Equal(strings.TrimSpace(remainingCoverageHint(7, 3)), err.Error())
 }
 
 func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T) {
@@ -253,15 +252,14 @@ func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T
 		PersonCoverageComplete:  true,
 		ReconciliationComplete:  true,
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout)
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
 	assert.Empty(backend.sequences, "legacy builds must not require contextual document progress")
 	assert.Equal("Generation 7 activated.\n", stdout.String())
-	assert.Empty(stderr.String())
 }
 
 // TestActivateBuiltGenerationOpenAIReportsPersonCoverage catches the legacy
@@ -277,13 +275,12 @@ func TestActivateBuiltGenerationOpenAIReportsPersonCoverage(t *testing.T) {
 		PersonCoverageMismatched: 2,
 		ReconciliationComplete:   true,
 	}
-	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
-	require.NoError(err)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &bytes.Buffer{})
+	require.Error(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
-	assert.Contains(stderr.String(), "person_coverage_complete=false (mismatched=2, rejected=0)")
+	assert.Contains(err.Error(), "person_coverage_complete=false (mismatched=2, rejected=0)")
 }
 
 func TestRejectedOnlyPersonCoverageReportsTerminalRecoveryOptions(t *testing.T) {
@@ -315,7 +312,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{err: vector.ErrGenerationRetired}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{})
 		assert.False(t, activated)
 		require.ErrorIs(t, err, vector.ErrGenerationRetired)
 		assert.Empty(t, backend.activateCalls)
@@ -326,7 +323,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{activateErr: vector.ErrGenerationRetired}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{state: complete}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{})
 		assert.False(activated)
 		require.ErrorIs(err, vector.ErrGenerationRetired)
 		assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -1113,29 +1110,4 @@ func TestKitMigrationReusesExistingGenerationForIndexAndSearch(t *testing.T) {
 			require.ErrorIs(t, err, vector.ErrIndexStale)
 		})
 	}
-}
-
-type failingActiveGenerationBackend struct {
-	vector.Backend
-	err error
-}
-
-func (b failingActiveGenerationBackend) ActiveGeneration(context.Context) (vector.Generation, error) {
-	return vector.Generation{}, b.err
-}
-
-func TestPickEmbedGenerationRebuildHintOnlyForStaleOrMissing(t *testing.T) {
-	backend := openTestBackend(t)
-	ctx := t.Context()
-	id, err := backend.CreateGeneration(ctx, "old", 4, "old:4")
-	require.NoError(t, err)
-	require.NoError(t, backend.ActivateGeneration(ctx, id, true))
-	opts := embedGenerationOpts{Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
-	_, _, err = pickEmbedGeneration(ctx, backend, opts)
-	require.ErrorIs(t, err, vector.ErrIndexStale)
-	assert.Contains(t, err.Error(), fullRebuildHint)
-	databaseErr := errors.New("database unavailable")
-	_, _, err = pickEmbedGeneration(ctx, failingActiveGenerationBackend{Backend: backend, err: databaseErr}, opts)
-	require.ErrorIs(t, err, databaseErr)
-	assert.NotContains(t, err.Error(), fullRebuildHint)
 }

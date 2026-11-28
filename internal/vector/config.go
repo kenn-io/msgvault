@@ -818,9 +818,3 @@ func (c *Config) ApplyDefaults() {
 	// StripQuotesEnabled / StripSignaturesEnabled helpers resolve the
 	// effective value.
 }
-
-// GeminiQueryPrefix identifies search queries to Gemini.
-const GeminiQueryPrefix = "task: search result | query: "
-
-// GeminiEmbeddingModel reports whether model uses the Gemini embedding prefixes.
-func GeminiEmbeddingModel(model string) bool { return strings.HasPrefix(model, "gemini-embedding-2") }
