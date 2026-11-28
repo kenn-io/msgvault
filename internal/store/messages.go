@@ -3651,6 +3651,10 @@ func (s *Store) withConversationPolicyReplyTx(ctx context.Context, sourceID int6
 func (s *Store) withConversationPolicySharedTx(
 	ctx context.Context, afterFence func(*loggedTx) error, write func(*loggedTx) error,
 ) error {
+	if tx := writableSnapshot(ctx, s.db.DB); tx != nil && tx.conversationPolicyShared {
+		// The enclosing transaction took the fence before its other locks.
+		return s.withTxLockedContext(ctx, nil, afterFence, write)
+	}
 	if !s.IsPostgreSQL() {
 		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyShared)
 		if err != nil {

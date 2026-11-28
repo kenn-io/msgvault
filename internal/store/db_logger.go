@@ -246,6 +246,10 @@ type loggedTx struct {
 
 	// Set only after this transaction successfully fences a running sync run.
 	syncGenerationFenced bool
+
+	// conversationPolicyShared is set when this transaction holds the shared
+	// conversation policy fence until it ends, so nested writes reuse it.
+	conversationPolicyShared bool
 }
 
 // callerTransaction never opens a connection or changes transaction ownership.

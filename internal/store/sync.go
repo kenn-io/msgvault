@@ -221,19 +221,36 @@ func (s *Store) withSyncSourceWriteContext(
 // that transaction instead of opening their own, so their writes commit or
 // roll back together and pass the sync-generation fence once.
 //
-// The transaction holds the shared identity lock, the sync maintenance gate,
-// the source row, and the sync fence until fn returns, so fn must not wait on
-// the network. A write that needs the exclusive identity lock, such as
-// creating a participant, fails inside it; make those writes first.
+// The transaction holds the shared conversation policy fence, the shared
+// identity lock, the sync maintenance gate, the source row, and the sync fence
+// until fn returns, so fn must not wait on the network. A write that needs the
+// exclusive identity lock, such as creating a participant, fails inside it;
+// make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyShared)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
-		// Take the identity row first, as BeginExclusive and attribution
-		// writes do, then the gate, the source row, and the fence. Taking the
-		// gate first deadlocks with a source removal that holds the identity
-		// row and waits to lock sync_runs.
+		// Take the policy fence first, as a policy refresh does, then the
+		// identity row, as BeginExclusive and attribution writes do, then the
+		// gate, the source row, and the sync fence. A reply or activity write
+		// inside the page reuses the policy fence; taking it there, after these
+		// locks, deadlocks with a refresh waiting on the identity row. Taking
+		// the gate before the identity row deadlocks with a source removal
+		// that holds the identity row and waits to lock sync_runs.
+		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+				return err
+			}
+		}
+		tx.conversationPolicyShared = true
 		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 			return err
 		}
