@@ -252,25 +252,26 @@ func (e EmbeddingsConfig) Validate() error {
 	if e.LocalOnly && !e.LocalCompatible() {
 		return errors.New("vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions")
 	}
-	if e.IdentityDestination() == "" {
-		return errors.New("vector.embeddings.endpoint: required")
-	}
-	u, err := url.Parse(e.IdentityDestination())
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("vector.embeddings.endpoint: must be an http or https URL with a host")
-	}
-	if u.User != nil {
-		return errors.New("vector.embeddings.endpoint: must not contain credentials")
-	}
-	if u.RawQuery != "" {
-		return errors.New("vector.embeddings.endpoint: must not contain a query")
-	}
-	if u.Fragment != "" {
-		return errors.New("vector.embeddings.endpoint: must not contain a fragment")
-	}
 	if e.EffectiveAPIFormat() == APIFormatKit {
 		if err := ValidateKitBaseURL(e.Endpoint); err != nil {
 			return fmt.Errorf("vector.embeddings.endpoint: %w", err)
+		}
+	} else {
+		if e.IdentityDestination() == "" {
+			return errors.New("vector.embeddings.endpoint: required")
+		}
+		u, err := url.Parse(e.IdentityDestination())
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return errors.New("vector.embeddings.endpoint: must be an http or https URL with a host")
+		}
+		if u.User != nil {
+			return errors.New("vector.embeddings.endpoint: must not contain credentials")
+		}
+		if u.RawQuery != "" {
+			return errors.New("vector.embeddings.endpoint: must not contain a query")
+		}
+		if u.Fragment != "" {
+			return errors.New("vector.embeddings.endpoint: must not contain a fragment")
 		}
 	}
 	if e.Model == "" {
@@ -556,6 +557,9 @@ func (c *Config) GenerationFingerprint() string {
 	}
 	return fp
 }
+
+// GeminiQueryPrefix is the search query prefix for Gemini embedding models.
+const GeminiQueryPrefix = "task: search result | query: "
 
 // destinationFingerprint hashes the normalized embedding destination so
 // generation identity follows the server without recording its URL.

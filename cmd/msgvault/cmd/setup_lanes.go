@@ -60,7 +60,7 @@ const (
 	setupOllamaQueryPrefix = "search_query: "
 	setupGeminiModel       = "gemini-embedding-2"
 	setupGeminiDocPrefix   = "title: none | text: "
-	setupGeminiQueryPrefix = "task: search result | query: "
+	setupGeminiQueryPrefix = vector.GeminiQueryPrefix
 	setupServerTextBuild   = "text index build"
 	setupServerTextRetry   = "rerun the same `msgvault setup providers` command"
 	setupServerVisualBuild = "msgvault multimodal build --yes"
