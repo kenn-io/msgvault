@@ -4,7 +4,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -23,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/voyage"
-	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
@@ -35,27 +33,9 @@ import (
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
 
-type setupWalkBackend struct {
-	text, media int
-}
-
-func (b *setupWalkBackend) Encode(_ context.Context, dim int, inputs []embedclient.Input) ([][]float32, error) {
-	result := make([][]float32, len(inputs))
-	for i, input := range inputs {
-		if input.MediaType != "" {
-			b.media++
-		} else {
-			b.text++
-		}
-		result[i] = make([]float32, dim)
-		result[i][0] = 1
-	}
-	return result, nil
-}
-
 func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	ctx := t.Context()
-	backend := &setupWalkBackend{}
+	backend := &testutil.KitBackend{}
 	server := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2", "nomic-embed-text"}))
 	t.Cleanup(server.Close)
 	oldCount := 0
@@ -137,15 +117,16 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	args := []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "1024", "--yes"}
 	_, err = runServerSetup(t, deps, nil, args...)
 	require.ErrorContains(t, err, "synthetic visual interruption")
-	textCount := backend.text
+	textCount, _ := backend.Counts()
 	require.Positive(t, textCount)
 	before := embedGenByID(t, f.dir)
 	assert.NotEqual(t, oldGeneration, before)
 	_, err = runServerSetup(t, deps, nil, args...)
 	require.NoError(t, err)
-	assert.Equal(t, textCount, backend.text)
+	textAfter, mediaAfter := backend.Counts()
+	assert.Equal(t, textCount, textAfter)
 	assert.Equal(t, before, embedGenByID(t, f.dir))
-	assert.Equal(t, 3, backend.media)
+	assert.Equal(t, 3, mediaAfter)
 	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
@@ -157,7 +138,8 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	_, err = runServerSetup(t, deps, nil, args...)
 	require.NoError(t, err)
 	assert.Equal(t, visualConfig, f.load(t).Vector.Multimodal)
-	assert.Equal(t, 3, backend.media)
+	_, mediaAfter = backend.Counts()
+	assert.Equal(t, 3, mediaAfter)
 	newClient, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = newClient.Close() })
