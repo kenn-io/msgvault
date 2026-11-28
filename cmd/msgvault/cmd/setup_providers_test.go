@@ -1885,3 +1885,48 @@ dimension = 1024
 	require.NoError(t, err)
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID))
 }
+
+func TestEmbeddingServerJSONDisclosure(t *testing.T) {
+	f := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "http://old.example/v1"
+model = "nomic-embed-text"
+dimension = 768
+[vector.multimodal]
+enabled = true
+provider = "kit"
+endpoint = "http://old.example/v1"
+model = "gemini-embedding-2"
+dimension = 1024
+`)
+	out, err := f.run(t, "providers", "--embedding-server", "http://server.example/v1", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "1024", "--dry-run", "--json")
+	require.NoError(t, err)
+	var result setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	assert.Contains(t, result.Disclosures[gateServer], "http://server.example/v1")
+	assert.Contains(t, result.Disclosures[gateServer], "120 seconds")
+	assert.Contains(t, result.Disclosures[gateServer], "unavailable")
+}
+
+func TestEmbeddingServerBuildFailureIncludesCredentialRestart(t *testing.T) {
+	f := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "http://server.example/v1"
+model = "nomic-embed-text"
+dimension = 768
+`)
+	loaded := f.load(t)
+	options := setupProvidersOptions{embeddingServer: "http://server.example/v1", embeddingModel: "nomic-embed-text", embeddingDimensions: 768}
+	plan := planSetupProviders(loaded, setupDetection{}, options, time.Now())
+	deps := f.deps(t)
+	deps.restart = func(*cobra.Command, *config.Config) error { return nil }
+	deps.textBuild = func(*cobra.Command, bool) error { return errors.New("build failed") }
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(io.Discard)
+	err := runSetupServerBuilds(cmd, deps, &plan, loaded)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "msgvault daemon restart")
+}

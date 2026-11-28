@@ -846,7 +846,7 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 		for _, lane := range plan.Lanes {
 			id := serverCredentialID(lane.Lane)
 			if _, ok := plan.serverCredentials[id]; ok && lane.Gate == gateServer && lane.Action == planActionEnable {
-				lines = append(lines, "Setup removes the stored credential for "+id+". If the server needs a key, set it afterward with `msgvault credentials set "+id+" --stdin`.")
+				lines = append(lines, "Setup removes the stored credential for "+id+". If the server needs a key, set it afterward with `msgvault credentials set "+id+" --stdin`, then run `msgvault daemon restart`.")
 			}
 		}
 		lines = append(lines, "Setup starts or restarts the daemon, then rebuilds. Semantic search may be unavailable until the rebuild finishes.")
@@ -925,12 +925,13 @@ func writeSetupPlan(w io.Writer, configPath string, plan *setupProvidersPlan) {
 }
 
 type setupProvidersOutput struct {
-	Plan      []setupLanePlan `json:"plan"`
-	Applied   bool            `json:"applied"`
-	DryRun    bool            `json:"dry_run"`
-	Declined  []string        `json:"declined,omitempty"`
-	FollowUps []string        `json:"follow_ups,omitempty"`
-	Report    laneReport      `json:"report"`
+	Plan        []setupLanePlan   `json:"plan"`
+	Disclosures map[string]string `json:"disclosures,omitempty"`
+	Applied     bool              `json:"applied"`
+	DryRun      bool              `json:"dry_run"`
+	Declined    []string          `json:"declined,omitempty"`
+	FollowUps   []string          `json:"follow_ups,omitempty"`
+	Report      laneReport        `json:"report"`
 }
 
 func newSetupProvidersCommand(deps setupProvidersDeps) *cobra.Command {
@@ -1275,8 +1276,12 @@ func writeSetupProvidersResult(
 	if options.jsonOutput {
 		encoder := jsontext.NewEncoder(command.OutOrStdout(), jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
 
+		disclosures := make(map[string]string)
+		if slices.Contains(plan.gates(), gateServer) {
+			disclosures[gateServer] = gateDisclosure(gateServer, plan)
+		}
 		return json.MarshalEncode(encoder, setupProvidersOutput{
-			Plan: plan.Lanes, Applied: applied, DryRun: options.dryRun,
+			Plan: plan.Lanes, Disclosures: disclosures, Applied: applied, DryRun: options.dryRun,
 			Declined: declined, FollowUps: followUps, Report: report,
 		}, json.Deterministic(true))
 	}
@@ -1615,6 +1620,9 @@ func runSetupServerBuilds(command *cobra.Command, deps setupProvidersDeps, plan 
 			for _, next := range steps[i:] {
 				remaining = append(remaining, next.command)
 			}
+			if strings.Contains(item.command, " build ") {
+				return fmt.Errorf("%s: %w; remaining commands: %s; after setting a provider credential, run `msgvault daemon restart` before retrying", item.command, err, strings.Join(remaining, "; "))
+			}
 			return fmt.Errorf("%s: %w; remaining commands: %s", item.command, err, strings.Join(remaining, "; "))
 		}
 	}
@@ -1663,7 +1671,7 @@ func planServerCredentialRemoval(loaded *config.Config, plan *setupProvidersPlan
 				return fmt.Errorf("read %s credential revision: %w", id, err)
 			}
 			plan.serverCredentials[id] = revision
-			lane.Reason += "; stored credential will be removed; if needed, set a new key with `msgvault credentials set " + id + " --stdin`"
+			lane.Reason += "; stored credential will be removed; if needed, set a new key with `msgvault credentials set " + id + " --stdin`, then run `msgvault daemon restart`"
 		}
 	}
 	return nil
