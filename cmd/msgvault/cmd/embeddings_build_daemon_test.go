@@ -21,7 +21,6 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -51,22 +50,55 @@ func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 	}
 }
 
-func TestSetupTextBuildRequestsBackstop(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
-		var request daemonclient.CLIRunRequest
-		if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir, cfg.Data.DataDir = dir, dir
+	cfg.Vector.Enabled = true
+	cfg.Vector.DBPath = filepath.Join(dir, "vectors.db")
+	cfg.Vector.Embeddings.Model = "test-model"
+	cfg.Vector.Embeddings.Dimension = 4
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
 			return
 		}
-		assert.Equal(t, []string{"embeddings", "build", "--setup-if-needed", "--backstop", "--yes"}, request.Args)
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		_, _ = w.Write([]byte("{\"type\":\"complete\"}\n"))
-	})
-	server := httptest.NewServer(mux)
+		requests.Add(int32(len(body.Input)))
+		assert.NoError(t, writeFakeEmbeddingResponse(w, len(body.Input), 4))
+	}))
+	t.Cleanup(provider.Close)
+	cfg.Vector.Embeddings.Endpoint = provider.URL
+	st, err := store.OpenForTest(ctx, cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchemaContext(ctx))
+	_, messageID, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "first", "First", "First message")
+	require.NoError(t, err)
+	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	gen, err := backend.CreateGeneration(ctx, cfg.Vector.Embeddings.Model, 4, cfg.Vector.GenerationFingerprint())
+	require.NoError(t, err)
+	_, err = backend.DB().ExecContext(ctx, `INSERT INTO embed_watermark (generation_id, watermark_id) VALUES (?, ?)`, gen, messageID)
+	require.NoError(t, err)
+	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: api.NewSerialOperationGate()}
+	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: testDiscardLogger()}).Router())
 	t.Cleanup(server.Close)
 	cmd := &cobra.Command{}
 	cmd.SetContext(configureRemoteSyncTest(t, server.URL))
 	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
+	active, err := backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, active)
+	assert.Equal(t, gen, active.ID)
+	missing, err := st.MissingCount(ctx, int64(gen))
+	require.NoError(t, err)
+	assert.Zero(t, missing)
+	assert.Equal(t, int32(1), requests.Load())
 }
 
 func TestManagedEmbeddingsReportsGateWait(t *testing.T) {
