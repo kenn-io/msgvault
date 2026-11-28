@@ -623,6 +623,18 @@ func TestConversationPolicyRefreshDue(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, f.tier(t))
 	assertions.False(due(later.Add(time.Second)))
 
+	// A roster repair hides the room's size until it finishes. Clearing the
+	// marker must leave a refresh request, so a failed final refresh is
+	// retried by the minute loop even with no activity or identity change.
+	requirements.NoError(f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, true))
+	assertions.True(due(later.Add(time.Second)), "starting a roster repair is due")
+	refresh(later.Add(time.Second))
+	assertions.False(due(later.Add(2 * time.Second)))
+	requirements.NoError(f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, false))
+	assertions.True(due(later.Add(2*time.Second)), "finishing a roster repair is due")
+	refresh(later.Add(2 * time.Second))
+	assertions.False(due(later.Add(3 * time.Second)))
+
 	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES (?, 'unclassified', 'group_chat', 'Unclassified')`), f.source)
 	requirements.NoError(err)
 	assertions.True(due(later.Add(time.Second)), "a room without a policy row needs classification")
@@ -664,4 +676,30 @@ func TestConversationPolicyRefreshDueAppliesOverridesOutsideAutomaticSources(t *
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT effective_tier FROM conversation_policy WHERE conversation_id = ?`), room).Scan(&tier))
 	assertions.Equal(string(conversationpolicy.Cold), tier)
 	assertions.False(due(activityNow.Add(2 * time.Second)))
+}
+
+// A roster repair marker and the room's refresh request commit together. If
+// the request cannot be saved, the marker stays as it was, so the provider's
+// retry repeats the change instead of finding it already done.
+func TestConversationRosterRepairMarkerCommitsWithRefreshRequest(t *testing.T) {
+	f := newActivityFixture(t)
+	if f.s.IsPostgreSQL() {
+		t.Skip("a SQLite trigger injects the request failure")
+	}
+	marker := func() string {
+		t.Helper()
+		metadata, err := f.s.GetConversationMetadataContext(t.Context(), f.room)
+		require.NoError(t, err)
+		return metadata.String
+	}
+	_, err := f.s.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_policy_refresh_request BEFORE INSERT ON archive_metadata
+		WHEN NEW.key LIKE 'conversation_policy_activity_dirty:%' BEGIN SELECT RAISE(ABORT, 'refresh request blocked'); END`)
+	require.NoError(t, err)
+	require.Error(t, f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, true))
+	assert.NotContains(t, marker(), "roster_repair_pending")
+
+	_, err = f.s.DB().ExecContext(t.Context(), `DROP TRIGGER reject_policy_refresh_request`)
+	require.NoError(t, err)
+	require.NoError(t, f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, true))
+	assert.Contains(t, marker(), "roster_repair_pending")
 }
