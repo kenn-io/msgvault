@@ -1676,6 +1676,10 @@ enabled = true
 	opts := setupProvidersOptions{embeddingServer: "http://server.example/v1", embeddingModel: "nomic-embed-text", embeddingDimensions: 768}
 	assert.Equal(t, planActionKeep, planServerText(f.load(t), opts).Action)
 	assert.Equal(t, planActionKeep, planServerVisual(f.load(t), opts).Action)
+	opts.embeddingModel, opts.embeddingDimensions = "gemini-embedding-2", 768
+	visual := planServerVisual(f.load(t), opts)
+	assert.Equal(t, planActionKeep, visual.Action)
+	assert.Contains(t, visual.Reason, "1024")
 }
 
 func TestEmbeddingServerStepsConsentAndFallback(t *testing.T) {
@@ -1708,7 +1712,7 @@ training_posture = "provider-declared"
 			return nil
 		}
 		calls = append(calls, "build")
-		return errors.New("no active generation")
+		return errors.New("no active generation (hint: run with --full-rebuild to start)")
 	}
 	options := setupProvidersOptions{embeddingServer: "http://server.example/v1", embeddingModel: "gemini-embedding-2", embeddingDimensions: 1024}
 	loaded := f.load(t)
@@ -1953,5 +1957,53 @@ func TestEmbeddingServerTextUsesKitRoles(t *testing.T) {
 			assert.Equal(t, tc.doc, values["document_prefix"])
 			assert.Equal(t, tc.query, values["query_prefix"])
 		})
+	}
+}
+
+func TestEmbeddingServerRetryDoesNotRebuildOnOtherErrors(t *testing.T) {
+	f := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+api_format = "kit"
+endpoint = "http://server.example/v1"
+model = "gemini-embedding-2"
+dimension = 1024
+`)
+	loaded := f.load(t)
+	options := setupProvidersOptions{embeddingServer: "http://server.example/v1", embeddingModel: "gemini-embedding-2", embeddingDimensions: 1024}
+	plan := planSetupProviders(loaded, setupDetection{}, options, time.Now())
+	require.Empty(t, plan.Lanes[0].edits)
+	deps := f.deps(t)
+	var calls []string
+	deps.restart = func(*cobra.Command, *config.Config) error { calls = append(calls, "restart"); return nil }
+	providerErr := errors.New("provider unavailable")
+	deps.textBuild = func(_ *cobra.Command, full bool) error {
+		if full {
+			calls = append(calls, "full")
+			return nil
+		}
+		calls = append(calls, "build")
+		return providerErr
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetErr(io.Discard)
+	err := runSetupServerBuilds(cmd, deps, &plan, loaded)
+	require.ErrorIs(t, err, providerErr)
+	assert.Equal(t, []string{"restart", "build"}, calls)
+}
+
+func TestEmbeddingServerRebuildHintFromChild(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "child hint", err: proxiedChildError{stderr: &childStderr{tail: []byte("hint: " + fullRebuildHint)}}, want: true},
+		{name: "child failure", err: proxiedChildError{stderr: &childStderr{tail: []byte("provider unavailable")}}},
+		{name: "local hint", err: errors.New(fullRebuildHint), want: true},
+		{name: "local failure", err: errors.New("provider unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, needsFullRebuild(tc.err)) })
 	}
 }

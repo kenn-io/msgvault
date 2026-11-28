@@ -1114,3 +1114,28 @@ func TestKitMigrationReusesExistingGenerationForIndexAndSearch(t *testing.T) {
 		})
 	}
 }
+
+type failingActiveGenerationBackend struct {
+	vector.Backend
+	err error
+}
+
+func (b failingActiveGenerationBackend) ActiveGeneration(context.Context) (vector.Generation, error) {
+	return vector.Generation{}, b.err
+}
+
+func TestPickEmbedGenerationRebuildHintOnlyForStaleOrMissing(t *testing.T) {
+	backend := openTestBackend(t)
+	ctx := t.Context()
+	id, err := backend.CreateGeneration(ctx, "old", 4, "old:4")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(ctx, id, true))
+	opts := embedGenerationOpts{Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
+	_, _, err = pickEmbedGeneration(ctx, backend, opts)
+	require.ErrorIs(t, err, vector.ErrIndexStale)
+	assert.Contains(t, err.Error(), fullRebuildHint)
+	databaseErr := errors.New("database unavailable")
+	_, _, err = pickEmbedGeneration(ctx, failingActiveGenerationBackend{Backend: backend, err: databaseErr}, opts)
+	require.ErrorIs(t, err, databaseErr)
+	assert.NotContains(t, err.Error(), fullRebuildHint)
+}

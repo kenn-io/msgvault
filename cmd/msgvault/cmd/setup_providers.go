@@ -1501,6 +1501,10 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
 	}
 	lane.next = []string{"msgvault embeddings build --full-rebuild --yes"}
+	if len(lane.edits) == 0 {
+		lane.next = []string{"msgvault embeddings build --yes"}
+		lane.Reason += "; retries with --full-rebuild only if no current generation matches the configured server"
+	}
 	return lane
 }
 
@@ -1520,7 +1524,7 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 	if !sameProviderOrigin(m.Endpoint, options.embeddingServer) {
 		candidate.APIKeyEnv = ""
 	}
-	if err := candidate.Validate(); err != nil {
+	if err := candidate.ValidateWithValidatedKitEndpoint(); err != nil {
 		lane.Action, lane.Reason = planActionKeep, err.Error()
 		return lane
 	}
@@ -1599,10 +1603,14 @@ func runSetupServerBuilds(command *cobra.Command, deps setupProvidersDeps, plan 
 		}
 		steps = append(steps, step{buildCommand, func() error {
 			if len(textLane.edits) == 0 {
-				if err := deps.textBuild(progress, false); err == nil {
+				err := deps.textBuild(progress, false)
+				if err == nil {
 					return nil
 				}
-				_, _ = fmt.Fprintln(command.ErrOrStderr(), "msgvault embeddings build --full-rebuild --yes")
+				if !needsFullRebuild(err) {
+					return err
+				}
+				_, _ = fmt.Fprintln(command.ErrOrStderr(), "No current generation matches the server; running msgvault embeddings build --full-rebuild --yes.")
 				if err := deps.textBuild(progress, true); err != nil {
 					return fmt.Errorf("msgvault embeddings build --full-rebuild --yes: %w", err)
 				}

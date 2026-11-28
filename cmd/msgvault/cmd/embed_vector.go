@@ -474,14 +474,10 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	case err == nil:
 		_, _ = fmt.Fprintf(opts.Stderr, "Using active generation %d (%s).\n", active.ID, active.Fingerprint)
 		return active.ID, false, nil
-	case errors.Is(err, vector.ErrIndexBuilding):
-		// Building row vanished between our BuildingGeneration call
-		// and ResolveActive's lookup (e.g. concurrent activation).
-		// Surface the underlying sentinel so the caller can hint at
-		// --full-rebuild.
-		return 0, false, fmt.Errorf("resolve active generation: %w (hint: run with --full-rebuild to start)", err)
+	case errors.Is(err, vector.ErrIndexStale), errors.Is(err, vector.ErrNotEnabled), errors.Is(err, vector.ErrIndexBuilding):
+		return 0, false, fmt.Errorf("resolve active generation: %w (hint: %s)", err, fullRebuildHint)
 	default:
-		return 0, false, fmt.Errorf("resolve active generation: %w (hint: run with --full-rebuild to start)", err)
+		return 0, false, fmt.Errorf("resolve active generation: %w", err)
 	}
 }
 
