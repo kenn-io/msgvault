@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -22,7 +21,6 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document/voyage"
-	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -462,12 +460,8 @@ func validateSetupProvidersOptions(options setupProvidersOptions) error {
 		if options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0 {
 			return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
 		}
-		if err := (embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: options.embeddingServer, TrustPrivateNetwork: true}).Validate(); err != nil {
+		if err := vector.ValidateKitBaseURL(options.embeddingServer); err != nil {
 			return fmt.Errorf("--embedding-server: %w", err)
-		}
-		endpoint, err := url.Parse(options.embeddingServer)
-		if err != nil || strings.HasSuffix(strings.TrimRight(endpoint.Path, "/"), "/embed") || strings.HasSuffix(strings.TrimRight(endpoint.Path, "/"), "/embeddings") {
-			return errors.New("--embedding-server must be a base URL, without /embed or /embeddings")
 		}
 	}
 
@@ -641,12 +635,19 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options setupProvidersOptions) setupLanePlan {
 	lane := setupLanePlan{Lane: lanePersonSearch, Label: "Semantic people search"}
 	switch {
+	case loaded.Vector.Enabled && loaded.Vector.People.Enabled && textLaneGate(plan) == gateServer:
+		lane.Action, lane.Gate = planActionEnable, gateServer
+		lane.Reason = "people search sends one attribute document per person; retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
+		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "people"}, Values: map[string]any{"retention_posture": options.personRetentionPosture, "training_posture": options.personTrainingPosture}}}
 	case loaded.Vector.Enabled && loaded.Vector.People.Enabled:
 		lane.Action = planActionKeep
 		lane.Reason = "already enabled"
 	case !plan.laneOn(laneTextSearch):
 		lane.Action = planActionSkip
 		lane.Reason = "requires search by meaning"
+	case textLaneGate(plan) == gateServer:
+		lane.Action = planActionSkip
+		lane.Reason = "people search is disabled; configure [vector.people] and its postures, then run `msgvault person provider consent --semantic-embeddings --yes`"
 	case textLaneProvider(plan) == "custom":
 		lane.Action = planActionSkip
 		lane.Reason = "custom hosted provider: configure [vector.people] and its postures explicitly, then run `msgvault person provider consent --semantic-embeddings --yes`"
@@ -972,7 +973,7 @@ The people sweep can send archive excerpts and infer personal attributes.
 func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options setupProvidersOptions) error {
 	options.embeddingServer = strings.TrimSpace(options.embeddingServer)
 	options.embeddingModel = strings.TrimSpace(options.embeddingModel)
-	if (command.Flags().Changed("embedding-server") || command.Flags().Changed("embedding-model") || command.Flags().Changed("embedding-dimensions")) && (options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0) {
+	if (command.Flags().Changed("embedding-server") || command.Flags().Changed("embedding-model") || command.Flags().Changed("embedding-dimensions")) && options.embeddingServer == "" && options.embeddingModel == "" && options.embeddingDimensions == 0 {
 		return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
 	}
 	if err := validateSetupProvidersOptions(options); err != nil {
@@ -1002,6 +1003,9 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	loaded, err := deps.loadConfig(before)
 	if err != nil {
 		return err
+	}
+	if options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/") && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture")) {
+		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
 	if options.providerID != "" && loaded.People.Sweep.Enabled {
 		return errors.New("people sweep is already enabled; use person provider add and person provider use to change providers")
@@ -1457,7 +1461,7 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	if e.EffectiveAPIFormat() != vector.APIFormatKit || e.Endpoint != options.embeddingServer || e.Model != options.embeddingModel || e.Dimension != options.embeddingDimensions || e.APIKeyEnv != key || e.LocalOnly || e.DocumentPrefix != doc || e.QueryPrefix != query {
 		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
 	}
-	lane.next = []string{setupServerTextBuild}
+	lane.next = []string{setupServerTextRetry}
 	return lane
 }
 
@@ -1572,7 +1576,11 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 	fail := func(failed int, name string, err error) error {
 		var remaining []string
 		for _, next := range steps[failed:] {
-			remaining = append(remaining, next.command)
+			if next.command == setupServerTextBuild {
+				remaining = append(remaining, setupServerTextRetry)
+			} else {
+				remaining = append(remaining, next.command)
+			}
 		}
 		for _, lane := range moved {
 			lane.next = remaining

@@ -856,3 +856,13 @@ func TestKitTextFormatValidationAndFingerprint(t *testing.T) {
 	cfg.Embeddings.APIFormat = "unknown"
 	assert.ErrorContains(t, cfg.Embeddings.Validate(), `"kit"`)
 }
+
+func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
+	for _, endpoint := range []string{"https://server.example/v1/embed", "https://server.example/v1/embeddings/"} {
+		t.Run(endpoint, func(t *testing.T) {
+			cfg := validConfig().Embeddings
+			cfg.APIFormat, cfg.Endpoint = APIFormatKit, endpoint
+			assert.Error(t, cfg.Validate())
+		})
+	}
+}

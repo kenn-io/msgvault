@@ -268,6 +268,11 @@ func (e EmbeddingsConfig) Validate() error {
 	if u.Fragment != "" {
 		return errors.New("vector.embeddings.endpoint: must not contain a fragment")
 	}
+	if e.EffectiveAPIFormat() == APIFormatKit {
+		if err := ValidateKitBaseURL(e.Endpoint); err != nil {
+			return fmt.Errorf("vector.embeddings.endpoint: %w", err)
+		}
+	}
 	if e.Model == "" {
 		return fmt.Errorf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", e.Fingerprint())
 	}
@@ -284,6 +289,18 @@ func (e EmbeddingsConfig) Validate() error {
 	}
 	if e.BatchSize <= 0 {
 		return fmt.Errorf("vector.embeddings.batch_size: must be positive, got %d", e.BatchSize)
+	}
+	return nil
+}
+
+// ValidateKitBaseURL checks the base URL used by Kit's embedding route.
+func ValidateKitBaseURL(endpoint string) error {
+	if err := (embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: endpoint, TrustPrivateNetwork: true}).Validate(); err != nil {
+		return fmt.Errorf("invalid Kit endpoint: %w", err)
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embed") || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embeddings") {
+		return errors.New("must be a base URL, without /embed or /embeddings")
 	}
 	return nil
 }

@@ -25,7 +25,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
@@ -1682,6 +1681,7 @@ dimension = 1024
 				assert.Contains(t, text.Reason+" | "+visualLane.Reason, tc.reason)
 			}
 			if tc.wantText == planActionEnable {
+				assert.NotContains(t, plan.Lanes[1].Reason, "custom hosted provider")
 				require.Len(t, text.edits, 1)
 				values := text.edits[0].Values
 				assert.Equal(t, "kit", values["api_format"])
@@ -1737,6 +1737,30 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 			assert.Equal(t, content, f.readConfig(t))
 		})
 	}
+}
+
+func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+`)
+	deps := f.deps(t)
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+	_, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
+	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "retention=30 days, training=allowed")
+	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--yes")...)
+	require.NoError(t, err)
+	assert.Equal(t, "30 days", f.load(t).Vector.People.RetentionPosture)
+	assert.Equal(t, "allowed", f.load(t).Vector.People.TrainingPosture)
+	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.NoError(t, err)
+	assert.Equal(t, "30 days", f.load(t).Vector.People.RetentionPosture)
+	assert.Equal(t, "allowed", f.load(t).Vector.People.TrainingPosture)
 }
 
 func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
@@ -1855,7 +1879,7 @@ training_posture = "provider-declared"
 				steps.fail[all[failed]] = errors.New("step failed")
 			}
 			steps.install(&deps)
-			stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
+			stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--retention-posture", "provider-declared", "--training-posture", "provider-declared", "--yes", "--json")...)
 			var result setupProvidersOutput
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout holds one JSON document")
 			if failed == len(all) {
@@ -1868,7 +1892,11 @@ training_posture = "provider-declared"
 			assert.Contains(t, err.Error(), "run the same `msgvault setup providers` command again")
 			assert.Equal(t, all[:failed+1], steps.calls)
 			for _, step := range all[failed:] {
-				assert.Contains(t, result.FollowUps, commands[step])
+				if step == "text" {
+					assert.Contains(t, result.FollowUps, setupServerTextRetry)
+				} else {
+					assert.Contains(t, result.FollowUps, commands[step])
+				}
 			}
 			if failed == 0 {
 				assert.Equal(t, commands["restart"], result.FollowUps[0])
@@ -1904,14 +1932,12 @@ func TestEmbeddingServerIncompleteBuildFails(t *testing.T) {
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
 	deps.textBuild = func(*cobra.Command) error {
-		incomplete := scheduler.ConvergenceResult{MessageCoverageMissing: 3, PersonCoverageComplete: true, ReconciliationComplete: true}
-		_, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: incomplete}, 7, vector.APIFormatKit, io.Discard)
-		return err
+		return errors.New("3 message(s) needing embedding")
 	}
 	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--yes", "--json")...)
 	require.ErrorContains(t, err, setupServerTextBuild+" failed")
 	assert.Contains(t, err.Error(), "3 message(s) needing embedding")
 	var result setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	assert.Equal(t, []string{setupServerTextBuild}, result.FollowUps)
+	assert.Equal(t, []string{setupServerTextRetry}, result.FollowUps)
 }

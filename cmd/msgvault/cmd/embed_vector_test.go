@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -202,13 +203,12 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 			var stdout bytes.Buffer
 			activated, err := activateBuiltGeneration(t.Context(), backend,
 				cliConvergenceChecker{state: state}, 7, vector.APIFormatVoyageContextual,
-				&stdout)
-			require.Error(err)
+				&stdout, activationOptions{stderr: &stdout})
+			require.NoError(err)
 			assert.False(activated)
 			assert.Empty(backend.activateCalls)
-			assert.Empty(stdout.String())
-			assert.Contains(err.Error(), tt.want)
-			assert.Contains(err.Error(), "generation 7 has not converged")
+			assert.Contains(stdout.String(), tt.want)
+			assert.Contains(stdout.String(), "generation 7 has not converged")
 		})
 	}
 
@@ -216,7 +216,7 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 	var stdout bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
 		cliConvergenceChecker{state: complete}, 7, vector.APIFormatVoyageContextual,
-		&stdout)
+		&stdout, activationOptions{stderr: &stdout})
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -224,7 +224,7 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 	assert.Equal("Generation 7 activated.\n", stdout.String())
 }
 
-func TestActivateBuiltGeneration_OpenAIIncompleteFailsWithHint(t *testing.T) {
+func TestActivateBuiltGeneration_OpenAILegacyHintUnchanged(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	backend := &cliActivationBackend{}
@@ -236,11 +236,18 @@ func TestActivateBuiltGeneration_OpenAIIncompleteFailsWithHint(t *testing.T) {
 	}
 	var stdout bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout)
-	require.Error(err)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, activationOptions{stderr: &stdout})
+	require.NoError(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
-	assert.Equal(strings.TrimSpace(remainingCoverageHint(7, 3)), err.Error())
+	assert.Equal(remainingCoverageHint(7, 3), stdout.String())
+}
+
+func TestActivateBuiltGenerationSetupRejectsIncomplete(t *testing.T) {
+	state := scheduler.ConvergenceResult{MessageCoverageMissing: 3, PersonCoverageComplete: true, ReconciliationComplete: true}
+	activated, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: state}, 7, vector.APIFormatKit, io.Discard, activationOptions{strict: true})
+	require.ErrorContains(t, err, "3 message(s) needing embedding")
+	assert.False(t, activated)
 }
 
 func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T) {
@@ -254,7 +261,7 @@ func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T
 	}
 	var stdout bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, activationOptions{stderr: &stdout})
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -275,12 +282,13 @@ func TestActivateBuiltGenerationOpenAIReportsPersonCoverage(t *testing.T) {
 		PersonCoverageMismatched: 2,
 		ReconciliationComplete:   true,
 	}
+	var output bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &bytes.Buffer{})
-	require.Error(err)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &output, activationOptions{stderr: &output})
+	require.NoError(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
-	assert.Contains(err.Error(), "person_coverage_complete=false (mismatched=2, rejected=0)")
+	assert.Contains(output.String(), "person_coverage_complete=false (mismatched=2, rejected=0)")
 }
 
 func TestRejectedOnlyPersonCoverageReportsTerminalRecoveryOptions(t *testing.T) {
@@ -312,7 +320,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{err: vector.ErrGenerationRetired}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{}, activationOptions{stderr: io.Discard})
 		assert.False(t, activated)
 		require.ErrorIs(t, err, vector.ErrGenerationRetired)
 		assert.Empty(t, backend.activateCalls)
@@ -323,7 +331,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{activateErr: vector.ErrGenerationRetired}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{state: complete}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{}, activationOptions{stderr: io.Discard})
 		assert.False(activated)
 		require.ErrorIs(err, vector.ErrGenerationRetired)
 		assert.Equal([]vector.GenerationID{7}, backend.activateCalls)

@@ -5681,9 +5681,11 @@ Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` t
 2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the Gemini task prefixes for `gemini-embedding-2` and the Nomic prefixes for `nomic-embed-text`, and no prefix for other models.
 3. Visual search moves only with `gemini-embedding-2` at 1024 dimensions. It stays on Voyage when Voyage's probe manifest authorizes still GIFs or cannot be read. The server skips videos over 120 seconds.
 4. Setup saves the config, clears an `api_key_env` setting for a different origin, and removes a stored credential bound to a different origin. If the server needs a key, add one with `msgvault credentials set vector.embeddings --stdin` or `msgvault credentials set vector.multimodal --stdin`.
-5. Setup restarts the daemon, records people search consent when people search is on, then runs `msgvault embeddings build --full-rebuild --yes` and `msgvault multimodal build --yes` for the moved lanes. Semantic search is unavailable until the new index finishes.
+5. Setup restarts the daemon, records people search consent when people search is on, then builds the moved indexes. Semantic search is unavailable until the new text index finishes.
 
-If a step fails, setup stops and names it. Run the same command again: it repeats the restart and rebuilds, resuming an unfinished text index.
+When people search is enabled and its embedding destination changes, pass `--retention-posture` and `--training-posture` with assertions for the new server. Setup shows and records those assertions before sending people data. A rerun against the same server keeps them.
+
+If a step fails, setup stops and names it. Run the same command again: it repeats the restart and build steps, reuses a matching text index, and resumes an unfinished build. A build for a different embedding recipe is retired before the replacement starts; the active index remains in place until the replacement is ready.
 
 Without `--local-embeddings` or `--embedding-server`, setup preserves any existing text model or
 endpoint even if the feature is disabled, and does not replace it when a

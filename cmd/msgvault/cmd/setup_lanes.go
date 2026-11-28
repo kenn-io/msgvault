@@ -60,7 +60,8 @@ const (
 	setupOllamaQueryPrefix = "search_query: "
 	setupGeminiModel       = "gemini-embedding-2"
 	setupGeminiDocPrefix   = "title: none | text: "
-	setupServerTextBuild   = "msgvault embeddings build --full-rebuild --yes"
+	setupServerTextBuild   = "text index build"
+	setupServerTextRetry   = "rerun the same `msgvault setup providers` command"
 	setupServerVisualBuild = "msgvault multimodal build --yes"
 	setupOllamaMaxInput    = 2000
 	setupEmbedCron         = "*/15 * * * *"

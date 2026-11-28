@@ -285,7 +285,7 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		}
 		if !activated {
 			activated, err = activateBuiltGeneration(ctx, backend, runtime.Convergence, gen,
-				cfg.Vector.Embeddings.EffectiveAPIFormat(), out)
+				cfg.Vector.Embeddings.EffectiveAPIFormat(), out, activationOptions{strict: opts.setupIfNeeded, stderr: errOut})
 			if err != nil {
 				return err
 			}
@@ -347,6 +347,11 @@ func runEmbeddingPasses(
 	}
 }
 
+type activationOptions struct {
+	strict bool
+	stderr io.Writer
+}
+
 func activateBuiltGeneration(
 	ctx context.Context,
 	backend vector.Backend,
@@ -354,17 +359,24 @@ func activateBuiltGeneration(
 	gen vector.GenerationID,
 	apiFormat vector.EmbeddingAPIFormat,
 	stdout io.Writer,
+	options activationOptions,
 ) (bool, error) {
 	state, err := checker.CheckConvergence(ctx, gen)
 	if err != nil {
 		return false, fmt.Errorf("check generation convergence: %w", err)
 	}
 	if !state.Complete() {
-		// An incomplete build must fail so callers never report it as done.
+		var incomplete error
 		if apiFormat.PerMessage() && state.PersonCoverageComplete {
-			return false, errors.New(strings.TrimSpace(remainingCoverageHint(gen, state.MessageCoverageMissing)))
+			incomplete = errors.New(strings.TrimSpace(remainingCoverageHint(gen, state.MessageCoverageMissing)))
+		} else {
+			incomplete = convergenceError(gen, state)
 		}
-		return false, convergenceError(gen, state)
+		if options.strict {
+			return false, incomplete
+		}
+		_, _ = fmt.Fprintln(options.stderr, incomplete)
+		return false, nil
 	}
 	if apiFormat.PerMessage() {
 		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
@@ -455,6 +467,12 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 		return 0, false, fmt.Errorf("lookup building generation: %w", bErr)
 	}
 	if building != nil {
+		if opts.SetupIfNeeded && building.Fingerprint != opts.Fingerprint {
+			if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
+				return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
+			}
+			return pickEmbedGeneration(ctx, backend, opts)
+		}
 		if building.Fingerprint == opts.Fingerprint {
 			// Resume the matching build. Under scan-and-fill there is no
 			// seed pass to re-run on resume — the worker discovers work by

@@ -102,3 +102,36 @@ func TestRunEmbed_PG_OpenAndZeroPending(t *testing.T) {
 	assert.Equal(vector.GenerationBuilding, building.State)
 	assert.Equal(gen, building.ID)
 }
+
+func TestSetupGenerationReplacesInterruptedBuildPG(t *testing.T) {
+	ctx := t.Context()
+	_, dsn := openServePGSchema(t)
+	st, err := store.OpenContext(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), Dimension: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	_, err = st.DB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS messages (id BIGINT PRIMARY KEY, deleted_at TIMESTAMPTZ, deleted_from_source_at TIMESTAMPTZ, embed_gen BIGINT)`)
+	require.NoError(t, err)
+	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
+	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4")
+	require.NoError(t, err)
+	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
+	first, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	current, err := backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+	opts.Model, opts.Fingerprint = "corrected", "corrected:4"
+	second, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	assert.NotEqual(t, first, second)
+	current, err = backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+}

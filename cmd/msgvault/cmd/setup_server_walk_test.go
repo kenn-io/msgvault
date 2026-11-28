@@ -28,25 +28,37 @@ import (
 	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 type setupWalkBackend struct {
 	text, media int
-	archive     *store.Store
+	read        func(context.Context) error
 	readTime    time.Duration
 }
 
+func TestEmbeddingBuildIncompleteCallerContracts(t *testing.T) {
+	state := scheduler.ConvergenceResult{MessageCoverageMissing: 2, PersonCoverageComplete: true, ReconciliationComplete: true}
+	var out bytes.Buffer
+	activated, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &out, activationOptions{stderr: &out})
+	require.NoError(t, err)
+	assert.False(t, activated)
+	assert.Contains(t, out.String(), "2 message(s)")
+}
+
 func (b *setupWalkBackend) Encode(ctx context.Context, dim int, inputs []embedclient.Input) ([][]float32, error) {
-	start := time.Now()
-	var subject string
-	if err := b.archive.DB().QueryRowContext(ctx, `SELECT subject FROM messages WHERE subject = ?`, "subject-0").Scan(&subject); err != nil {
-		return nil, err
+	if b.read != nil {
+		start := time.Now()
+		if err := b.read(ctx); err != nil {
+			return nil, err
+		}
+		b.readTime = max(b.readTime, time.Since(start))
 	}
-	b.readTime = max(b.readTime, time.Since(start))
 	result := make([][]float32, len(inputs))
 	for i, input := range inputs {
 		if input.MediaType != "" {
@@ -63,7 +75,7 @@ func (b *setupWalkBackend) Encode(ctx context.Context, dim int, inputs []embedcl
 func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	ctx := t.Context()
 	backend := &setupWalkBackend{}
-	server := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2"}))
+	server := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2", "nomic-embed-text"}))
 	t.Cleanup(server.Close)
 	oldCount := 0
 	oldServer := fakeEmbeddingsServer(t, &oldCount, 768)
@@ -76,7 +88,6 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchemaContext(ctx))
 	f.store = st
-	backend.archive = st
 	attachmentsDir := filepath.Join(f.dir, "attachments")
 	for i := range 3 {
 		_, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", fmt.Sprintf("message-%d", i), fmt.Sprintf("subject-%d", i), fmt.Sprintf("body-%d", i))
@@ -99,6 +110,11 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	require.NoError(t, runEmbedWithOptions(oldBuild, managedEmbedOptions{fullRebuild: true, yes: true}))
 	assert.Equal(t, 3, oldCount)
 	oldGeneration := embedGenByID(t, f.dir)
+	oldBackend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 768})
+	require.NoError(t, err)
+	_, err = oldBackend.CreateGeneration(ctx, "old-model", 768, "old-model:768")
+	require.NoError(t, err)
+	require.NoError(t, oldBackend.Close())
 	opener, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = opener.Close() })
@@ -145,7 +161,29 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		}
 		return fmt.Errorf("visual build did not converge: %+v", status)
 	}
-	args := []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "1024", "--yes"}
+	args := []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "unsupported-model", "--embedding-dimensions", "1024", "--yes"}
+	_, err = runServerSetup(t, deps, nil, args...)
+	require.Error(t, err)
+	failedBackend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 1024})
+	require.NoError(t, err)
+	failedBuild, err := failedBackend.BuildingGeneration(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, failedBuild)
+	assert.Equal(t, "unsupported-model", failedBuild.Model)
+	active, err := failedBackend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, oldGeneration[1].Int64, int64(active.ID))
+	require.NoError(t, failedBackend.Close())
+	_, err = runServerSetup(t, deps, nil, args...)
+	require.Error(t, err)
+	failedBackend, err = sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 1024})
+	require.NoError(t, err)
+	retriedBuild, err := failedBackend.BuildingGeneration(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, retriedBuild)
+	assert.Equal(t, failedBuild.ID, retriedBuild.ID)
+	require.NoError(t, failedBackend.Close())
+	args = []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "1024", "--yes"}
 	_, err = runServerSetup(t, deps, nil, args...)
 	require.ErrorContains(t, err, "synthetic visual interruption")
 	textCount := backend.text
@@ -160,5 +198,30 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	assert.Equal(t, textCount, backend.text)
 	assert.Equal(t, before, embedGenByID(t, f.dir))
 	assert.Equal(t, 3, backend.media)
-	t.Logf("slowest archive read during embedding: %s", backend.readTime)
+	c := f.load(t)
+	visualBackend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(f.dir, "vectors.db"), MainPath: c.DatabaseDSN(), MainDB: st.DB(), Dimension: 1024})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = visualBackend.Close() })
+	vf, err := newVisualRuntime(ctx, c.Vector, st, visualBackend, opener, visualRuntimeCredential{})
+	require.NoError(t, err)
+	search, err := visual.NewSearchService(st, vf.Provider, vf.Backend, false)
+	require.NoError(t, err)
+	search.ExpectFingerprint(vf.Generation.Fingerprint)
+	query := make([]float32, 1024)
+	query[0] = 1
+	reads := 0
+	backend.read = func(ctx context.Context) error {
+		response, err := search.Search(ctx, visual.SearchQuery{Text: "image", QueryVector: query, Limit: 5})
+		if err == nil && len(response.Results) != 3 {
+			return fmt.Errorf("visual search returned %d results", len(response.Results))
+		}
+		reads++
+		return err
+	}
+	args = []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "nomic-embed-text", "--embedding-dimensions", "768", "--yes"}
+	_, err = runServerSetup(t, deps, nil, args...)
+	require.NoError(t, err)
+	assert.Positive(t, reads)
+	assert.Equal(t, 3, backend.media)
+	t.Logf("slowest visual search during text switch: %s", backend.readTime)
 }
