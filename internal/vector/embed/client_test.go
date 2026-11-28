@@ -739,3 +739,29 @@ func TestClientHostKitMapsPermanentError(t *testing.T) {
 	_, err = NewClient(Config{Kit: kit, Model: "test", Dimension: 2}).Embed(t.Context(), []string{"example"})
 	assert.ErrorIs(t, err, ErrPermanent4xx)
 }
+
+func TestClientKitRolesAndDimensions(t *testing.T) {
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/embed", r.URL.Path)
+		var body map[string]any
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			return
+		}
+		bodies = append(bodies, body)
+		writeEmbeddings(t, w, [][]float32{{1, 2}})
+	}))
+	t.Cleanup(server.Close)
+	client := NewClient(Config{API: embedconfig.APIKit, Endpoint: server.URL + "/v1", Model: "test-model", Dimension: 2, DocumentPrefix: "doc: ", QueryPrefix: "query: "})
+	_, err := client.Embed(t.Context(), []string{"text"})
+	require.NoError(t, err)
+	_, err = client.EmbedQuery(t.Context(), "text")
+	require.NoError(t, err)
+	require.Len(t, bodies, 2)
+	for _, body := range bodies {
+		assert.Equal(t, "test-model", body["model"])
+		assert.Equal(t, float64(2), body["dimensions"])
+	}
+	assert.Equal(t, []any{map[string]any{"role": "document", "text": "doc: text"}}, bodies[0]["inputs"])
+	assert.Equal(t, []any{map[string]any{"role": "query", "text": "query: text"}}, bodies[1]["inputs"])
+}

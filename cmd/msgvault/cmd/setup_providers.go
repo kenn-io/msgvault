@@ -1486,18 +1486,19 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 	if sameProviderOrigin(e.Endpoint, options.embeddingServer) {
 		key = e.APIKeyEnv
 	}
+	// Kit text requests carry document and query roles. The server applies
+	// its configured Gemini task prefixes per role, so msgvault sends none;
+	// Nomic prefixes stay client-side because the server does not add them.
 	doc, query := "", ""
-	if vector.GeminiEmbeddingModel(options.embeddingModel) {
-		doc, query = vector.GeminiDocumentPrefix, vector.GeminiQueryPrefix
-	} else if strings.HasPrefix(options.embeddingModel, "nomic-embed-text") {
+	if strings.HasPrefix(options.embeddingModel, "nomic-embed-text") {
 		doc, query = setupOllamaDocPrefix, setupOllamaQueryPrefix
 	}
 	lane.Action, lane.Gate, lane.Reason = planActionEnable, gateServer, "switch and rebuild message embeddings"
 	if key == "" && e.APIKeyEnv != "" {
 		lane.Reason += "; previous API key setting will be cleared"
 	}
-	if e.EffectiveAPIFormat() != vector.APIFormatOpenAI || e.Endpoint != options.embeddingServer || e.Model != options.embeddingModel || e.Dimension != options.embeddingDimensions || e.APIKeyEnv != key || e.LocalOnly || e.DocumentPrefix != doc || e.QueryPrefix != query {
-		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{"api_format": "openai", "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
+	if e.EffectiveAPIFormat() != vector.APIFormatKit || e.Endpoint != options.embeddingServer || e.Model != options.embeddingModel || e.Dimension != options.embeddingDimensions || e.APIKeyEnv != key || e.LocalOnly || e.DocumentPrefix != doc || e.QueryPrefix != query {
+		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": options.embeddingServer, "api_key_env": key, "model": options.embeddingModel, "dimension": options.embeddingDimensions, "document_prefix": doc, "query_prefix": query}}}
 	}
 	lane.next = []string{"msgvault embeddings build --full-rebuild --yes"}
 	return lane

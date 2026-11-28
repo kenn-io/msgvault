@@ -54,7 +54,7 @@ func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
 	requirements.NotNil(byKey["vector.embeddings.api_format"].Value)
 	requirements.NotNil(byKey["vector.embeddings.api_format"].Value.String)
 	assertions.Equal("openai", *byKey["vector.embeddings.api_format"].Value.String)
-	assertions.Equal([]string{"openai", "voyage-contextual"}, byKey["vector.embeddings.api_format"].Options)
+	assertions.Equal([]string{"openai", "kit", "voyage-contextual"}, byKey["vector.embeddings.api_format"].Options)
 	requirements.NotNil(byKey["vector.embeddings.document_prefix"].Value)
 	requirements.NotNil(byKey["vector.embeddings.document_prefix"].Value.String)
 	assertions.Equal("search_document: ", *byKey["vector.embeddings.document_prefix"].Value.String)

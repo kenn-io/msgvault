@@ -1,4 +1,4 @@
-// Package embed implements an OpenAI-compatible /v1/embeddings HTTP client.
+// Package embed implements clients for text embedding HTTP endpoints.
 // It is used by the vector search pipeline to convert email text into
 // embedding vectors suitable for ANN search.
 package embed
@@ -26,10 +26,13 @@ var ErrPermanent4xx = vector.ErrPermanent4xx
 // Config controls an embeddings Client. The zero value is not usable; callers
 // must set Endpoint, Model, and Dimension at a minimum.
 type Config struct {
+	// API selects the wire protocol: OpenAI-compatible /embeddings (the
+	// default) or Kit /embed with document and query roles.
+	API embedconfig.API
 	// Kit supplies a host-managed embedding client.
 	Kit *embedclient.Client
 	// Endpoint is the base URL including /v1 (e.g. "http://host:8080/v1").
-	// The request path "/embeddings" is appended.
+	// The request path depends on API.
 	Endpoint string
 	// APIKey is an optional bearer token sent as Authorization: Bearer <key>.
 	APIKey string
@@ -58,7 +61,7 @@ type Config struct {
 	Builtin bool
 }
 
-// Client calls an OpenAI-compatible /v1/embeddings endpoint.
+// Client calls a text embedding endpoint.
 type Client struct {
 	cfg        Config
 	http       *http.Client
@@ -133,9 +136,10 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 	c.mu.Unlock()
 	client, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: c.cfg.Model, Dimensions: c.cfg.Dimension,
-			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
+			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone,
+			RequestDimensions: c.cfg.API == embedconfig.APIKit},
 		Roles:      embedconfig.Roles{DocumentPrefix: c.cfg.DocumentPrefix, QueryPrefix: c.cfg.QueryPrefix},
-		Deployment: embedconfig.Deployment{BaseURL: c.cfg.Endpoint, TrustPrivateNetwork: true},
+		Deployment: embedconfig.Deployment{API: c.cfg.API, BaseURL: c.cfg.Endpoint, TrustPrivateNetwork: true},
 		// The workers already pack batches and preserve document boundaries.
 		Batch:     embedconfig.Batch{Items: batchSize},
 		Transport: embedconfig.Transport{Timeout: c.cfg.Timeout},
@@ -151,7 +155,16 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 		return nil, fmt.Errorf("embed: %w", err)
 	}
 	started := time.Now()
-	vectors, err := client.EmbedTexts(ctx, role, inputs)
+	var vectors [][]float32
+	if c.cfg.API == embedconfig.APIKit {
+		// The Kit route carries the role, and the server applies its own
+		// task prefixes. EmbedTexts would demand client-side Gemini prefixes,
+		// so send msgvault's configured prefixes, if any, once and the text
+		// otherwise as given.
+		vectors, err = client.EncodeFunc(role)(ctx, kitRoleTexts(role, inputs, c.cfg.DocumentPrefix, c.cfg.QueryPrefix))
+	} else {
+		vectors, err = client.EmbedTexts(ctx, role, inputs)
+	}
 	if c.cfg.Builtin && batchSize > 1 {
 		transport, timeout := errors.AsType[*embedclient.TransportError](err)
 		// A yield can cancel Kit after it has already split a timed-out request.
@@ -164,6 +177,22 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 		}
 	}
 	return c.mapResult(ctx, role, inputs, vectors, err)
+}
+
+// kitRoleTexts applies the configured client-side role prefix.
+func kitRoleTexts(role embedconfig.Role, inputs []string, documentPrefix, queryPrefix string) []string {
+	prefix := documentPrefix
+	if role == embedconfig.RoleQuery {
+		prefix = queryPrefix
+	}
+	if prefix == "" {
+		return inputs
+	}
+	texts := make([]string, len(inputs))
+	for i, input := range inputs {
+		texts[i] = prefix + input
+	}
+	return texts
 }
 
 func (c *Client) mapResult(ctx context.Context, role embedconfig.Role, inputs []string, vectors [][]float32, err error) ([][]float32, error) {

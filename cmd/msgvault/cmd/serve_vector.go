@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -233,7 +234,7 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 	}
 	apiKey := deps.APIKey
 	switch vectorCfg.Embeddings.EffectiveAPIFormat() {
-	case vector.APIFormatOpenAI:
+	case vector.APIFormatOpenAI, vector.APIFormatKit:
 		clientConfig := openAIEmbedConfig(vectorCfg, apiKey)
 		messageClient := embed.NewClient(clientConfig)
 		clientConfig.BeforeRequest = personGate.Check
@@ -304,9 +305,11 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 	}
 }
 
-// openAIEmbedConfig keeps indexing and query clients on the same settings.
+// openAIEmbedConfig keeps indexing and query clients on the same settings
+// for the per-message OpenAI-compatible and Kit text formats.
 func openAIEmbedConfig(vectorCfg vector.Config, apiKey string) embed.Config {
 	return embed.Config{
+		API:      embedconfig.API(vectorCfg.Embeddings.EffectiveAPIFormat()),
 		Endpoint: vectorCfg.Embeddings.Endpoint, APIKey: apiKey,
 		Model: vectorCfg.Embeddings.Model, Dimension: vectorCfg.Embeddings.Dimension,
 		Timeout: vectorCfg.Embeddings.Timeout, MaxRetries: vectorCfg.Embeddings.MaxRetries,
@@ -348,7 +351,7 @@ func voyageContextualEmbedConfig(vectorCfg vector.Config, apiKey string) (embed.
 // input_type=query role.
 func newQueryEmbeddingClient(vectorCfg vector.Config, apiKey string) (hybrid.EmbeddingClient, error) {
 	switch vectorCfg.Embeddings.EffectiveAPIFormat() {
-	case vector.APIFormatOpenAI:
+	case vector.APIFormatOpenAI, vector.APIFormatKit:
 		return embed.NewClient(openAIEmbedConfig(vectorCfg, apiKey)), nil
 	case vector.APIFormatVoyageContextual:
 		clientConfig, err := voyageContextualEmbedConfig(vectorCfg, apiKey)

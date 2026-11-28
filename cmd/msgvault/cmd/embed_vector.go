@@ -358,14 +358,14 @@ func activateBuiltGeneration(
 		return false, fmt.Errorf("check generation convergence: %w", err)
 	}
 	if !state.Complete() {
-		if apiFormat == vector.APIFormatOpenAI && state.PersonCoverageComplete {
+		if apiFormat.PerMessage() && state.PersonCoverageComplete {
 			_, _ = fmt.Fprint(stderr, remainingCoverageHint(gen, state.MessageCoverageMissing))
 		} else {
 			_, _ = fmt.Fprintln(stderr, convergenceError(gen, state))
 		}
 		return false, nil
 	}
-	if apiFormat == vector.APIFormatOpenAI {
+	if apiFormat.PerMessage() {
 		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
 			return false, fmt.Errorf("activate generation: %w", err)
 		}

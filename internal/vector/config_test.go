@@ -830,3 +830,29 @@ func TestKitVisualFingerprintIgnoresContext(t *testing.T) {
 	cfg.Multimodal.MaxContextChars++
 	assert.Equal(t, before, cfg.MultimodalGenerationFingerprint())
 }
+
+func TestKitTextFormatValidationAndFingerprint(t *testing.T) {
+	cfg := validConfig()
+	openAI := cfg.GenerationFingerprint()
+	cfg.Embeddings.APIFormat = APIFormatOpenAI
+	assert.Equal(t, openAI, cfg.GenerationFingerprint(), "explicit openai keeps the legacy fingerprint")
+	cfg.Embeddings.Endpoint = "http://other.example:8080/v1"
+	assert.Equal(t, openAI, cfg.GenerationFingerprint(), "openai fingerprints stay endpoint-independent")
+
+	cfg.Embeddings.APIFormat = APIFormatKit
+	cfg.Embeddings.Endpoint = "http://server-a.example:8080/v1"
+	require.NoError(t, cfg.Embeddings.Validate())
+	assert.True(t, cfg.Embeddings.EffectiveAPIFormat().PerMessage())
+	serverA := cfg.GenerationFingerprint()
+	assert.True(t, strings.HasPrefix(serverA, openAI+":akit:d"), serverA)
+	assert.NotContains(t, serverA, "server-a.example")
+
+	cfg.Embeddings.Endpoint = "HTTP://Server-A.example:8080/v1/"
+	assert.Equal(t, serverA, cfg.GenerationFingerprint(), "normalized destination")
+
+	cfg.Embeddings.Endpoint = "http://server-b.example:8080/v1"
+	assert.NotEqual(t, serverA, cfg.GenerationFingerprint(), "switching servers stales the generation")
+
+	cfg.Embeddings.APIFormat = "unknown"
+	assert.ErrorContains(t, cfg.Embeddings.Validate(), `"kit"`)
+}

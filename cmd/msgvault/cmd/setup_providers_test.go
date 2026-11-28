@@ -1616,7 +1616,10 @@ dimension = 1024
 	assert.Contains(t, err.Error(), "msgvault embeddings build --full-rebuild --yes")
 	assert.Equal(t, []string{"restart"}, calls)
 	assert.Equal(t, "gemini-embedding-2", f.load(t).Vector.Embeddings.Model)
-	assert.Equal(t, vector.GeminiDocumentPrefix, f.load(t).Vector.Embeddings.DocumentPrefix)
+	// The Kit server applies Gemini task prefixes per role; msgvault sends none.
+	assert.Equal(t, vector.APIFormatKit, f.load(t).Vector.Embeddings.EffectiveAPIFormat())
+	assert.Empty(t, f.load(t).Vector.Embeddings.DocumentPrefix)
+	assert.Empty(t, f.load(t).Vector.Embeddings.QueryPrefix)
 	assert.Equal(t, "kit", f.load(t).Vector.Multimodal.Provider)
 	assert.False(t, f.load(t).Vector.People.Enabled)
 	fail = false
@@ -1679,11 +1682,10 @@ func TestEmbeddingServerStepsConsentAndFallback(t *testing.T) {
 	f := newSetupProvidersFixture(t, `[vector]
 enabled = true
 [vector.embeddings]
+api_format = "kit"
 endpoint = "http://server.example/v1"
 model = "gemini-embedding-2"
 dimension = 1024
-document_prefix = "title: none | text: "
-query_prefix = "task: search result | query: "
 [vector.people]
 enabled = true
 retention_posture = "provider-declared"
@@ -1838,7 +1840,7 @@ func TestEmbeddingServerRetryRemovesStaleCredential(t *testing.T) {
 	f := newSetupProvidersFixture(t, `[vector]
 enabled = true
 [vector.embeddings]
-api_format = "openai"
+api_format = "kit"
 endpoint = "https://server.example/v1"
 model = "nomic-embed-text"
 dimension = 768
@@ -1929,4 +1931,27 @@ dimension = 768
 	err := runSetupServerBuilds(cmd, deps, &plan, loaded)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "msgvault daemon restart")
+}
+
+func TestEmbeddingServerTextUsesKitRoles(t *testing.T) {
+	for _, tc := range []struct {
+		model      string
+		dimensions int
+		doc, query string
+	}{
+		{model: "gemini-embedding-2", dimensions: 1024},
+		{model: "nomic-embed-text", dimensions: 768, doc: setupOllamaDocPrefix, query: setupOllamaQueryPrefix},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\ndimension = 768\n")
+			options := setupProvidersOptions{embeddingServer: "http://server.example/v1", embeddingModel: tc.model, embeddingDimensions: tc.dimensions}
+			plan := planSetupProviders(f.load(t), setupDetection{}, options, time.Now())
+			require.Len(t, plan.Lanes[0].edits, 1)
+			values := plan.Lanes[0].edits[0].Values
+			assert.Equal(t, "kit", values["api_format"])
+			assert.Equal(t, tc.dimensions, values["dimension"])
+			assert.Equal(t, tc.doc, values["document_prefix"])
+			assert.Equal(t, tc.query, values["query_prefix"])
+		})
+	}
 }

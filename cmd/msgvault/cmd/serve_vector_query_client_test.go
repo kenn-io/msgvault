@@ -131,3 +131,16 @@ func TestNewQueryEmbeddingClient_RejectsFormatsItCannotBuild(t *testing.T) {
 	require.Error(err)
 	assert.Contains(err.Error(), "voyage-large-4")
 }
+
+func TestNewQueryEmbeddingClientKitRole(t *testing.T) {
+	rec, endpoint := embedTestServer(t, `{"data":[{"index":0,"embedding":[0.25,0.5,0.75]}]}`)
+	cfg := queryClientTestConfig(endpoint, vector.APIFormatKit, "gemini-embedding-2")
+	client, err := newQueryEmbeddingClient(cfg, "")
+	require.NoError(t, err)
+	_, err = client.EmbedQuery(t.Context(), "hello")
+	require.NoError(t, err)
+	path, body := rec.seen()
+	assert.Equal(t, "/v1/embed", path)
+	assert.Equal(t, float64(3), body["dimensions"])
+	assert.Equal(t, []any{map[string]any{"role": "query", "text": "hello"}}, body["inputs"])
+}

@@ -27,6 +27,9 @@ type EmbeddingAPIFormat string
 const (
 	// APIFormatOpenAI uses the OpenAI-compatible embeddings contract.
 	APIFormatOpenAI EmbeddingAPIFormat = "openai"
+	// APIFormatKit uses the Kit embedding server's /embed contract with
+	// document and query roles and requested dimensions.
+	APIFormatKit EmbeddingAPIFormat = "kit"
 	// APIFormatVoyageContextual uses Voyage contextualized embeddings.
 	APIFormatVoyageContextual EmbeddingAPIFormat = "voyage-contextual"
 	// contextPolicyVersion identifies the contextual document assembly policy.
@@ -206,6 +209,11 @@ func (e EmbeddingsConfig) EffectiveAPIFormat() EmbeddingAPIFormat {
 	return e.APIFormat
 }
 
+// PerMessage reports whether the format embeds message chunks independently.
+func (f EmbeddingAPIFormat) PerMessage() bool {
+	return f == APIFormatOpenAI || f == APIFormatKit
+}
+
 // LocalCompatible reports whether the shared local server supports this recipe.
 func (e EmbeddingsConfig) LocalCompatible() bool {
 	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Dimension != 768 {
@@ -232,10 +240,10 @@ func (e EmbeddingsConfig) IdentityDestination() string {
 // policy under their own enablement and consent controls.
 func (e EmbeddingsConfig) Validate() error {
 	switch e.EffectiveAPIFormat() {
-	case APIFormatOpenAI, APIFormatVoyageContextual:
+	case APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual:
 	default:
-		return fmt.Errorf("vector.embeddings.api_format: unknown format %q (supported: %q, %q)",
-			e.APIFormat, APIFormatOpenAI, APIFormatVoyageContextual)
+		return fmt.Errorf("vector.embeddings.api_format: unknown format %q (supported: %q, %q, %q)",
+			e.APIFormat, APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual)
 	}
 	if e.EffectiveAPIFormat() == APIFormatVoyageContextual && e.Model != "voyage-context-4" {
 		return fmt.Errorf("vector.embeddings.model: api_format=%q requires %q, got %q",
@@ -481,6 +489,9 @@ func (e EmbeddingsConfig) Fingerprint() string {
 // index generation against the configured policy. Format:
 // "<model>:<dimension>:<preprocess>:c<max_input_chars>:e<embed_policy>".
 // Non-empty document or query prefixes add a hashed ":t<digest>" segment.
+// Kit generations add ":akit:d<digest>", where the digest names the
+// normalized server destination without storing it, so switching servers
+// with the same model, dimensions, and prefixes stales the old generation.
 // Contextual generations add
 // ":avoyage-contextual:v<context_policy_version>" before any scope segment.
 // Every segment is derived from the effective config (or a code-level
@@ -517,6 +528,9 @@ func (c *Config) GenerationFingerprint() string {
 	} else if taskPrefixFingerprint := c.Embeddings.TaskPrefixFingerprint(); taskPrefixFingerprint != "" {
 		fp += ":t" + taskPrefixFingerprint
 	}
+	if c.Embeddings.EffectiveAPIFormat() == APIFormatKit {
+		fp += ":akit:d" + c.Embeddings.destinationFingerprint()
+	}
 	if c.Embeddings.EffectiveAPIFormat() == APIFormatVoyageContextual {
 		fp = fmt.Sprintf("%s:a%s:v%d", fp, APIFormatVoyageContextual, contextPolicyVersion)
 	}
@@ -524,6 +538,21 @@ func (c *Config) GenerationFingerprint() string {
 		fp = fmt.Sprintf("%s:s%s", fp, scopeFP)
 	}
 	return fp
+}
+
+// destinationFingerprint hashes the normalized embedding destination so
+// generation identity follows the server without recording its URL.
+func (e EmbeddingsConfig) destinationFingerprint() string {
+	destination := strings.TrimSpace(e.IdentityDestination())
+	if u, err := url.Parse(destination); err == nil && u.Host != "" {
+		u.Scheme = strings.ToLower(u.Scheme)
+		u.Host = strings.ToLower(u.Host)
+		u.Path = strings.TrimRight(u.Path, "/")
+		u.RawPath = ""
+		destination = u.String()
+	}
+	digest := sha256.Sum256([]byte("embedding-destination-v1:" + destination))
+	return hex.EncodeToString(digest[:])
 }
 
 // TaskPrefixFingerprint identifies document/query task-prefix policy without
@@ -780,9 +809,6 @@ func (c *Config) ApplyDefaults() {
 	// StripQuotesEnabled / StripSignaturesEnabled helpers resolve the
 	// effective value.
 }
-
-// GeminiDocumentPrefix identifies document text to Gemini.
-const GeminiDocumentPrefix = "title: none | text: "
 
 // GeminiQueryPrefix identifies search queries to Gemini.
 const GeminiQueryPrefix = "task: search result | query: "
