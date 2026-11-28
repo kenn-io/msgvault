@@ -871,3 +871,29 @@ func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
+	cfg := validConfig()
+	known := cfg.GenerationFingerprint()
+	cfg.Embeddings.APIFormat = APIFormatKit
+	kit := cfg.GenerationFingerprint()
+	cfg.Embeddings.APIFormat = APIFormatVoyageContextual
+	contextual := cfg.GenerationFingerprint()
+	for _, tc := range []struct {
+		name        string
+		fingerprint string
+		want        bool
+	}{
+		{"current", known, false},
+		{"kit", kit, false},
+		{"contextual", contextual, false},
+		{"scope", known + ":smt-email,sms:src-3,7", false},
+		{"future preprocessing flag", strings.Replace(known, "p1-111111", "p1-1111111", 1), true},
+		{"future worker", strings.Replace(known, ":e1", ":e2", 1), true},
+		{"unknown suffix", known + ":zfuture:dabc", true},
+		{"unknown API", known + ":akit2:dabc", true},
+		{"unrecognized", "old:4", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
+	}
+}

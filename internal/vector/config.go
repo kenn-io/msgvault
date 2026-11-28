@@ -562,25 +562,19 @@ func (c *Config) GenerationFingerprint() string {
 // GeminiQueryPrefix is the search query prefix for Gemini embedding models.
 const GeminiQueryPrefix = "task: search result | query: "
 
-var generationPolicyPattern = regexp.MustCompile(`:p([0-9]+)-[01]+:c[0-9]+:e([0-9]+)(:|$)`)
-var contextualPolicyPattern = regexp.MustCompile(`:avoyage-contextual:v([0-9]+)(:|$)`)
+var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
 
-// NewerGenerationPolicy reports whether a fingerprint names a newer policy.
+// NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
 func NewerGenerationPolicy(fingerprint string) bool {
-	matches := generationPolicyPattern.FindAllStringSubmatchIndex(fingerprint, -1)
-	if len(matches) == 0 {
-		return false
+	match := generationPolicyPattern.FindStringSubmatch(fingerprint)
+	if match == nil {
+		return true
 	}
-	match := matches[len(matches)-1]
 	newer := func(value string, current int) bool {
 		version, err := strconv.ParseUint(value, 10, 64)
 		return err != nil || version > uint64(current)
 	}
-	if newer(fingerprint[match[2]:match[3]], preprocessVersion) || newer(fingerprint[match[4]:match[5]], embedPolicyVersion) {
-		return true
-	}
-	context := contextualPolicyPattern.FindStringSubmatch(fingerprint[match[1]-1:])
-	return len(context) > 0 && newer(context[1], contextPolicyVersion)
+	return newer(match[1], preprocessVersion) || newer(match[2], embedPolicyVersion) || (match[5] != "" && newer(match[5], contextPolicyVersion))
 }
 
 // destinationFingerprint hashes the normalized embedding destination so

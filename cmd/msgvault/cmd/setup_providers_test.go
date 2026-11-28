@@ -1922,3 +1922,19 @@ func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
 	assert.Equal(t, saved, f.readConfig(t))
 	assert.Equal(t, []string{"restart", "text"}, steps.calls)
 }
+
+func TestEmbeddingServerPeoplePosturesRequiredWhenFormatChanges(t *testing.T) {
+	f := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "https://server.example/v1"
+model = "nomic-embed-text"
+dimension = 768
+[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+`)
+	_, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
+}

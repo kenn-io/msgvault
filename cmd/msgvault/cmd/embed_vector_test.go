@@ -747,16 +747,16 @@ func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
 	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4")
 	require.NoError(t, err)
 	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
-	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4")
+	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
 	require.NoError(t, err)
-	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
+	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
 	first, building, err := pickEmbedGeneration(ctx, backend, opts)
 	require.NoError(t, err)
 	assert.True(t, building)
 	current, err := backend.ActiveGeneration(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, active, current.ID)
-	opts.Model, opts.Fingerprint = "corrected", "corrected:4"
+	opts.Model, opts.Fingerprint = "corrected", "corrected:4:p1-111111:c100:e1"
 	second, building, err := pickEmbedGeneration(ctx, backend, opts)
 	require.NoError(t, err)
 	assert.True(t, building)
@@ -771,6 +771,8 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 		"model:4:p2-111111:c100:e1",
 		"model:4:p1-111111:c100:e2",
 		"model:4:p1-111111:c100:e1:avoyage-contextual:v3",
+		"model:4:p1-1111111:c100:e1",
+		"model:4:p1-111111:c100:e1:zfuture",
 	} {
 		t.Run(fingerprint, func(t *testing.T) {
 			backend := openTestBackend(t)
@@ -778,7 +780,7 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 			require.NoError(t, err)
 			opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4", Stderr: openStderrSink(t)}
 			_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
-			require.ErrorContains(t, err, "newer embedding policy")
+			require.ErrorContains(t, err, "unknown or newer embedding policy")
 			building, err := backend.BuildingGeneration(t.Context())
 			require.NoError(t, err)
 			require.NotNil(t, building)
