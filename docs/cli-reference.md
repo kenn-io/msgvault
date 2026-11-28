@@ -5675,7 +5675,9 @@ and runtime files, or accepts that download automatically with `--yes`.
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
 
-Without `--local-embeddings`, setup preserves any existing text model or
+Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move enabled search lanes to an embedding server and rebuild them. Use its API base URL; msgvault appends `/embeddings` for text and `/embed` for images and video. Visual search requires 1024 dimensions. Setup starts the daemon if needed, and clears the old API key environment setting when the server has a different origin. A stored credential for a different server is removed after the settings are saved. If the new server needs a key, use `msgvault credentials set vector.embeddings --stdin` or `msgvault credentials set vector.multimodal --stdin` after switching. Voyage contextual text and a Voyage visual lane that indexes still GIFs stay on Voyage.
+
+Without `--local-embeddings` or `--embedding-server`, setup preserves any existing text model or
 endpoint even if the feature is disabled, and does not replace it when a
 different key appears. Explicit text and visual schedule keys, including an
 empty cron and `run_after_sync = false`, also stay untouched. Setup does not
@@ -5691,6 +5693,9 @@ msgvault setup providers --yes
 
 | Flag                   | Default             | Description                                                                                                                                                                                                       |
 | ---------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--embedding-server` | absent | Embedding server API base URL; requires `--embedding-model` and `--embedding-dimensions` |
+| `--embedding-model` | absent | Server embedding model |
+| `--embedding-dimensions` | absent | Positive vector width |
 | `--provider` | absent | Explicit people inference preset: `openai`, `openrouter`, or `venice`; requires model and privacy decisions |
 | `--model` | absent | Required model ID for the selected preset |
 | `--credential-env` | absent | Host environment-variable name for the preset key; mutually exclusive with `--api-key-stdin` |

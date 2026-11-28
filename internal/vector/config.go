@@ -780,3 +780,12 @@ func (c *Config) ApplyDefaults() {
 	// StripQuotesEnabled / StripSignaturesEnabled helpers resolve the
 	// effective value.
 }
+
+// GeminiDocumentPrefix identifies document text to Gemini.
+const GeminiDocumentPrefix = "title: none | text: "
+
+// GeminiQueryPrefix identifies search queries to Gemini.
+const GeminiQueryPrefix = "task: search result | query: "
+
+// GeminiEmbeddingModel reports whether model uses the Gemini embedding prefixes.
+func GeminiEmbeddingModel(model string) bool { return strings.HasPrefix(model, "gemini-embedding-2") }
