@@ -108,9 +108,9 @@ func (s *Service) ResolveConflict(ctx context.Context, id int64, choice Resoluti
 	return s.ResolveConflictAtRevision(ctx, id, choice, nil)
 }
 
-// ResolveConflictAtRevision also refuses with ErrCardDAVConflictStale, before
-// any side effect, when expectedRevision is set and a later sync has replaced
-// the conflict's contents under the same ID.
+// ResolveConflictAtRevision also refuses with ErrCardDAVConflictStale when
+// expectedRevision is set and the conflict's contents were replaced under the
+// same ID, so no choice is applied to a version the caller did not approve.
 func (s *Service) ResolveConflictAtRevision(ctx context.Context, id int64, choice ResolutionChoice, expectedRevision *int64) error {
 	if choice != ResolutionKeepLocal && choice != ResolutionKeepRemote {
 		return ErrInvalidResolutionChoice

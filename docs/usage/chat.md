@@ -684,8 +684,9 @@ immediately. `sync_carddav` and `get_carddav_sync_status`
 also accept `connection`; a named selection is refused when the daemon cannot
 prove it supports the selector. Tools are advertised only when their native
 contracts are available. When every saved connection is orphaned, the list,
-conflict and write tools above stay available for the stored state, while sync,
-status and publication tools stay hidden. Publication preview and approval
+conflict detail and book-role tools stay available for the stored state, while
+conflict resolution, unpublication, sync, status and publication tools stay
+hidden. Publication preview and approval
 remain separate.
 
 `query_sql` requires a SQLite daemon with API schema 2.31.0 or newer. It can

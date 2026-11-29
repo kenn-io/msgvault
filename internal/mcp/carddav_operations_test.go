@@ -71,3 +71,20 @@ func TestCardDAVSelectorRefusesLegacyBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestCardDAVOrphanedArchiveHidesRemoteWrites(t *testing.T) {
+	assert := assert.New(t)
+	orphaned := &ArchiveFamilies{CardDAVSaved: true}
+	for _, name := range []string{"list_carddav_books", "get_carddav_conflict", "update_carddav_book_roles"} {
+		assert.True(orphaned.allows(name), name)
+	}
+	// These need a configured connection to reach the remote address book.
+	remote := []string{"resolve_carddav_conflict", "unpublish_carddav_person", ToolSyncCardDAV, ToolGetCardDAVSyncStatus, ToolGetCardDAVPublication}
+	for _, name := range remote {
+		assert.False(orphaned.allows(name), name)
+	}
+	configured := &ArchiveFamilies{CardDAV: true, CardDAVSaved: true}
+	for _, name := range remote {
+		assert.True(configured.allows(name), name)
+	}
+}

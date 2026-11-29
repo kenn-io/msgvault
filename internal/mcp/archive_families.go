@@ -7,7 +7,8 @@ import "strings"
 type ArchiveFamilies struct {
 	Calendar, CalendarRecords, Meetings, Chat, Slack, Drafts, CardDAV, Kata bool
 	// CardDAVSaved also counts orphaned saved connections, whose stored books,
-	// runs and conflicts remain readable without a configured connection.
+	// runs and conflicts remain readable, and book roles writable, without a
+	// configured connection.
 	CardDAVSaved bool
 }
 
@@ -34,7 +35,8 @@ func (f *ArchiveFamilies) allows(name string) bool {
 		return f.Meetings
 	case ToolFindChat:
 		return f.Chat
-	case ToolGetCardDAVPublication, ToolPreviewCardDAVPublication, ToolApproveCardDAVPublication, ToolSyncCardDAV, ToolGetCardDAVSyncStatus:
+	case ToolGetCardDAVPublication, ToolPreviewCardDAVPublication, ToolApproveCardDAVPublication, ToolSyncCardDAV, ToolGetCardDAVSyncStatus,
+		"resolve_carddav_conflict", "unpublish_carddav_person":
 		return f.CardDAV
 	}
 	return !strings.Contains(name, "_carddav_") || f.CardDAVSaved
