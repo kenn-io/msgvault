@@ -207,7 +207,7 @@ func TestPeopleProviderReadAndDeclinePreserveLegacyCredentials(t *testing.T) {
 	unchanged := func() {
 		t.Helper()
 		raw, err := os.ReadFile(legacyPath)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		assert.Equal(t, legacy, raw)
 		assert.NoFileExists(t, filepath.Join(cfg.TokensDir(), providercredentials.Filename))
 	}
