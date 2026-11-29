@@ -4448,3 +4448,50 @@ CREATE TABLE IF NOT EXISTS meeting_copy_survivors (
     survivor_message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_meeting_copy_survivors_survivor ON meeting_copy_survivors(survivor_message_id);
+
+-- Provider Inbox and read state that Gmail and Microsoft sync last observed,
+-- separate from msgvault's local read state. NULL is a field no observation
+-- reported. IMAP state comes from imap_message_memberships instead.
+CREATE TABLE IF NOT EXISTS provider_mailbox_observations (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    is_inbox BOOLEAN,
+    provider_read BOOLEAN
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_cache_provider_mailbox_insert
+AFTER INSERT ON provider_mailbox_observations FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_provider_mailbox_update
+AFTER UPDATE ON provider_mailbox_observations FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_provider_mailbox_delete
+AFTER DELETE ON provider_mailbox_observations FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', OLD.message_id);
+END;
+
+-- IMAP mailbox state is projected from these rows' mailboxes and flags.
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_insert
+AFTER INSERT ON imap_message_memberships FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_update
+AFTER UPDATE ON imap_message_memberships FOR EACH ROW
+WHEN OLD.message_id IS NOT NEW.message_id OR OLD.mailbox IS NOT NEW.mailbox
+    OR OLD.uidvalidity IS NOT NEW.uidvalidity OR OLD.flags IS NOT NEW.flags BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', OLD.message_id);
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    SELECT 'mailbox_state', NEW.message_id
+    WHERE NEW.message_id <> OLD.message_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_delete
+AFTER DELETE ON imap_message_memberships FOR EACH ROW BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id)
+    VALUES ('mailbox_state', OLD.message_id);
+END;

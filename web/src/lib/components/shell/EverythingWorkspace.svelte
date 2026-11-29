@@ -848,6 +848,7 @@
             {#if exploreState.current.presentation === 'timeline'}
               <PersonTimeline
                 rows={loader.rows}
+                filters={exploreState.current.filters}
                 {selection}
                 loading={loader.loading}
                 loadingMore={loader.loadingMore}
@@ -876,6 +877,7 @@
               <EverythingTable
                 {onAddSource}
                 rows={loader.rows}
+                filters={exploreState.current.filters}
                 selection={scope ? undefined : selection}
                 columns={exploreState.current.columns}
                 columnWidths={exploreState.current.columnWidths}

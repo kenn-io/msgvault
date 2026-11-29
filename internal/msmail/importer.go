@@ -28,10 +28,11 @@ const SourceType = "msmail"
 // an interrupted walk starts over. Known messages are not downloaded again.
 const walkPrefix = "walk:"
 
-// categoryDeltaPrefix identifies cursors created with categories in $select.
-// Old opaque cursors cannot gain fields, so their folders rewalk once. The old
-// cursor covers content changes until the replacement walk finishes.
-const categoryDeltaPrefix = "categories-v1:"
+// categoryDeltaPrefix identifies cursors created with categories and isRead
+// in $select. Older cursors, opaque or with the earlier categories-v1: prefix,
+// cannot gain fields, so their folders rewalk once. The old cursor covers
+// content changes until the replacement walk finishes.
+const categoryDeltaPrefix = "mailbox-state-v1:"
 
 // retryPrefix marks a saved-state key that names a message to download again.
 const retryPrefix = "retry:"
@@ -134,6 +135,9 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 		delete(cursors, id)
 	}
+	if err = s.saveObserved(ctx); err != nil {
+		return sum, err
+	}
 
 	for _, f := range folders {
 		sum.Folders++
@@ -153,7 +157,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		case strings.HasPrefix(link, categoryDeltaPrefix):
 			link = strings.TrimPrefix(link, categoryDeltaPrefix)
 		default:
-			oldCursor = link
+			oldCursor = strings.TrimPrefix(link, "categories-v1:")
 			link, seen = DeltaStartURL(f.ID), map[string]bool{}
 		}
 		for {
@@ -262,6 +266,12 @@ type syncer struct {
 	// so a known draft is downloaded again when delta reports it.
 	drafts string
 
+	// inbox is the Inbox folder. observed collects what Graph reported about
+	// each archived message's folder and read state; saveObserved writes it
+	// once per page.
+	inbox    string
+	observed []store.MicrosoftMailboxObservation
+
 	// trash is the Deleted Items folder. delete-staged moves a message there
 	// and marks it deleted, and a sync keeps that mark.
 	trash string
@@ -291,6 +301,8 @@ func (s *syncer) ensureLabels(ctx context.Context, folders []Folder) (map[string
 		}
 		system[id] = role
 		switch name {
+		case "inbox":
+			s.inbox = id
 		case "drafts":
 			s.drafts = id
 		case "deleteditems":
@@ -360,7 +372,9 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 		if seen == nil || (s.drafts != "" && folderID == s.drafts) {
 			m.archiveID = id
 			todo = append(todo, m)
+			continue
 		}
+		s.observe(m.ID, folderID, m.IsRead)
 	}
 	if err := s.download(ctx, folderID, todo); err != nil {
 		return err
@@ -372,7 +386,10 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 			removed[id] = msgID
 		}
 	}
-	return s.relocate(ctx, removed)
+	if err := s.relocate(ctx, removed); err != nil {
+		return err
+	}
+	return s.saveObserved(ctx)
 }
 
 // afterStore makes sure that every attachment of a stored MIME has a row. For
@@ -393,6 +410,7 @@ func (s *syncer) afterStore(ctx context.Context, m DeltaMessage, raw []byte) err
 			return fmt.Errorf("save Microsoft categories: %w", err)
 		}
 	}
+	s.observe(m.ID, m.folderID, m.IsRead)
 	if s.opts.AttachmentsDir == "" {
 		return nil // no attachment rows are written
 	}
@@ -482,7 +500,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			}
 		}
 		// download clears the marker only after the message is stored.
-		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, archiveID: known[id]}}); err != nil {
+		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, IsRead: info.IsRead, archiveID: known[id]}}); err != nil {
 			s.cursors[key] = parent
 			return err
 		}
@@ -535,6 +553,7 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 		if err != nil {
 			return fmt.Errorf("look up removed message: %w", err)
 		}
+		s.observe(id, parent, info.IsRead)
 		// A folder this run did not list is picked up on the next sync.
 		if label, ok := s.labels[parent]; ok {
 			if err := s.setFolder(ctx, msgID, label, info.Categories); err != nil {
@@ -581,6 +600,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	g.Go(func() error {
 		defer close(jobs)
 		for _, m := range msgs {
+			m.folderID = folderID
 			select {
 			case jobs <- m:
 			case <-gctx.Done():
@@ -676,4 +696,24 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	// A known message that delta reported but $value no longer finds moved or
 	// is gone since the page was read.
 	return s.relocate(ctx, vanished)
+}
+
+// observe queues what Graph reported about a message in folderID for
+// saveObserved. A message is in the Inbox only when it is in the Inbox folder.
+func (s *syncer) observe(id, folderID string, read *bool) {
+	var inbox *bool
+	if s.inbox != "" && folderID != "" {
+		inbox = new(folderID == s.inbox)
+	}
+	s.observed = append(s.observed, store.MicrosoftMailboxObservation{ProviderID: id, Inbox: inbox, Read: read})
+}
+
+// saveObserved writes the queued observations in one transaction, after the
+// messages they describe are stored.
+func (s *syncer) saveObserved(ctx context.Context) error {
+	if err := s.st.ObserveMicrosoftMailboxesContext(ctx, s.sourceID, s.observed); err != nil {
+		return err
+	}
+	s.observed = s.observed[:0]
+	return nil
 }
