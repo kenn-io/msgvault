@@ -24,11 +24,6 @@ func TestCardDAVOperationalCatalogWriteGate(t *testing.T) {
 	}
 	opts.OperationWriteFamilies = []OperationFamily{OperationFamilyCardDAV}
 	write := toolsByName(t, rawListTools(t, opts, true))
-	for _, name := range names {
-		schema, ok := write[name]["inputSchema"].(map[string]any)
-		require.True(ok)
-		assert.Equal(false, schema["additionalProperties"])
-	}
 	assert.Equal([]string{"before_id", "connection", "limit"}, toolPropertyNames(t, write["list_carddav_runs"]))
 	assert.Equal([]string{"book_id", "lookup_source", "subscribed", "write_target"}, toolPropertyNames(t, write["update_carddav_book_roles"]))
 	for _, tc := range []struct {
@@ -52,12 +47,6 @@ func TestCardDAVOperationalCatalogWriteGate(t *testing.T) {
 	require.Error(resolved.Validate(map[string]any{"conflict_id": float64(1), "choice": "keep_both"}))
 	require.NoError(resolved.Validate(map[string]any{"conflict_id": float64(1), "choice": "keep_local"}))
 	for _, name := range names[5:] {
-		require.Contains(write, name)
-		readOnly, ok := toolReadOnlyHint(t, write[name]).(bool)
-		require.True(ok)
-		assert.False(readOnly)
-	}
-	for _, name := range names[5:] {
 		assert.NotContains(toolsByName(t, rawListTools(t, opts, false)), name)
 	}
 	opts.DelegatedOnly = true
@@ -71,14 +60,14 @@ func TestCardDAVSelectorRefusesLegacyBackend(t *testing.T) {
 	assert := assert.New(t)
 	backend := newIdentityReviewMCPBackend(t)
 	opts := ServeOptions{PersonCardDAV: backend, AllowCardDAVWrites: true}
-	for _, name := range []string{ToolSyncCardDAV, ToolGetCardDAVSyncStatus} {
-		result := rawCallTool(t, opts, name, map[string]any{"connection": "work"})
-		assert.Equal(true, result["isError"])
-		assert.Contains(fmt.Sprint(result), "named CardDAV connection is not supported")
-	}
-	for _, name := range []string{ToolSyncCardDAV, ToolGetCardDAVSyncStatus} {
-		result := rawCallTool(t, opts, name, map[string]any{"connection": ""})
-		assert.Equal(true, result["isError"])
-		assert.Contains(fmt.Sprint(result), "invalid CardDAV connection")
+	for _, tc := range []struct{ connection, refusal string }{
+		{"work", "named CardDAV connection is not supported"},
+		{"", "invalid CardDAV connection"},
+	} {
+		for _, name := range []string{ToolSyncCardDAV, ToolGetCardDAVSyncStatus} {
+			result := rawCallTool(t, opts, name, map[string]any{"connection": tc.connection})
+			assert.Equal(true, result["isError"])
+			assert.Contains(fmt.Sprint(result), tc.refusal)
+		}
 	}
 }

@@ -88,13 +88,13 @@ func cardDAVRoleRefusal(code string) bool {
 	return false
 }
 
-// Native recovery and post-prepare stages can return not_found
-// after a remote or local mutation has already occurred.
+// Native recovery and post-prepare stages can return not_found or a stale
+// conflict after a remote or local mutation has already occurred.
 func cardDAVUncertainRefusals(enabled bool) []string {
 	if !enabled {
 		return nil
 	}
-	return []string{"not_found"}
+	return []string{"not_found", "carddav_conflict_stale"}
 }
 
 func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool, error) {

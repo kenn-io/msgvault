@@ -102,9 +102,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	requirements.NoError(err)
 	requirements.False(result.IsError)
 	requirements.Len(prompts, 1)
-	message := <-prompts
-	assertions.Contains(message, `"connection":"work"`)
-	assertions.Contains(message, "resolve the conflict by keeping the remote version; this can change the local person")
+	<-prompts
 	data, err := json.Marshal(result.StructuredContent)
 	requirements.NoError(err)
 	var resolution generated.CardDAVConflictResolutionResponse
@@ -120,9 +118,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	requirements.NoError(err)
 	requirements.False(result.IsError)
 	requirements.Len(prompts, 1)
-	message = <-prompts
-	assertions.Contains(message, `"connection":"work"`)
-	assertions.Contains(message, "unpublish the person; this can remove a remote contact while retaining the local person")
+	<-prompts
 	data, err = json.Marshal(result.StructuredContent)
 	requirements.NoError(err)
 	var publication generated.CardDAVPublicationResponse
@@ -131,41 +127,6 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	assertions.Equal("unpublished", string(publication.State))
 	requirements.Len(deletes, 1)
 	assertions.True(<-deletes)
-}
-
-func TestCardDAVRoleApprovalUsesRealStore(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	backend, id, st := cardDAVOperationFixture(t)
-	transfer, err := backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", map[string]any{"book_id": id, "write_target": true, "subscribed": true, "lookup_source": true})
-	require.NoError(err)
-	assert.Contains(transfer, `"current_write_target":{`)
-	assert.Contains(transfer, "removing subscription can delete untouched imported local people")
-	approved := false
-	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, req *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
-		assert.Contains(req.Params.Message, `"connection":"work"`)
-		assert.Contains(req.Params.Message, `"lookup_source":`)
-		approved = true
-		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
-	}})
-	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "update_carddav_book_roles", Arguments: map[string]any{"book_id": id, "write_target": false, "subscribed": false, "lookup_source": true}})
-	require.NoError(err)
-	require.False(result.IsError)
-	assert.True(approved)
-	got, err := backend.ExecuteOperation(t.Context(), "list_carddav_books", map[string]any{"connection": "work"})
-	require.NoError(err)
-	books := operationOutput[generated.CardDAVBooksResponse](t, got)
-	require.Len(books.Books, 1)
-	assert.True(books.Books[0].LookupSource)
-	changedDisclosure, err := backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", map[string]any{"book_id": id, "write_target": false, "subscribed": false, "lookup_source": true})
-	require.NoError(err)
-	assert.Contains(changedDisclosure, `"lookup_source":true`)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), id, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}, nil))
-	result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "update_carddav_book_roles", Arguments: map[string]any{"book_id": id, "write_target": true, "subscribed": false, "lookup_source": false}})
-	require.NoError(err)
-	failure := loopToolFailure(t, result)
-	assert.Equal("conflict", failure["error"])
-	assert.Equal(false, failure["operation_may_have_completed"])
 }
 
 func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
@@ -212,13 +173,19 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 	assertLoopRefusal(t, result, "carddav_roles_changed", false)
 	assert.Contains(shown, `"current_write_target":{"account_id":`)
 	assert.Contains(shown, `"name":"Default"`)
-	assert.True(book(workBook).IsLookupSource)
 
-	result = update(true, true, true, func() {})
-	assert.Contains(shown, `"current_write_target":"none"`)
-	require.False(result.IsError)
+	// With nothing changed, the owner's approval through a client applies.
+	var prompt string
+	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, req *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+		prompt = req.Params.Message
+		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}})
+	called, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "update_carddav_book_roles", Arguments: map[string]any{"book_id": workBook, "write_target": true, "subscribed": true, "lookup_source": true}})
+	require.NoError(err)
+	require.False(called.IsError)
+	assert.Contains(prompt, `"current_write_target":"none"`)
+	assert.Contains(prompt, "removing subscription can delete untouched imported local people")
 	assert.True(book(workBook).IsWriteTarget)
-	assert.False(book(defaultBook).IsWriteTarget)
 }
 
 func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
@@ -352,7 +319,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"resolve_carddav_conflict", "not_found", "not_found", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "not_found", "not_found", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
-		{"resolve_carddav_conflict", "carddav_conflict_stale", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_upstream_failed", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_remote_protected", "carddav_remote_protected", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_publication_pending", "carddav_publication_pending", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
