@@ -14,7 +14,7 @@ func (f *ArchiveFamilies) allows(name string) bool {
 	}
 	switch {
 	case name == ToolListCalendarEvents:
-		return f.Calendar
+		return f.Calendar || f.CalendarRecords
 	case strings.HasPrefix(name, "calendar_"):
 		return f.Calendar
 	case strings.HasPrefix(name, "draft_"):

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -27,13 +28,14 @@ type calendarEventsTestStore struct {
 	err       error
 	calls     int
 	subject   string
+	attendees []calevent.Attendee
 	sourceIDs []int64
 }
 
 func (s *calendarEventsTestStore) ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error) {
 	s.calls++
 	s.sourceIDs = sourcescope.IDs(ctx)
-	return store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 42, Subject: s.subject, Start: from, End: to}}, Unexpandable: []store.CalendarUnexpandable{}}, s.err
+	return store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 42, Subject: s.subject, Attendees: append([]calevent.Attendee(nil), s.attendees...), Start: from, End: to}}, Unexpandable: []store.CalendarUnexpandable{}}, s.err
 }
 
 func (s *calendarEventsTestStore) ListSourcesContext(context.Context, string) ([]*store.Source, error) {
@@ -111,11 +113,13 @@ func TestCalendarEventsAgentScopeAndVerification(t *testing.T) {
 	}{
 		{"scoped", "Your verification code is 482913", "[verification content masked]", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}},
 		{"reveal", "Your verification code is 482913", "Your verification code is 482913", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead, agentgrant.PermissionVerificationRead}},
+		{"bare title", "482913", "482913", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}},
 		{"ordinary meeting", "Weekly sync", "Weekly sync", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
 			backend.subject = tc.subject
+			backend.attendees = []calevent.Attendee{{Email: "person@example.test", DisplayName: "Your verification code is 482913", Role: "required", RSVP: "accepted"}}
 			_, token, _, err := srv.agentGrants.Issue(tc.name, tc.permissions, []agentgrant.SourceRef{source}, time.Time{})
 			requirements.NoError(err)
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/calendar/events?from=2027-03-02T00:00:00Z&to=2027-03-03T00:00:00Z", nil)
@@ -127,6 +131,12 @@ func TestCalendarEventsAgentScopeAndVerification(t *testing.T) {
 			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
 			requirements.Len(page.Occurrences, 1)
 			assert.Equal(t, tc.want, page.Occurrences[0].Subject)
+			require.Len(t, page.Occurrences[0].Attendees, 1)
+			wantName := "[verification content masked]"
+			if tc.name == "reveal" {
+				wantName = "Your verification code is 482913"
+			}
+			assert.Equal(t, calevent.Attendee{Email: "person@example.test", DisplayName: wantName, Role: "required", RSVP: "accepted"}, page.Occurrences[0].Attendees[0])
 			assert.Equal(t, []int64{source.ID}, backend.sourceIDs)
 		})
 	}

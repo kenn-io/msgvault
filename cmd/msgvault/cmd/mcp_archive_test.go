@@ -51,6 +51,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		source, tool string
 		noDrafts     bool
 	}{
+		{"ics", "list_calendar_events", false}, {"gmail", "list_calendar_events", false}, {"mbox", "list_calendar_events", false},
 		{"mbox", "get_meeting_record", false}, {"ics", "get_meeting_record", false}, {"gcal", "get_meeting_record", false},
 		{"mbox", "link_meeting", false}, {"ics", "link_meeting", false}, {"gcal", "link_meeting", false},
 		{"granola", "get_meeting_context", false}, {"chatwoot", "get_meeting_context", false},
@@ -58,6 +59,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		{"muesli", "get_meeting_context", false}, {"notion_meetings", "get_meeting_context", false},
 		{"meeting_import", "get_meeting_context", false}, {"omi", "get_meeting_context", false},
 		{"plaud", "get_meeting_context", false}, {"twilio", "get_meeting_context", false},
+		{"bland", "get_meeting_context", false},
 		{"twenty", "get_meeting_context", false}, {"beeper", "find_chat", false},
 		{"slack", "get_slack_sync_policy", false},
 		{"imap", "draft_reply", false},
@@ -112,7 +114,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 				assert.Contains(names, "list_saved_views")
 				assert.Contains(names, "get_person_merge_context")
 				for _, name := range names {
-					assert.False(strings.HasPrefix(name, "calendar_") || name == "list_calendar_events" || strings.HasPrefix(name, "draft_") || strings.Contains(name, "_kata_") || strings.Contains(name, "carddav") || (strings.Contains(name, "meeting") && name != "get_meeting_record" && name != "suggest_meeting_links" && name != "link_meeting" && name != "unlink_meeting" && name != "reset_meeting_link") || strings.Contains(name, "slack") || name == "find_chat" || name == "get_person_agenda", "%s", name)
+					assert.False(strings.HasPrefix(name, "calendar_") || strings.HasPrefix(name, "draft_") || strings.Contains(name, "_kata_") || strings.Contains(name, "carddav") || (strings.Contains(name, "meeting") && name != "get_meeting_record" && name != "suggest_meeting_links" && name != "link_meeting" && name != "unlink_meeting" && name != "reset_meeting_link") || strings.Contains(name, "slack") || name == "find_chat" || name == "get_person_agenda", "%s", name)
 				}
 			}
 		})
@@ -294,8 +296,8 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 216_865},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 271_568},
+		{"mail only", []string{"mbox"}, 219_759},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 272_409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -387,7 +389,7 @@ func TestMCPDaemonArchivedCalendarVersionGate(t *testing.T) {
 	for _, tc := range []struct {
 		version   string
 		available bool
-	}{{"3.34.0", false}, {"4.1.0", true}} {
+	}{{"3.34.0", false}, {"3.35.0", true}, {"4.1.0", true}} {
 		t.Run(tc.version, func(t *testing.T) {
 			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -406,6 +408,44 @@ func TestMCPDaemonArchivedCalendarVersionGate(t *testing.T) {
 				names = append(names, tool.Name)
 			}
 			assert.Equal(t, tc.available, slices.Contains(names, "list_calendar_events"))
+		})
+	}
+}
+
+func TestMCPArchivedCalendarDelegatedDiscovery(t *testing.T) {
+	for _, kind := range []string{"gcal", "ics", "gmail", "mbox"} {
+		t.Run(kind, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource(kind, "calendar@example.test")
+			require.NoError(t, err)
+			for _, tc := range []struct {
+				name, version string
+				permissions   []string
+				available     bool
+			}{
+				{"before boundary", "5.14.0", []string{"calendar.event.read"}, false},
+				{"at boundary", "5.15.0", []string{"calendar.event.read"}, true},
+				{"without permission", "5.15.0", []string{"search.read"}, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, func(next http.Handler) http.Handler {
+						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							if r.URL.Path == "/api/v1/health" {
+								w.Header().Set("Content-Type", "application/json")
+								_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, tc.version)
+								return
+							}
+							next.ServeHTTP(w, r)
+						})
+					})
+					session := mcpDraftTestSession(mcpDraftAgentContext(t, server, source.ID, tc.permissions), t)
+					names := mcpDraftToolNames(t, session)
+					assert.Equal(t, tc.available, slices.Contains(names, "list_calendar_events"))
+					if kind != "gcal" {
+						assert.NotContains(t, names, "calendar_freebusy")
+					}
+				})
+			}
 		})
 	}
 }
