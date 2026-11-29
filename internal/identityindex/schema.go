@@ -28,7 +28,7 @@ const (
 var (
 	TextMessageTypes = []string{
 		"google_chat", "whatsapp", "imessage", "sms", "mms", "rcs",
-		"google_voice_text", "teams", "discord", "beeper", "slack", "inline", "fbmessenger", "matrix", "chatwoot", "telegram", "reddit_chat", "reddit_pm", "x_dm", "facebook_comments", "instagram_comments", "instagram_mentions", "facebook_messages", "instagram_messages",
+		"google_voice_text", "teams", "discord", "beeper", "slack", "inline", "fbmessenger", "matrix", "chatwoot", "telegram", "reddit_chat", "reddit_pm", "x_dm", "line", "facebook_comments", "instagram_comments", "instagram_mentions", "facebook_messages", "instagram_messages",
 		"tiktok_export",
 		"linkedin",
 		"signal",

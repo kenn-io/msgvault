@@ -181,6 +181,7 @@ var KnownMessageTypes = []string{
 	"matrix",
 	"telegram",
 	"reddit_chat", "reddit_pm", "reddit_post", "reddit_comment",
+	"line",
 	"x_dm",
 	"tiktok_export",
 	"linkedin",

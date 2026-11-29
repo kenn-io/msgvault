@@ -24,6 +24,8 @@ func classifyParticipantIdentifier(
 		classification.ServiceSlug = "reddit"
 	case kind == "telegram":
 		classification.ServiceSlug = "telegram"
+	case kind == "line":
+		classification.ServiceSlug = "line"
 	case kind == "whatsapp":
 		classification.ServiceSlug = "whatsapp"
 	case kind == "signal" || kind == "signal_aci" || kind == "signal_pni":

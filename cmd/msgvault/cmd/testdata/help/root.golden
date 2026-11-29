@@ -131,6 +131,7 @@ Import local exports:
   import-ics             Import local ICS events
   import-imazing-csv     Import Messages CSV exports created by iMazing
   import-imessage        Import iMessages from local database
+  import-line            Import LINE chats from iPhone backups
   import-linkedin        Import a LinkedIn member data export
   import-maildir         Import a Maildir or Maildir++ archive
   import-mbox            Import an MBOX export into msgvault
