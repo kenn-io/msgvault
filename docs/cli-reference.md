@@ -6448,7 +6448,20 @@ Print version, commit, build date, and platform information.
 
 ```bash
 msgvault version
+msgvault version --json
 ```
+
+A binary built from a GitHub release tarball also prints `source:`, the time of
+its commit. That is not the build time.
+
+`--json` prints only one record, for release and package checks:
+
+```json
+{"schema_version":1,"version":"0.27.0","commit":"c6735b3d0e36aba7faf183ec0537d3a1732aaa00","build_time":"2026-11-20T08:00:00Z","source_time":"2026-11-19T21:58:53Z","distribution":"homebrew"}
+```
+
+`commit` is the full commit hash. Fields the build did not stamp, such as
+`build_time` in a plain `go build`, are left out.
 
 ---
 
