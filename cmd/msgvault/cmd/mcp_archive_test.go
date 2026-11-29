@@ -380,24 +380,15 @@ func TestMCPArchivedCalendarDelegatedDiscovery(t *testing.T) {
 			source, err := st.GetOrCreateSource(kind, "calendar@example.test")
 			require.NoError(t, err)
 			for _, tc := range []struct {
-				name, version string
-				permissions   []string
-				available     bool
+				name        string
+				permissions []string
+				available   bool
 			}{
-				{"current", api.APISchemaVersion, []string{"calendar.event.read"}, true},
-				{"without permission", api.APISchemaVersion, []string{"search.read"}, false},
+				{"current", []string{"calendar.event.read"}, true},
+				{"without permission", []string{"search.read"}, false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, func(next http.Handler) http.Handler {
-						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-							if r.URL.Path == "/api/v1/health" {
-								w.Header().Set("Content-Type", "application/json")
-								_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, tc.version)
-								return
-							}
-							next.ServeHTTP(w, r)
-						})
-					})
+					server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
 					session := mcpDraftTestSession(mcpDraftAgentContext(t, server, source.ID, tc.permissions), t)
 					names := mcpDraftToolNames(t, session)
 					assert.Equal(t, tc.available, slices.Contains(names, "list_calendar_events"))

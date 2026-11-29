@@ -197,16 +197,31 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	_, token, _, err := srv.agentGrants.Issue("calendar", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}, []agentgrant.SourceRef{{ID: allowed.ID, Type: "gcal", Identifier: allowed.Identifier}}, time.Time{})
 	requirements.NoError(err)
+	_, bothToken, _, err := srv.agentGrants.Issue("both calendars", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}, []agentgrant.SourceRef{
+		{ID: allowed.ID, Type: "gcal", Identifier: allowed.Identifier},
+		{ID: other.ID, Type: "gcal", Identifier: other.Identifier},
+	}, time.Time{})
+	requirements.NoError(err)
+	_, err = st.CreateCollection("selected-calendar", "", []int64{allowed.ID})
+	requirements.NoError(err)
+	selected := map[string]int64{allowed.Identifier + " series": allowed.ID, allowed.Identifier + " edited": allowed.ID}
+	all := map[string]int64{allowed.Identifier + " series": allowed.ID, allowed.Identifier + " edited": allowed.ID, other.Identifier + " series": other.ID, other.Identifier + " edited": other.ID}
 	for _, tc := range []struct {
-		name, header, token string
-		want                map[string]int64
+		name, header, token, query string
+		want                       map[string]int64
 	}{
-		{"agent", apiprotocol.AgentTokenHeader, token, map[string]int64{allowed.Identifier + " series": allowed.ID, allowed.Identifier + " edited": allowed.ID}},
-		{"owner", "X-Api-Key", "owner", map[string]int64{allowed.Identifier + " series": allowed.ID, allowed.Identifier + " edited": allowed.ID, other.Identifier + " series": other.ID, other.Identifier + " edited": other.ID}},
+		{"agent", apiprotocol.AgentTokenHeader, token, "", selected},
+		{"both calendars", apiprotocol.AgentTokenHeader, bothToken, "", all},
+		{"source", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_id=%d", allowed.ID), selected},
+		{"sources", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_ids=%d", allowed.ID), selected},
+		{"plural overrides scalar", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_id=%d&source_ids=%d", other.ID, allowed.ID), selected},
+		{"account", apiprotocol.AgentTokenHeader, bothToken, "&account=" + allowed.Identifier, selected},
+		{"collection", apiprotocol.AgentTokenHeader, bothToken, "&collection=selected-calendar", selected},
+		{"owner ignores selectors", "X-Api-Key", "owner", fmt.Sprintf("&source_id=%d", allowed.ID), all},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/calendar/events?from=2027-03-04T00:00:00Z&to=2027-03-06T00:00:00Z", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/calendar/events?from=2027-03-04T00:00:00Z&to=2027-03-06T00:00:00Z"+tc.query, nil)
 			r.Header.Set(tc.header, tc.token)
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, r)
