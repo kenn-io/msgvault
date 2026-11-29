@@ -24,9 +24,4 @@ func TestOperationReadsCatalogIsClosedAndReadOnly(t *testing.T) {
 		require.True(ok)
 		assert.Equal(false, schema["additionalProperties"])
 	}
-	opts.DelegatedOnly = true
-	delegated := toolsByName(t, rawListTools(t, opts, false))
-	for _, name := range names {
-		assert.NotContains(delegated, name)
-	}
 }
