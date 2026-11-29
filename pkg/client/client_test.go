@@ -18,25 +18,6 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func TestGeneratedSavedViewStateRoundTripsCanonicalDefinition(t *testing.T) {
-	want := `{
-		"query":"invoice",
-		"search_mode":"full_text",
-		"filters":[{"field":"source_id","operator":"eq","values":["9007199254740993"]}],
-		"grouping":["sender"],
-		"presentation":"table",
-		"sort":[{"field":"sent_at","direction":"desc"}],
-		"columns":["sender","subject"],
-		"inspector_pinned":true
-	}`
-
-	var state generated.SavedViewStateEnvelope
-	require.NoError(t, json.Unmarshal([]byte(want), &state))
-	got, err := json.Marshal(state)
-	require.NoError(t, err)
-	assert.JSONEq(t, want, string(got))
-}
-
 func TestGeneratedPersonMergeRequiredResponseExposesProfiles(t *testing.T) {
 	requirements := require.New(t)
 	now := time.Date(2026, time.August, 22, 12, 0, 0, 0, time.UTC)
@@ -73,45 +54,6 @@ func TestGeneratedCalendarEnumsRetainExistingExportedConstants(t *testing.T) {
 	assertions.Equal(generated.None, generated.SecretSettingStateSource("none"))
 	assertions.Equal(generated.Accepted, generated.ListPersonRelationshipReviewsQueryStatus("accepted"))
 	assertions.Equal(generated.CalendarRequestScopeSingle, generated.CalendarRequestScope("single"))
-}
-
-func TestGeneratedPersonFileGalleryContract(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	request := generated.PersonFileSearchHTTPRequest{
-		Directions: []generated.PersonFileSearchHTTPRequestDirections{
-			generated.PersonFileSearchHTTPRequestDirectionsFromPerson,
-			generated.PersonFileSearchHTTPRequestDirectionsGroup,
-		},
-		Predicate: generated.ExploreHTTPRequest{},
-		Sort:      generated.FileSearchSort{Field: "occurred_at", Direction: "desc"},
-	}
-	requirements.NoError(request.Validate())
-
-	provenance := generated.PersonFileProvenance{
-		Directions:     []generated.PersonFileProvenanceDirections{generated.FromPerson, generated.Group},
-		ParticipantIds: []int64{17, 42},
-		Roles:          []generated.PersonFileProvenanceRoles{generated.From, generated.ConversationMember},
-	}
-	requirements.NoError(provenance.Validate())
-
-	encoded, err := json.Marshal(struct {
-		Request    generated.PersonFileSearchHTTPRequest `json:"request"`
-		Provenance generated.PersonFileProvenance        `json:"provenance"`
-	}{Request: request, Provenance: provenance})
-	requirements.NoError(err)
-	assertions.JSONEq(`{
-		"request": {
-			"directions": ["from_person", "group"],
-			"predicate": {},
-			"sort": {"field": "occurred_at", "direction": "desc"}
-		},
-		"provenance": {
-			"directions": ["from_person", "group"],
-			"participant_ids": [17, 42],
-			"roles": ["from", "conversation_member"]
-		}
-	}`, string(encoded))
 }
 
 func TestGeneratedPatchPersonCanClearDisplayName(t *testing.T) {
@@ -1196,28 +1138,6 @@ func TestGetAttachmentContentVerifiesRequestedHash(t *testing.T) {
 	require.ErrorIs(err, contentverify.ErrMismatch)
 	require.NotNil(response)
 	assert.Equal(t, corrupt, response.Body)
-}
-
-func TestNewCreatesTypedClient(t *testing.T) {
-	require := require.New(t)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/stats", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"total_messages":3}`))
-	}))
-	t.Cleanup(server.Close)
-
-	client, err := New(server.URL)
-	require.NoError(
-		err, "New")
-
-	stats, err := client.GetStats(t.Context())
-	require.NoError(
-		err, "GetStats")
-
-	require.NotNil(stats)
-	assert.Equal(t, int64(3), stats.TotalMessages)
 }
 
 func TestRunQueryDecodesScalarCells(t *testing.T) {

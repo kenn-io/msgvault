@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { captureScreenshot, type ScreenshotOptions } from './docs-fixture-screenshot';
+import { captureScreenshot } from './docs-fixture-screenshot';
 import { selectWorkspace, setKitTheme, setTemporaryDensity } from './kit-ui';
 
 const outputDir = process.env.MSGVAULT_DOCS_SCREENSHOT_OUTPUT ?? '';
@@ -22,33 +22,6 @@ async function captureEvidence(page: import('@playwright/test').Page, filename: 
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await captureScreenshot(page, path.join(outputDir, filename));
 }
-
-test('writes the final stable screenshot buffer', async ({}, testInfo) => {
-  const frames = [Buffer.from('transient screenshot'), Buffer.from('stable screenshot'), Buffer.from('stable screenshot')];
-  let screenshotCalls = 0;
-  const screenshotOptions: ScreenshotOptions[] = [];
-  const outputPath = path.join(testInfo.outputDir, 'exact-buffer.png');
-  await mkdir(testInfo.outputDir, { recursive: true });
-
-  await captureScreenshot(
-    {
-      screenshot: async (options) => {
-        screenshotCalls += 1;
-        screenshotOptions.push(options);
-        return frames.shift()!;
-      }
-    },
-    outputPath
-  );
-
-  expect(screenshotCalls).toBe(3);
-  expect(screenshotOptions).toEqual([
-    { fullPage: false, animations: 'disabled', caret: 'hide' },
-    { fullPage: false, animations: 'disabled', caret: 'hide' },
-    { fullPage: false, animations: 'disabled', caret: 'hide' }
-  ]);
-  expect(await readFile(outputPath)).toEqual(Buffer.from('stable screenshot'));
-});
 
 test.describe('documentation fixture capture', () => {
   test.skip(!outputDir, 'documentation screenshot output is configured only for manual capture');

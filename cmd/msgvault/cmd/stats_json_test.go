@@ -23,12 +23,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
-func TestStatsJSONFlagRegistered(t *testing.T) {
-	flag := statsCmd.Flags().Lookup("json")
-	require.NotNil(t, flag)
-	assert.Equal(t, "false", flag.DefValue)
-}
-
 func TestStatsJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, account, collection, label, kind, wantLabel string

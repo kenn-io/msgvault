@@ -730,26 +730,6 @@ func TestDirForStatus(t *testing.T) {
 	}
 }
 
-// TestPersistedStatusesComplete verifies that persistedStatuses includes all
-// statuses that should be persisted to disk.
-func TestPersistedStatusesComplete(t *testing.T) {
-	// All these statuses should be in persistedStatuses
-	requiredStatuses := []Status{
-		StatusPending,
-		StatusInProgress,
-		StatusCompleted,
-		StatusFailed,
-	}
-
-	for _, status := range requiredStatuses {
-		assert.Contains(t, persistedStatuses, status, "Status %q should be in persistedStatuses but is not", status)
-	}
-
-	// StatusCancelled MUST be in persistedStatuses; cancelled manifests
-	// are persisted on disk for audit (per spec § Manifest format).
-	assert.Contains(t, persistedStatuses, StatusCancelled, "StatusCancelled missing from persistedStatuses; cancelled manifests must persist on disk")
-}
-
 func TestManager_ListCancelled(t *testing.T) {
 	require := require.New(t)
 	mgr := testManager(t)

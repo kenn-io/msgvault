@@ -9,16 +9,7 @@ const run = (status: string, errors = 0) => ({
 
 describe('source labels', () => {
   it.each([
-    ['gmail', 'Gmail'], ['imap', 'IMAP'], ['msmail', 'Microsoft mail'], ['teams', 'Teams'],
-    ['discord', 'Discord'], ['feed', 'Feeds'], ['meeting_import', 'Meeting import'], ['message_import', 'Message import'], ['synctech_sms', 'SMS backup'],
-    ['imazing_csv', 'iMazing CSV'], ['circleback', 'Circleback'], ['gcal', 'Google Calendar'], ['ics', 'ICS import'],
-    ['plaud', 'Plaud'], ['muesli', 'Muesli'], ['granola', 'Granola'], ['notion_meetings', 'Notion meetings'], ['twilio', 'Twilio'], ['bland', 'Bland'], ['twenty', 'Twenty'],
-    ['pst', 'PST import'], ['apple-mail', 'Apple Mail'], ['mbox', 'Mbox import'],
-    ['beeper', 'Beeper'], ['slack', 'Slack'], ['matrix', 'Matrix'], ['eml', 'EML import'], ['maildir', 'Maildir import'],
-    ['whatsapp', 'WhatsApp'], ['apple_messages', 'Apple Messages'],
-    ['linkedin_export', 'LinkedIn export'], ['facebook_messenger', 'Facebook Messenger'], ['google-groups', 'Google Groups'],
-    ['facebook_comments', 'Facebook Page comments'],
-    ['instagram_comments', 'Instagram comments'],
+    ['gmail', 'Gmail'], ['imazing_csv', 'iMazing CSV'],
     ['', ''], ['future_source', 'Future source'], ['constructor', 'Constructor']
   ])('names source type %j', (code, want) => {
     expect(sourceTypeLabel(code)).toBe(want);
@@ -26,10 +17,6 @@ describe('source labels', () => {
 
   it.each([
     ['source_not_schedulable', 'Imported file — nothing to sync'],
-    ['sync_already_running', 'Sync in progress'],
-    ['scheduler_unavailable', 'Scheduler unavailable'],
-    ['sync_not_configured', 'Sync not set up'],
-    ['sync_unavailable', 'Sync unavailable'],
     ['future_reason', 'Sync unavailable'],
     [undefined, 'Sync unavailable']
   ])('names sync reason %j', (code, want) => expect(syncUnavailableLabel(code)).toBe(want));

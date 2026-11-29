@@ -1,5 +1,4 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { createRawSnippet } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import Pager from './Pager.svelte';
 

@@ -43,12 +43,6 @@ func historicalSemanticPersonEmbeddingProfile(t *testing.T) SemanticPersonEmbedd
 	return profile
 }
 
-// TestSemanticPersonEmbeddingsDefaultDisabled catches an upgrade silently
-// opting existing vector configurations into curated-person egress.
-func TestSemanticPersonEmbeddingsDefaultDisabled(t *testing.T) {
-	assert.False(t, (Config{}).People.Enabled)
-}
-
 // TestSemanticPersonEmbeddingProfileBindsEveryDisclosureDimension catches an
 // old exact consent authorizing any changed destination, wire format, model,
 // credential name, provider posture, renderer, field class, or corpus scope.

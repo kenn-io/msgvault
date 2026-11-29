@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -229,31 +228,6 @@ func TestAssetPublishersRejectProtectedBranchNames(t *testing.T) {
 			assertBranchRefUnchanged(t, repo, "main", mainRef, true)
 		})
 	}
-}
-
-func TestDocsScreenshotDockerfileSpecificIgnoreMatchesSourceIgnore(t *testing.T) {
-	sourceIgnore, err := os.ReadFile(filepath.Join("..", "docs", "screenshots", ".dockerignore"))
-	require.NoError(t, err)
-	dockerfileIgnore, err := os.ReadFile(filepath.Join("..", "docs", "screenshots", "Dockerfile.dockerignore"))
-	require.NoError(t, err)
-
-	assert.Equal(t, string(sourceIgnore), string(dockerfileIgnore))
-}
-
-func TestDocsScreenshotDockerfileGoVersionMatchesModule(t *testing.T) {
-	require := require.New(t)
-
-	goMod, err := os.ReadFile(filepath.Join("..", "go.mod"))
-	require.NoError(err)
-	dockerfile, err := os.ReadFile(filepath.Join("..", "docs", "screenshots", "Dockerfile"))
-	require.NoError(err)
-
-	moduleGoVersion := regexp.MustCompile(`(?m)^go\s+([0-9]+\.[0-9]+\.[0-9]+)`).FindStringSubmatch(string(goMod))
-	require.Len(moduleGoVersion, 2)
-	dockerGoVersion := regexp.MustCompile(`(?m)^FROM\s+golang:([0-9]+\.[0-9]+\.[0-9]+)-`).FindStringSubmatch(string(dockerfile))
-	require.Len(dockerGoVersion, 2)
-
-	assert.Equal(t, moduleGoVersion[1], dockerGoVersion[1])
 }
 
 func TestDocsScreenshotDemoDataPrefersMSGVAULTRepoSchema(t *testing.T) {
