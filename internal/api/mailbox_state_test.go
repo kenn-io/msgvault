@@ -18,7 +18,6 @@ func TestExploreProviderMailboxFilters(t *testing.T) {
 	for _, filters := range [][]ExploreFilter{
 		{{Dimension: "inbox_state", Values: []string{"archived"}}},
 		{{Dimension: "read_state", Values: []string{"local_read"}}},
-		{{Dimension: "read_state", Values: []string{"read", "read"}}},
 		{{Dimension: "inbox_state", Values: []string{""}}},
 		{{Dimension: "read_state", Values: []string{"read"}}, {Dimension: "read_state", Values: []string{"unread"}}},
 	} {

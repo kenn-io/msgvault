@@ -412,7 +412,6 @@ func (s *syncer) afterStore(ctx context.Context, m DeltaMessage, raw []byte) err
 			return fmt.Errorf("save Microsoft categories: %w", err)
 		}
 	}
-	s.observe(m.ID, m.folderID, m.IsRead)
 	if s.opts.AttachmentsDir == "" {
 		return nil // no attachment rows are written
 	}
@@ -602,7 +601,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	g.Go(func() error {
 		defer close(jobs)
 		for _, m := range msgs {
-			m.folderID = folderID
 			select {
 			case jobs <- m:
 			case <-gctx.Done():
@@ -674,6 +672,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		delete(s.cursors, retryPrefix+r.msg.ID)
+		s.observe(r.msg.ID, folderID, r.msg.IsRead)
 		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {
 			// A later walk skips stored messages, so incomplete processing needs a retry.
 			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)

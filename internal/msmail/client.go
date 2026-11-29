@@ -49,8 +49,7 @@ type DeltaMessage struct {
 		Reason string `json:"reason"`
 	} `json:"@removed"`
 
-	archiveID int64  // set when the message is already in the vault
-	folderID  string // the folder a download was requested from
+	archiveID int64 // set when the message is already in the vault
 }
 
 const folderSelect = "?$top=100&$select=id,displayName,childFolderCount"

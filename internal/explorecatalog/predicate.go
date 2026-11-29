@@ -108,12 +108,10 @@ func ValidateMailboxStates(dimension string, values []string) error {
 	default:
 		return nil
 	}
-	seen := map[string]bool{}
 	for _, v := range values {
-		if !slices.Contains(allowed, v) || seen[v] {
-			return fmt.Errorf("invalid or repeated %s value %q", dimension, v)
+		if !slices.Contains(allowed, v) {
+			return fmt.Errorf("invalid %s value %q", dimension, v)
 		}
-		seen[v] = true
 	}
 	return nil
 }

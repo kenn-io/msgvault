@@ -130,8 +130,10 @@ for (const width of [1280, 390]) {
       expect(bounds!.x).toBeGreaterThanOrEqual(0);
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
     }
+    // Both single-value chips already state the row's provider status.
+    await expect(page.getByText("Waiting for review").first()).toBeVisible();
     await expect(
       page.getByText("In Inbox · Unread at provider", { exact: true }),
-    ).toHaveCount(1);
+    ).toHaveCount(0);
   });
 }
