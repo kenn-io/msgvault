@@ -72,13 +72,7 @@ func TestSnowflakeIntervalQueryPlansUseSnowflakeIndex(t *testing.T) {
 		}
 		return nil
 	}))
-	if st.IsPostgreSQL() {
-		// VACUUM updates the visibility map so PostgreSQL's planner can choose
-		// an Index Only Scan, matching a vacuumed production table.
-		_, err = st.DB().ExecContext(ctx, `VACUUM ANALYZE messages`)
-	} else {
-		_, err = st.DB().ExecContext(ctx, `ANALYZE messages`)
-	}
+	_, err = st.DB().ExecContext(ctx, `ANALYZE messages`)
 	req.NoError(err)
 
 	cases := []struct {
@@ -131,8 +125,25 @@ func TestSnowflakeIntervalQueryPlansUseSnowflakeIndex(t *testing.T) {
 				tc.lower, tc.upper, tc.upperInclusive, tc.descending, tc.limit,
 			)
 			if st.IsPostgreSQL() {
+				// On small test tables (or when concurrent test databases hold an
+				// older xmin that blocks visibility-map freezing), PostgreSQL's cost
+				// model can prefer a bitmap heap scan + sort over an ordered index
+				// scan. Penalizing those fallbacks inside a rolled-back transaction
+				// proves idx_messages_source_conversation_snowflake structurally
+				// satisfies both the range predicate and ORDER BY without a Sort.
+				conn, err := st.DB().Conn(ctx)
+				require.NoError(err)
+				defer func() { _ = conn.Close() }()
+				tx, err := conn.BeginTx(ctx, nil)
+				require.NoError(err)
+				defer func() { _ = tx.Rollback() }()
+				for _, setting := range []string{"enable_seqscan", "enable_bitmapscan", "enable_sort"} {
+					_, err := tx.ExecContext(ctx, "SET LOCAL "+setting+" = off")
+					require.NoError(err)
+				}
+
 				var rawPlan string
-				require.NoError(st.DB().QueryRowContext(ctx,
+				require.NoError(tx.QueryRowContext(ctx,
 					`EXPLAIN (FORMAT JSON) `+st.Rebind(query), args...,
 				).Scan(&rawPlan))
 				var plan []map[string]any
@@ -146,6 +157,8 @@ func TestSnowflakeIntervalQueryPlansUseSnowflakeIndex(t *testing.T) {
 				var inspect func(map[string]any)
 				inspect = func(node map[string]any) {
 					kind, _ := node["Node Type"].(string)
+					disabled, _ := node["Disabled"].(bool)
+					assert.False(disabled, rawPlan)
 					assert.NotEqual("Sort", kind, rawPlan)
 					assert.NotEqual("Seq Scan", kind, rawPlan)
 					assert.NotEqual("Bitmap Heap Scan", kind, rawPlan)
