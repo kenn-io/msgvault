@@ -540,8 +540,11 @@ type StoredMessage struct {
 	InternalDate   sql.NullTime
 	Snippet        sql.NullString
 	SizeEstimate   int64
+	HasAttachments bool
 	// ReplyToMessageID is the linked parent, NULL when none is linked.
 	ReplyToMessageID sql.NullInt64
+	// DeletedFromSourceAt is set when the message was tombstoned at the source.
+	DeletedFromSourceAt sql.NullTime
 	// Raw is nil when the message has no readable raw payload in the requested
 	// format.
 	Raw []byte
@@ -579,7 +582,8 @@ func (s *Store) StoredMessagesContext(
 		SELECT m.source_message_id, m.id, m.conversation_id, m.sender_id,
 		       m.source_is_from_me, m.subject, COALESCE(m.message_type, ''), m.sent_at,
 		       m.internal_date, m.snippet, COALESCE(m.size_estimate, 0),
-		       m.reply_to_message_id, r.raw_data, r.compression
+		       COALESCE(m.has_attachments, FALSE), m.reply_to_message_id,
+		       m.deleted_from_source_at, r.raw_data, r.compression
 		FROM messages m
 		LEFT JOIN message_raw r ON r.message_id = m.id AND r.raw_format = ?
 		WHERE m.source_id = ? AND m.source_message_id IN (%s)`,
@@ -592,7 +596,8 @@ func (s *Store) StoredMessagesContext(
 				&sourceMessageID, &stored.ID, &stored.ConversationID, &stored.SenderID,
 				&stored.SourceIsFromMe, &stored.Subject, &stored.MessageType, &stored.SentAt,
 				&stored.InternalDate, &stored.Snippet, &stored.SizeEstimate,
-				&stored.ReplyToMessageID, &raw, &compression,
+				&stored.HasAttachments, &stored.ReplyToMessageID,
+				&stored.DeletedFromSourceAt, &raw, &compression,
 			); err != nil {
 				return err
 			}
@@ -666,27 +671,14 @@ func (s *Store) MessageSourceIDsInSnowflakeInterval(
 	if compareCanonicalDecimals(canonicalLower, canonicalUpper) > 0 {
 		return nil, errors.New("invalid snowflake interval: lower exceeds upper")
 	}
+	if canonicalLower == canonicalUpper {
+		return nil, nil
+	}
 
-	lowerLength := len(canonicalLower)
-	upperLength := len(canonicalUpper)
-	rows, err := s.db.Query(`
-		SELECT source_message_id
-		FROM messages
-		WHERE source_id = ?
-		  AND conversation_id = ?
-		  AND (
-		    LENGTH(source_message_id) > ?
-		    OR (LENGTH(source_message_id) = ? AND source_message_id > ?)
-		  )
-		  AND (
-		    LENGTH(source_message_id) < ?
-		    OR (LENGTH(source_message_id) = ? AND source_message_id <= ?)
-		  )
-		ORDER BY LENGTH(source_message_id), source_message_id
-	`, sourceID, conversationID,
-		lowerLength, lowerLength, canonicalLower,
-		upperLength, upperLength, canonicalUpper,
+	query, args := buildSnowflakeIntervalQuery(
+		sourceID, conversationID, canonicalLower, canonicalUpper, true, false, 0,
 	)
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -756,38 +748,28 @@ func (s *Store) MessageSourceIDsInSnowflakeIntervalPageContext(ctx context.Conte
 		return nil, errors.New("invalid snowflake page limit")
 	}
 
-	query := `
-		SELECT source_message_id
-		FROM messages
-		WHERE source_id = ?
-		  AND conversation_id = ?
-		  AND (
-		    LENGTH(source_message_id) > ?
-		    OR (LENGTH(source_message_id) = ? AND source_message_id > ?)
-		  )
-		  AND (
-		    LENGTH(source_message_id) < ?
-		    OR (LENGTH(source_message_id) = ? AND source_message_id <= ?)
-		  )`
-	args := []any{
-		sourceID, conversationID,
-		len(canonicalLower), len(canonicalLower), canonicalLower,
-		len(canonicalUpper), len(canonicalUpper), canonicalUpper,
-	}
+	upperBound := canonicalUpper
+	upperInclusive := true
 	if before != "" {
 		canonicalBefore, beforeErr := canonicalDecimal(before)
 		if beforeErr != nil {
 			return nil, fmt.Errorf("invalid before snowflake: %w", beforeErr)
 		}
-		query += ` AND (
-			LENGTH(source_message_id) < ?
-			OR (LENGTH(source_message_id) = ? AND source_message_id < ?)
-		)`
-		args = append(args, len(canonicalBefore), len(canonicalBefore), canonicalBefore)
+		if compareCanonicalDecimals(canonicalBefore, canonicalLower) <= 0 {
+			return []string{}, nil
+		}
+		if compareCanonicalDecimals(canonicalBefore, canonicalUpper) <= 0 {
+			upperBound = canonicalBefore
+			upperInclusive = false
+		}
 	}
-	query += ` ORDER BY LENGTH(source_message_id) DESC, source_message_id DESC LIMIT ?`
-	args = append(args, limit)
+	if canonicalLower == upperBound {
+		return []string{}, nil
+	}
 
+	query, args := buildSnowflakeIntervalQuery(
+		sourceID, conversationID, canonicalLower, upperBound, upperInclusive, true, limit,
+	)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -806,6 +788,71 @@ func (s *Store) MessageSourceIDsInSnowflakeIntervalPageContext(ctx context.Conte
 		}
 	}
 	return result, rows.Err()
+}
+
+// buildSnowflakeIntervalQuery emits an index-friendly range query backed by
+// idx_messages_source_conversation_snowflake. Fixed-length intervals use an
+// equality predicate on LENGTH so both SQLite and PostgreSQL seek directly on
+// all four index columns; cross-length intervals combine length bounds with
+// row-value comparisons so PostgreSQL pushes the full tuple bound into the
+// B-tree Index Cond and SQLite uses a covering range scan without sorting.
+func buildSnowflakeIntervalQuery(
+	sourceID, conversationID int64,
+	canonicalLower, canonicalUpper string,
+	upperInclusive, descending bool,
+	limit int,
+) (string, []any) {
+	upperOp := "<"
+	if upperInclusive {
+		upperOp = "<="
+	}
+	lowerLen := len(canonicalLower)
+	upperLen := len(canonicalUpper)
+
+	var query string
+	var args []any
+	if lowerLen == upperLen {
+		orderBy := "ORDER BY source_message_id"
+		if descending {
+			orderBy = "ORDER BY source_message_id DESC"
+		}
+		query = `
+		SELECT source_message_id
+		FROM messages
+		WHERE source_id = ?
+		  AND conversation_id = ?
+		  AND LENGTH(source_message_id) = ?
+		  AND source_message_id > ?
+		  AND source_message_id ` + upperOp + ` ?
+		` + orderBy
+		args = []any{sourceID, conversationID, lowerLen, canonicalLower, canonicalUpper}
+	} else {
+		orderBy := "ORDER BY LENGTH(source_message_id), source_message_id"
+		if descending {
+			orderBy = "ORDER BY LENGTH(source_message_id) DESC, source_message_id DESC"
+		}
+		query = `
+		SELECT source_message_id
+		FROM messages
+		WHERE source_id = ?
+		  AND conversation_id = ?
+		  AND LENGTH(source_message_id) >= ?
+		  AND LENGTH(source_message_id) <= ?
+		  AND (LENGTH(source_message_id), source_message_id) > (?, ?)
+		  AND (LENGTH(source_message_id), source_message_id) ` + upperOp + ` (?, ?)
+		` + orderBy
+		args = []any{
+			sourceID, conversationID,
+			lowerLen, upperLen,
+			lowerLen, canonicalLower,
+			upperLen, canonicalUpper,
+		}
+	}
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	return query, args
 }
 
 func canonicalDecimal(value string) (string, error) {
@@ -4436,24 +4483,40 @@ func (s *Store) RecomputeConversationStatsForConversationContext(ctx context.Con
 
 func (s *Store) recomputeConversationStatsWith(q querier, whereClause string, arg any) error {
 	_, err := q.Exec(fmt.Sprintf(`
-		UPDATE conversations SET
-			message_count = (
-				SELECT COUNT(*) FROM messages
-				WHERE conversation_id = conversations.id
-				  AND deleted_at IS NULL
-			),
-			participant_count = (
-				SELECT COUNT(*) FROM conversation_participants
-				WHERE conversation_id = conversations.id
-			),
-			last_message_at = (
-				SELECT MAX(COALESCE(sent_at, received_at, internal_date))
-				FROM messages
-				WHERE conversation_id = conversations.id
-				  AND deleted_at IS NULL
-			),
-			last_message_preview = %s
-		WHERE %s
+		WITH stats AS (
+			SELECT id,
+				(
+					SELECT COUNT(*) FROM messages
+					WHERE conversation_id = conversations.id
+					  AND deleted_at IS NULL
+				) AS message_count,
+				(
+					SELECT COUNT(*) FROM conversation_participants
+					WHERE conversation_id = conversations.id
+				) AS participant_count,
+				(
+					SELECT MAX(COALESCE(sent_at, received_at, internal_date))
+					FROM messages
+					WHERE conversation_id = conversations.id
+					  AND deleted_at IS NULL
+				) AS last_message_at,
+				%s AS last_message_preview
+			FROM conversations
+			WHERE %s
+		)
+		UPDATE conversations
+		SET message_count = stats.message_count,
+			participant_count = stats.participant_count,
+			last_message_at = stats.last_message_at,
+			last_message_preview = stats.last_message_preview
+		FROM stats
+		WHERE conversations.id = stats.id
+		  AND (
+			conversations.message_count IS DISTINCT FROM stats.message_count
+			OR conversations.participant_count IS DISTINCT FROM stats.participant_count
+			OR conversations.last_message_at IS DISTINCT FROM stats.last_message_at
+			OR conversations.last_message_preview IS DISTINCT FROM stats.last_message_preview
+		  )
 	`, latestConversationPreviewSubquery, whereClause), arg)
 	if err != nil {
 		return fmt.Errorf("recompute conversation stats: %w", err)
@@ -6767,11 +6830,21 @@ func recomputeMessageSizeEstimateWith(q querier, messageID int64) error {
 
 func recomputeMessageAttachmentStatsWith(q querier, messageID int64) error {
 	_, err := q.Exec(`
+		WITH stats AS (
+			SELECT COUNT(*) AS attachment_count
+			FROM attachments
+			WHERE message_id = ?
+		)
 		UPDATE messages
-		SET has_attachments = (SELECT COUNT(*) FROM attachments WHERE message_id = ?) > 0,
-		    attachment_count = (SELECT COUNT(*) FROM attachments WHERE message_id = ?)
-		WHERE id = ?
-	`, messageID, messageID, messageID)
+		SET has_attachments = stats.attachment_count > 0,
+		    attachment_count = stats.attachment_count
+		FROM stats
+		WHERE messages.id = ?
+		  AND (
+		    messages.has_attachments IS DISTINCT FROM (stats.attachment_count > 0)
+		    OR messages.attachment_count IS DISTINCT FROM stats.attachment_count
+		  )
+	`, messageID, messageID)
 	return err
 }
 

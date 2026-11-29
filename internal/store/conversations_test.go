@@ -490,3 +490,135 @@ func TestConversationWindowOrderAndCounts(t *testing.T) {
 		assertions.Zero(window.Total)
 	}
 }
+
+func TestConversationMetadataAndStatsWritesSkipUnchangedRows(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "noop-account")
+	require.NoError(err)
+	otherSource, err := st.GetOrCreateSourceContext(ctx, "beeper", "other-account")
+	require.NoError(err)
+	convID, err := st.EnsureConversationWithTypeContext(ctx, source.ID, "chat-1", "group_chat", "Team")
+	require.NoError(err)
+	otherConvID, err := st.EnsureConversationWithTypeContext(ctx, otherSource.ID, "chat-2", "group_chat", "Other")
+	require.NoError(err)
+	msgID, err := st.UpsertMessageContext(ctx, &store.Message{
+		SourceID:        source.ID,
+		ConversationID:  convID,
+		SourceMessageID: "m1",
+		MessageType:     "beeper",
+		Snippet:         sql.NullString{String: "hello", Valid: true},
+		SentAt:          sql.NullTime{Time: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(err)
+
+	// Track physical row rewrites on both backends: PostgreSQL ctid changes on
+	// every physical UPDATE (even HOT), and SQLite AFTER UPDATE triggers fire
+	// on every modified row.
+	var sqliteConvUpdates, sqliteMsgUpdates int
+	if !st.IsPostgreSQL() {
+		_, err := st.DB().ExecContext(ctx, `
+			CREATE TABLE test_update_counts (tbl TEXT PRIMARY KEY, n INTEGER NOT NULL);
+			INSERT INTO test_update_counts VALUES ('conversations', 0), ('messages', 0);
+			CREATE TRIGGER trg_test_conv_upd AFTER UPDATE ON conversations
+			BEGIN UPDATE test_update_counts SET n = n + 1 WHERE tbl = 'conversations'; END;
+			CREATE TRIGGER trg_test_msg_upd AFTER UPDATE ON messages
+			BEGIN UPDATE test_update_counts SET n = n + 1 WHERE tbl = 'messages'; END;
+		`)
+		require.NoError(err)
+	}
+	convVersion := func() string {
+		if st.IsPostgreSQL() {
+			var ctid string
+			require.NoError(st.DB().QueryRowContext(ctx, `SELECT ctid::text FROM conversations WHERE id = $1`, convID).Scan(&ctid))
+			return ctid
+		}
+		require.NoError(st.DB().QueryRowContext(ctx, `SELECT n FROM test_update_counts WHERE tbl = 'conversations'`).Scan(&sqliteConvUpdates))
+		return strconv.Itoa(sqliteConvUpdates)
+	}
+	msgVersion := func() string {
+		if st.IsPostgreSQL() {
+			var ctid string
+			require.NoError(st.DB().QueryRowContext(ctx, `SELECT ctid::text FROM messages WHERE id = $1`, msgID).Scan(&ctid))
+			return ctid
+		}
+		require.NoError(st.DB().QueryRowContext(ctx, `SELECT n FROM test_update_counts WHERE tbl = 'messages'`).Scan(&sqliteMsgUpdates))
+		return strconv.Itoa(sqliteMsgUpdates)
+	}
+
+	// SetConversationMetadata skips no-op writes (including JSONB formatting variants on PG).
+	require.NoError(st.SetConversationMetadataContext(ctx, convID, sql.NullString{String: `{"a":1,"b":2}`, Valid: true}))
+	v := convVersion()
+	require.NoError(st.SetConversationMetadataContext(ctx, convID, sql.NullString{String: `{"a":1,"b":2}`, Valid: true}))
+	assert.Equal(v, convVersion(), "identical metadata must not rewrite the conversation row")
+	if st.IsPostgreSQL() {
+		require.NoError(st.SetConversationMetadataContext(ctx, convID, sql.NullString{String: `{ "b": 2, "a": 1 }`, Valid: true}))
+		assert.Equal(v, convVersion(), "semantically identical JSONB must not rewrite the conversation row")
+	}
+
+	// SetConversationMemberCount skips unchanged counts.
+	require.NoError(st.SetConversationMemberCountContext(ctx, convID, 5))
+	v = convVersion()
+	require.NoError(st.SetConversationMemberCountContext(ctx, convID, 5))
+	assert.Equal(v, convVersion(), "unchanged member_count must not rewrite the conversation row")
+
+	// SetConversationMessagingRouteEvidence skips unchanged route evidence.
+	evidence := store.MessagingRouteEvidence{
+		ChatID:             "chat-1",
+		MembershipComplete: true,
+		ParticipantIDs:     []int64{10, 20},
+		SelfParticipantIDs: []int64{10},
+	}
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, evidence))
+	v = convVersion()
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, evidence))
+	assert.Equal(v, convVersion(), "unchanged messaging_route must not rewrite the conversation row")
+
+	// InvalidateConversationMessagingRouteEvidence skips repeated invalidations.
+	require.NoError(st.InvalidateConversationMessagingRouteEvidence(ctx, convID))
+	v = convVersion()
+	require.NoError(st.InvalidateConversationMessagingRouteEvidence(ctx, convID))
+	assert.Equal(v, convVersion(), "already-invalidated messaging_route must not rewrite the conversation row")
+
+	// MarkConversationMemberCountUnknown skips repeated calls once already unknown.
+	require.NoError(st.MarkConversationMemberCountUnknownContext(ctx, convID))
+	v = convVersion()
+	require.NoError(st.MarkConversationMemberCountUnknownContext(ctx, convID))
+	assert.Equal(v, convVersion(), "repeated MarkConversationMemberCountUnknown must not rewrite the conversation row")
+
+	// SetConversationRosterRepairPending skips repeated calls.
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, true))
+	v = convVersion()
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, true))
+	assert.Equal(v, convVersion(), "repeated roster_repair_pending=true must not rewrite the conversation row")
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, false))
+	v = convVersion()
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, false))
+	assert.Equal(v, convVersion(), "repeated roster_repair_pending=false must not rewrite the conversation row")
+
+	// RecomputeConversationStats skips unchanged rows.
+	require.NoError(st.RecomputeConversationStatsContext(ctx, source.ID))
+	v = convVersion()
+	require.NoError(st.RecomputeConversationStatsContext(ctx, source.ID))
+	assert.Equal(v, convVersion(), "unchanged conversation stats must not rewrite the conversation row")
+	require.NoError(st.RecomputeConversationStatsForConversationContext(ctx, convID))
+	assert.Equal(v, convVersion(), "unchanged single-conversation stats must not rewrite the conversation row")
+
+	// RecomputeMessageAttachmentStats skips unchanged messages.
+	require.NoError(st.RecomputeMessageAttachmentStatsContext(ctx, msgID))
+	mv := msgVersion()
+	require.NoError(st.RecomputeMessageAttachmentStatsContext(ctx, msgID))
+	assert.Equal(mv, msgVersion(), "unchanged attachment stats must not rewrite the message row")
+
+	// ListConversationMetadataContext returns only the requested source's rows in ID order.
+	require.NoError(st.SetConversationMetadataContext(ctx, otherConvID, sql.NullString{String: `{"other":true}`, Valid: true}))
+	rows, err := st.ListConversationMetadataContext(ctx, source.ID)
+	require.NoError(err)
+	require.Len(rows, 1)
+	assert.Equal(convID, rows[0].ID)
+	assert.True(rows[0].Metadata.Valid)
+	assert.Contains(rows[0].Metadata.String, `"member_count_unknown"`)
+}

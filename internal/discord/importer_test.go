@@ -2557,3 +2557,75 @@ func assertMessageDeletionState(
 	require.NoError(t, err)
 	assert.Equal(t, wantDeleted, deletedAt.Valid)
 }
+
+func TestImporterIncrementalReconcileSkipsUnchangedMessagesAndRefreshesChanges(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	now := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+	unchangedID := importerTestSnowflake(t, now.Add(-3*time.Hour), 1)
+	editedID := importerTestSnowflake(t, now.Add(-2*time.Hour), 2)
+	reappearedID := importerTestSnowflake(t, now.Add(-time.Hour), 3)
+	replyID := importerTestSnowflake(t, now.Add(-30*time.Minute), 4)
+	parentID := importerTestSnowflake(t, now.Add(-4*time.Hour), 5)
+
+	unchangedMsg := importerTestMessage(unchangedID, "300", "unchanged text")
+	editedMsg := importerTestMessage(editedID, "300", "original text")
+	reappearedMsg := importerTestMessage(reappearedID, "300", "reappeared text")
+	replyMsg := importerTestMessage(replyID, "300", "reply text")
+	replyMsg.MessageReference = &MessageReference{MessageID: parentID, ChannelID: "300", GuildID: "200"}
+
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "quiet"))
+	api.messages["300"] = []Message{unchangedMsg, editedMsg, reappearedMsg, replyMsg}
+	api.messages["301"] = nil
+	importer := newTestImporter(st, api)
+	importer.now = func() time.Time { return now }
+
+	first, err := importer.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+	require.NoError(err)
+	assert.Equal(int64(4), first.MessagesAdded)
+	assert.Zero(first.MessagesUpdated)
+
+	source, err := st.GetSourceByIdentifier(ctx, "200")
+	require.NoError(err)
+	// Mark one message tombstoned to verify incremental reconcile still clears
+	// its tombstone even when its raw JSON matches.
+	require.NoError(st.MarkMessageDeletedContext(ctx, source.ID, reappearedID))
+
+	// Edit one message, keep unchangedMsg identical, and deliver parentID so
+	// replyMsg's previously unresolved reply link resolves on reconcile.
+	editedAt := now.Add(-10 * time.Minute)
+	editedNext := importerTestMessage(editedID, "300", "edited text")
+	editedNext.EditedTimestamp = &editedAt
+	parentMsg := importerTestMessage(parentID, "300", "late parent")
+	api.messages["300"] = []Message{parentMsg, unchangedMsg, editedNext, reappearedMsg, replyMsg}
+
+	second, err := importer.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+	require.NoError(err)
+	assert.Equal(int64(1), second.MessagesAdded, "late parent is added")
+	assert.Equal(int64(3), second.MessagesUpdated, "edited, tombstoned, and unlinked-reply messages are updated; unchanged message is skipped")
+
+	assertMessageDeletionState(t, st, source.ID, unchangedID, false)
+	assertMessageDeletionState(t, st, source.ID, reappearedID, false)
+	var body string
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT mb.body_text FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_id = ? AND m.source_message_id = ?`), source.ID, editedID).Scan(&body))
+	assert.Equal("edited text", body)
+
+	var linkedParent sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT reply_to_message_id FROM messages
+		WHERE source_id = ? AND source_message_id = ?`), source.ID, replyID).Scan(&linkedParent))
+	assert.True(linkedParent.Valid, "previously unlinked reply must resolve when parent appears")
+
+	// A third steady-state incremental sync with zero changes must update nothing.
+	third, err := importer.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+	require.NoError(err)
+	assert.Zero(third.MessagesAdded)
+	assert.Zero(third.MessagesUpdated)
+	assert.Zero(third.MessagesProcessed)
+}

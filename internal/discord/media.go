@@ -302,6 +302,9 @@ func (m *MediaArchiver) prepareAttachments(
 		}
 		work = append(work, item)
 	}
+	if len(existing) == 0 && len(refs) == 0 {
+		return attachmentPlan{messageID: messageID, refs: refs, work: work}, nil
+	}
 	if err := m.replaceMetadata(ctx, messageID, refs); err != nil {
 		return attachmentPlan{}, err
 	}
