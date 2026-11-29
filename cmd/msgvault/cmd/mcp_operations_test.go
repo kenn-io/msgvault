@@ -395,4 +395,12 @@ func TestMCPOperationsLocalRecoveryFailure(t *testing.T) {
 			assert.JSONEq(`{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(data))
 		})
 	}
+	// The streamed sweep run reports the same refusal as its result.
+	backend.supported = []string{"run_people_sweep"}
+	result, err := backend.ExecuteOperation(t.Context(), "run_people_sweep", map[string]any{"limit": 1, "provider_fingerprint": strings.Repeat("a", 64)})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	data, err := json.Marshal(result.Output)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"error":"daemon_unavailable","operation_may_have_completed":false}`, string(data))
 }
