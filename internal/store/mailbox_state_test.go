@@ -263,3 +263,71 @@ func TestProviderMailboxArchiveOnlyMessagesAreUnknown(t *testing.T) {
 		})
 	}
 }
+
+// A merge copies a duplicate's labels onto the live Gmail survivor, except
+// the destination's own Inbox and Unread status labels. The hidden duplicate
+// keeps them as history.
+func TestMergeKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	from, err := st.GetOrCreateSource("gmail", "history@example.test")
+	require.NoError(err)
+	into, err := st.GetOrCreateSource("gmail", "live@example.test")
+	require.NoError(err)
+	survivor := emailMergeFixtureMessage(t, st, into.ID, "live-1", []string{"recipient@example.test"}, true)
+	historical := emailMergeFixtureMessage(t, st, from.ID, "history-1", []string{"recipient@example.test"}, true)
+	for _, id := range []int64{survivor, historical} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = 'duplicate@example.test' WHERE id = ?`), id)
+		require.NoError(err)
+	}
+	label := func(source int64, providerID, name, kind string) int64 {
+		id, err := st.EnsureLabel(t.Context(), source, providerID, name, kind)
+		require.NoError(err)
+		return id
+	}
+	require.NoError(st.AddMessageLabels(t.Context(), historical, []int64{
+		label(from.ID, "INBOX", "INBOX", "system"), label(from.ID, "UNREAD", "UNREAD", "system"),
+		label(from.ID, "Label_9", "Receipts", "user"),
+	}))
+	liveInbox := label(into.ID, "INBOX", "INBOX", "system")
+	liveUnread := label(into.ID, "UNREAD", "UNREAD", "system")
+	projects := label(into.ID, "Label_1", "Projects", "user")
+	require.NoError(st.AddMessageLabels(t.Context(), survivor, []int64{projects}))
+	inbox, read := providerMailboxState(t, st, survivor)
+	require.Equal("outside", inbox)
+	require.Equal("read", read)
+
+	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
+	require.NoError(err)
+	require.Equal(int64(1), result.DuplicatesHidden)
+
+	inbox, read = providerMailboxState(t, st, survivor)
+	assert.Equal("outside", inbox, "historical Inbox is not the destination's Inbox")
+	assert.Equal("read", read)
+	labelNames := func(id int64) []string {
+		t.Helper()
+		rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ? ORDER BY l.name`), id)
+		require.NoError(err)
+		defer func() { _ = rows.Close() }()
+		var names []string
+		for rows.Next() {
+			var name string
+			require.NoError(rows.Scan(&name))
+			names = append(names, name)
+		}
+		require.NoError(rows.Err())
+		return names
+	}
+	assert.Equal([]string{"Projects", "Receipts"}, labelNames(survivor), "other labels still copy to the survivor")
+	assert.Equal([]string{"INBOX", "Receipts", "UNREAD"}, labelNames(historical), "the hidden duplicate keeps its history")
+	var historyInbox, historyUnread int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT
+		SUM(CASE WHEN label_id = ? THEN 1 ELSE 0 END), SUM(CASE WHEN label_id = ? THEN 1 ELSE 0 END)
+		FROM message_labels WHERE message_id = ?`), liveInbox, liveUnread, historical).Scan(&historyInbox, &historyUnread))
+	assert.Equal(int64(1), historyInbox)
+	assert.Equal(int64(1), historyUnread)
+	var recordedSurvivor int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT survivor_message_id FROM source_merge_messages WHERE message_id = ?`), historical).Scan(&recordedSurvivor))
+	assert.Equal(survivor, recordedSurvivor)
+}
