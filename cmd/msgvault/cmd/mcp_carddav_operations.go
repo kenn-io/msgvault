@@ -12,6 +12,9 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
+// operationContextUnavailable refuses a write whose approval context could not be read.
+const operationContextUnavailable = "operation_context_unavailable"
+
 type daemonMCPCardDAV struct {
 	*daemonclient.Client
 
@@ -169,31 +172,31 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 	case "resolve_carddav_conflict":
 		r, _, e := b.executeCardDAVOperation(ctx, "get_carddav_conflict", map[string]any{"conflict_id": a.ConflictID})
 		if e != nil || r == nil || r.IsError {
-			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 		}
 		v, ok := r.Output.(generated.CardDAVConflictDetailResponse)
 		if !ok {
-			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 		}
 		bookID, current, reviewRevision = v.AddressBook.ID, v, v.ReviewRevision
 	case "unpublish_carddav_person":
 		r, e := readMCPOperationJSON[generated.CardDAVPublicationResponse](ctx, b.client, "GET", "/api/v1/carddav/publications/{person_id}", &generated.GetCardDAVPublicationRequestOptions{PathParams: &generated.GetCardDAVPublicationPath{PersonID: a.PersonID}}, 200)
 		if e != nil || r == nil || r.IsError {
-			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 		}
 		v, ok := r.Output.(generated.CardDAVPublicationResponse)
 		if !ok || v.AddressBook == nil {
-			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 		}
 		bookID, current, publicationBook = v.AddressBook.ID, v, v.AddressBook.ID
 	}
 	r, _, e := b.executeCardDAVOperation(ctx, "list_carddav_books", nil)
 	if e != nil || r == nil || r.IsError {
-		return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+		return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 	}
 	books, ok := r.Output.(generated.CardDAVBooksResponse)
 	if !ok {
-		return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+		return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 	}
 	var target *generated.CardDAVBookResponse
 	for i := range books.Books {
@@ -208,7 +211,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 		currentTarget = "none"
 		if target != nil {
 			if a.WriteTarget && target.ID != bookID && (target.Connection == nil || *target.Connection == "") {
-				return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+				return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 			}
 			currentTarget = target
 		}
@@ -249,5 +252,5 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 			return string(data), true, e
 		}
 	}
-	return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
+	return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 }
