@@ -72,7 +72,7 @@ func (s *Server) handleCalendarEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			for j := range row.Attendees {
 				attendee := &row.Attendees[j]
-				for _, field := range []*string{&attendee.Email, &attendee.DisplayName, &attendee.Role, &attendee.RSVP} {
+				for _, field := range []*string{&attendee.Email, &attendee.DisplayName} {
 					if verification.Is(verification.Content{Text: *field}) {
 						*field = verification.Masked
 					}

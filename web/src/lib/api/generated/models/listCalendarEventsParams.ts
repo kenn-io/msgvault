@@ -5,4 +5,20 @@
 export type ListCalendarEventsParams = {
   from: string;
   to: string;
+  /**
+   * Narrow delegated reads to a granted account; ignored for owner reads
+   */
+  account?: string;
+  /**
+   * Narrow delegated reads to granted sources in a collection; ignored for owner reads
+   */
+  collection?: string;
+  /**
+   * Narrow delegated reads to a granted source; ignored for owner reads
+   */
+  source_id?: number;
+  /**
+   * Comma-separated granted source IDs for delegated reads; overrides source_id; ignored for owner reads
+   */
+  source_ids?: string;
 };
