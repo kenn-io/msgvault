@@ -58,10 +58,13 @@ doesn't reduce the number of open-ended series.
 Owners can read all archived calendars. Delegated API and MCP reads require
 `calendar.event.read` and return only sources covered by the grant. The HTTP
 route supports owner reads from API schema 3.35.0 and delegated reads from
-5.31.0. This CLI and MCP bridge require daemon API schema 5.31.0 or newer.
-Delegated HTTP requests can narrow their grant with `account`, `collection`,
-`source_id`, or `source_ids`. The MCP tool accepts only the time window and
-returns occurrences across the grant’s sources.
+5.31.0. When the CLI or MCP bridge connects to a daemon, it requires API
+schema 5.31.0 or newer. Delegated HTTP requests can narrow their grant with
+`account`, `collection`, `source_id`, or `source_ids`. The MCP tool accepts
+only the time window and returns occurrences across the grant’s sources.
+Without `verification.read`, the listing masks direct verification cues in
+titles and attendee details. A bare title stays visible when only the event
+description identifies the code.
 For `--account`, `--dry-run`, `--read-only`, and `--send-updates`, use the live
 commands below. See the
 [CLI reference](https://msgvault.io/docs/cli-reference/#calendar) for the

@@ -18,7 +18,7 @@ export type ListCalendarEventsParams = {
    */
   source_id?: number;
   /**
-   * Comma-separated granted source IDs for delegated reads; overrides source_id; ignored for owner reads
+   * Granted source IDs for delegated reads; overrides source_id; ignored for owner reads
    */
-  source_ids?: string;
+  source_ids?: number[];
 };

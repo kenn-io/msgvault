@@ -89,8 +89,8 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 			seriesTitle = "482913"
 		}
 		for _, event := range []struct{ id, subject, body, raw string }{
-			{"series", seriesTitle, seriesTitle + "\nWhen: 2027-03-04 17:00 - 18:00\nYour verification code is 482913", `{"id":"series","description":"Your verification code is 482913","start":{"dateTime":"2027-03-04T17:00:00Z"},"end":{"dateTime":"2027-03-04T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"]}`},
-			{"edited", src.Identifier + " edited", src.Identifier + " edited\nWhen: 2027-03-05 17:00 - 18:00", `{"id":"edited","recurringEventId":"series","status":"confirmed","originalStartTime":{"dateTime":"2027-03-05T17:00:00Z"},"start":{"dateTime":"2027-03-05T17:00:00Z"},"end":{"dateTime":"2027-03-05T18:00:00Z"}}`},
+			{"series", seriesTitle, seriesTitle + "\nWhen: 2027-03-04 17:00 - 18:00\nYour verification code is 482913", fmt.Sprintf(`{"id":"series","summary":%q,"description":"Your verification code is 482913","start":{"dateTime":"2027-03-04T17:00:00Z"},"end":{"dateTime":"2027-03-04T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"]}`, seriesTitle)},
+			{"edited", src.Identifier + " edited", src.Identifier + " edited\nWhen: 2027-03-05 17:00 - 18:00", fmt.Sprintf(`{"id":"edited","summary":%q,"recurringEventId":"series","status":"confirmed","originalStartTime":{"dateTime":"2027-03-05T17:00:00Z"},"start":{"dateTime":"2027-03-05T17:00:00Z"},"end":{"dateTime":"2027-03-05T18:00:00Z"}}`, src.Identifier+" edited")},
 		} {
 			_, err := st.PersistMessage(&store.MessagePersistData{
 				Message:      &store.Message{SourceID: src.ID, SourceMessageID: event.id, MessageType: "calendar_event", Subject: sql.NullString{String: event.subject, Valid: true}},
@@ -123,6 +123,7 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 		{"both calendars", apiprotocol.AgentTokenHeader, bothToken, "", all},
 		{"source", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_id=%d", allowed.ID), selected},
 		{"sources", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_ids=%d", allowed.ID), selected},
+		{"repeated sources", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_ids=%d&source_ids=%d", allowed.ID, other.ID), all},
 		{"plural overrides scalar", apiprotocol.AgentTokenHeader, bothToken, fmt.Sprintf("&source_id=%d&source_ids=%d", other.ID, allowed.ID), selected},
 		{"account", apiprotocol.AgentTokenHeader, bothToken, "&account=" + allowed.Identifier, selected},
 		{"collection", apiprotocol.AgentTokenHeader, bothToken, "&collection=selected-calendar", selected},

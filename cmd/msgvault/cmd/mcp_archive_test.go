@@ -388,7 +388,7 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 				Message:      &store.Message{SourceID: source.ID, SourceMessageID: strconv.Itoa(j), MessageType: "calendar_event", Subject: sql.NullString{String: subject, Valid: true}},
 				Conversation: &store.ConversationPersistData{SourceConversationID: strconv.Itoa(j), ConversationType: "calendar", Title: name},
 				RawFormat:    "ics", Metadata: &sql.NullString{String: `{}`, Valid: true},
-				RawMIME: []byte(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event-%d@example.test\r\nDTSTART:20270302T170000Z\r\nDTEND:20270302T180000Z\r\nATTENDEE;CN=Your verification code is 482913:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", j)),
+				RawMIME: []byte(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event-%d@example.test\r\nSUMMARY:%s\r\nDTSTART:20270302T170000Z\r\nDTEND:20270302T180000Z\r\nATTENDEE;CN=Your verification code is 482913:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", j, subject)),
 			})
 			require.NoError(t, err)
 		}

@@ -20,12 +20,12 @@ func (s *Server) registerCalendarEventsRoute(api huma.API) {
 	op := rawAPIV1Operation("listCalendarEvents", http.MethodGet, "/calendar/events", "List archived calendar occurrences")
 	op.Tags = []string{"Calendar"}
 	op.Parameters = []*huma.Param{
-		{Name: "from", In: queryParamLocation, Required: true, Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
-		{Name: "to", In: queryParamLocation, Required: true, Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
-		{Name: "account", In: queryParamLocation, Description: "Narrow delegated reads to a granted account; ignored for owner reads", Schema: &huma.Schema{Type: huma.TypeString}},
-		{Name: "collection", In: queryParamLocation, Description: "Narrow delegated reads to granted sources in a collection; ignored for owner reads", Schema: &huma.Schema{Type: huma.TypeString}},
-		{Name: sourceIDQueryParam, In: queryParamLocation, Description: "Narrow delegated reads to a granted source; ignored for owner reads", Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}},
-		{Name: "source_ids", In: queryParamLocation, Description: "Comma-separated granted source IDs for delegated reads; overrides source_id; ignored for owner reads", Schema: &huma.Schema{Type: huma.TypeString}},
+		{Name: "from", In: "query", Required: true, Schema: &huma.Schema{Type: "string", Format: "date-time"}},
+		{Name: "to", In: "query", Required: true, Schema: &huma.Schema{Type: "string", Format: "date-time"}},
+		queryStringParam("account", "Narrow delegated reads to a granted account; ignored for owner reads", false),
+		queryStringParam("collection", "Narrow delegated reads to granted sources in a collection; ignored for owner reads", false),
+		queryIntegerParam("source_id", "Narrow delegated reads to a granted source; ignored for owner reads"),
+		queryIntegerArrayParam("source_ids", "Granted source IDs for delegated reads; overrides source_id; ignored for owner reads"),
 	}
 	op.Responses = jsonResponsesFor[store.CalendarOccurrencePage](api)
 	op.Errors = []int{400, 401, 403, 500, 503}

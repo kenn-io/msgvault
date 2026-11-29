@@ -14,8 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
-const sourceIDQueryParam = "source_id"
-
 func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
 	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
 }
@@ -194,7 +192,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 			}
 		}
 	}
-	single, hasSingle, err := queryInt64(r, sourceIDQueryParam)
+	single, hasSingle, err := queryInt64(r, "source_id")
 	if err != nil {
 		return newAPIHTTPError(400, "invalid_source", err.Error())
 	}
@@ -230,7 +228,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	}
 	q.Del("account")
 	q.Del("collection")
-	q.Del(sourceIDQueryParam)
+	q.Del("source_id")
 	q.Del("source_ids")
 	if len(requested) == 0 {
 		requested = []int64{-1}
@@ -240,7 +238,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		if len(requested) != 1 {
 			return newAPIHTTPError(400, "unsupported_agent_scope", "Deep search requires exactly one granted source")
 		}
-		q.Set(sourceIDQueryParam, strconv.FormatInt(requested[0], 10))
+		q.Set("source_id", strconv.FormatInt(requested[0], 10))
 	} else {
 		ids := make([]string, len(requested))
 		for i, id := range requested {
