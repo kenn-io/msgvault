@@ -3,7 +3,7 @@ package cmd
 import (
 	_ "embed"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"runtime"
 	"strings"
@@ -114,7 +114,11 @@ commit, build_time, source_time, and distribution. Unknown fields are omitted.`,
 				if err != nil {
 					return err
 				}
-				if err := json.NewEncoder(out).Encode(info); err != nil {
+				record, err := json.Marshal(info)
+				if err != nil {
+					return fmt.Errorf("encode version record: %w", err)
+				}
+				if _, err := out.Write(append(record, '\n')); err != nil {
 					return fmt.Errorf("print version record: %w", err)
 				}
 				return nil

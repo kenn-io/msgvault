@@ -470,7 +470,7 @@ The MinGW-w64 compiler was not found. Install MSYS2, then run:
 
     $version = (& git describe --tags --always --dirty 2>$null | Out-String).Trim()
     if (-not $version) { $version = 'dev' }
-    $commit = (& git rev-parse --short HEAD 2>$null | Out-String).Trim()
+    $commit = (& git rev-parse HEAD 2>$null | Out-String).Trim()
     if (-not $commit) { $commit = 'unknown' }
     $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 

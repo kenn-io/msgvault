@@ -97,8 +97,8 @@ jobs:
           DISTRIBUTION: ''
         run: |
           export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
-          COMMIT=$(printf '%s' "$GITHUB_SHA" | cut -c1-8)
-          VERSION="ci-$COMMIT"
+          COMMIT="$GITHUB_SHA"
+          VERSION="ci-$(printf '%s' "$GITHUB_SHA" | cut -c1-8)"
 
           mkdir -p dist
           CGO_ENABLED=0 go build -trimpath -buildvcs=false -o dist/msgvault-codex-bridge ./cmd/msgvault-codex-bridge
@@ -118,6 +118,9 @@ jobs:
           SMOKE_OUT=$(dist/msgvault version 2>&1)
           echo "$SMOKE_OUT"
           echo "$SMOKE_OUT" | grep -q "$VERSION" || { echo "FATAL: version output doesn't match CI build version"; exit 1; }
+          RECORD=$(dist/msgvault version --json)
+          echo "$RECORD"
+          echo "$RECORD" | grep -q "\"commit\":\"$GITHUB_SHA\"" || { echo "FATAL: version --json commit is not the full build commit"; exit 1; }
 
       - name: Test built CLI on a synthetic archive
         run: make test-cli-e2e TEST_TIMEOUT=5m MSGVAULT_E2E_BINARY="$PWD/dist/msgvault"
