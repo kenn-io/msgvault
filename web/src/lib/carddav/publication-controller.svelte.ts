@@ -137,6 +137,7 @@ export class CardDAVPublicationController {
             )
           : await generatedUnpublishCardDAVPerson(
               { personId: personID },
+              undefined,
               {
                 ...this.client,
                 signal: controller.signal,
