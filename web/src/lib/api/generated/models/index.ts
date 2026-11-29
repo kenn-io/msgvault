@@ -426,6 +426,7 @@ export * from "./getRelationshipTypePathParameters";
 export * from "./getSavedViewPathParameters";
 export * from "./getSettingsPeopleCodexLoginPathParameters";
 export * from "./getSettingsPeopleCodexModelsPathParameters";
+export * from "./getSettingsPeopleInferenceParams";
 export * from "./getSubAggregatesParams";
 export * from "./getTextAggregatesParams";
 export * from "./getTextStatsParams";

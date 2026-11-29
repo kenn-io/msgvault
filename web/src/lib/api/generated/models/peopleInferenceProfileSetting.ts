@@ -7,8 +7,10 @@ export interface PeopleInferenceProfileSetting {
   allowed_sources: string[];
   checked: boolean;
   consent_active: boolean;
+  /** Whether the profile's credential is present. Always false when the read set omit_credential_status, and then says nothing about keys. */
   credential_configured: boolean;
   credential_env?: string;
+  /** Revision of the stored key, used for conditional key edits. Absent when the read set omit_credential_status. */
   credential_revision?: string;
   credential_source: string;
   endpoint?: string;

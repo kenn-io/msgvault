@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -649,4 +650,36 @@ source_since = "2025-01-01"
 request_timeout = "45s"
 `, "ENABLED", status)
 	return strings.ReplaceAll(content, "MODEL", model)
+}
+
+func TestPeopleInferenceSettingsCanOmitCredentialStatus(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, storedRemotePeopleProviderTOML)
+	srv.cfg.HomeDir = t.TempDir()
+	srv.cfg.Data.DataDir = srv.cfg.HomeDir
+	legacyPath := filepath.Join(srv.cfg.TokensDir(), "people-providers", "remote.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(legacyPath), 0o700))
+	legacy := []byte(`{"scheme":"bearer","value":"synthetic-legacy-key"}`)
+	require.NoError(t, os.WriteFile(legacyPath, legacy, 0o600))
+	storePath := filepath.Join(srv.cfg.TokensDir(), providercredentials.Filename)
+	read := func(query string) PeopleInferenceSettingsResponse {
+		t.Helper()
+		get := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath+query, nil, "", "")
+		require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+		var status PeopleInferenceSettingsResponse
+		require.NoError(t, json.Unmarshal(get.Body.Bytes(), &status))
+		require.Len(t, status.Profiles, 1)
+		return status
+	}
+	omitted := read("?omit_credential_status=true")
+	assert.False(t, omitted.Profiles[0].CredentialConfigured)
+	assert.Empty(t, omitted.Profiles[0].CredentialRevision)
+	raw, err := os.ReadFile(legacyPath)
+	require.NoError(t, err)
+	assert.Equal(t, legacy, raw)
+	assert.NoFileExists(t, storePath)
+	bad := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath+"?omit_credential_status=maybe", nil, "", "")
+	assert.Equal(t, http.StatusBadRequest, bad.Code)
+	full := read("")
+	assert.True(t, full.Profiles[0].CredentialConfigured)
+	assert.FileExists(t, storePath)
 }

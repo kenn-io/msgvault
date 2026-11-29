@@ -11143,10 +11143,12 @@ components:
         consent_active:
           type: boolean
         credential_configured:
+          description: Whether the profile's credential is present. Always false when the read set omit_credential_status, and then says nothing about keys.
           type: boolean
         credential_env:
           type: string
         credential_revision:
+          description: Revision of the stored key, used for conditional key edits. Absent when the read set omit_credential_status.
           type: string
         credential_source:
           type: string
@@ -15922,7 +15924,6 @@ components:
             - sources
             - attachments
             - enrichment
-            - deletion
             - integrations
             - sync
             - logging
@@ -17759,7 +17760,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.35.0
+  version: 5.31.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -21706,11 +21707,6 @@ paths:
         - description: Ignore checkpoints and start fresh
           in: query
           name: noresume
-          schema:
-            type: boolean
-        - description: Refresh archived labels for one unrestricted Gmail source
-          in: query
-          name: refresh_labels
           schema:
             type: boolean
         - description: IMAP folder names to include (repeatable)
@@ -33920,6 +33916,12 @@ paths:
   /api/v1/settings/people-inference:
     get:
       operationId: getSettingsPeopleInference
+      parameters:
+        - description: Skip credential checks, which can migrate legacy key files. Every profile then reports credential_configured=false and no credential_revision; these values say nothing about keys.
+          in: query
+          name: omit_credential_status
+          schema:
+            type: boolean
       responses:
         "200":
           content:

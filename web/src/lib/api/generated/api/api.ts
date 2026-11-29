@@ -202,6 +202,7 @@ import type {
   GetSavedViewPathParameters,
   GetSettingsPeopleCodexLoginPathParameters,
   GetSettingsPeopleCodexModelsPathParameters,
+  GetSettingsPeopleInferenceParams,
   GetSubAggregatesParams,
   GetTextAggregatesParams,
   GetTextStatsParams,
@@ -4211,10 +4212,11 @@ export const patchSettings = (
  * @summary Get people inference provider status
  */
 export const getSettingsPeopleInference = (
+  params?: GetSettingsPeopleInferenceParams,
   options?: SecondParameter<typeof orvalFetch<PeopleInferenceSettingsResponse>>,
 ) => {
   return orvalFetch<PeopleInferenceSettingsResponse>(
-    { url: `/api/v1/settings/people-inference`, method: "GET" },
+    { url: `/api/v1/settings/people-inference`, method: "GET", params },
     options,
   );
 };

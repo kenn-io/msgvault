@@ -47,6 +47,7 @@ const (
 	OperationFamilyImports    OperationFamily = "imports"
 	OperationFamilyCurated    OperationFamily = "curated"
 	OperationFamilyAttributes OperationFamily = "attributes"
+	OperationFamilyProviders  OperationFamily = "providers"
 )
 
 type operationalDefinition struct {
@@ -63,7 +64,7 @@ type chunkedOperation struct {
 // Roots are built once, independent of capability combinations. Selecting any
 // subset retains pointer identity for the official SDK's shared schema cache.
 var fixedOperationalDefinitions = sync.OnceValue(func() []operationalDefinition {
-	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions())
+	return append(append(append(append(append(append(append(sourceOperationalDefinitions(), loopOperationalDefinitions()...), deletionReviewOperationalDefinitions()...), personRecordDefinitions()...), personExportDefinitions()...), importJobDefinitions()...), recordAttributeDefinitions()...), peopleProviderOperationalDefinitions()...)
 })
 
 func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefinition {

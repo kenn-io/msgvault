@@ -52,7 +52,7 @@ export class PeopleInferenceController {
   // replaced from another tab drops the check without changing the fingerprint.
   async load(): Promise<void> {
     await this.run(async () => {
-      this.capture(await getSettingsPeopleInference(this.client));
+      this.capture(await getSettingsPeopleInference(undefined, this.client));
       if (!this.status?.profiles.some((profile) => profile.name === this.selectedName)) {
         this.choose(this.status?.configured_name ?? this.status?.profiles[0]?.name ?? '');
       } else if (this.checkedProfile && (this.checkedProfile.fingerprint !== this.selectedProfile?.fingerprint ||
@@ -107,7 +107,7 @@ export class PeopleInferenceController {
     this.clearCheck();
     await this.run(async () => {
       const result = this.read(await checkSettingsPeopleInferenceProvider({ name: profile.name }, this.configOptions()));
-      const refreshed = await getSettingsPeopleInference(this.client);
+      const refreshed = await getSettingsPeopleInference(undefined, this.client);
       this.capture(refreshed);
       if (this.destroyed || this.selectionEpoch !== selectionEpoch) return;
       if (!result.ok || !result.fingerprint || result.fingerprint !== profile.fingerprint ||

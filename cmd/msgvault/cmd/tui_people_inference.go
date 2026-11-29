@@ -23,7 +23,7 @@ func (b *tuiDaemonSettingsBackend) LoadPeopleInferenceStatus(ctx context.Context
 	if err != nil {
 		return tui.PeopleInferenceStatus{}, err
 	}
-	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx)
+	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx, &generated.GetSettingsPeopleInferenceRequestOptions{})
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
 		return tui.PeopleInferenceStatus{}, peopleInferenceHTTPError("load people inference status", response, err)
 	}
@@ -281,7 +281,7 @@ func (b *tuiDaemonSettingsBackend) peopleInferenceClient() (*apiclient.Client, e
 }
 
 func (b *tuiDaemonSettingsBackend) peopleInferenceETag(ctx context.Context, client *apiclient.Client) (string, error) {
-	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx)
+	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx, &generated.GetSettingsPeopleInferenceRequestOptions{})
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
 		return "", peopleInferenceHTTPError("load people inference config revision", response, err)
 	}
@@ -309,7 +309,7 @@ func (b *tuiDaemonSettingsBackend) peopleInferenceProfileSnapshot(
 func (b *tuiDaemonSettingsBackend) peopleInferenceSettingsSnapshot(
 	ctx context.Context, client *apiclient.Client,
 ) (*generated.PeopleInferenceSettingsResponse, string, error) {
-	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx)
+	response, err := client.GetSettingsPeopleInferenceWithResponse(ctx, &generated.GetSettingsPeopleInferenceRequestOptions{})
 	if err != nil || response == nil || response.StatusCode != http.StatusOK {
 		return nil, "", peopleInferenceHTTPError("load people inference status", response, err)
 	}

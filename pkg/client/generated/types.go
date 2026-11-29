@@ -10818,26 +10818,30 @@ func (p PeopleInferencePresetCreateRequest) Validate() error {
 }
 
 type PeopleInferenceProfileSetting struct {
-	AllowSensitive       bool     `json:"allow_sensitive"`
-	AllowedSources       []string `json:"allowed_sources" validate:"required"`
-	Checked              bool     `json:"checked"`
-	ConsentActive        bool     `json:"consent_active"`
-	CredentialConfigured bool     `json:"credential_configured"`
-	CredentialEnv        *string  `json:"credential_env,omitzero"`
-	CredentialRevision   *string  `json:"credential_revision,omitzero"`
-	CredentialSource     string   `json:"credential_source" validate:"required"`
-	Endpoint             *string  `json:"endpoint,omitzero"`
-	Fingerprint          *string  `json:"fingerprint,omitzero"`
-	Model                string   `json:"model" validate:"required"`
-	Name                 string   `json:"name" validate:"required"`
-	OutputMode           string   `json:"output_mode" validate:"required"`
-	PresetID             *string  `json:"preset_id,omitzero"`
-	Protocol             string   `json:"protocol" validate:"required"`
-	RetentionPosture     string   `json:"retention_posture" validate:"required"`
-	Selected             bool     `json:"selected"`
-	SourceSince          string   `json:"source_since" validate:"required"`
-	SourceUntil          *string  `json:"source_until,omitzero"`
-	TrainingPosture      string   `json:"training_posture" validate:"required"`
+	AllowSensitive bool     `json:"allow_sensitive"`
+	AllowedSources []string `json:"allowed_sources" validate:"required"`
+	Checked        bool     `json:"checked"`
+	ConsentActive  bool     `json:"consent_active"`
+
+	// CredentialConfigured Whether the profile's credential is present. Always false when the read set omit_credential_status, and then says nothing about keys.
+	CredentialConfigured bool    `json:"credential_configured"`
+	CredentialEnv        *string `json:"credential_env,omitzero"`
+
+	// CredentialRevision Revision of the stored key, used for conditional key edits. Absent when the read set omit_credential_status.
+	CredentialRevision *string `json:"credential_revision,omitzero"`
+	CredentialSource   string  `json:"credential_source" validate:"required"`
+	Endpoint           *string `json:"endpoint,omitzero"`
+	Fingerprint        *string `json:"fingerprint,omitzero"`
+	Model              string  `json:"model" validate:"required"`
+	Name               string  `json:"name" validate:"required"`
+	OutputMode         string  `json:"output_mode" validate:"required"`
+	PresetID           *string `json:"preset_id,omitzero"`
+	Protocol           string  `json:"protocol" validate:"required"`
+	RetentionPosture   string  `json:"retention_posture" validate:"required"`
+	Selected           bool    `json:"selected"`
+	SourceSince        string  `json:"source_since" validate:"required"`
+	SourceUntil        *string `json:"source_until,omitzero"`
+	TrainingPosture    string  `json:"training_posture" validate:"required"`
 }
 
 func (p PeopleInferenceProfileSetting) Validate() error {

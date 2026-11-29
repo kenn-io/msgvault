@@ -38,6 +38,7 @@ var mcpAllowKataWrites bool
 var mcpAllowCalendarWrites bool
 var serveMCPStdioWithOptions = mcpserver.ServeWithOptions
 var mcpAllowSourceWrites bool
+var mcpAllowProviderWrites bool
 var mcpAllowLoopWrites bool
 var mcpAllowImportWrites bool
 var mcpAllowAttributeWrites bool
@@ -558,6 +559,8 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 		"Expose person attribute and definition writes. Each call requires client confirmation; HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowLoopWrites), prefix+"allow-loop-writes", false,
 		"Allow approved open-loop done, snooze, and reopen decisions")
+	flags.BoolVar(bind(&mcpAllowProviderWrites), prefix+"allow-provider-writes", false,
+		"Expose approved configured people-provider selection and disabling.")
 	flags.BoolVar(bind(&mcpAllowImportWrites), prefix+"allow-import-writes", false,
 		"Expose bounded historical import jobs. Each call requires confirmation; HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowCuratedWrites), prefix+"allow-curated-writes", false,
@@ -583,6 +586,9 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-loop-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyLoops)
+	}
+	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-provider-writes"); enabled {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyProviders)
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-import-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyImports)
