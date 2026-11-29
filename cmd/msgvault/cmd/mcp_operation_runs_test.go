@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -172,6 +177,38 @@ func TestMCPOperationStatusSDKStructuredResult(t *testing.T) {
 	data, err = json.Marshal(result.StructuredContent)
 	require.NoError(err)
 	assert.JSONEq(`{"error":"invalid_started_from","operation_may_have_completed":false}`, string(data))
+}
+
+func TestMCPOperationRunsAcceptNewerDaemonFields(t *testing.T) {
+	require := require.New(t)
+	cfg := &config.Config{}
+	cfg.Data.DataDir = t.TempDir()
+	st := testutil.NewSQLiteTestStore(t)
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, OperationHistoryReader: st, Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		require.NoError(fixture.Shutdown(ctx))
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/", fixture.Router())
+	mux.HandleFunc("GET /api/v1/operations/runs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"membership_revision":0,"unavailable_kinds":[],"added_later":true,"runs":[{"id":"op2.k.run","kind":"future_kind","lane":"future_lane","state":"future_state","started_at":"2026-01-02T03:04:05Z","counters":[{"name":"processed","unit":"items","value":3,"added_later":1}],"added_later":"x"}]}`)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+	require.NoError(err)
+	capabilities, err := client.MCPCapabilities(t.Context())
+	require.NoError(err)
+	session := operationMCPSession(t, newDaemonMCPOperations(client, capabilities), nil, nil)
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_operation_runs", Arguments: map[string]any{}})
+	require.NoError(err)
+	require.False(result.IsError)
+	data, err := json.Marshal(result.StructuredContent)
+	require.NoError(err)
+	assert.JSONEq(t, `{"membership_revision":0,"unavailable_kinds":[],"runs":[{"id":"op2.k.run","kind":"future_kind","lane":"future_lane","state":"future_state","started_at":"2026-01-02T03:04:05Z","counters":[{"name":"processed","unit":"items","value":3}]}]}`, string(data))
 }
 
 func TestMCPOperationReadsRequireExactCapabilities(t *testing.T) {
