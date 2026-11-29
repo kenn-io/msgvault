@@ -725,8 +725,12 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			sum.Errors++
 			return nil
 		}
+		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
+		if err != nil {
+			return err
+		}
 		for i := range page.Messages {
-			if err := imp.processMessage(ctx, cc, &page.Messages[i], sum); err != nil {
+			if err := imp.processMessageWithExisting(ctx, cc, &page.Messages[i], existing, sum); err != nil {
 				return err
 			}
 		}
@@ -866,6 +870,10 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			sum.Errors++
 			return nil // entry parked at DrainedTo; retried next run
 		}
+		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
+		if err != nil {
+			return err
+		}
 		progressed := false
 		reanchored := false
 		preDrained := pt.DrainedTo
@@ -895,13 +903,13 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 				if archived {
 					continue
 				}
-				if err := imp.processMessage(ctx, cc, m, sum); err != nil {
+				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 					return err
 				}
 				cc.budgetUsed++
 				continue
 			}
-			if err := imp.processMessage(ctx, cc, m, sum); err != nil {
+			if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 				return err
 			}
 			cc.budgetUsed++
@@ -1156,8 +1164,12 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 			sum.Errors++
 			return nil
 		}
+		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
+		if err != nil {
+			return err
+		}
 		for i := range page.Messages {
-			if err := imp.processMessage(ctx, cc, &page.Messages[i], sum); err != nil {
+			if err := imp.processMessageWithExisting(ctx, cc, &page.Messages[i], existing, sum); err != nil {
 				return err
 			}
 		}
@@ -1210,8 +1222,12 @@ func (imp *Importer) rescanThread(ctx context.Context, cc *convScope, rootTS str
 			sum.Errors++
 			return nil
 		}
+		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
+		if err != nil {
+			return err
+		}
 		for i := range page.Messages {
-			if err := imp.processMessage(ctx, cc, &page.Messages[i], sum); err != nil {
+			if err := imp.processMessageWithExisting(ctx, cc, &page.Messages[i], existing, sum); err != nil {
 				return err
 			}
 		}
@@ -1229,7 +1245,26 @@ func (imp *Importer) rescanThread(ctx context.Context, cc *convScope, rootTS str
 // exemption: FTS, which is derived data with a repo-wide self-healing path
 // (FTSNeedsBackfill + rebuild-fts exist precisely because importers
 // warn-and-continue on it).
+func (imp *Importer) preloadPageExisting(ctx context.Context, cc *convScope, messages []Message) (map[string]int64, error) {
+	ids := make([]string, 0, len(messages))
+	for i := range messages {
+		m := &messages[i]
+		if m.Type == "message" && m.TS != "" {
+			ids = append(ids, sourceMessageID(cc.channelID, m.TS))
+		}
+	}
+	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("check existing Slack messages: %w", err)
+	}
+	return existing, nil
+}
+
 func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Message, sum *ImportSummary) error {
+	return imp.processMessageWithExisting(ctx, cc, m, nil, sum)
+}
+
+func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
 	}
@@ -1260,9 +1295,12 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	}
 
 	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
-	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
-	if err != nil {
-		return fmt.Errorf("check existing Slack message: %w", err)
+	if existing == nil {
+		var err error
+		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
+		if err != nil {
+			return fmt.Errorf("check existing Slack message: %w", err)
+		}
 	}
 	_, wasExisting := existing[msg.SourceMessageID]
 	// Raw JSON is mandatory and doubles as the final completeness marker.
@@ -1272,6 +1310,7 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 		return fmt.Errorf("slack message %s has no raw JSON archive", msg.SourceMessageID)
 	}
 	var senderPID int64
+	var err error
 	if m.User != "" {
 		senderPID, err = imp.res.resolveID(ctx, m.User)
 	} else if m.BotID != "" {
@@ -1287,6 +1326,7 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	if err != nil {
 		return err
 	}
+	existing[msg.SourceMessageID] = messageID
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{}); err != nil {
 		return err
 	}

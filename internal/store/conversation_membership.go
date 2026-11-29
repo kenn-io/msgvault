@@ -2,11 +2,8 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
-	"strings"
 )
 
 // ListUnresolvedConversationIDs returns provider conversation IDs whose archived
@@ -63,38 +60,26 @@ func (s *Store) SetSourceConversationRosterRepairPendingContext(
 func (s *Store) SetConversationRosterRepairPendingContext(
 	ctx context.Context, conversationID int64, pending bool,
 ) error {
-	return s.withSyncConversationWriteContext(ctx, conversationID, func(q querier) error {
-		return s.setConversationRosterRepairPending(q, conversationID, pending)
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		return applyRosterRepairPending(metadata, pending), nil
 	})
 }
 
 func (s *Store) setConversationRosterRepairPending(q querier, conversationID int64, pending bool) error {
-	var stored sql.NullString
-	if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`, conversationID).Scan(&stored); err != nil {
-		return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
-	}
-	metadata := make(map[string]jsontext.Value)
-	if stored.Valid && strings.TrimSpace(stored.String) != "" {
-		if err := json.Unmarshal([]byte(stored.String), &metadata); err != nil {
-			return fmt.Errorf("decode conversation metadata (id=%d): %w", conversationID, err)
-		}
-	}
+	return s.updateConversationMetadataWith(q, conversationID, false, func(metadata map[string]jsontext.Value) (bool, error) {
+		return applyRosterRepairPending(metadata, pending), nil
+	})
+}
+
+func applyRosterRepairPending(metadata map[string]jsontext.Value, pending bool) bool {
 	_, alreadyPending := metadata["roster_repair_pending"]
 	if alreadyPending == pending {
-		return nil
+		return false
 	}
 	if pending {
 		metadata["roster_repair_pending"] = jsontext.Value("true")
 	} else {
 		delete(metadata, "roster_repair_pending")
 	}
-	encoded, err := json.Marshal(metadata, json.Deterministic(true))
-	if err != nil {
-		return fmt.Errorf("encode conversation metadata (id=%d): %w", conversationID, err)
-	}
-	_, err = q.Exec(fmt.Sprintf(`UPDATE conversations SET metadata = %s WHERE id = ?`, s.dialect.JSONBindExpr()), sql.NullString{String: string(encoded), Valid: len(metadata) != 0}, conversationID)
-	if err != nil {
-		return fmt.Errorf("set roster repair marker for conversation %d: %w", conversationID, err)
-	}
-	return nil
+	return true
 }

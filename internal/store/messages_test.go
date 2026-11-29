@@ -2014,6 +2014,34 @@ func TestMessageSourceIDsInSnowflakeIntervalPageAndMaximum(t *testing.T) {
 	)
 	require.NoError(err)
 	assert.Equal([]string{"100"}, last)
+
+	// Empty and cursor-clamped boundary cases.
+	emptyEqual, err := st.MessageSourceIDsInSnowflakeInterval(source.ID, conversationID, "104", "104")
+	require.NoError(err)
+	assert.Empty(emptyEqual)
+	emptyPageEqual, err := st.MessageSourceIDsInSnowflakeIntervalPage(source.ID, conversationID, "104", "104", "", 2)
+	require.NoError(err)
+	assert.Empty(emptyPageEqual)
+	beforeAtLower, err := st.MessageSourceIDsInSnowflakeIntervalPage(source.ID, conversationID, "100", "104", "100", 2)
+	require.NoError(err)
+	assert.Empty(beforeAtLower)
+	beforeAboveUpper, err := st.MessageSourceIDsInSnowflakeIntervalPage(source.ID, conversationID, "99", "103", "104", 2)
+	require.NoError(err)
+	assert.Equal([]string{"103", "102"}, beforeAboveUpper)
+
+	// Cross-length paging spans 20-digit, 19-digit, and 3-digit snowflakes in exact numeric order.
+	insertStoreTestMessage(t, st, source.ID, conversationID, "9223372036854775808")
+	insertStoreTestMessage(t, st, source.ID, conversationID, "10000000000000000000")
+	crossFirst, err := st.MessageSourceIDsInSnowflakeIntervalPage(
+		source.ID, conversationID, "99", "18446744073709551615", "", 2,
+	)
+	require.NoError(err)
+	assert.Equal([]string{"10000000000000000000", "9223372036854775808"}, crossFirst)
+	crossSecond, err := st.MessageSourceIDsInSnowflakeIntervalPage(
+		source.ID, conversationID, "99", "18446744073709551615", crossFirst[len(crossFirst)-1], 2,
+	)
+	require.NoError(err)
+	assert.Equal([]string{"104", "103"}, crossSecond)
 }
 
 func TestMessageSourceIDsInSnowflakeIntervalRejectsUnsafeBounds(t *testing.T) {
