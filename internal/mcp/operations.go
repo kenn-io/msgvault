@@ -48,6 +48,7 @@ const (
 	OperationFamilyCurated    OperationFamily = "curated"
 	OperationFamilyAttributes OperationFamily = "attributes"
 	OperationFamilyBriefs     OperationFamily = "briefs"
+	OperationFamilySweep      OperationFamily = "sweep"
 )
 
 type operationalDefinition struct {
@@ -64,7 +65,7 @@ type chunkedOperation struct {
 // Roots are built once, independent of capability combinations. Selecting any
 // subset retains pointer identity for the official SDK's shared schema cache.
 var fixedOperationalDefinitions = sync.OnceValue(func() []operationalDefinition {
-	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), personBriefOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions(), enrichmentSettingsDefinitions())
+	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), personBriefOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions(), enrichmentSettingsDefinitions(), peopleSweepDefinitions())
 })
 
 func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefinition {
@@ -86,7 +87,7 @@ func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefini
 
 func newOperationalDefinition(name, description string, family OperationFamily, input, output *jsonschema.Schema, writes bool) operationalDefinition {
 	definition := toolDefinition{name: name, description: description, inputSchema: input, outputSchema: operationalOutputSchema(output), annotations: toolAnnotations(!writes)}
-	openWorld := writes && (family == OperationFamilySources || family == OperationFamilyImports)
+	openWorld := writes && (family == OperationFamilySources || family == OperationFamilyImports || family == OperationFamilySweep)
 	definition.annotations.OpenWorldHint = &openWorld
 	return operationalDefinition{definition: definition, family: family, writes: writes}
 }

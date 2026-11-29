@@ -460,6 +460,24 @@ func TestPersonSweepForcedBackstopMakesFutureRetryClaimable(t *testing.T) {
 	assert.Equal(t, f.alicePersonID, lease.PersonID)
 }
 
+func TestPersonSweepForcedBackstopForOnePersonLeavesOthersAlone(t *testing.T) {
+	requirements, checks := require.New(t), assert.New(t)
+	f := newPersonSweepJournalFixture(t, true, true)
+	result, err := f.store.ReconcilePersonSweepWorkContext(t.Context(), peoplesweep.GapRequest{
+		ProgramFingerprint: testSweepProgramFingerprint, CatalogFingerprint: testSweepCatalogFingerprint,
+		SourceLanes: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
+		PersonID:    f.bobPersonID, Limit: 10, Now: time.Now().UTC(),
+		BackstopInterval: 24 * time.Hour, ForceBackstop: true,
+	})
+	requirements.NoError(err)
+	checks.Equal([]int64{f.bobPersonID}, result.PersonIDs)
+	checks.Equal(1, result.WorkCreated)
+	var others int
+	requirements.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
+		"SELECT COUNT(*) FROM person_sweep_cursors WHERE person_id <> ?"), f.bobPersonID).Scan(&others))
+	checks.Zero(others)
+}
+
 func TestPersonSweepWorkCoalescesDirtyHighWater(t *testing.T) {
 	checks := assert.New(t)
 	f := newPersonSweepJournalFixture(t, true, false)

@@ -7737,6 +7737,10 @@ components:
     MCPCapabilities:
       additionalProperties: true
       properties:
+        cli_contracts:
+          items:
+            type: string
+          type: array
         routes:
           items:
             $ref: "#/components/schemas/MCPRouteDescriptor"
@@ -16226,7 +16230,6 @@ components:
             - sources
             - attachments
             - enrichment
-            - deletion
             - integrations
             - sync
             - logging
@@ -22195,11 +22198,6 @@ paths:
         - description: Ignore checkpoints and start fresh
           in: query
           name: noresume
-          schema:
-            type: boolean
-        - description: Refresh archived labels for one unrestricted Gmail source
-          in: query
-          name: refresh_labels
           schema:
             type: boolean
         - description: IMAP folder names to include (repeatable)
