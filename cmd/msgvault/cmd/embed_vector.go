@@ -432,6 +432,15 @@ type embedGenerationOpts struct {
 // rebuildInProgress is true whenever the target is a building
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
+	if opts.SetupIfNeeded {
+		active, err := backend.ActiveGeneration(ctx)
+		if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
+			return 0, false, fmt.Errorf("lookup active generation: %w", err)
+		}
+		if err == nil && active.Fingerprint != opts.Fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
+			return 0, false, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+		}
+	}
 	if opts.FullRebuild {
 		if opts.Confirm != nil && !opts.Confirm() {
 			return 0, false, errors.New("aborted")

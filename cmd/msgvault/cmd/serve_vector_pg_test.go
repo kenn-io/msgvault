@@ -20,7 +20,20 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/vector/pgvector"
 )
+
+func TestReviewSwitchRejectsNewerActiveGenerationPostgres(t *testing.T) {
+	_, dsn := openServePGSchema(t)
+	st, err := store.Open(dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchemaContext(t.Context()))
+	backend, err := pgvector.Open(t.Context(), pgvector.Options{DB: st.DB(), Dimension: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	testSwitchRejectsNewerActiveGeneration(t, backend)
+}
 
 func TestRunServePostgreSQLSkipsSQLiteMaintenance(t *testing.T) {
 	require := require.New(t)
