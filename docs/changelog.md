@@ -12,7 +12,6 @@ All notable changes to msgvault, grouped by release.
 
 - Read the order, delivery, invoice and reservation details an email carries as schema.org markup with the MCP tool `get_message_records`, without sending the message anywhere.
 - Let owner MCP clients read person attributes and definitions, and enable attribute edits with `--allow-attribute-writes`. The owner approves the previewed value, and the write refuses if that value or empty slot changes before saving. The tools require an updated daemon. Existing archives migrate attribute JSON on writable open; upgrade applications using embedded archive readers alongside the daemon. Numbers stored before this change may have already lost their original spelling.
-- Let an MCP assistant inspect people sweep status and history, including a configured provider filter. With `--allow-sweep-writes`, it can also run a sweep with approval for each call; the approval names the provider, its fingerprint, and the run's limit. The tools need daemon API schema 5.31.0. `person sweep run --person` now reconciles only that person, and `--if-fingerprint` refuses a run whose provider changed.
 
 ### Improvements
 

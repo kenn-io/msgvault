@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -662,10 +663,13 @@ func (s *Store) ReconcilePersonSweepWorkContext(
 func scanTrackedPersonIDs(
 	ctx context.Context, tx *loggedTx, s *Store, after, only int64, limit int,
 ) ([]int64, error) {
+	upper := int64(math.MaxInt64)
+	if only > 0 {
+		after, upper = max(after, only-1), only
+	}
 	rows, err := tx.QueryContext(ctx, s.Rebind(`
 		SELECT person_id FROM person_tracking
-		WHERE person_id > ? AND (? <= 0 OR person_id = ?)
-		ORDER BY person_id LIMIT ?`), after, only, only, limit)
+		WHERE person_id > ? AND person_id <= ? ORDER BY person_id LIMIT ?`), after, upper, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scan tracked people for sweep: %w", err)
 	}
