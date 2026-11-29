@@ -1205,3 +1205,57 @@ func TestImportRetryKeepsMarkerUntilObservationSaved(t *testing.T) {
 	assert.Equal("inbox", inbox)
 	assert.Equal("unread", read)
 }
+
+// A removed folder's cursor stays until the observations its retirement
+// queued are saved. Otherwise a failed save loses the only replay of where
+// its messages went.
+func TestImportRetiredFolderKeepsCursorUntilObservationSaved(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail an observation write")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+
+	// The "old" cursor exists only in this interrupted run's checkpoint.
+	f.read = map[string]bool{"moved": false}
+	f.folders = append(f.folders, "old", "later")
+	f.put("moved", "old")
+	for _, id := range []string{"l1", "l2", "l3"} {
+		f.put(id, "later")
+	}
+	f.stopAt = 2
+	_, err = f.sync(t, st)
+	require.Error(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"moved"})
+	require.NoError(err)
+	require.NotZero(ids["moved"])
+	_, read := providerMailboxState(t, st, ids["moved"])
+	require.Equal("unread", read)
+
+	// "old" is removed; its message was read and moved to an unlisted folder.
+	// Saving that observation fails once.
+	f.folders = []string{"inbox", "archive", "later"}
+	f.read["moved"] = true
+	f.folder["moved"] = "elsewhere"
+	_, err = st.DB().ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER reject_observation BEFORE UPDATE ON provider_mailbox_observations
+ WHEN NEW.message_id = %d BEGIN SELECT RAISE(ABORT, 'observation failed'); END`, ids["moved"]))
+	require.NoError(err)
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "observation failed")
+	run, err := st.GetLatestCheckpointedSync(initial.SourceID)
+	require.NoError(err)
+	require.NotNil(run)
+	var cursors map[string]string
+	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
+	assert.Contains(cursors, "old")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_observation`)
+	require.NoError(err)
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	inbox, read := providerMailboxState(t, st, ids["moved"])
+	assert.Equal("outside", inbox)
+	assert.Equal("read", read)
+}

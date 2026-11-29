@@ -126,6 +126,9 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	if err = s.retryMessages(ctx); err != nil {
 		return sum, err
 	}
+	// A removed folder's cursor stays until the observations its retirement
+	// queued are saved, so a failed run retires the folder again.
+	var retired []string
 	for id := range cursors {
 		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) {
 			continue
@@ -133,10 +136,13 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		if err = s.retireFolder(ctx, id); err != nil {
 			return sum, fmt.Errorf("retire removed folder: %w", err)
 		}
-		delete(cursors, id)
+		retired = append(retired, id)
 	}
 	if err = s.saveObserved(ctx); err != nil {
 		return sum, err
+	}
+	for _, id := range retired {
+		delete(cursors, id)
 	}
 
 	for _, f := range folders {
