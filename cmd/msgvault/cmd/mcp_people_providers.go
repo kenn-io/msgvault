@@ -105,6 +105,7 @@ func (b *daemonMCPOperations) peopleProviderDisclosure(ctx context.Context, name
 	if name == "disable_people_inference" {
 		effect = "Disable inference and revoke active consent for both configured and running providers. The running policy may differ from the saved configuration until restart. Operator re-consent is required before re-enabling a revoked policy."
 	}
+	effect += " Approved writes may migrate legacy key files for configured providers."
 	data, err := json.Marshal(struct {
 		Operation string         `json:"operation"`
 		Current   any            `json:"current"`

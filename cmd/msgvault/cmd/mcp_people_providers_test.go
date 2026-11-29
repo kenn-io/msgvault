@@ -69,6 +69,7 @@ func TestPeopleProviderNativeApprovalAndConsent(t *testing.T) {
 	r.NoError(err)
 	approved := 0
 	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyProviders}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, req *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+		a.Contains(req.Params.Message, "Approved writes may migrate legacy key files for configured providers.")
 		switch approved {
 		case 0:
 			a.Contains(req.Params.Message, "Enable people inference with the selected provider")
