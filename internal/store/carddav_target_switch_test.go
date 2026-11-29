@@ -122,4 +122,15 @@ func TestCardDAVBookRolesRefuseChangedExpectation(t *testing.T) {
 
 	require.ErrorIs(st.SetCardDAVBookRolesContext(ctx, next.ID, store.CardDAVBookRoles{IsLookupSource: true}, approved), store.ErrCardDAVRolesChanged)
 	assert.True(roles(next.ID).IsSubscribed)
+
+	// A change that keeps the book off the target still refuses when an
+	// unrelated book took the target after it was read.
+	approved.IsSubscribed = true
+	require.NoError(st.SetCardDAVBookRolesContext(ctx, current.ID, target, nil))
+	require.ErrorIs(st.SetCardDAVBookRolesContext(ctx, next.ID, store.CardDAVBookRoles{IsLookupSource: true}, approved), store.ErrCardDAVRolesChanged)
+	assert.True(roles(next.ID).IsSubscribed)
+	assert.True(roles(current.ID).IsWriteTarget)
+	approved.WriteTargetBookID = current.ID
+	require.NoError(st.SetCardDAVBookRolesContext(ctx, next.ID, store.CardDAVBookRoles{IsLookupSource: true}, approved))
+	assert.False(roles(next.ID).IsSubscribed)
 }

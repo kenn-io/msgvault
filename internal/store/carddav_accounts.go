@@ -558,11 +558,13 @@ func (s *Store) SetCardDAVBookRolesContext(
 		// A target switch can affect a book owned by another connection. Lock
 		// every affected account before its books, in ID order, so publication
 		// cannot create protected work between this check and the role update.
+		// An expectation names the current target, so it locks that book too.
+		lockTarget := roles.IsWriteTarget || expected != nil
 		accounts, err := tx.QueryContext(ctx, `SELECT id FROM carddav_accounts
 			WHERE EXISTS (SELECT 1 FROM carddav_address_books
 				WHERE account_id = carddav_accounts.id AND
 				(id = ? OR (? AND is_write_target = TRUE)))
-			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, roles.IsWriteTarget)
+			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV account roles: %w", err)
 		}
@@ -578,11 +580,11 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target FROM carddav_address_books
 			WHERE id = ? OR (? AND is_write_target = TRUE)
-			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, roles.IsWriteTarget)
+			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
-		var previousTarget int64
+		var currentTarget int64
 		for books.Next() {
 			var id int64
 			var target bool
@@ -590,8 +592,8 @@ func (s *Store) SetCardDAVBookRolesContext(
 				_ = books.Close()
 				return fmt.Errorf("read CardDAV address book role lock: %w", err)
 			}
-			if target && id != bookID {
-				previousTarget = id
+			if target {
+				currentTarget = id
 			}
 		}
 		if err := errors.Join(books.Err(), books.Close()); err != nil {
@@ -611,12 +613,9 @@ func (s *Store) SetCardDAVBookRolesContext(
 			}
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
-		// Only a new write target releases another book, so only then does
-		// that book's identity need to match.
 		if expected != nil && (current.IsSubscribed != expected.IsSubscribed ||
 			current.IsLookupSource != expected.IsLookupSource ||
-			current.IsWriteTarget != (expected.WriteTargetBookID == bookID) ||
-			(roles.IsWriteTarget && !current.IsWriteTarget && previousTarget != expected.WriteTargetBookID)) {
+			currentTarget != expected.WriteTargetBookID) {
 			return ErrCardDAVRolesChanged
 		}
 		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
