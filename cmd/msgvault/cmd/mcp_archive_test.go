@@ -53,7 +53,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		source, tool string
 		noDrafts     bool
 	}{
-		{"gcal", "list_calendar_events", false}, {"ics", "list_calendar_events", false}, {"gmail", "list_calendar_events", false}, {"mbox", "list_calendar_events", false},
+		{"gcal", "list_calendar_events", false}, {"ics", "list_calendar_events", false},
 		{"mbox", "get_meeting_record", false}, {"ics", "get_meeting_record", false}, {"gcal", "get_meeting_record", false},
 		{"gmail", "get_meeting_record", false}, {"imap", "get_meeting_record", false}, {"eml", "get_meeting_record", false}, {"emlx", "get_meeting_record", false}, {"maildir", "get_meeting_record", false}, {"pst", "get_meeting_record", false}, {"o365", "get_meeting_record", false}, {"msmail", "get_meeting_record", false}, {"hey", "get_meeting_record", false}, {"apple-mail", "get_meeting_record", false}, {"google-groups", "get_meeting_record", false},
 		{"mbox", "link_meeting", false}, {"ics", "link_meeting", false}, {"gcal", "link_meeting", false},

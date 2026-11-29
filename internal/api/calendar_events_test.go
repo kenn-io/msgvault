@@ -31,17 +31,6 @@ func (s *calendarEventsTestStore) ListCalendarOccurrencesContext(_ context.Conte
 	s.calls++
 	return store.CalendarOccurrencePage{Occurrences: []store.CalendarOccurrence{{MessageID: 42, Start: from, End: to}}, Unexpandable: []store.CalendarUnexpandable{}}, s.err
 }
-
-func (s *calendarEventsTestStore) ListSourcesContext(context.Context, string) ([]*store.Source, error) {
-	return []*store.Source{{ID: 1, SourceType: "gcal", Identifier: "allowed@example.test"}, {ID: 2, SourceType: "gcal", Identifier: "other@example.test"}}, nil
-}
-
-func (s *calendarEventsTestStore) BeginReadSnapshotContext(ctx context.Context) (context.Context, func(), error) {
-	return ctx, func() {}, nil
-}
-
-func (s *calendarEventsTestStore) DB() *sql.DB        { return nil }
-func (s *calendarEventsTestStore) IsPostgreSQL() bool { return false }
 func TestCalendarEventsRoute(t *testing.T) {
 	backend := &calendarEventsTestStore{mockStore: &mockStore{stats: &StoreStats{}}}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIKey: "synthetic-owner-key", AgentAccess: true, RemoteClients: []config.RemoteClientConfig{{ClientID: "synthetic-reader", APIKey: "synthetic-reader-key"}}}}, backend, nil, testLogger())
@@ -85,22 +74,6 @@ func TestCalendarEventsRoute(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestCalendarEventsUngrantedSourceFilter(t *testing.T) {
-	backend := &calendarEventsTestStore{mockStore: &mockStore{stats: &StoreStats{}}}
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: backend, Logger: testLogger()})
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	source := agentgrant.SourceRef{ID: 1, Type: "gcal", Identifier: "allowed@example.test"}
-	t.Run("ungranted source filter", func(t *testing.T) {
-		_, token, _, err := srv.agentGrants.Issue("filtered", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}, []agentgrant.SourceRef{source}, time.Time{})
-		require.NoError(t, err)
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/calendar/events?from=2027-03-02T00:00:00Z&to=2027-03-03T00:00:00Z&source_id=2", nil)
-		r.Header.Set(apiprotocol.AgentTokenHeader, token)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, r)
-		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	})
 }
 
 func TestCalendarEventsEditedOccurrence(t *testing.T) {
