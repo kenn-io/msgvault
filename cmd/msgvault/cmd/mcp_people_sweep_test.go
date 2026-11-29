@@ -106,6 +106,9 @@ func TestPeopleSweepThroughDaemonRouterAndCobra(t *testing.T) {
 	disclosure, err := backend.OperationDisclosure(t.Context(), "run_people_sweep", run(map[string]any{"person_id": 7, "limit": 3, "backstop": true}))
 	require.NoError(err)
 	assert.JSONEq(fmt.Sprintf(`{"operation":"run_people_sweep","provider":"default","provider_fingerprint":%q,"limit":3,"work_batch_size":%d,"person_id":7,"backstop":true,"scope":"Process only this tracked person, using this provider and its existing consent."}`, profile.Fingerprint, cfg.WorkBatchSize), disclosure)
+	disclosure, err = backend.OperationDisclosure(t.Context(), "run_people_sweep", run(map[string]any{"backstop": true}))
+	require.NoError(err)
+	assert.Contains(disclosure, `"scope":"Make backstop work due now for every tracked person, then process up to limit of them`)
 	for _, tc := range []struct {
 		args map[string]any
 		want string

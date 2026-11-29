@@ -118,9 +118,12 @@ func (b *daemonMCPOperations) peopleSweepDisclosure(ctx context.Context, name st
 	case *input.Limit < 1 || *input.Limit > status.WorkBatchSize:
 		return "", true, &mcpserver.OperationRefusalError{Code: "invalid_limit"}
 	}
-	scope := "Process up to limit tracked people with due work, using this provider and its existing consent."
-	if input.PersonID != nil {
+	scope := "Queue due work for every tracked person, then process up to limit of them, using this provider and its existing consent."
+	switch {
+	case input.PersonID != nil:
 		scope = "Process only this tracked person, using this provider and its existing consent."
+	case input.Backstop:
+		scope = "Make backstop work due now for every tracked person, then process up to limit of them, using this provider and its existing consent."
 	}
 	disclosure := struct {
 		Operation           string `json:"operation"`
