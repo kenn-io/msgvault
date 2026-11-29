@@ -494,6 +494,7 @@ import type {
   TriggerSyncResponse,
   UnlinkMessageTaskPathParameters,
   UnlinkPersonAgendaItemPathParameters,
+  UnpublishCardDAVPersonParams,
   UnpublishCardDAVPersonPathParameters,
   UpdateCardDAVBookRolesPathParameters,
   UpdateMessageTagsPathParameters,
@@ -1014,12 +1015,14 @@ export const reconcileCardDAVParticipantBindings = (
  */
 export const unpublishCardDAVPerson = (
   { personId }: UnpublishCardDAVPersonPathParameters,
+  params?: UnpublishCardDAVPersonParams,
   options?: SecondParameter<typeof orvalFetch<CardDAVPublicationResponse>>,
 ) => {
   return orvalFetch<CardDAVPublicationResponse>(
     {
       url: `/api/v1/carddav/publications/${encodeURIComponent(String(personId))}`,
       method: "DELETE",
+      params,
     },
     options,
   );

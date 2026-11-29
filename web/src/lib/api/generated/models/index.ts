@@ -1082,6 +1082,7 @@ export * from "./triggerSyncPathParameters";
 export * from "./triggerSyncResponse";
 export * from "./unlinkMessageTaskPathParameters";
 export * from "./unlinkPersonAgendaItemPathParameters";
+export * from "./unpublishCardDAVPersonParams";
 export * from "./unpublishCardDAVPersonPathParameters";
 export * from "./updateCardDAVBookRolesPathParameters";
 export * from "./updateMessageTagsPathParameters";

@@ -49,7 +49,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	assertions := assert.New(t)
 	choices := make(chan string, 1)
 	revisions := make(chan *int64, 1)
-	deletes := make(chan bool, 1)
+	deletes := make(chan string, 1)
 	prompts := make(chan string, 2)
 	fake := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -60,7 +60,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 				{OperationID: "getCardDAVConflict", Method: "GET", Path: "/api/v1/carddav/conflicts/{id}"},
 				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision"}},
 				{OperationID: "getCardDAVPublication", Method: "GET", Path: "/api/v1/carddav/publications/{person_id}"},
-				{OperationID: "unpublishCardDAVPerson", Method: "DELETE", Path: "/api/v1/carddav/publications/{person_id}"},
+				{OperationID: "unpublishCardDAVPerson", Method: "DELETE", Path: "/api/v1/carddav/publications/{person_id}", QueryParameters: []string{"expected_address_book_id"}},
 			}}
 			data, err := json.Marshal(caps)
 			if !assert.NoError(t, err) {
@@ -87,7 +87,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 		case "GET /api/v1/carddav/publications/11":
 			_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"}}`))
 		case "DELETE /api/v1/carddav/publications/11":
-			deletes <- true
+			deletes <- r.URL.Query().Get("expected_address_book_id")
 			_, _ = w.Write([]byte(`{"person_id":11,"state":"unpublished","desired":false,"address_book":{"id":9,"name":"Personal"}}`))
 		default:
 			http.NotFound(w, r)
@@ -126,7 +126,8 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	assertions.Equal(int64(11), publication.PersonID)
 	assertions.Equal("unpublished", string(publication.State))
 	requirements.Len(deletes, 1)
-	assertions.True(<-deletes)
+	// The unpublication is bound to the book the owner was shown.
+	assertions.Equal("9", <-deletes)
 }
 
 func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
@@ -277,11 +278,15 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		if caps.Routes[i].OperationID == "resolveCardDAVConflict" {
 			caps.Routes[i].RequestProperties = []string{"choice"}
 		}
+		if caps.Routes[i].OperationID == "unpublishCardDAVPerson" {
+			caps.Routes[i].QueryParameters = nil
+		}
 	}
 	limited := newDaemonMCPOperations(backend.client, caps)
 	assert.NotContains(limited.capabilities(), "list_carddav_runs")
 	assert.NotContains(limited.capabilities(), "update_carddav_book_roles")
 	assert.NotContains(limited.capabilities(), "resolve_carddav_conflict")
+	assert.NotContains(limited.capabilities(), "unpublish_carddav_person")
 	assert.Contains(limited.capabilities(), "list_carddav_books")
 	for _, tc := range []struct {
 		missing string
@@ -324,6 +329,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"resolve_carddav_conflict", "carddav_remote_protected", "carddav_remote_protected", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_publication_pending", "carddav_publication_pending", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"unpublish_carddav_person", "not_found", "not_found", map[string]any{"person_id": 1}, true},
+		{"unpublish_carddav_person", "carddav_publication_changed", "carddav_publication_changed", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_publication_pending", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "conflict", "operation_refused", map[string]any{"person_id": 1}, true},
 		{"unpublish_carddav_person", "carddav_upstream_failed", "operation_refused", map[string]any{"person_id": 1}, true},

@@ -42,7 +42,7 @@ func cardDAVMCPCapabilities(has mcpRouteCheck, caps *apiprotocol.MCPCapabilities
 		{"get_carddav_conflict", "getCardDAVConflict", "GET", "/api/v1/carddav/conflicts/{id}", nil, nil},
 		{"update_carddav_book_roles", "updateCardDAVBookRoles", "PATCH", "/api/v1/carddav/books/{id}", nil, []string{"write_target", "subscribed", "lookup_source", "expected"}},
 		{"resolve_carddav_conflict", "resolveCardDAVConflict", "POST", "/api/v1/carddav/conflicts/{id}/resolve", nil, []string{"choice", "expected_review_revision"}},
-		{"unpublish_carddav_person", "unpublishCardDAVPerson", "DELETE", "/api/v1/carddav/publications/{person_id}", nil, nil},
+		{"unpublish_carddav_person", "unpublishCardDAVPerson", "DELETE", "/api/v1/carddav/publications/{person_id}", []string{"expected_address_book_id"}, nil},
 	} {
 		if has(r.id, r.method, r.path, r.query...) && mcpRequestPropertiesPresent(caps, r.id, r.props...) {
 			names = append(names, r.name)
@@ -78,6 +78,7 @@ type cardDAVArguments struct {
 	// the assistant, so the daemon refuses a change to a different state.
 	Expected               *generated.CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	ExpectedReviewRevision *int64                                 `json:"expected_review_revision,omitempty"`
+	ExpectedAddressBookID  *int64                                 `json:"expected_address_book_id,omitempty"`
 }
 
 func cardDAVRoleRefusal(code string) bool {
@@ -88,13 +89,14 @@ func cardDAVRoleRefusal(code string) bool {
 	return false
 }
 
-// Native recovery and post-prepare stages can return not_found or a stale
-// conflict after a remote or local mutation has already occurred.
+// Native recovery and post-prepare stages can return these codes after a
+// remote or local mutation has already occurred; an unpublication can settle
+// an earlier pending create before it finds the publication changed.
 func cardDAVUncertainRefusals(enabled bool) []string {
 	if !enabled {
 		return nil
 	}
-	return []string{"not_found", "carddav_conflict_stale"}
+	return []string{"not_found", "carddav_conflict_stale", "carddav_publication_changed"}
 }
 
 func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool, error) {
@@ -147,7 +149,7 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 			return false
 		}, cardDAVUncertainRefusals(a.Choice == "keep_local"), 200)
 	case "unpublish_carddav_person":
-		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}}, func(code string) bool { return code == "carddav_unavailable" || code == "server_busy" }, cardDAVUncertainRefusals(true), 200)
+		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool { return code == "carddav_unavailable" || code == "server_busy" }, cardDAVUncertainRefusals(true), 200)
 	}
 	return result, true, err
 }
@@ -162,7 +164,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 	}
 	bookID := a.BookID
 	var current any
-	var reviewRevision int64
+	var reviewRevision, publicationBook int64
 	switch name {
 	case "resolve_carddav_conflict":
 		r, _, e := b.executeCardDAVOperation(ctx, "get_carddav_conflict", map[string]any{"conflict_id": a.ConflictID})
@@ -183,7 +185,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 		if !ok || v.AddressBook == nil {
 			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
 		}
-		bookID, current = v.AddressBook.ID, v
+		bookID, current, publicationBook = v.AddressBook.ID, v, v.AddressBook.ID
 	}
 	r, _, e := b.executeCardDAVOperation(ctx, "list_carddav_books", nil)
 	if e != nil || r == nil || r.IsError {
@@ -238,8 +240,11 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 				// ExecuteOperation receives this same map after approval.
 				args["expected"] = expected
 			}
-			if name == "resolve_carddav_conflict" {
+			switch name {
+			case "resolve_carddav_conflict":
 				args["expected_review_revision"] = reviewRevision
+			case "unpublish_carddav_person":
+				args["expected_address_book_id"] = publicationBook
 			}
 			return string(data), true, e
 		}

@@ -1054,3 +1054,49 @@ func addProjectedEmail(t *testing.T, st *store.Store, personID int64) {
 	})
 	require.NoError(t, err)
 }
+
+func TestUnpublishFromApprovedBookRefusesRepublishedPerson(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, approved := seededMutationServiceForServer(t, server)
+	allowed := true
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{CanonicalURL: approved.CanonicalURL, DisplayName: "Personal", SupportsMultiget: true, CanCreate: &allowed},
+			{CanonicalURL: server.URL + "/books/work/", DisplayName: "Work", SupportsMultiget: true, CanCreate: &allowed},
+		},
+	})
+	require.NoError(err)
+	require.Len(books, 2)
+	require.Equal(approved.ID, books[0].ID)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+
+	// The owner approves unpublishing from Personal. Meanwhile another client
+	// unpublishes, moves the write target to Work, and publishes there.
+	require.NoError(service.UnpublishPerson(t.Context(), personID))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil))
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	fixture.mu.Lock()
+	deletes := fixture.deletes
+	fixture.mu.Unlock()
+
+	require.ErrorIs(service.UnpublishPersonFromBook(t.Context(), personID, approved.ID), store.ErrCardDAVPublicationChanged)
+	fixture.mu.Lock()
+	assert.Equal(deletes, fixture.deletes)
+	fixture.mu.Unlock()
+	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.NoError(err)
+	assert.Equal(books[1].ID, publication.AddressBookID)
+	assert.True(publication.Desired)
+
+	require.NoError(service.UnpublishPersonFromBook(t.Context(), personID, books[1].ID))
+	fixture.mu.Lock()
+	assert.Equal(deletes+1, fixture.deletes)
+	fixture.mu.Unlock()
+}

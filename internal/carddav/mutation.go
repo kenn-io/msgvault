@@ -18,6 +18,10 @@ import (
 type Mutation struct {
 	PersonID int64
 	Desired  bool
+	// ExpectedAddressBookID, when nonzero, refuses an unpublication with
+	// ErrCardDAVPublicationChanged unless the publication and the book it
+	// would delete from are both that book.
+	ExpectedAddressBookID int64
 }
 
 func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
@@ -25,7 +29,13 @@ func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
 }
 
 func (s *Service) UnpublishPerson(ctx context.Context, personID int64) error {
-	return s.mutate(ctx, Mutation{PersonID: personID, Desired: false})
+	return s.UnpublishPersonFromBook(ctx, personID, 0)
+}
+
+// UnpublishPersonFromBook unpublishes only from expectedBookID when it is
+// nonzero; zero keeps UnpublishPerson's behavior.
+func (s *Service) UnpublishPersonFromBook(ctx context.Context, personID, expectedBookID int64) error {
+	return s.mutate(ctx, Mutation{PersonID: personID, Desired: false, ExpectedAddressBookID: expectedBookID})
 }
 
 // ReconcilePublications runs in person-ID order. A person's failure does not
@@ -142,6 +152,12 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if err := s.checkRetry(operationCtx); err != nil {
 		return err
 	}
+	if expected := mutation.ExpectedAddressBookID; expected != 0 && (publicationErr != nil || existing.AddressBookID != expected) {
+		if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
+			return publicationErr
+		}
+		return store.ErrCardDAVPublicationChanged
+	}
 	if publicationErr == nil && existing.PendingOperation != "" {
 		if conflict, conflictErr := s.store.GetUnresolvedCardDAVConflictForMappingContext(
 			operationCtx, existing.AddressBookID, existing.Href,
@@ -152,11 +168,11 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		}
 		if existing.Desired != mutation.Desired {
 			if !mutation.Desired && existing.PendingOperation == store.CardDAVMutationCreate {
-				return s.cancelPendingCreateUnlocked(operationCtx, existing)
+				return s.cancelPendingCreateUnlocked(operationCtx, existing, mutation.ExpectedAddressBookID)
 			}
 			return store.ErrCardDAVPublicationPending
 		}
-		existing.RecoveryOnly = true
+		existing.RecoveryOnly, existing.ExpectedAddressBookID = true, mutation.ExpectedAddressBookID
 		return s.executeMutation(operationCtx, existing)
 	} else if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
 		return publicationErr
@@ -214,7 +230,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	}
 	plan := store.CardDAVPublicationPlan{
 		PersonID: mutation.PersonID, Desired: mutation.Desired,
-		AddressBookID: book.ID, Href: href,
+		AddressBookID: book.ID, Href: href, ExpectedAddressBookID: mutation.ExpectedAddressBookID,
 	}
 
 	prepared, err := s.store.PrepareCardDAVPublicationContext(operationCtx, plan)
@@ -224,6 +240,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if prepared.Noop {
 		return nil
 	}
+	prepared.ExpectedAddressBookID = mutation.ExpectedAddressBookID
 	return s.executeMutation(operationCtx, prepared)
 }
 
@@ -392,7 +409,7 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 		} else if resolutionConflictID != 0 && pending.PersonID == 0 {
 			refreshed, err = s.store.RefreshCardDAVConflictMutationFenceContext(ctx, resolutionConflictID, pending.ExpectedConflictReviewRevision)
 		} else {
-			refreshed, err = s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID)
+			refreshed, err = s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID, pending.ExpectedAddressBookID)
 		}
 		if err != nil {
 			return err
