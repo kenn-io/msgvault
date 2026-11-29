@@ -73,6 +73,9 @@ type CardDAVPublication struct {
 	RecoveryOnly              bool
 	Noop                      bool
 	ResolutionConflictID      int64
+	// ExpectedConflictReviewRevision, when set, is the conflict revision an
+	// owner approved; recovery refuses any other. It is never stored.
+	ExpectedConflictReviewRevision *int64
 }
 
 // CardDAVPublicationStateSource contains only the safe fields needed to derive

@@ -116,14 +116,14 @@ func assertCardDAVConflictPendingUpgrade(t *testing.T, st *store.Store) {
 	)
 	retained.SemanticHash = "semantic-remote-two"
 	prepared, err := st.PrepareCardDAVConflictLocalTombstoneContext(
-		t.Context(), conflictID, mapping.MappingRevision, retained,
+		t.Context(), conflictID, mapping.MappingRevision, nil, retained,
 	)
 	require.NoError(t, err)
 	assert.Equal(t, store.CardDAVMutationDelete, prepared.PendingOperation)
 	assert.NotNil(t, prepared.PendingStartedAt)
 
 	recovered, err := st.PrepareCardDAVConflictLocalTombstoneContext(
-		t.Context(), conflictID, prepared.MappingRevision, retained,
+		t.Context(), conflictID, prepared.MappingRevision, nil, retained,
 	)
 	require.NoError(t, err)
 	assert.True(t, recovered.RecoveryOnly)

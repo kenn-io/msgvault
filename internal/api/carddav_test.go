@@ -1220,7 +1220,7 @@ func (f cardDAVListFixture) GetConflictView(context.Context, int64) (*carddav.Co
 		AllowedResolutions: []carddav.ResolutionChoice{carddav.ResolutionKeepLocal, carddav.ResolutionKeepRemote},
 	}, nil
 }
-func (f cardDAVListFixture) ResolveConflict(context.Context, int64, carddav.ResolutionChoice) error {
+func (f cardDAVListFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return errors.New("unused")
 }
 
@@ -1275,7 +1275,7 @@ type cardDAVResolveCountFixture struct {
 	err    error
 }
 
-func (f *cardDAVResolveCountFixture) ResolveConflict(_ context.Context, _ int64, choice carddav.ResolutionChoice) error {
+func (f *cardDAVResolveCountFixture) ResolveConflictAtRevision(_ context.Context, _ int64, choice carddav.ResolutionChoice, _ *int64) error {
 	f.calls++
 	f.choice = choice
 	return f.err
@@ -1465,7 +1465,7 @@ func (f cardDAVErrorFixture) GetConflictView(context.Context, int64) (*carddav.C
 	}
 	return f.cardDAVListFixture.GetConflictView(context.Background(), 0)
 }
-func (f cardDAVErrorFixture) ResolveConflict(context.Context, int64, carddav.ResolutionChoice) error {
+func (f cardDAVErrorFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return f.resolveErr
 }
 

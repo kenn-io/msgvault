@@ -147,7 +147,7 @@ func TestCardDAVConflictShowPrintsSafeSummariesWithoutRawVCardFields(t *testing.
 		assertions.Equal("/api/v1/carddav/conflicts/7", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		assertions.NoError(json.NewEncoder(w).Encode(map[string]any{
-			"id": 7, "address_book": map[string]any{"id": 9, "name": "Personal"},
+			"id": 7, "address_book": map[string]any{"id": 9, "name": "Personal"}, "review_revision": 3,
 			"status": "resolved", "resolution": "keep_remote",
 			"base": map[string]any{"state": "unavailable", "emails": []string{}, "phones": []string{}},
 			"local": map[string]any{
@@ -179,6 +179,7 @@ func TestCardDAVConflictShowPrintsSafeSummariesWithoutRawVCardFields(t *testing.
 	assertions.JSONEq(`{
 		"id":7,
 		"address_book":{"id":9,"name":"Personal"},
+		"review_revision":3,
 		"status":"resolved",
 		"resolution":"keep_remote",
 		"base":{"state":"unavailable","emails":[],"phones":[]},

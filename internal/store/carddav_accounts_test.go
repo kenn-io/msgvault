@@ -1014,7 +1014,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 
 			st, _, conflictBook, _, conflict, remote := seededCardDAVTombstoneConflict(t, false)
 			pending, err := st.PrepareCardDAVConflictLocalTombstoneContext(
-				t.Context(), conflict.ID, conflict.MappingRevision, remote)
+				t.Context(), conflict.ID, conflict.MappingRevision, nil, remote)
 			require.NoError(err)
 			require.Equal(store.CardDAVMutationDelete, pending.PendingOperation)
 			allowed := true
@@ -1666,7 +1666,7 @@ func TestCardDAVDiscoveryRejectsCredentialRotationWithPendingRemoteFirstIntent(t
 
 		st, account, book, _, conflict, remote := seededCardDAVTombstoneConflict(t, false)
 		pending, err := st.PrepareCardDAVConflictLocalTombstoneContext(
-			t.Context(), conflict.ID, conflict.MappingRevision, remote)
+			t.Context(), conflict.ID, conflict.MappingRevision, nil, remote)
 		require.NoError(err)
 		require.Equal(store.CardDAVMutationDelete, pending.PendingOperation)
 

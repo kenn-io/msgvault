@@ -390,7 +390,7 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 		if pending.ConflictOwned {
 			refreshed, err = s.store.RefreshCardDAVConflictLocalIntentContext(ctx, *pending)
 		} else if resolutionConflictID != 0 && pending.PersonID == 0 {
-			refreshed, err = s.store.RefreshCardDAVConflictMutationFenceContext(ctx, resolutionConflictID)
+			refreshed, err = s.store.RefreshCardDAVConflictMutationFenceContext(ctx, resolutionConflictID, pending.ExpectedConflictReviewRevision)
 		} else {
 			refreshed, err = s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID)
 		}
