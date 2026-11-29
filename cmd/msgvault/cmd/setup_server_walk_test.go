@@ -94,7 +94,7 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 		cmd.SetContext(testInvocationContext(command.Context(), c, invocationOptions{}))
 		cmd.SetOut(io.Discard)
 		cmd.SetErr(io.Discard)
-		return runEmbedWithOptions(cmd, managedEmbedOptions{setupIfNeeded: true, backstop: true, yes: true})
+		return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: true, setupIfNeeded: true, backstop: true, yes: true})
 	}
 	attempts := 0
 	var daemon *httptest.Server
@@ -137,8 +137,8 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	_, err = runServerSetup(t, deps, nil, args...)
 	require.NoError(t, err)
 	textAfter, mediaAfter := backend.Counts()
-	assert.Equal(t, textCount, textAfter)
-	assert.Equal(t, before, embedGenByID(t, f.dir))
+	assert.Equal(t, textCount*2, textAfter)
+	assert.NotEqual(t, before, embedGenByID(t, f.dir))
 	assert.Equal(t, 3, mediaAfter)
 	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
 	require.NoError(t, err)

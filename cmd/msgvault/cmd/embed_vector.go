@@ -441,7 +441,7 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 			return 0, false, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
 		}
 	}
-	if opts.FullRebuild {
+	if opts.FullRebuild && !opts.SetupIfNeeded {
 		if opts.Confirm != nil && !opts.Confirm() {
 			return 0, false, errors.New("aborted")
 		}
@@ -497,6 +497,10 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 			building.Fingerprint, opts.Fingerprint)
 	}
 
+	if opts.FullRebuild {
+		opts.SetupIfNeeded = false
+		return pickEmbedGeneration(ctx, backend, opts)
+	}
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, opts.Fingerprint)
 	if opts.SetupIfNeeded && (errors.Is(err, vector.ErrIndexStale) || errors.Is(err, vector.ErrNotEnabled)) {
 		opts.FullRebuild = true

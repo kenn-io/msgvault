@@ -168,7 +168,7 @@ func defaultSetupProvidersDeps(contexts ...context.Context) setupProvidersDeps {
 		},
 		restart: runServeRestart,
 		textBuild: func(cmd *cobra.Command) error {
-			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--setup-if-needed", "--backstop", "--yes"}, nil, false, false)
+			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--full-rebuild", "--setup-if-needed", "--backstop", "--yes"}, nil, false, false)
 		},
 		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true) },
 		personConsent: func(cmd *cobra.Command) error {
@@ -823,6 +823,9 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 	case gateServer:
 		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.",
 			"Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
+		if textLaneGate(plan) == gateServer {
+			lines = append(lines, "An unfinished build with a different recipe or scope may be retired, discarding its progress.")
+		}
 	case gateVoyage:
 		lines = append(lines, "Voyage AI ("+setupVoyageEndpoint+") receives:")
 		if plan.laneOn(laneTextSearch) && textLaneProvider(plan) == "voyage" {

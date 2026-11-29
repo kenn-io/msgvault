@@ -1807,6 +1807,16 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
 }
 
+func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText)
+	deps := f.deps(t)
+	deps.isTerminal = func(*cobra.Command) bool { return true }
+	stdout, err := runServerSetup(t, deps, strings.NewReader("n\n"), serverSetupArgs("nomic-embed-text", 768)...)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "An unfinished build with a different recipe or scope may be retired, discarding its progress")
+	assert.Less(t, strings.Index(stdout, "discarding its progress"), strings.Index(stdout, "Enable the server lanes?"))
+}
+
 func TestEmbeddingServerRemovesStaleKeyOnlyAfterSave(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

@@ -749,7 +749,7 @@ func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
 	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
 	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
 	require.NoError(t, err)
-	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
 	_, building, err := pickEmbedGeneration(ctx, backend, opts)
 	require.NoError(t, err)
 	assert.True(t, building)
@@ -762,7 +762,7 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 	backend := openTestBackend(t)
 	original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
 	require.NoError(t, err)
-	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
 	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
 	require.ErrorContains(t, err, "unknown or newer embedding policy")
 	building, err := backend.BuildingGeneration(t.Context())
@@ -780,7 +780,7 @@ func testSwitchRejectsNewerActiveGeneration(t *testing.T, backend vector.Backend
 	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
 	require.NoError(t, err)
 	require.NoError(t, backend.ActivateGeneration(t.Context(), active, true))
-	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
 	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
 	require.ErrorContains(t, err, "unknown or newer embedding policy")
 	current, err := backend.ActiveGeneration(t.Context())

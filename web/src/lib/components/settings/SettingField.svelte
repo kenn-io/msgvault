@@ -1,7 +1,6 @@
 <script lang="ts" module>
   const optionLabels: Readonly<Record<string, string>> = {
     openai: 'OpenAI-compatible',
-    kit: 'Kit',
     'voyage-contextual': 'Voyage contextual',
     duckdb: 'DuckDB',
     sql: 'SQL',
