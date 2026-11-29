@@ -15,8 +15,8 @@ import (
 // reports a missing row as unknown, as Explore does.
 func providerMailboxState(t *testing.T, st *store.Store, id int64) (inbox, read string) {
 	t.Helper()
-	err := st.DB().QueryRowContext(t.Context(),
-		"SELECT inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state WHERE message_id = ?", id,
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(
+		"SELECT inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state WHERE message_id = ?"), id,
 	).Scan(&inbox, &read)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "unknown", "unknown"
@@ -25,14 +25,14 @@ func providerMailboxState(t *testing.T, st *store.Store, id int64) (inbox, read 
 	return inbox, read
 }
 
-func skipMailboxProjectionOnPostgres(t *testing.T, st *store.Store) {
+func skipCacheJournalOnPostgres(t *testing.T, st *store.Store) {
 	t.Helper()
 	if st.IsPostgreSQL() {
-		t.Skip("the mailbox projection runs on SQLite and on DuckDB over SQLite")
+		t.Skip("the analytics cache journal is SQLite-only")
 	}
 }
 
-func TestProviderMailboxGmailNeedsCompleteLabels(t *testing.T) {
+func TestProviderMailboxGmailFollowsSystemLabels(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st, src, id := tagFixture(t, "gmail", "provider-1")
@@ -40,47 +40,29 @@ func TestProviderMailboxGmailNeedsCompleteLabels(t *testing.T) {
 	require.NoError(err)
 	unread, err := st.EnsureLabel(t.Context(), src.ID, "UNREAD", "Unread", "system")
 	require.NoError(err)
-	observation := func() (inbox, read sql.NullBool) {
+	userUnread, err := st.EnsureLabel(t.Context(), src.ID, "Label_7", "UNREAD", "user")
+	require.NoError(err)
+	check := func(wantInbox, wantRead string) {
 		t.Helper()
-		err := st.DB().QueryRowContext(t.Context(), st.Rebind(
-			`SELECT is_inbox, provider_read FROM provider_mailbox_observations WHERE message_id = ?`), id,
-		).Scan(&inbox, &read)
-		if errors.Is(err, sql.ErrNoRows) {
-			return sql.NullBool{}, sql.NullBool{}
-		}
-		require.NoError(err)
-		return inbox, read
+		gotInbox, gotRead := providerMailboxState(t, st, id)
+		assert.Equal(wantInbox, gotInbox)
+		assert.Equal(wantRead, gotRead)
 	}
 
-	require.NoError(st.AddMessageLabels(t.Context(), id, []int64{inbox, unread}))
-	gotInbox, gotRead := observation()
-	assert.False(gotInbox.Valid, "a history delta cannot start an observation")
-	assert.False(gotRead.Valid)
-
-	_, err = st.ReconcileMessageLabels(t.Context(), id, []int64{inbox, unread}, true)
-	require.NoError(err)
-	gotInbox, gotRead = observation()
-	assert.Equal(sql.NullBool{Bool: true, Valid: true}, gotInbox, "an unchanged complete label set starts it")
-	assert.Equal(sql.NullBool{Bool: false, Valid: true}, gotRead)
-
+	check("outside", "read")
+	require.NoError(st.AddMessageLabels(t.Context(), id, []int64{inbox, unread, userUnread}))
+	check("inbox", "unread")
 	require.NoError(st.RemoveMessageLabels(t.Context(), id, []int64{unread}))
-	_, gotRead = observation()
-	assert.Equal(sql.NullBool{Bool: true, Valid: true}, gotRead, "a delta refreshes an existing observation")
-
-	_, err = st.ReconcileMessageLabels(t.Context(), id, nil, true)
+	check("inbox", "read")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_read = FALSE WHERE id = ?`), id)
 	require.NoError(err)
-	gotInbox, _ = observation()
-	assert.Equal(sql.NullBool{Bool: false, Valid: true}, gotInbox)
-
-	if st.IsPostgreSQL() {
-		return
-	}
-	state, _ := providerMailboxState(t, st, id)
-	assert.Equal("outside", state)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`, id)
+	check("inbox", "read")
+	_, err = st.ReconcileMessageLabels(t.Context(), id, []int64{userUnread}, true)
 	require.NoError(err)
-	state, _ = providerMailboxState(t, st, id)
-	assert.Equal("unknown", state, "a message deleted from Gmail is no longer in any mailbox state")
+	check("outside", "read")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), id)
+	require.NoError(err)
+	check("unknown", "unknown")
 }
 
 func TestProviderMailboxIMAPReadsTheInboxCopy(t *testing.T) {
@@ -102,7 +84,6 @@ func TestProviderMailboxIMAPReadsTheInboxCopy(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st, src, id := tagFixture(t, "imap", "INBOX|7")
-			skipMailboxProjectionOnPostgres(t, st)
 			var deltas []store.IMAPMailboxDelta
 			for i, mailbox := range tc.mailboxes {
 				deltas = append(deltas, store.IMAPMailboxDelta{
@@ -130,7 +111,7 @@ func TestProviderMailboxChangesReachTheCacheJournal(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st, src, id := tagFixture(t, "imap", "INBOX|7")
-	skipMailboxProjectionOnPostgres(t, st)
+	skipCacheJournalOnPostgres(t, st)
 	journaled := func() int {
 		t.Helper()
 		var count int
@@ -157,14 +138,6 @@ func TestProviderMailboxChangesReachTheCacheJournal(t *testing.T) {
 	_, read := providerMailboxState(t, st, id)
 	assert.Equal("read", read)
 
-	msmail, mailID := msmailFixture(t, st)
-	inboxValue := true
-	observe := func(read *bool) {
-		t.Helper()
-		require.NoError(st.ObserveMicrosoftMailboxesContext(t.Context(), msmail, []store.MicrosoftMailboxObservation{
-			{ProviderID: "graph-1", Inbox: &inboxValue, Read: read},
-		}))
-	}
 	countFor := func(messageID int64) int {
 		t.Helper()
 		var count int
@@ -172,6 +145,25 @@ func TestProviderMailboxChangesReachTheCacheJournal(t *testing.T) {
 			`SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'mailbox_state' AND message_id = ?`, messageID,
 		).Scan(&count))
 		return count
+	}
+	inboxDelta := store.IMAPMailboxDelta{
+		Mailbox: "INBOX", State: state,
+		Memberships: []store.IMAPMembershipObservation{{UID: 7, CanonicalSourceMessageID: "INBOX|7", Flags: []string{`\Seen`}}},
+	}
+	archiveDelta := store.IMAPMailboxDelta{Mailbox: "Archive", State: store.IMAPFolderState{Mailbox: "Archive", UIDValidity: 2, UIDNext: 1}}
+	wide := countFor(0)
+	require.NoError(st.ApplyIMAPMailboxDeltas(src.ID, []store.IMAPMailboxDelta{inboxDelta, archiveDelta}))
+	assert.Equal(wide, countFor(0), "syncing another mailbox does not change Inbox coverage")
+	require.NoError(st.ApplyIMAPMailboxDeltas(src.ID, []store.IMAPMailboxDelta{archiveDelta}))
+	assert.Greater(countFor(0), wide, "retiring the Inbox changes every message without an Inbox copy")
+
+	msmail, mailID := msmailFixture(t, st)
+	inboxValue := true
+	observe := func(read *bool) {
+		t.Helper()
+		require.NoError(st.ObserveMicrosoftMailboxesContext(t.Context(), msmail, []store.MicrosoftMailboxObservation{
+			{ProviderID: "graph-1", Inbox: &inboxValue, Read: read},
+		}))
 	}
 	observe(new(false))
 	first := countFor(mailID)

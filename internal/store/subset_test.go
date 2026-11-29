@@ -5421,8 +5421,7 @@ func TestCopySubsetPreservesProviderMailboxObservations(t *testing.T) {
 		`INSERT INTO conversations (id, source_id, conversation_type, title, message_count, participant_count)
 			VALUES (3, 3, 'email_thread', 'Thread 3', 1, 2)`,
 		`UPDATE messages SET source_id = 3, conversation_id = 3 WHERE id = 3`,
-		`INSERT INTO provider_mailbox_observations (message_id, is_inbox, provider_read)
-			VALUES (1, TRUE, FALSE), (3, FALSE, TRUE)`,
+		`INSERT INTO provider_mailbox_observations (message_id, is_inbox, provider_read) VALUES (3, FALSE, TRUE)`,
 	} {
 		_, err = source.DB().ExecContext(t.Context(), statement)
 		require.NoError(err, statement)
@@ -5436,7 +5435,7 @@ func TestCopySubsetPreservesProviderMailboxObservations(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(destination.Close()) })
 	rows, err := destination.DB().QueryContext(t.Context(),
-		`SELECT message_id, inbox_state, read_state FROM (`+MailboxStateSelectSQL("")+`) state ORDER BY message_id`)
+		`SELECT message_id, inbox_state, read_state FROM (`+MailboxStateSelectSQL("")+`) state WHERE message_id = 3`)
 	require.NoError(err)
 	defer func() { _ = rows.Close() }()
 	var got []string
@@ -5447,7 +5446,7 @@ func TestCopySubsetPreservesProviderMailboxObservations(t *testing.T) {
 		got = append(got, fmt.Sprintf("%d:%s:%s", id, inbox, read))
 	}
 	require.NoError(rows.Err())
-	assert.Equal([]string{"1:inbox:unread", "3:outside:read"}, got)
+	assert.Equal([]string{"3:outside:read"}, got)
 
 	legacyPath := createTestSourceDB(t, t.TempDir(), 1)
 	legacy, err := sql.Open(sqliteutil.DriverName(), legacyPath+"?_foreign_keys=OFF")

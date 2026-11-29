@@ -1141,12 +1141,38 @@ func TestProviderMailboxUpgradeCategoryCursors(t *testing.T) {
 // cache projects it, reporting a missing row as unknown.
 func providerMailboxState(t *testing.T, st *store.Store, id int64) (inbox, read string) {
 	t.Helper()
-	err := st.DB().QueryRowContext(t.Context(),
-		"SELECT inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state WHERE message_id = ?", id,
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(
+		"SELECT inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state WHERE message_id = ?"), id,
 	).Scan(&inbox, &read)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "unknown", "unknown"
 	}
 	require.NoError(t, err)
 	return inbox, read
+}
+
+func TestImportSavesObservationsFromTheLastWalkEnd(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.read = map[string]bool{"moved-mail": false}
+	f.put("moved-mail", "archive")
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"moved-mail"})
+	require.NoError(err)
+	_, read := providerMailboxState(t, st, ids["moved-mail"])
+	require.Equal("unread", read)
+
+	// Only the walk-end lookup of the last folder sees this move: the message
+	// leaves for a folder the sync does not list.
+	f.read["moved-mail"] = true
+	f.put("moved-mail", "elsewhere")
+	f.expired["archive"] = true
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	inbox, read := providerMailboxState(t, st, ids["moved-mail"])
+	assert.Equal("outside", inbox)
+	assert.Equal("read", read)
 }

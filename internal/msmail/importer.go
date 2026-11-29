@@ -209,6 +209,10 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 			case seen != nil && page.NextLink != "":
 				cursors[f.ID] = walkPrefix + link
 			}
+			// Observations are saved before the checkpoint that moves past them.
+			if err = s.saveObserved(ctx); err != nil {
+				return sum, err
+			}
 			if err = st.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
 				return sum, err
 			}
@@ -268,7 +272,7 @@ type syncer struct {
 
 	// inbox is the Inbox folder. observed collects what Graph reported about
 	// each archived message's folder and read state; saveObserved writes it
-	// once per page.
+	// before each checkpoint.
 	inbox    string
 	observed []store.MicrosoftMailboxObservation
 
@@ -386,10 +390,7 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 			removed[id] = msgID
 		}
 	}
-	if err := s.relocate(ctx, removed); err != nil {
-		return err
-	}
-	return s.saveObserved(ctx)
+	return s.relocate(ctx, removed)
 }
 
 // afterStore makes sure that every attachment of a stored MIME has a row. For
@@ -709,7 +710,7 @@ func (s *syncer) observe(id, folderID string, read *bool) {
 }
 
 // saveObserved writes the queued observations in one transaction, after the
-// messages they describe are stored.
+// messages they describe are stored and before the checkpoint that passes them.
 func (s *syncer) saveObserved(ctx context.Context) error {
 	if err := s.st.ObserveMicrosoftMailboxesContext(ctx, s.sourceID, s.observed); err != nil {
 		return err

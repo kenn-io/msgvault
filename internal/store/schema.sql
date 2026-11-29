@@ -4449,9 +4449,10 @@ CREATE TABLE IF NOT EXISTS meeting_copy_survivors (
 );
 CREATE INDEX IF NOT EXISTS idx_meeting_copy_survivors_survivor ON meeting_copy_survivors(survivor_message_id);
 
--- Provider Inbox and read state that Gmail and Microsoft sync last observed,
--- separate from msgvault's local read state. NULL is a field no observation
--- reported. IMAP state comes from imap_message_memberships instead.
+-- Provider Inbox and read state that Microsoft sync last observed, separate
+-- from msgvault's local read state. NULL is a field no observation reported.
+-- Gmail state comes from its system labels and IMAP state from
+-- imap_message_memberships.
 CREATE TABLE IF NOT EXISTS provider_mailbox_observations (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     is_inbox BOOLEAN,
@@ -4494,4 +4495,18 @@ CREATE TRIGGER IF NOT EXISTS trg_cache_imap_membership_state_delete
 AFTER DELETE ON imap_message_memberships FOR EACH ROW BEGIN
     INSERT INTO cache_related_change_journal (dataset, message_id)
     VALUES ('mailbox_state', OLD.message_id);
+END;
+
+-- Whether an account syncs its Inbox decides whether IMAP messages without an
+-- Inbox copy are outside the Inbox or unknown. Message ID zero denotes a
+-- dataset-wide change.
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_inbox_state_insert
+AFTER INSERT ON imap_folder_state FOR EACH ROW
+WHEN UPPER(NEW.mailbox) = 'INBOX' BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_cache_imap_inbox_state_delete
+AFTER DELETE ON imap_folder_state FOR EACH ROW
+WHEN UPPER(OLD.mailbox) = 'INBOX' BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
 END;

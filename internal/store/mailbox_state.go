@@ -6,21 +6,34 @@ import (
 )
 
 // MailboxStateSelectSQL projects each email's provider Inbox and read state,
-// which is separate from msgvault's local read state. It runs on SQLite and on
-// DuckDB over an attached SQLite archive; prefix is the attached schema
-// qualifier, such as "sqlite_db.". A message without a provider observation,
+// which is separate from msgvault's local read state. It runs on SQLite,
+// PostgreSQL, and DuckDB over an attached SQLite archive; prefix is the
+// attached schema qualifier, such as "sqlite_db.". The flags match names an
+// escape character so PostgreSQL reads the JSON backslash literally. A message without a provider observation,
 // or one deleted from its source, has no row, and readers report it as
 // unknown.
 //
-// Gmail and Microsoft states come from provider_mailbox_observations. IMAP
-// states come from the flags on the message's archived mailbox copies, which
-// IMAP sync keeps to each mailbox's current UIDVALIDITY epoch. Every copy has
-// its own \Seen flag, so a message with an Inbox copy takes its read state
-// from its Inbox copies only. A message with no Inbox copy is outside the
-// Inbox only when the account syncs its Inbox; otherwise its Inbox membership
-// is unknown.
+// Gmail state comes from the INBOX and UNREAD system labels, which sync keeps
+// current from full fetches and label history. Microsoft state comes from
+// provider_mailbox_observations. IMAP state comes from the flags on the
+// message's archived mailbox copies, which IMAP sync keeps to each mailbox's
+// current UIDVALIDITY epoch. Every copy has its own \Seen flag, so a message
+// with an Inbox copy takes its read state from its Inbox copies only. A
+// message with no Inbox copy is outside the Inbox only when the account syncs
+// its Inbox; otherwise its Inbox membership is unknown.
 func MailboxStateSelectSQL(prefix string) string {
 	return fmt.Sprintf(`
+SELECT m.id AS message_id,
+	CASE WHEN MAX(CASE WHEN l.source_label_id = 'INBOX' THEN 1 ELSE 0 END) = 1 THEN 'inbox' ELSE 'outside' END AS inbox_state,
+	CASE WHEN MAX(CASE WHEN l.source_label_id = 'UNREAD' THEN 1 ELSE 0 END) = 1 THEN 'unread' ELSE 'read' END AS read_state
+FROM %[1]smessages m
+JOIN %[1]ssources s ON s.id = m.source_id
+LEFT JOIN %[1]smessage_labels ml ON ml.message_id = m.id
+LEFT JOIN %[1]slabels l ON l.id = ml.label_id AND l.source_id = m.source_id
+	AND l.label_type = 'system' AND l.source_label_id IN ('INBOX', 'UNREAD')
+WHERE s.source_type = 'gmail' AND m.message_type = 'email' AND m.deleted_from_source_at IS NULL
+GROUP BY m.id
+UNION ALL
 SELECT o.message_id,
 	CASE WHEN o.is_inbox THEN 'inbox' WHEN NOT o.is_inbox THEN 'outside' ELSE 'unknown' END AS inbox_state,
 	CASE WHEN o.provider_read THEN 'read' WHEN NOT o.provider_read THEN 'unread' ELSE 'unknown' END AS read_state
@@ -39,7 +52,7 @@ SELECT copies.message_id,
 FROM (
 	SELECT mm.message_id, mm.source_id,
 		CASE WHEN UPPER(mm.mailbox) = 'INBOX' THEN 1 ELSE 0 END AS in_inbox,
-		CASE WHEN instr(LOWER(CAST(mm.flags AS VARCHAR)), '"\\seen"') > 0 THEN 1 ELSE 0 END AS seen
+		CASE WHEN LOWER(CAST(mm.flags AS VARCHAR)) LIKE '%%"\\seen"%%' ESCAPE '!' THEN 1 ELSE 0 END AS seen
 	FROM %[1]simap_message_memberships mm
 	JOIN %[1]smessages m ON m.id = mm.message_id
 	WHERE m.deleted_from_source_at IS NULL
@@ -48,45 +61,6 @@ LEFT JOIN (
 	SELECT DISTINCT source_id FROM %[1]simap_folder_state WHERE UPPER(mailbox) = 'INBOX'
 ) inbox_synced ON inbox_synced.source_id = copies.source_id
 GROUP BY copies.message_id`, prefix)
-}
-
-// upsertProviderMailboxTx saves the (message_id, is_inbox, provider_read)
-// rows selectSQL returns. A NULL field is one the provider response did not
-// report: it keeps what an earlier observation saved, and a message never
-// observed stays unknown. selectSQL needs a WHERE clause so SQLite can parse
-// the upsert after it.
-func upsertProviderMailboxTx(q querier, selectSQL string, args ...any) error {
-	_, err := q.Exec(`INSERT INTO provider_mailbox_observations (message_id, is_inbox, provider_read)
-`+selectSQL+`
-ON CONFLICT (message_id) DO UPDATE SET
-	is_inbox = COALESCE(excluded.is_inbox, provider_mailbox_observations.is_inbox),
-	provider_read = COALESCE(excluded.provider_read, provider_mailbox_observations.provider_read)
-WHERE COALESCE(excluded.is_inbox, provider_mailbox_observations.is_inbox) IS DISTINCT FROM provider_mailbox_observations.is_inbox
-	OR COALESCE(excluded.provider_read, provider_mailbox_observations.provider_read) IS DISTINCT FROM provider_mailbox_observations.provider_read`,
-		args...)
-	return err
-}
-
-// observeGmailMailboxTx records a Gmail message's Inbox and read state from
-// its INBOX and UNREAD system labels. Only a complete label set, from a full
-// message fetch, can start an observation. A history delta reports only the
-// labels that changed, so it refreshes an observation that exists but cannot
-// start one for a message archived before observations began.
-func observeGmailMailboxTx(q querier, messageID int64, complete bool) error {
-	guard := ""
-	if !complete {
-		guard = " AND EXISTS (SELECT 1 FROM provider_mailbox_observations old WHERE old.message_id = m.id)"
-	}
-	if err := upsertProviderMailboxTx(q, `SELECT m.id,
-	EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-		WHERE ml.message_id = m.id AND l.source_id = m.source_id AND l.source_label_id = 'INBOX' AND l.label_type = 'system'),
-	NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-		WHERE ml.message_id = m.id AND l.source_id = m.source_id AND l.source_label_id = 'UNREAD' AND l.label_type = 'system')
-FROM messages m JOIN sources s ON s.id = m.source_id
-WHERE m.id = ? AND s.source_type = 'gmail' AND m.message_type = 'email'`+guard, messageID); err != nil {
-		return fmt.Errorf("observe Gmail mailbox state: %w", err)
-	}
-	return nil
 }
 
 // MicrosoftMailboxObservation is what one Graph response reported about a
@@ -105,9 +79,17 @@ func (s *Store) ObserveMicrosoftMailboxesContext(ctx context.Context, sourceID i
 	}
 	return s.withSyncSourceWriteContext(ctx, sourceID, func(q querier) error {
 		for _, o := range observations {
-			if err := upsertProviderMailboxTx(q, `SELECT m.id, ?, ?
-FROM messages m JOIN sources s ON s.id = m.source_id
-WHERE m.source_id = ? AND m.source_message_id = ? AND s.source_type = 'msmail'`,
+			// A field the response did not report keeps the saved value, so a
+			// message never observed stays unknown. Unchanged rows are not
+			// rewritten, which keeps them out of the cache journal.
+			if _, err := q.Exec(`INSERT INTO provider_mailbox_observations (message_id, is_inbox, provider_read)
+SELECT m.id, ?, ? FROM messages m JOIN sources s ON s.id = m.source_id
+WHERE m.source_id = ? AND m.source_message_id = ? AND s.source_type = 'msmail'
+ON CONFLICT (message_id) DO UPDATE SET
+	is_inbox = COALESCE(excluded.is_inbox, provider_mailbox_observations.is_inbox),
+	provider_read = COALESCE(excluded.provider_read, provider_mailbox_observations.provider_read)
+WHERE COALESCE(excluded.is_inbox, provider_mailbox_observations.is_inbox) IS DISTINCT FROM provider_mailbox_observations.is_inbox
+	OR COALESCE(excluded.provider_read, provider_mailbox_observations.provider_read) IS DISTINCT FROM provider_mailbox_observations.provider_read`,
 				o.Inbox, o.Read, sourceID, o.ProviderID); err != nil {
 				return fmt.Errorf("observe Microsoft mailbox state: %w", err)
 			}
