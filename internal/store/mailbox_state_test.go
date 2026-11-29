@@ -49,7 +49,7 @@ func TestProviderMailboxGmailFollowsSystemLabels(t *testing.T) {
 		assert.Equal(wantRead, gotRead)
 	}
 
-	check("outside", "read")
+	check("unknown", "unknown")
 	require.NoError(st.AddMessageLabels(t.Context(), id, []int64{inbox, unread, userUnread}))
 	check("inbox", "unread")
 	require.NoError(st.RemoveMessageLabels(t.Context(), id, []int64{unread}))

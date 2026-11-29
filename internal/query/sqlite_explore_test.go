@@ -108,8 +108,8 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	// Export omits internally deleted rows and unsent rows.
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at,deleted_at) VALUES(90,1,'hidden',200,'email','2026-08-01','2026-08-02'),(91,1,'unsent',200,'email',NULL,NULL)`)
 	require.NoError(err)
-	// The cache carries the state the archive projects: unlabeled Gmail mail
-	// is outside the Inbox and read.
+	// The cache carries the state the archive projects; unlabeled Gmail mail
+	// has unknown state.
 	rows, err := st.DB().QueryContext(t.Context(), "SELECT message_id, inbox_state, read_state FROM ("+store.MailboxStateSelectSQL("")+") state")
 	require.NoError(err)
 	defer func() { _ = rows.Close() }()
@@ -146,7 +146,7 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 		{"dates", ExploreRequest{Context: Context{After: &after, Before: &before}}, true},
 		{"kind", ExploreRequest{Context: Context{Kinds: []EntryKind{EntryConversation}}}, true},
 		{"type", ExploreRequest{Context: Context{MessageTypes: []string{"email"}}}, true},
-		{"provider state", ExploreRequest{Context: Context{InboxStates: []string{"outside"}, ReadStates: []string{"read", "unknown"}}}, true},
+		{"provider state", ExploreRequest{Context: Context{InboxStates: []string{"unknown"}, ReadStates: []string{"read", "unknown"}}}, true},
 		{"domain", ExploreRequest{Context: Context{Domains: []string{"ömail.test"}}}, true},
 		{"unicode domain", ExploreRequest{Context: Context{Domains: []string{"ÖMAIL.TEST"}}}, true},
 		{"unicode envelope", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{1}, EmailIdentifier: "ÄLÏCE@example.test", Direction: IdentityDirectionSender}}}, true},

@@ -185,6 +185,11 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 					return sum, fmt.Errorf("folder %s: %w", f.Path, err)
 				}
 			}
+			// Observations are saved before the cursor moves past them, so a
+			// failure checkpoint never records a cursor beyond unsaved state.
+			if err = s.saveObserved(ctx); err != nil {
+				return sum, err
+			}
 			if page.NextLink != "" {
 				link = page.NextLink
 			} else {
@@ -208,10 +213,6 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 				}
 			case seen != nil && page.NextLink != "":
 				cursors[f.ID] = walkPrefix + link
-			}
-			// Observations are saved before the checkpoint that moves past them.
-			if err = s.saveObserved(ctx); err != nil {
-				return sum, err
 			}
 			if err = st.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
 				return sum, err
@@ -272,7 +273,7 @@ type syncer struct {
 
 	// inbox is the Inbox folder. observed collects what Graph reported about
 	// each archived message's folder and read state; saveObserved writes it
-	// before each checkpoint.
+	// before the cursor advances.
 	inbox    string
 	observed []store.MicrosoftMailboxObservation
 
@@ -710,7 +711,7 @@ func (s *syncer) observe(id, folderID string, read *bool) {
 }
 
 // saveObserved writes the queued observations in one transaction, after the
-// messages they describe are stored and before the checkpoint that passes them.
+// messages they describe are stored and before the cursor passes them.
 func (s *syncer) saveObserved(ctx context.Context) error {
 	if err := s.st.ObserveMicrosoftMailboxesContext(ctx, s.sourceID, s.observed); err != nil {
 		return err

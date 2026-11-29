@@ -8,24 +8,27 @@ import (
 // MailboxStateSelectSQL projects each email's provider Inbox and read state,
 // which is separate from msgvault's local read state. It runs on SQLite,
 // PostgreSQL, and DuckDB over an attached SQLite archive; prefix is the
-// attached schema qualifier, such as "sqlite_db.". The flags match names an
-// escape character so PostgreSQL reads the JSON backslash literally. A message without a provider observation,
-// or one deleted from its source, has no row, and readers report it as
-// unknown.
+// attached schema qualifier, such as "sqlite_db.". A message deleted from its
+// source, or one with no provider observation, is unknown: it has no row, or
+// for Gmail a row of unknowns.
 //
 // Gmail state comes from the INBOX and UNREAD system labels, which sync keeps
-// current from full fetches and label history. Microsoft state comes from
+// current from full fetches and label history; a Gmail message with no labels
+// at all has no recorded observation. Microsoft state comes from
 // provider_mailbox_observations. IMAP state comes from the flags on the
 // message's archived mailbox copies, which IMAP sync keeps to each mailbox's
 // current UIDVALIDITY epoch. Every copy has its own \Seen flag, so a message
 // with an Inbox copy takes its read state from its Inbox copies only. A
 // message with no Inbox copy is outside the Inbox only when the account syncs
-// its Inbox; otherwise its Inbox membership is unknown.
+// its Inbox; otherwise its Inbox membership is unknown. The flag match names
+// an escape character so PostgreSQL reads the JSON backslash literally.
 func MailboxStateSelectSQL(prefix string) string {
 	return fmt.Sprintf(`
 SELECT m.id AS message_id,
-	CASE WHEN MAX(CASE WHEN l.source_label_id = 'INBOX' THEN 1 ELSE 0 END) = 1 THEN 'inbox' ELSE 'outside' END AS inbox_state,
-	CASE WHEN MAX(CASE WHEN l.source_label_id = 'UNREAD' THEN 1 ELSE 0 END) = 1 THEN 'unread' ELSE 'read' END AS read_state
+	CASE WHEN COUNT(ml.label_id) = 0 THEN 'unknown'
+		WHEN MAX(CASE WHEN l.source_label_id = 'INBOX' THEN 1 ELSE 0 END) = 1 THEN 'inbox' ELSE 'outside' END AS inbox_state,
+	CASE WHEN COUNT(ml.label_id) = 0 THEN 'unknown'
+		WHEN MAX(CASE WHEN l.source_label_id = 'UNREAD' THEN 1 ELSE 0 END) = 1 THEN 'unread' ELSE 'read' END AS read_state
 FROM %[1]smessages m
 JOIN %[1]ssources s ON s.id = m.source_id
 LEFT JOIN %[1]smessage_labels ml ON ml.message_id = m.id
