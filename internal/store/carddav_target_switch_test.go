@@ -52,7 +52,7 @@ func TestCardDAVCrossAccountTargetSwitchRacingPublication(t *testing.T) {
 	}
 	roleDone := make(chan error, 1)
 	go func() {
-		roleDone <- st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true})
+		roleDone <- st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil)
 	}()
 	// Wait for the role change to reach an actual database lock held by the
 	// old target publication before releasing that publication.
@@ -84,4 +84,42 @@ func TestCardDAVCrossAccountTargetSwitchRacingPublication(t *testing.T) {
 			assertions.True(book.IsWriteTarget, "the book with newly pending work must remain target")
 		}
 	}
+}
+
+func TestCardDAVBookRolesRefuseChangedExpectation(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	ctx := t.Context()
+	st, _, current := newCardDAVResourceStore(t)
+	input := cardDAVConcurrentInput("work@example.com", "work")
+	input.ConnectionName = "work"
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, input)
+	require.NoError(err)
+	next, other := books[0], books[1]
+	roles := func(id int64) store.CardDAVAddressBook {
+		all, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+		require.NoError(err)
+		for _, b := range all {
+			if b.ID == id {
+				return b
+			}
+		}
+		require.FailNow("book not found")
+		return store.CardDAVAddressBook{}
+	}
+	target := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}
+	approved := &store.CardDAVBookRoleExpectation{IsLookupSource: true, WriteTargetBookID: current.ID}
+	require.NoError(st.SetCardDAVBookRolesContext(ctx, other.ID, target, nil))
+
+	require.ErrorIs(st.SetCardDAVBookRolesContext(ctx, next.ID, target, approved), store.ErrCardDAVRolesChanged)
+	assert.False(roles(next.ID).IsWriteTarget)
+	assert.True(roles(other.ID).IsWriteTarget)
+
+	approved.WriteTargetBookID = other.ID
+	require.NoError(st.SetCardDAVBookRolesContext(ctx, next.ID, store.CardDAVBookRoles{IsLookupSource: true, IsSubscribed: true}, approved))
+	assert.True(roles(next.ID).IsSubscribed)
+	assert.True(roles(other.ID).IsWriteTarget)
+
+	require.ErrorIs(st.SetCardDAVBookRolesContext(ctx, next.ID, store.CardDAVBookRoles{IsLookupSource: true}, approved), store.ErrCardDAVRolesChanged)
+	assert.True(roles(next.ID).IsSubscribed)
 }

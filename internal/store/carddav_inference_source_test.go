@@ -32,7 +32,7 @@ func TestCardDAVReviewSourceUnpublishedTarget(t *testing.T) {
 	assert.Nil(source.Resource)
 	assert.Nil(source.Envelope)
 	assert.Nil(source.Conflict)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 	_, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 	assert.ErrorIs(err, store.ErrCardDAVNoWriteTarget)
 }

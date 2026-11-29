@@ -140,7 +140,7 @@ func TestCardDAVImportMintsUIDWhenRemoteUIDIsAlreadyUsed(t *testing.T) {
 	require.Len(books, 2)
 	book := books[1]
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID,
-		store.CardDAVBookRoles{IsLookupSource: true}))
+		store.CardDAVBookRoles{IsLookupSource: true}, nil))
 	const takenUID = "77822e26-3cd5-40d0-a0fd-6f0ff63b204b"
 	var existingPersonID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
@@ -165,7 +165,7 @@ func TestCardDAVImportMintsUIDWhenRemoteUIDIsAlreadyUsed(t *testing.T) {
 		store.IdentityMatchStateRejected, "test", nil)
 	require.NoError(err)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID,
-		store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}))
+		store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
 	for _, current := range books {
@@ -881,7 +881,7 @@ func TestCardDAVCandidateAcceptanceBindsPersonAndPreservesReviewedDecisions(t *t
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsLookupSource: true,
-	}))
+	}, nil))
 	demoted, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
 	require.NoError(err)
 	assert.Nil(demoted.PersonID)
@@ -893,7 +893,7 @@ func TestCardDAVCandidateAcceptanceBindsPersonAndPreservesReviewedDecisions(t *t
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
-	}))
+	}, nil))
 	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
 	require.Len(books, 1)

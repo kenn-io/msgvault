@@ -83,7 +83,7 @@ func TestInferenceMigrationV2InvalidatesConflictCreateApproval(t *testing.T) {
 				Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}},
 			})
 			require.NoError(err)
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			contact, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 				AddressKind: store.ContactAddressEmail, OriginalValue: "alex@example.com",
 				Envelope: store.ValueEnvelopeInput{Source: tc.source},
@@ -167,7 +167,7 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 		Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: base, SemanticHash: hash}},
 	})
 	require.NoError(err)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 	contact, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "alex@example.com",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
@@ -223,7 +223,7 @@ func TestInferenceMigrationV2TracksRetiredInferenceInConflictUpdateIntent(t *tes
 	resolved, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
 	require.NoError(err)
 	assert.Equal(store.CardDAVConflictResolved, resolved.Status)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}, nil))
 	preview, err = service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)
 	assert.True(preview.ReviewRequired)

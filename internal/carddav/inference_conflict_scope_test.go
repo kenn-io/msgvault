@@ -96,7 +96,7 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: w.CanonicalURL, DisplayName: "Write", CanCreate: &allowed}, {CanonicalURL: server.URL + "/books/subscribed/", DisplayName: "Subscribed", CanCreate: &allowed}}})
 			require.NoError(err)
 			s := books[1]
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(err)
 			s = books[1]
@@ -243,7 +243,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 			require.NoError(err)
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}}})
 			require.NoError(err)
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			appendInferenceReviewNote(t, st, personID, "First inference")
 			mapping, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
 			require.NoError(err)
@@ -274,7 +274,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 				case "generation":
 					_, err = st.DB().Exec(`UPDATE carddav_accounts SET connection_generation=connection_generation+1`)
 				case "capability":
-					require.ErrorIs(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}), store.ErrCardDAVRoleChangePending)
+					require.ErrorIs(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil), store.ErrCardDAVRoleChangePending)
 					_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 						BaseURL: account.BaseURL, Username: account.Username,
 						PrincipalURL: account.PrincipalURL, HomeURL: account.HomeURL,
@@ -294,7 +294,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 				assert.Equal(pending.PreviousMappingRevision, mapping.MappingRevision)
 				if change == "capability" {
 					require.NoError(service.ResolveConflict(t.Context(), c.ID, ResolutionKeepRemote))
-					require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}))
+					require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 					return
 				}
 				preview, err = service.PreviewConflictPublication(t.Context(), c.ID)
