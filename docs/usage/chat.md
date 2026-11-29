@@ -1203,13 +1203,14 @@ record again before retrying.
 If any MCP write returns `operation_receipt_unavailable`, the write may have
 succeeded even though its receipt could not be read. Read the current state
 before retrying.
+
 ## People sweep
 
 On unreleased `main`, owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.31.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
 
 For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; standalone HTTP also needs `--http-allow-writes`. For the daemon's `/mcp/writes` endpoint, use `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
 
-Each run requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`; `person_id` and `backstop` are optional. A run naming `person_id` processes only that tracked person. The approval shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment; providers can also use stored credentials or no credentials. MCP does not forward credentials. `provider_changed`, `invalid_limit`, `person_not_tracked`, and `people_sweep_disabled` mean the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
+Each run requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`; `person_id` and `backstop` are optional. A run naming `person_id` processes only that tracked person. Without it, the run first queues due work for every tracked person, and `backstop` makes that work due now; later scheduled sweeps continue it. The approval shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment; providers can also use stored credentials or no credentials. MCP does not forward credentials. `provider_changed`, `invalid_limit`, `person_not_tracked`, and `people_sweep_disabled` mean the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
 
 ## Write controls
 
