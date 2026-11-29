@@ -4,6 +4,7 @@
 import type { MCPRouteDescriptor } from "./mCPRouteDescriptor";
 
 export interface MCPCapabilities {
+  cli_contracts?: string[];
   routes: MCPRouteDescriptor[];
   version: number;
   [key: string]: unknown;

@@ -47,6 +47,7 @@ func TestMCPCapabilitiesRequiresOwner(t *testing.T) {
 		routes[route.OperationID] = route
 	}
 	requirements.Contains(routes, "listSourceStatus")
+	assertions.Equal([]string{apiprotocol.MCPCLIContractPeopleSweep}, ownerBody.CLIContracts)
 	assertions.Equal("/api/v1/sources/status", routes["listSourceStatus"].Path)
 	assertions.Equal(http.MethodGet, routes["listSourceStatus"].Method)
 	assertions.Contains(routes["listSourceStatus"].QueryParameters, "source_type")

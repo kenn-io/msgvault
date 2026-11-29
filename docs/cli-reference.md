@@ -4121,7 +4121,7 @@ grant provider consent or enroll a person in briefs.
 | `person provider revoke [name]` | Revoke that policy's consent; `--all` revokes all stored sweep policies |
 | `person provider remove <name>` | Remove a configured profile and its stored key. For a profile no longer in the config, delete its leftover stored key and revoke consent for the policies that used it |
 | `person provider history [name] [--person <id>]` | Inspect redacted runs and attempts |
-| `person sweep run [--person <id>] [--limit 25]` | Run a bounded maintenance pass for tracked people |
+| `person sweep run [--person <id>] [--limit 25] [--if-fingerprint <fingerprint>]` | Run a bounded maintenance pass for tracked people, or only the one named |
 | `person sweep status` | Read redacted progress and usage |
 | `person sweep history [--person <id>] [--limit 20]` | Read recent maintenance attempts |
 | `person facts catalog [--include-sensitive]` | List eligible fields, their keys, and revisions |
@@ -4136,7 +4136,9 @@ grant provider consent or enroll a person in briefs.
 All of these commands accept `--json`. Pass catalog keys, not slugs, for fact
 pins. Evidence, claims, and decisions accept an exact `--target`, and
 fact-history commands accept `--limit` (1 to 200) and `--offset`. Run
-`sweep run --backstop` to revisit older evidence in a bounded pass.
+`sweep run --backstop` to revisit older evidence in a bounded pass. `sweep run
+--if-fingerprint` refuses before any work unless the configured provider still
+has the fingerprint `sweep status` reported.
 
 Provider configuration edits run on the daemon host. Restart the daemon after
 changing its active provider or policy. Profile removal uses the running daemon
@@ -5480,6 +5482,7 @@ msgvault mcp [flags]
 | `--http-allow-insecure` | `false` | Allow non-loopback HTTP binding without an effective inbound key. A configured key is still enforced; without one, use only behind a trusted network boundary or authenticated reverse proxy. |
 | `--http-allow-writes` | `false` | Expose native email tag edits, Saved View management, attachment export, deletion staging, and managed draft writes over StreamableHTTP. Profile, source, calendar, identity, CardDAV, and Kata writes also need their separate opt-ins; see [write controls](usage/chat.md#write-controls). Enable only for trusted, authenticated clients. |
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
+| `--allow-sweep-writes` | `false` | On unreleased `main`, expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
@@ -5650,6 +5653,7 @@ owner bearer key; native MCP never allows keyless access.
 | `--mcp-allow-carddav-writes` | `false` | Enable confirmed CardDAV publication and sync. |
 | `--mcp-allow-calendar-writes` | `false` | Enable calendar mutations. |
 | `--mcp-allow-kata-writes` | `false` | Enable Kata issue creation and evidence linking. |
+| `--mcp-allow-sweep-writes` | `false` | On unreleased `main`, enable approved people sweep runs. |
 | `--mcp-allow-attribute-writes` | `false` | On unreleased `main`, enable person attribute and definition writes that require client confirmation. |
 | `--mcp-allow-loop-writes` | `false` | Enable approved open-loop done, snooze, and reopen decisions. |
 | `--mcp-confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Writes still require `--mcp-allow-writes`. |
