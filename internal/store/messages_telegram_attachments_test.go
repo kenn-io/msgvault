@@ -71,6 +71,9 @@ func TestImportMediaRecoveryRollsBackWithStats(t *testing.T) {
 	attachments := []store.AttachmentWrite{{Filename: "photo.jpg", SourcePartKey: "photo", Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics}}
 	id, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, SourceMessageID: "user2:1", MessageType: "telegram"}, Conversation: &store.ConversationPersistData{SourceConversationID: "user2", ConversationType: "direct_chat"}, MIMEAttachmentReplacement: &attachments})
 	require.NoError(err)
+	// Mark message attachment stats stale so recovery must update messages alongside the attachment row.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET attachment_count = 0, has_attachments = ? WHERE id = ?`), false, id)
+	require.NoError(err)
 	write := attachments[0]
 	write.ContentHash = "example-photo"
 	write.StoragePath = "photo.jpg"
@@ -97,4 +100,7 @@ func TestImportMediaRecoveryRollsBackWithStats(t *testing.T) {
 	require.NoError(st.UpsertAttachmentRecordWithStats(t.Context(), id, write, true))
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT storage_path FROM attachments").Scan(&path))
 	assert.NotEmpty(path)
+	var attachmentCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT attachment_count FROM messages WHERE id = ?"), id).Scan(&attachmentCount))
+	assert.Equal(1, attachmentCount)
 }
