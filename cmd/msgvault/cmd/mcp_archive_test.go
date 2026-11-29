@@ -53,7 +53,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		source, tool string
 		noDrafts     bool
 	}{
-		{"ics", "list_calendar_events", false}, {"gmail", "list_calendar_events", false}, {"mbox", "list_calendar_events", false},
+		{"gcal", "list_calendar_events", false}, {"ics", "list_calendar_events", false}, {"gmail", "list_calendar_events", false}, {"mbox", "list_calendar_events", false},
 		{"mbox", "get_meeting_record", false}, {"ics", "get_meeting_record", false}, {"gcal", "get_meeting_record", false},
 		{"gmail", "get_meeting_record", false}, {"imap", "get_meeting_record", false}, {"eml", "get_meeting_record", false}, {"emlx", "get_meeting_record", false}, {"maildir", "get_meeting_record", false}, {"pst", "get_meeting_record", false}, {"o365", "get_meeting_record", false}, {"msmail", "get_meeting_record", false}, {"hey", "get_meeting_record", false}, {"apple-mail", "get_meeting_record", false}, {"google-groups", "get_meeting_record", false},
 		{"mbox", "link_meeting", false}, {"ics", "link_meeting", false}, {"gcal", "link_meeting", false},
@@ -373,52 +373,24 @@ func TestMCPArchiveLocalChatDrafts(t *testing.T) {
 	}
 }
 
-func TestMCPArchivedCalendarDelegatedDiscovery(t *testing.T) {
-	for _, kind := range []string{"gcal", "ics", "gmail", "mbox"} {
-		t.Run(kind, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource(kind, "calendar@example.test")
-			require.NoError(t, err)
-			for _, tc := range []struct {
-				name        string
-				permissions []string
-				available   bool
-			}{
-				{"current", []string{"calendar.event.read"}, true},
-				{"without permission", []string{"search.read"}, false},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
-					session := mcpDraftTestSession(mcpDraftAgentContext(t, server, source.ID, tc.permissions), t)
-					names := mcpDraftToolNames(t, session)
-					assert.Equal(t, tc.available, slices.Contains(names, "list_calendar_events"))
-					if kind != "gcal" {
-						assert.NotContains(t, names, "calendar_freebusy")
-					}
-				})
-			}
-		})
-	}
-}
-
 func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	var allowed int64
 	for i, name := range []string{"shared", "private"} {
 		source, err := st.GetOrCreateSource("ics", name)
 		require.NoError(t, err)
-		subject := name
 		if i == 0 {
 			allowed = source.ID
-			subject = "Your verification code is 482913"
 		}
-		_, err = st.PersistMessage(&store.MessagePersistData{
-			Message:      &store.Message{SourceID: source.ID, SourceMessageID: "event", MessageType: "calendar_event", Subject: sql.NullString{String: subject, Valid: true}},
-			Conversation: &store.ConversationPersistData{SourceConversationID: "event", ConversationType: "calendar", Title: name},
-			RawFormat:    "ics", Metadata: &sql.NullString{String: `{}`, Valid: true},
-			RawMIME: []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event@example.test\r\nDTSTART:20270302T170000Z\r\nDTEND:20270302T180000Z\r\nATTENDEE;CN=Your verification code is 482913:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
-		})
-		require.NoError(t, err)
+		for j, subject := range []string{"Your verification code is 482913", "Weekly sync"} {
+			_, err = st.PersistMessage(&store.MessagePersistData{
+				Message:      &store.Message{SourceID: source.ID, SourceMessageID: fmt.Sprint(j), MessageType: "calendar_event", Subject: sql.NullString{String: subject, Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: fmt.Sprint(j), ConversationType: "calendar", Title: name},
+				RawFormat:    "ics", Metadata: &sql.NullString{String: `{}`, Valid: true},
+				RawMIME: []byte(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event-%d@example.test\r\nDTSTART:20270302T170000Z\r\nDTEND:20270302T180000Z\r\nATTENDEE;CN=Your verification code is 482913:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", j)),
+			})
+			require.NoError(t, err)
+		}
 	}
 	server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
 	for _, reveal := range []bool{false, true} {
@@ -435,15 +407,20 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 			require.NoError(t, err)
 			var page store.CalendarOccurrencePage
 			require.NoError(t, json.Unmarshal(encoded, &page))
-			require.Len(t, page.Occurrences, 1)
-			assert.Equal(t, allowed, page.Occurrences[0].SourceID)
-			require.Len(t, page.Occurrences[0].Attendees, 1)
+			require.Len(t, page.Occurrences, 2)
 			want := "[verification content masked]"
 			if reveal {
 				want = "Your verification code is 482913"
 			}
-			assert.Equal(t, want, page.Occurrences[0].Subject)
-			assert.Equal(t, want, page.Occurrences[0].Attendees[0].DisplayName)
+			var subjects []string
+			for _, occurrence := range page.Occurrences {
+				assert.Equal(t, allowed, occurrence.SourceID)
+				subjects = append(subjects, occurrence.Subject)
+				require.Len(t, occurrence.Attendees, 1)
+				assert.Equal(t, want, occurrence.Attendees[0].DisplayName)
+				assert.Equal(t, "guest@example.test", occurrence.Attendees[0].Email)
+			}
+			assert.ElementsMatch(t, []string{want, "Weekly sync"}, subjects)
 		})
 	}
 }
