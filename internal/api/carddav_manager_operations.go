@@ -96,7 +96,7 @@ func (m *cardDAVManagerOperations) UnpublishPerson(ctx context.Context, id int64
 	return service.UnpublishPerson(ctx, id)
 }
 
-func (m *cardDAVManagerOperations) ResolveConflict(ctx context.Context, id int64, choice carddav.ResolutionChoice) error {
+func (m *cardDAVManagerOperations) ResolveConflictAtRevision(ctx context.Context, id int64, choice carddav.ResolutionChoice, expectedRevision *int64) error {
 	conflict, err := m.controller.store.GetCardDAVConflictContext(ctx, id)
 	if err != nil {
 		return err
@@ -105,5 +105,5 @@ func (m *cardDAVManagerOperations) ResolveConflict(ctx context.Context, id int64
 	if err != nil {
 		return err
 	}
-	return service.ResolveConflict(ctx, id, choice)
+	return service.ResolveConflictAtRevision(ctx, id, choice, expectedRevision)
 }

@@ -85,7 +85,7 @@ func (f *scheduledCardDAVFixture) ListConflictViews(context.Context) ([]carddav.
 func (f *scheduledCardDAVFixture) GetConflictView(context.Context, int64) (*carddav.ConflictDetail, error) {
 	return nil, store.ErrCardDAVConflictNotFound
 }
-func (f *scheduledCardDAVFixture) ResolveConflict(context.Context, int64, carddav.ResolutionChoice) error {
+func (f *scheduledCardDAVFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return nil
 }
 

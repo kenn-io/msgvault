@@ -18,6 +18,11 @@ export interface CardDAVConflictDetailResponse {
   remote: CardDAVContactSummaryResponse;
   resolution?: CardDAVConflictDetailResponseResolution;
   resolved_at?: string;
+  /**
+   * Advances when a sync replaces this conflict's contents; send it as expected_review_revision when resolving
+   * @minimum 0
+   */
+  review_revision: number;
   status: CardDAVConflictDetailResponseStatus;
   updated_at: string;
   [key: string]: unknown;

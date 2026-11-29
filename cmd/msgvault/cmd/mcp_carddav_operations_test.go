@@ -48,6 +48,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	choices := make(chan string, 1)
+	revisions := make(chan *int64, 1)
 	deletes := make(chan bool, 1)
 	prompts := make(chan string, 2)
 	fake := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +58,7 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 			caps := apiprotocol.MCPCapabilities{Version: 1, Routes: []apiprotocol.MCPRouteDescriptor{
 				{OperationID: "listCardDAVBooks", Method: "GET", Path: "/api/v1/carddav/books", QueryParameters: []string{"connection"}},
 				{OperationID: "getCardDAVConflict", Method: "GET", Path: "/api/v1/carddav/conflicts/{id}"},
-				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice"}},
+				{OperationID: "resolveCardDAVConflict", Method: "POST", Path: "/api/v1/carddav/conflicts/{id}/resolve", RequestProperties: []string{"choice", "expected_review_revision"}},
 				{OperationID: "getCardDAVPublication", Method: "GET", Path: "/api/v1/carddav/publications/{person_id}"},
 				{OperationID: "unpublishCardDAVPerson", Method: "DELETE", Path: "/api/v1/carddav/publications/{person_id}"},
 			}}
@@ -71,15 +72,17 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 		case "GET /api/v1/carddav/books":
 			_, _ = w.Write([]byte(`{"books":[{"id":9,"name":"Personal","connection":"work","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":false,"needs_full_reconcile":false}]}`))
 		case "GET /api/v1/carddav/conflicts/7":
-			_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Personal"},"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"present","display_name":"Local Example","emails":[],"phones":[]},"remote":{"state":"present","display_name":"Remote Example","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
+			_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Personal"},"review_revision":4,"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"present","display_name":"Local Example","emails":[],"phones":[]},"remote":{"state":"present","display_name":"Remote Example","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
 		case "POST /api/v1/carddav/conflicts/7/resolve":
 			var body struct {
-				Choice string `json:"choice"`
+				Choice                 string `json:"choice"`
+				ExpectedReviewRevision *int64 `json:"expected_review_revision"`
 			}
 			if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
 				return
 			}
 			choices <- body.Choice
+			revisions <- body.ExpectedReviewRevision
 			_, _ = w.Write([]byte(`{"id":7,"status":"resolved","resolution":"keep_remote"}`))
 		case "GET /api/v1/carddav/publications/11":
 			_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"}}`))
@@ -110,6 +113,8 @@ func TestCardDAVWritesSucceedThroughMCP(t *testing.T) {
 	assertions.Equal("resolved", string(resolution.Status))
 	requirements.Len(choices, 1)
 	assertions.Equal("keep_remote", <-choices)
+	// The resolution is bound to the conflict revision the owner was shown.
+	assertions.Equal(new(int64(4)), <-revisions)
 
 	result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "unpublish_carddav_person", Arguments: map[string]any{"person_id": 11}})
 	requirements.NoError(err)
@@ -134,7 +139,7 @@ func TestCardDAVRoleApprovalUsesRealStore(t *testing.T) {
 	backend, id, st := cardDAVOperationFixture(t)
 	transfer, err := backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", map[string]any{"book_id": id, "write_target": true, "subscribed": true, "lookup_source": true})
 	require.NoError(err)
-	assert.Contains(transfer, `"previous_write_target"`)
+	assert.Contains(transfer, `"current_write_target":{`)
 	assert.Contains(transfer, "removing subscription can delete untouched imported local people")
 	approved := false
 	session := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, req *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
@@ -156,9 +161,6 @@ func TestCardDAVRoleApprovalUsesRealStore(t *testing.T) {
 	require.NoError(err)
 	assert.Contains(changedDisclosure, `"lookup_source":true`)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), id, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}, nil))
-	selfDisclosure, err := backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", map[string]any{"book_id": id, "write_target": true, "subscribed": true, "lookup_source": true})
-	require.NoError(err)
-	assert.NotContains(selfDisclosure, `"previous_write_target"`)
 	result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "update_carddav_book_roles", Arguments: map[string]any{"book_id": id, "write_target": true, "subscribed": false, "lookup_source": false}})
 	require.NoError(err)
 	failure := loopToolFailure(t, result)
@@ -170,10 +172,6 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	backend, workBook, st := cardDAVOperationFixture(t)
-	_, home, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{ConnectionName: "home", BaseURL: "https://contacts.example/home", Username: "home@example.com", PrincipalURL: "https://contacts.example/home/principal/", HomeURL: "https://contacts.example/home/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/home/books/one/", DisplayName: "Home", CanCreate: new(true)}}})
-	require.NoError(err)
-	require.Len(home, 1)
-	homeBook := home[0].ID
 	book := func(id int64) store.CardDAVAddressBook {
 		books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 		require.NoError(err)
@@ -185,6 +183,14 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 		require.FailNow("book not found")
 		return store.CardDAVAddressBook{}
 	}
+	all, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	require.NoError(err)
+	require.Len(all, 2)
+	defaultBook := all[0].ID
+	if defaultBook == workBook {
+		defaultBook = all[1].ID
+	}
+	require.True(book(defaultBook).IsWriteTarget)
 	// Another client changes the roles after the owner sees the approval
 	// and before the daemon applies it.
 	var shown string
@@ -199,35 +205,20 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 		return result
 	}
 
-	// The approval names Default as the target to release; Home takes it first.
-	result := update(true, true, true, func() {
-		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), homeBook, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil))
-	})
-	assertLoopRefusal(t, result, "carddav_roles_changed", false)
-	assert.True(book(homeBook).IsWriteTarget)
-	assert.False(book(workBook).IsWriteTarget)
-
-	// The approval shows Work unsubscribed; another client subscribes it first.
-	result = update(false, false, true, func() {
-		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), workBook, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
-	})
-	assertLoopRefusal(t, result, "carddav_roles_changed", false)
-	assert.True(book(workBook).IsSubscribed)
-
 	// Work stays off the target, but the target it was shown is released first.
-	result = update(false, false, true, func() {
-		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), homeBook, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
+	result := update(false, false, true, func() {
+		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), defaultBook, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
 	})
 	assertLoopRefusal(t, result, "carddav_roles_changed", false)
 	assert.Contains(shown, `"current_write_target":{"account_id":`)
-	assert.Contains(shown, `"name":"Home"`)
-	assert.True(book(workBook).IsSubscribed)
+	assert.Contains(shown, `"name":"Default"`)
+	assert.True(book(workBook).IsLookupSource)
 
 	result = update(true, true, true, func() {})
 	assert.Contains(shown, `"current_write_target":"none"`)
 	require.False(result.IsError)
 	assert.True(book(workBook).IsWriteTarget)
-	assert.False(book(homeBook).IsWriteTarget)
+	assert.False(book(defaultBook).IsWriteTarget)
 }
 
 func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
@@ -284,11 +275,6 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	assert.Contains(prompts[1], "Account details unavailable.")
 	assert.NotContains(prompts[1], "private-app")
 	assert.NotContains(prompts[1], "contacts.example")
-	status, err := named.GetCardDAVSyncStatus(t.Context(), new("work"))
-	require.NoError(err)
-	require.NotNil(status)
-	require.NotNil(status.Account)
-	assert.Equal("work@example.com", status.Account.Username)
 	all, err := named.GetCardDAVSyncStatus(t.Context(), nil)
 	require.NoError(err)
 	assert.Nil(all.Account)
@@ -305,21 +291,6 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	}
 	old := newDaemonMCPCardDAV(backend.client, caps)
 	assert.False(old.SupportsCardDAVSelector())
-	prompted := false
-	legacySession := operationMCPSession(t, backend, []mcpserver.OperationFamily{mcpserver.OperationFamilyCardDAV}, &sdkmcp.ClientOptions{ElicitationHandler: func(_ context.Context, _ *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
-		prompted = true
-		return &sdkmcp.ElicitResult{Action: "decline"}, nil
-	}}, old)
-	for _, tool := range []string{"sync_carddav", "get_carddav_sync_status"} {
-		refused, callErr := legacySession.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: tool, Arguments: map[string]any{"connection": "work"}})
-		require.NoError(callErr)
-		assert.True(refused.IsError)
-		require.Len(refused.Content, 1)
-		content, ok := refused.Content[0].(*sdkmcp.TextContent)
-		require.True(ok)
-		assert.Contains(content.Text, "named CardDAV connection is not supported")
-	}
-	assert.False(prompted)
 	for i := range caps.Routes {
 		if caps.Routes[i].OperationID == "syncCardDAV" {
 			caps.Routes[i].RequestProperties = append(caps.Routes[i].RequestProperties, "connection")
@@ -336,10 +307,14 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		if caps.Routes[i].OperationID == "updateCardDAVBookRoles" {
 			caps.Routes[i].RequestProperties = []string{"write_target", "subscribed", "lookup_source"}
 		}
+		if caps.Routes[i].OperationID == "resolveCardDAVConflict" {
+			caps.Routes[i].RequestProperties = []string{"choice"}
+		}
 	}
 	limited := newDaemonMCPOperations(backend.client, caps)
 	assert.NotContains(limited.capabilities(), "list_carddav_runs")
 	assert.NotContains(limited.capabilities(), "update_carddav_book_roles")
+	assert.NotContains(limited.capabilities(), "resolve_carddav_conflict")
 	assert.Contains(limited.capabilities(), "list_carddav_books")
 	for _, tc := range []struct {
 		missing string

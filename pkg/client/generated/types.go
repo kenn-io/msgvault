@@ -1736,8 +1736,11 @@ type CardDAVConflictDetailResponse struct {
 	Remote             CardDAVContactSummaryResponse                     `json:"remote"`
 	Resolution         *CardDAVConflictDetailResponseResolution          `json:"resolution,omitempty"`
 	ResolvedAt         *time.Time                                        `json:"resolved_at,omitempty"`
-	Status             CardDAVConflictDetailResponseStatus               `json:"status" validate:"required"`
-	UpdatedAt          time.Time                                         `json:"updated_at" validate:"required"`
+
+	// ReviewRevision Advances when a sync replaces this conflict's contents; send it as expected_review_revision when resolving
+	ReviewRevision int64                               `json:"review_revision" validate:"gte=0"`
+	Status         CardDAVConflictDetailResponseStatus `json:"status" validate:"required"`
+	UpdatedAt      time.Time                           `json:"updated_at" validate:"required"`
 }
 
 func (c CardDAVConflictDetailResponse) Validate() error {
@@ -1784,6 +1787,9 @@ func (c CardDAVConflictDetailResponse) Validate() error {
 				errors = errors.Append("Resolution", err)
 			}
 		}
+	}
+	if err := typesValidator.Var(c.ReviewRevision, "gte=0"); err != nil {
+		errors = errors.Append("ReviewRevision", err)
 	}
 	if v, ok := any(c.Status).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
@@ -2192,7 +2198,8 @@ func (c CardDAVPublicationResponse) Validate() error {
 }
 
 type CardDAVResolveRequest struct {
-	Choice CardDAVResolveRequestChoice `json:"choice" validate:"required"`
+	Choice                 CardDAVResolveRequestChoice `json:"choice" validate:"required"`
+	ExpectedReviewRevision *int64                      `json:"expected_review_revision,omitempty" validate:"omitempty,gte=0"`
 }
 
 func (c CardDAVResolveRequest) Validate() error {
@@ -2200,6 +2207,11 @@ func (c CardDAVResolveRequest) Validate() error {
 	if v, ok := any(c.Choice).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Choice", err)
+		}
+	}
+	if c.ExpectedReviewRevision != nil {
+		if err := typesValidator.Var(c.ExpectedReviewRevision, "omitempty,gte=0"); err != nil {
+			errors = errors.Append("ExpectedReviewRevision", err)
 		}
 	}
 	if len(errors) == 0 {

@@ -44,7 +44,7 @@ type CardDAVOperations interface {
 	UnpublishPerson(ctx context.Context, personID int64) error
 	ListConflictViews(ctx context.Context) ([]carddav.ConflictListItem, error)
 	GetConflictView(ctx context.Context, conflictID int64) (*carddav.ConflictDetail, error)
-	ResolveConflict(ctx context.Context, conflictID int64, choice carddav.ResolutionChoice) error
+	ResolveConflictAtRevision(ctx context.Context, conflictID int64, choice carddav.ResolutionChoice, expectedRevision *int64) error
 }
 
 type cardDAVCandidate interface {
@@ -821,6 +821,7 @@ type CardDAVConflictResponse struct {
 type CardDAVConflictDetailResponse struct {
 	ID                 int64                              `json:"id" minimum:"1"`
 	AddressBook        CardDAVAddressBookIdentityResponse `json:"address_book"`
+	ReviewRevision     int64                              `json:"review_revision" minimum:"0" doc:"Advances when a sync replaces this conflict's contents; send it as expected_review_revision when resolving"`
 	Status             store.CardDAVConflictStatus        `json:"status" enum:"unresolved,resolved"`
 	Resolution         store.CardDAVConflictResolution    `json:"resolution,omitempty" enum:"keep_local,keep_remote"`
 	Base               CardDAVContactSummaryResponse      `json:"base"`
@@ -841,6 +842,9 @@ type CardDAVConflictsResponse struct {
 }
 type CardDAVResolveRequest struct {
 	Choice carddav.ResolutionChoice `json:"choice" enum:"keep_local,keep_remote"`
+	// ExpectedReviewRevision refuses with carddav_conflict_stale unless the
+	// conflict still has the contents the caller read.
+	ExpectedReviewRevision *int64 `json:"expected_review_revision,omitempty" nullable:"false" minimum:"0"`
 }
 type CardDAVSyncRequest struct {
 	Connection string `json:"connection,omitempty"`
@@ -1716,7 +1720,7 @@ func contactSummaryResponse(summary carddav.ContactSummary) CardDAVContactSummar
 }
 func conflictDetailResponse(c carddav.ConflictDetail) CardDAVConflictDetailResponse {
 	return CardDAVConflictDetailResponse{
-		ID: c.ID, AddressBook: addressBookIdentityResponse(c.AddressBook), Status: c.Status,
+		ID: c.ID, AddressBook: addressBookIdentityResponse(c.AddressBook), ReviewRevision: c.ReviewRevision, Status: c.Status,
 		Resolution: c.Resolution, Base: contactSummaryResponse(c.Base),
 		Local: contactSummaryResponse(c.Local), Remote: contactSummaryResponse(c.Remote),
 		AllowedResolutions: c.AllowedResolutions, CreatedAt: c.CreatedAt,
@@ -1770,8 +1774,12 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 	if !decodeCardDAV(w, r, &req) {
 		return
 	}
+	if req.ExpectedReviewRevision != nil && *req.ExpectedReviewRevision < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "expected_review_revision must be 0 or more")
+		return
+	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
-	if err = svc.ResolveConflict(r.Context(), id, req.Choice); err != nil {
+	if err = svc.ResolveConflictAtRevision(r.Context(), id, req.Choice, req.ExpectedReviewRevision); err != nil {
 		s.writeCardDAVOperationError(w, err, "CardDAV conflict resolution failed")
 		return
 	}

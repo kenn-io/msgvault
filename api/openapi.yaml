@@ -1951,6 +1951,11 @@ components:
         resolved_at:
           format: date-time
           type: string
+        review_revision:
+          description: Advances when a sync replaces this conflict's contents; send it as expected_review_revision when resolving
+          format: int64
+          minimum: 0
+          type: integer
         status:
           enum:
             - unresolved
@@ -1962,6 +1967,7 @@ components:
       required:
         - id
         - address_book
+        - review_revision
         - status
         - base
         - local
@@ -2326,6 +2332,10 @@ components:
             - keep_local
             - keep_remote
           type: string
+        expected_review_revision:
+          format: int64
+          minimum: 0
+          type: integer
       required:
         - choice
       type: object

@@ -585,6 +585,13 @@ restore a protected value or cannot be rendered safely leaves the conflict
 unresolved, and an unresolved conflict prevents conflicting publication work
 from proceeding.
 
+The conflict detail includes `review_revision`, which advances whenever a sync
+or retry replaces what the conflict compares. An API client can send it as
+`expected_review_revision` with
+`POST /api/v1/carddav/conflicts/{id}/resolve`. If the conflict changed since
+the client read it, the daemon makes no change and returns
+`409 carddav_conflict_stale`. This needs API schema 5.31.0 or newer.
+
 When a card's name comes from the display name, `keep_remote` handles it as
 follows:
 

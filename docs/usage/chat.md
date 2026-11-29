@@ -669,7 +669,9 @@ accept an optional exact `connection`; runs also accept `limit` (1–100) and
 `before_id`. Use the returned book and conflict IDs with
 `update_carddav_book_roles` and `resolve_carddav_conflict`. A role change
 is refused with `carddav_roles_changed` if the book's roles or the current
-write target changed after approval; read the books again. For
+write target changed after approval; read the books again. A resolution
+applies only to the conflict version the approval showed; if a sync replaced
+it, the call is refused and the conflict must be read again. For
 `unpublish_carddav_person`, use a durable person ID from Directory or profile
 reads. Each write requires approval. Standalone `msgvault mcp` requires
 `--allow-carddav-writes`, plus `--http-allow-writes` for HTTP. Native
