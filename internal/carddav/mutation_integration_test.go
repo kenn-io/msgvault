@@ -1100,3 +1100,45 @@ func TestUnpublishFromApprovedBookRefusesRepublishedPerson(t *testing.T) {
 	assert.Equal(deletes+1, fixture.deletes)
 	fixture.mu.Unlock()
 }
+
+func TestUnpublishFromApprovedBookRefusesWriteTargetDrift(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, approved := seededMutationServiceForServer(t, server)
+	allowed := true
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{CanonicalURL: approved.CanonicalURL, DisplayName: "Personal", SupportsMultiget: true, CanCreate: &allowed},
+			{CanonicalURL: server.URL + "/books/work/", DisplayName: "Work", SupportsMultiget: true, CanCreate: &allowed},
+		},
+	})
+	require.NoError(err)
+	require.Len(books, 2)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.NoError(err)
+	require.Equal(approved.ID, publication.AddressBookID)
+
+	// The write target cannot move while the publication still names it.
+	require.ErrorIs(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil), store.ErrCardDAVRoleChangePending)
+
+	// Below the service check, the locked prepare refuses an approval that
+	// names a book other than the publication's.
+	_, err = st.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{
+		PersonID: personID, AddressBookID: approved.ID, Href: publication.Href, ExpectedAddressBookID: books[1].ID,
+	})
+	require.ErrorIs(err, store.ErrCardDAVPublicationChanged)
+	fixture.mu.Lock()
+	deletes := fixture.deletes
+	fixture.mu.Unlock()
+	require.NoError(service.UnpublishPersonFromBook(t.Context(), personID, approved.ID))
+	fixture.mu.Lock()
+	assert.Equal(deletes+1, fixture.deletes)
+	fixture.mu.Unlock()
+}
