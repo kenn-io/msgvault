@@ -201,6 +201,9 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		if f.categories != nil {
 			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "categories")
 		}
+		if f.read != nil {
+			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "isRead")
+		}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
 		}
@@ -253,6 +256,10 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	}
 	if f.categories != nil && get("token") == "" && get("skip") == "" {
 		assert.Contains(f.t, strings.Split(get("$select"), ","), "categories")
+	}
+	// Rounds follow opaque links, which carry the fields their walk selected.
+	if f.read != nil && get("token") == "" && get("skip") == "" {
+		assert.Contains(f.t, strings.Split(get("$select"), ","), "isRead")
 	}
 	if id := f.changeOnWalk; id != "" && get("token") == "" && get("skip") == "" {
 		f.changeOnWalk = ""
@@ -1149,4 +1156,52 @@ func TestImportSavesObservationsFromTheLastWalkEnd(t *testing.T) {
 	inbox, read := providerMailboxState(t, st, ids["moved-mail"])
 	assert.Equal("outside", inbox)
 	assert.Equal("read", read)
+}
+
+// A retried message's marker stays until its observation is saved, so a sync
+// that fails after the retry stores it still replays the retry.
+func TestImportRetryKeepsMarkerUntilObservationSaved(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = append(f.folders, "old")
+	f.read = map[string]bool{"retried": false, "stale": true}
+	f.put("stale", "old")
+	initial, err := f.sync(t, st)
+	require.NoError(err)
+
+	// The marker exists only in this interrupted run's checkpoint. The Inbox
+	// cursor moves past the message before the archive round fails.
+	f.badValue["retried"] = true
+	f.put("retried", "inbox")
+	f.put("a", "archive")
+	f.put("b", "archive")
+	f.put("c", "archive")
+	f.stopAt, f.stopInDelta = 2, true
+	_, err = f.sync(t, st)
+	require.Error(err)
+
+	// The retry stores the message, then retiring "old" fails.
+	f.badValue["retried"] = false
+	f.folders = []string{"inbox", "archive"}
+	f.badLookup = map[string]bool{"stale": true}
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "retire removed folder")
+	run, err := st.GetLatestCheckpointedSync(initial.SourceID)
+	require.NoError(err)
+	require.NotNil(run)
+	var cursors map[string]string
+	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
+	assert.Equal("inbox", cursors["retry:retried"])
+
+	f.badLookup = nil
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	ids, err := st.MessageExistsBatchContext(t.Context(), initial.SourceID, []string{"retried"})
+	require.NoError(err)
+	require.NotZero(ids["retried"])
+	inbox, read := providerMailboxState(t, st, ids["retried"])
+	assert.Equal("inbox", inbox)
+	assert.Equal("unread", read)
 }
