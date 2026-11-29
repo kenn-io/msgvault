@@ -187,9 +187,11 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 	}
 	// Another client changes the roles after the owner sees the approval
 	// and before the daemon applies it.
+	var shown string
 	update := func(target, subscribed, lookup bool, meanwhile func()) *mcpserver.OperationResult {
 		args := map[string]any{"book_id": workBook, "write_target": target, "subscribed": subscribed, "lookup_source": lookup}
-		_, err := backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", args)
+		var err error
+		shown, err = backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", args)
 		require.NoError(err)
 		meanwhile()
 		result, err := backend.ExecuteOperation(t.Context(), "update_carddav_book_roles", args)
@@ -217,9 +219,12 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), homeBook, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
 	})
 	assertLoopRefusal(t, result, "carddav_roles_changed", false)
+	assert.Contains(shown, `"current_write_target":{"account_id":`)
+	assert.Contains(shown, `"name":"Home"`)
 	assert.True(book(workBook).IsSubscribed)
 
 	result = update(true, true, true, func() {})
+	assert.Contains(shown, `"current_write_target":"none"`)
 	require.False(result.IsError)
 	assert.True(book(workBook).IsWriteTarget)
 	assert.False(book(homeBook).IsWriteTarget)

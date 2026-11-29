@@ -203,6 +203,15 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 			return "", true, &mcpserver.OperationRefusalError{Code: "operation_context_unavailable"}
 		}
 	}
+	// A role change is refused if the write target moves, so its approval
+	// names that target, or its absence.
+	var currentTarget any
+	if name == "update_carddav_book_roles" {
+		currentTarget = "none"
+		if target != nil {
+			currentTarget = target
+		}
+	}
 	for _, book := range books.Books {
 		if book.ID == bookID && book.Connection != nil && *book.Connection != "" {
 			if current == nil {
@@ -218,15 +227,17 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 				Connection     string                         `json:"connection"`
 				BookID         int64                          `json:"book_id"`
 				Current        any                            `json:"current"`
+				CurrentTarget  any                            `json:"current_write_target,omitempty"`
 				PreviousTarget *generated.CardDAVBookResponse `json:"previous_write_target,omitempty"`
 				Changes        map[string]any                 `json:"changes"`
 				Effect         string                         `json:"effect"`
-			}{name, *book.Connection, bookID, current, previousTarget, args, effect}, json.Deterministic(true))
+			}{name, *book.Connection, bookID, current, currentTarget, previousTarget, args, effect}, json.Deterministic(true))
 			if name == "update_carddav_book_roles" {
 				expected := generated.CardDAVBookRolesExpectation{Subscribed: book.Subscribed, LookupSource: book.LookupSource}
 				if target != nil {
 					expected.WriteTargetBookID = target.ID
 				}
+				// ExecuteOperation receives this same map after approval.
 				args["expected"] = expected
 			}
 			return string(data), true, e
