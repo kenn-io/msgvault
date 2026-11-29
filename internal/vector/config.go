@@ -570,9 +570,9 @@ func NewerGenerationPolicy(fingerprint string) bool {
 	if match == nil {
 		return true
 	}
-	newer := func(value string, current int) bool {
+	newer := func(value string, current uint64) bool {
 		version, err := strconv.ParseUint(value, 10, 64)
-		return err != nil || version > uint64(current)
+		return err != nil || version > current
 	}
 	return newer(match[1], preprocessVersion) || newer(match[2], embedPolicyVersion) || (match[5] != "" && newer(match[5], contextPolicyVersion))
 }
