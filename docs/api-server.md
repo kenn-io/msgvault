@@ -3390,7 +3390,7 @@ so generated clients validate it before a request is sent.
 
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
-appears at most once, with no repeated values. These are the provider facts last
+appears at most once. These are the provider facts last
 observed by sync, separate from msgvault's local read state. Missing metadata
 stays Unknown. See [provider filters in the Web UI](web-ui.md#saved-views).
 For an Inbox Unread view across accounts, use:
