@@ -78,6 +78,7 @@ export * from "./cardDAVAccountResponse";
 export * from "./cardDAVAddressBookIdentityResponse";
 export * from "./cardDAVBinding";
 export * from "./cardDAVBookResponse";
+export * from "./cardDAVBookRolesExpectation";
 export * from "./cardDAVBookRolesRequest";
 export * from "./cardDAVBooksResponse";
 export * from "./cardDAVConflictDetailResponse";
