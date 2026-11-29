@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,9 +86,7 @@ func TestPeopleSweepThroughDaemonRouterAndCobra(t *testing.T) {
 	backend, fixture := newSweepMCPBackend(t, localPersonSweepCommandDeps(cfg, st), st)
 	run := func(args map[string]any) map[string]any {
 		merged := map[string]any{"provider_fingerprint": profile.Fingerprint, "limit": 1}
-		for key, value := range args {
-			merged[key] = value
-		}
+		maps.Copy(merged, args)
 		return merged
 	}
 	result, err := backend.ExecuteOperation(t.Context(), "get_people_sweep_status", nil)
@@ -199,11 +198,11 @@ func TestPeopleSweepApprovedRunUsesProductionWorker(t *testing.T) {
 	require.NoError(err)
 	deps := localPersonSweepCommandDeps(cfg, st)
 	dataDir := t.TempDir()
-	deps.newRunner = func(sweep peoplesweep.Config, commandStore personSweepCommandStore) (personSweepRunner, error) {
+	deps.newRunner = func(sweep peoplesweep.Config, _ personSweepCommandStore) (personSweepRunner, error) {
 		full := config.NewDefaultConfig()
 		full.Data.DataDir = dataDir
 		full.People.Sweep = sweep
-		return newProductionPersonSweepWorker(full, commandStore.(*store.Store))
+		return newProductionPersonSweepWorker(full, st)
 	}
 	backend, _ := newSweepMCPBackend(t, deps, st)
 	args := map[string]any{"person_id": selected, "limit": 1, "backstop": true, "provider_fingerprint": profile.Fingerprint}

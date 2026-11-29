@@ -139,15 +139,15 @@ func (b *daemonMCPOperations) peopleSweepDisclosure(ctx context.Context, name st
 	return string(data), true, err
 }
 
-func (b *daemonMCPOperations) executePeopleSweep(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool, error) {
+func (b *daemonMCPOperations) executePeopleSweep(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool) {
 	if name != "get_people_sweep_status" && name != "list_people_sweep_history" && name != "run_people_sweep" {
-		return nil, false, nil
+		return nil, false
 	}
 	output, code, uncertain := b.runPeopleSweepCLI(ctx, name, args)
 	if code != "" {
-		return operationFailure(code, uncertain), true, nil
+		return operationFailure(code, uncertain), true
 	}
-	return &mcpserver.OperationResult{Output: output}, true, nil
+	return &mcpserver.OperationResult{Output: output}, true
 }
 
 // runPeopleSweepCLI returns the decoded output, or a safe failure code and
