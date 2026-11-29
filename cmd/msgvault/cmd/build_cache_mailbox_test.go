@@ -73,9 +73,6 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 				}
 			}
 			check(3)
-			if csv == "" {
-				assertProviderMailboxSavedViewMCP(t, st, path, analytics)
-			}
 			var gmailID int64
 			requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT m.id FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.source_type='gmail'").Scan(&gmailID))
 			requirements.NoError(st.RemoveMessageLabels(t.Context(), gmailID, []int64{unreadID}))
@@ -83,6 +80,9 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 			requirements.NoError(err)
 			assertions.True(result.IdentityOnly, "state-only changes repair child datasets")
 			check(2)
+			if csv == "" {
+				assertProviderMailboxSavedViewMCP(t, st, path, analytics)
+			}
 			var imapSource int64
 			requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM sources WHERE source_type='imap'").Scan(&imapSource))
 			delta := []store.IMAPMailboxDelta{{Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1, UIDNext: 2}, Memberships: []store.IMAPMembershipObservation{{UID: 1, CanonicalSourceMessageID: "mail-1", Flags: []string{"\\Seen"}}}}}
@@ -91,11 +91,6 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 			requirements.NoError(err)
 			assertions.True(result.IdentityOnly)
 			check(1)
-			var before, after int64
-			requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COALESCE(MAX(seq),0) FROM cache_related_change_journal WHERE dataset='mailbox_state'").Scan(&before))
-			requirements.NoError(st.ApplyIMAPMailboxDeltas(imapSource, delta))
-			requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COALESCE(MAX(seq),0) FROM cache_related_change_journal WHERE dataset='mailbox_state'").Scan(&after))
-			assertions.Equal(before, after, "unchanged observations do not churn mailbox cache")
 		})
 	}
 }

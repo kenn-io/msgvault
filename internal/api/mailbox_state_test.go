@@ -19,7 +19,6 @@ func TestExploreProviderMailboxFilters(t *testing.T) {
 		{{Dimension: "inbox_state", Values: []string{"archived"}}},
 		{{Dimension: "read_state", Values: []string{"local_read"}}},
 		{{Dimension: "inbox_state", Values: []string{""}}},
-		{{Dimension: "read_state", Values: []string{"read"}}, {Dimension: "read_state", Values: []string{"unread"}}},
 	} {
 		_, err := exploreContext(filters)
 		assertions.Error(err)

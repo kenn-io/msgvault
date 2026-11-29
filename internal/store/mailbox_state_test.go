@@ -151,9 +151,10 @@ func TestProviderMailboxChangesReachTheCacheJournal(t *testing.T) {
 		Memberships: []store.IMAPMembershipObservation{{UID: 7, CanonicalSourceMessageID: "INBOX|7", Flags: []string{`\Seen`}}},
 	}
 	archiveDelta := store.IMAPMailboxDelta{Mailbox: "Archive", State: store.IMAPFolderState{Mailbox: "Archive", UIDValidity: 2, UIDNext: 1}}
-	wide := countFor(0)
+	wide, own := countFor(0), countFor(id)
 	require.NoError(st.ApplyIMAPMailboxDeltas(src.ID, []store.IMAPMailboxDelta{inboxDelta, archiveDelta}))
 	assert.Equal(wide, countFor(0), "syncing another mailbox does not change Inbox coverage")
+	assert.Equal(own, countFor(id), "an unchanged copy does not churn the cached state")
 	require.NoError(st.ApplyIMAPMailboxDeltas(src.ID, []store.IMAPMailboxDelta{archiveDelta}))
 	assert.Greater(countFor(0), wide, "retiring the Inbox changes every message without an Inbox copy")
 

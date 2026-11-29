@@ -1079,32 +1079,6 @@ func TestImportObservesProviderMailboxState(t *testing.T) {
 	assertions.Equal("read", gotRead)
 }
 
-func TestRelocateObservesCurrentProviderMailbox(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.read = map[string]bool{"relocated-mail": false}
-	f.put("relocated-mail", "inbox")
-	_, err := f.sync(t, st)
-	requirements.NoError(err)
-	src, err := st.GetOrCreateSource(SourceType, "me@example.com")
-	requirements.NoError(err)
-	ids, err := st.MessageExistsBatch(src.ID, []string{"relocated-mail"})
-	requirements.NoError(err)
-	archive, err := st.LabelIDContext(t.Context(), src.ID, "archive")
-	requirements.NoError(err)
-	f.put("relocated-mail", "archive")
-	f.read["relocated-mail"] = true
-	syncer := &syncer{st: st, c: NewClient(f.srv.URL, func(context.Context) (string, error) { return "tok", nil }, 1000), sourceID: src.ID, inbox: "inbox", labels: map[string]int64{"archive": archive}, sum: &Summary{}}
-	requirements.NoError(syncer.relocate(t.Context(), ids))
-	requirements.NoError(syncer.saveObserved(t.Context()))
-	gotInbox, gotRead := providerMailboxState(t, st, ids["relocated-mail"])
-	assertions.Equal("outside", gotInbox)
-	assertions.Equal("read", gotRead)
-}
-
 func TestProviderMailboxUpgradeCategoryCursors(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

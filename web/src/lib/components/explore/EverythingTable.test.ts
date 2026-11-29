@@ -59,43 +59,27 @@ describe('EverythingTable', () => {
     }
   });
 
-  it('omits provider status already stated by a single-value filter', async () => {
-    const email = row(1, {
-      kind: 'email',
-      inbox_state: 'inbox',
-      read_state: 'unread'
-    });
+  it('shows provider status unless single-value filters already state it', async () => {
+    const email = row(1, { kind: 'email', inbox_state: 'inbox', read_state: 'unread' });
     const selection = new ExploreSelectionState();
-    const rendered = render(EverythingTable, { rows: [email], selection });
-
+    const rendered = render(EverythingTable, { rows: [email, row(2, { kind: 'email', source_type: 'mbox' })], selection });
     expect(screen.getByText('In Inbox · Unread at provider')).toBeDefined();
-    await rendered.rerender({
-      rows: [email], selection,
-      filters: [{ dimension: 'inbox_state', values: ['inbox'] }]
-    });
+    expect(screen.queryByText('Inbox unknown · Read status unknown')).toBeNull();
+
+    await rendered.rerender({ rows: [email], selection, filters: [{ dimension: 'inbox_state', values: ['inbox'] }] });
     expect(screen.getByText('Unread at provider')).toBeDefined();
 
     await rendered.rerender({
       rows: [email], selection,
-      filters: [
-        { dimension: 'inbox_state', values: ['inbox'] },
-        { dimension: 'read_state', values: ['unread'] }
-      ]
+      filters: [{ dimension: 'inbox_state', values: ['inbox'] }, { dimension: 'read_state', values: ['unread'] }]
     });
     expect(screen.queryByText('In Inbox · Unread at provider')).toBeNull();
     expect(screen.queryByText('Unread at provider')).toBeNull();
-  });
 
-  it('keeps provider status when filter chips contain multiple values', () => {
-    render(EverythingTable, {
-      rows: [row(1, { kind: 'email', inbox_state: 'inbox', read_state: 'unread' })],
-      selection: new ExploreSelectionState(),
-      filters: [
-        { dimension: 'inbox_state', values: ['inbox', 'unknown'] },
-        { dimension: 'read_state', values: ['unread', 'read'] }
-      ]
+    await rendered.rerender({
+      rows: [email], selection,
+      filters: [{ dimension: 'inbox_state', values: ['inbox', 'unknown'] }, { dimension: 'read_state', values: ['unread', 'read'] }]
     });
-
     expect(screen.getByText('In Inbox · Unread at provider')).toBeDefined();
   });
 
@@ -542,14 +526,4 @@ describe('EverythingTable', () => {
     expect(screen.queryByText('No items match this view')).toBeNull();
     expect(screen.getByRole('grid', { name: 'Messages results' }).getAttribute('aria-rowcount')).toBeNull();
   });
-});
-
-it('shows provider state beneath email subjects and hides it on other sources', () => {
-  render(EverythingTable, {
-    rows: [row(1, { kind: 'email', inbox_state: 'inbox', read_state: 'unread' }),
-      row(2, { kind: 'email', source_type: 'mbox' })],
-    selection: new ExploreSelectionState(),
-  });
-  expect(screen.getByText('In Inbox · Unread at provider')).toBeTruthy();
-  expect(screen.queryByText('Inbox unknown · Read status unknown')).toBeNull();
 });
