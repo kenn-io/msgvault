@@ -95,8 +95,8 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 		}
 		return readMCPOperationJSON[generated.TriggerSyncResponse](ctx, b.client, http.MethodPost, "/api/v1/sync/{account}", &generated.TriggerSyncRequestOptions{PathParams: &generated.TriggerSyncPath{Account: account}, Query: &generated.TriggerSyncQuery{SourceType: &sourceType}}, http.StatusAccepted)
 	default:
-		if result, handled, err := b.executePeopleSweep(ctx, name, args); handled {
-			return result, err
+		if result, handled := b.executePeopleSweep(ctx, name, args); handled {
+			return result, nil
 		}
 		if result, handled, err := b.executePersonRecord(ctx, name, args); handled {
 			return result, err
