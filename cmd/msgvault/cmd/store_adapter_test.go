@@ -21,16 +21,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-// TestStoreAPIAdapterImplementsCtxMessageStore is a compile-time guard that the
-// production adapter wired into api.Server satisfies the optional context-aware
-// read interface. If it drifts, api.Server silently falls back to the
-// background-context read path.
-func TestStoreAPIAdapterImplementsCtxMessageStore(t *testing.T) {
-	var adapter api.MessageStore = &storeAPIAdapter{}
-	_, ok := adapter.(api.CtxMessageStore)
-	require.True(t, ok, "storeAPIAdapter must implement api.CtxMessageStore")
-}
-
 func TestStoreAPIAdapterServesAttributeDefinitions(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	srv := api.NewServerWithOptions(api.ServerOptions{
@@ -469,17 +459,6 @@ func TestStoreAPIAdapterMeetingImport(t *testing.T) {
 }
 
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
-
-// TestStoreAPIAdapterImplementsConversationWindowStore is a compile-time
-// guard that the production adapter wired into api.Server satisfies the
-// context-aware conversation reader. Without it, GET /conversations/{id}
-// falls back to an unexported interface the adapter can never satisfy and
-// returns 503 conversation_unavailable in daemon mode.
-func TestStoreAPIAdapterImplementsConversationWindowStore(t *testing.T) {
-	var adapter api.MessageStore = &storeAPIAdapter{}
-	_, ok := adapter.(api.ConversationWindowStore)
-	require.True(t, ok, "storeAPIAdapter must implement api.ConversationWindowStore")
-}
 
 // TestStoreAPIAdapterConversationWindowContext verifies the adapter's
 // conversation-window pass-throughs return a real window from the

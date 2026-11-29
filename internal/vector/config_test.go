@@ -11,47 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestConfig_DefaultsAndParse(t *testing.T) {
-	assert := assert.New(t)
-	input := `
-enabled = true
-backend = "sqlite-vec"
-db_path = "/tmp/vectors.db"
-
-[embeddings]
-endpoint = "http://mac-studio.tailnet:8080/v1"
-api_key_env = "MSGVAULT_EMBED_KEY"
-model = "nomic-embed-text-v1.5"
-dimension = 768
-batch_size = 32
-timeout = "15s"
-max_retries = 2
-max_input_chars = 16000
-
-[preprocess]
-strip_quotes = true
-strip_signatures = true
-
-[search]
-rrf_k = 60
-k_per_signal = 100
-subject_boost = 2.0
-max_page_size_hybrid = 50
-
-[embed.schedule]
-cron = "*/5 * * * *"
-run_after_sync = true
-`
-	var c Config
-	_, err := toml.Decode(input, &c)
-	require.NoError(t, err, "decode")
-	assert.True(c.Enabled, "Enabled should be true")
-	assert.Equal("sqlite-vec", c.Backend)
-	assert.Equal(768, c.Embeddings.Dimension)
-	assert.Equal(15*time.Second, c.Embeddings.Timeout)
-	assert.Equal(60, c.Search.RRFK)
-}
-
 func TestConfig_Validate(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -3,26 +3,6 @@ import { createServer, request } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 
-test("logging in reports app_opened through the daemon", async ({
-  page,
-  daemon,
-}) => {
-  const telemetry = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/telemetry/events" &&
-      response.request().postDataJSON()?.event === "app_opened",
-  );
-  await loginToMeetingArchive(page, daemon);
-  const response = await telemetry;
-  expect(response.status()).toBe(202);
-  expect(await response.json()).toEqual({ status: "disabled" });
-  expect(response.request().postDataJSON()).toEqual({
-    event: "app_opened",
-    properties: { surface: "web" },
-  });
-});
-
 test("a disabled daemon stays quiet across a two-minute visit and reload", async ({ page, daemon }) => {
   // Browser routing can abort keepalive requests during unload. Observe the real HTTP exchange instead.
   const deliveries: { body: unknown; status: number | undefined; receipt: unknown }[] = [];

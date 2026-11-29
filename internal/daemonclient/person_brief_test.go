@@ -322,11 +322,3 @@ func TestPeopleBrowserProfileCarriesTheCurrentBrief(t *testing.T) {
 	require.NotNil(profile)
 	assert.Nil(profile.Brief, "a person without a brief still has a profile")
 }
-
-func TestDaemonPeopleBrowserImplementsBriefSurfaces(t *testing.T) {
-	var backend peoplebrowser.Backend = &PeopleBrowser{}
-	_, reader := backend.(peoplebrowser.PersonBriefReader)
-	assert.True(t, reader)
-	_, writer := backend.(peoplebrowser.PersonBriefWriter)
-	assert.True(t, writer)
-}

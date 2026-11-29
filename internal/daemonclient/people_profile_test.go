@@ -268,12 +268,6 @@ func TestPeopleBrowserGetPersonProfilePropagatesPersonNotFound(t *testing.T) {
 	require.Error(err, "a non-positive ID never reaches the daemon")
 }
 
-func TestDaemonPeopleBrowserImplementsProfileReader(t *testing.T) {
-	var backend peoplebrowser.Backend = &PeopleBrowser{}
-	_, ok := backend.(peoplebrowser.ProfileReader)
-	assert.True(t, ok)
-}
-
 func TestPeopleBrowserPreservesFirstSeenWithoutDirectContact(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

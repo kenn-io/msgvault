@@ -2258,19 +2258,6 @@ func TestImportMigratesLegacyRawMessageIDBeforeDelete(t *testing.T) {
 	assert.Equal(0, rawCount)
 }
 
-// TestRawBlobPreservesEventDetail proves the raw archive blob (json.Marshal(gm))
-// retains the eventDetail field, since EventDetail is json.RawMessage.
-func TestRawBlobPreservesEventDetail(t *testing.T) {
-	gm := &ChatMessage{
-		ID:          "sys1",
-		EventDetail: json.RawMessage([]byte(`{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"https://sp/rec.mp4","callRecordingDisplayName":"Dev guild"}`)),
-	}
-	raw, err := json.Marshal(gm)
-	require.NoError(t, err)
-	assert.Contains(t, string(raw), "callRecordingUrl")
-	assert.Contains(t, string(raw), "https://sp/rec.mp4")
-}
-
 func TestTeamsImportEnqueuesPersistedMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

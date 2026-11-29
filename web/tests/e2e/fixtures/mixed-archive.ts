@@ -520,8 +520,6 @@ export async function installMixedArchive(page: Page): Promise<MixedArchiveFixtu
   return fixture;
 }
 
-type IdentityMatchCandidate = IdentityMatchCandidate;
-
 export type CapturedReviewRequest = {
   method: string;
   path: string;

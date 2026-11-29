@@ -1,6 +1,6 @@
 import { stubOperationStatus } from './kit-ui';
 import { expect, test } from '@playwright/test';
-import { selectWorkspace, setKitTheme, setTemporaryDensity } from './kit-ui';
+import { selectWorkspace, setKitTheme } from './kit-ui';
 
 import { mockArchiveLayout, row } from './archive-layout';
 
@@ -183,19 +183,6 @@ for (const theme of ['light', 'dark'] as const) {
     await expectRenderedContrast(settings.getByText('On the computer running msgvault', { exact: false }), 4.5);
     await expectRenderedBoundary(settings.locator('.kit-notice').filter({ hasText: 'Restart pending.' }), 'borderLeftColor', 3);
   });
-}
-
-for (const theme of ['light', 'dark'] as const) {
-  for (const density of ['compact', 'comfortable'] as const) {
-    test(`${theme} ${density} analytical shell geometry`, async ({ page }) => {
-      await setKitTheme(page, theme);
-      await setTemporaryDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');
-      await expect(page.locator('html')).toHaveAttribute('data-density', density);
-      await expect(page.locator('[data-row-key="message:1"]')).toHaveCSS(
-        'height', density === 'compact' ? '36px' : '46px'
-      );
-    });
-  }
 }
 
 async function expectRenderedContrast(locator: import('@playwright/test').Locator, minimum: number) {

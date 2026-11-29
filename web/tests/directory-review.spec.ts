@@ -4,7 +4,6 @@ import { expect, test } from '@playwright/test';
 import type { PersonContactPoint } from '../src/lib/api/generated/models';
 import { installDirectoryReviewArchive, installMixedArchive } from './e2e/fixtures/mixed-archive';
 const peopleURL = '/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships' }));
-const duplicatesURL = '/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'relationships', peopleDuplicates: true }));
 
 test('Person Details aligns desktop and phone content and uses shared phone editor sizes', async ({ page }) => {
   await installDirectoryReviewArchive(page);

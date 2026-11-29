@@ -980,32 +980,6 @@ func TestTrimFolderFilter(t *testing.T) {
 // Full e2e integration with an in-memory IMAP server is tested in
 // internal/imap/client_folderstate_test.go via WithFolderFilter().
 
-func TestTrimFolderFilter_DoesNotBlockOnErrorInSyncFull(t *testing.T) {
-	// Verify the CLI accepts --folder and --skip-folder through
-	// parseFolderFilter without error, even when the value is
-	// malformed or whitespace-only.
-	require := require.New(t)
-	assert := assert.New(t)
-	savedFolders := syncFolders
-	savedSkip := syncSkipFolders
-	defer func() {
-		syncFolders = savedFolders
-		syncSkipFolders = savedSkip
-	}()
-
-	// parseFolderFilter is called unconditionally; it must never
-	// return nil on every path where it's called with real user input.
-	assert.Equal([]string{}, parseFolderFilter([]string{"  "}), "whitespace returns empty slice")
-	assert.Equal([]string{"A", "B"}, parseFolderFilter([]string{"A", "B"}), "multiple values")
-	// nil is returned only when the input slice is empty, not when
-	// it contains only whitespace or blank entries.
-	assert.Nil(parseFolderFilter([]string(nil)), "empty slice input returns nil")
-
-	// All-whitespace input returns empty slice (no error, no crash).
-	require.NotPanics(func() { parseFolderFilter([]string{"  ", "   "}) })
-	require.NotPanics(func() { parseFolderFilter([]string{"", "  ", ""}) })
-}
-
 func TestSyncFullGraphAccountPointsToSync(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

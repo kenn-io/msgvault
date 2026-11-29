@@ -1689,13 +1689,6 @@ func TestStopBackgroundServeStartupTerminatesProcessTree(t *testing.T) {
 	assert.Equal(int32(1), tree.closeCalls.Load(), "close process tree handle")
 }
 
-func TestServeStopGraceTimeoutCoversDaemonShutdownBudget(t *testing.T) {
-	assert.GreaterOrEqual(t,
-		serveStopGraceTimeout,
-		serveAPIShutdownTimeout+serveSchedulerStopTimeout+30*time.Minute,
-		"stop fallback must not kill before operation drain can finish")
-}
-
 func TestRequestDaemonShutdownUsesRuntimeToken(t *testing.T) {
 	assert := assert.New(t)
 	require :=

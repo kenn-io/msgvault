@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -23,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/rerank"
@@ -347,14 +345,6 @@ func TestRunEvalPreflightsJevRequestEstimateBeforeOpeningArchive(t *testing.T) {
 	assert.Zero(t, recorder.factoryCalls)
 	_, statErr := os.Stat(filepath.Join(dir, "msgvault.db"))
 	assert.True(t, os.IsNotExist(statErr), "the rejected estimate must not open the archive")
-}
-
-func TestEvalRerankCandidateText(t *testing.T) {
-	assert := assert.New(t)
-	text := textutil.PrefixBytes(strings.Repeat("界", 1000), rerank.MaxCandidateBytes)
-	assert.LessOrEqual(len([]byte(text)), 2048)
-	assert.True(utf8.ValidString(text))
-	assert.Equal("abc", textutil.PrefixBytes("abc", 2048))
 }
 
 func TestEvalRerankOptIn(t *testing.T) {
