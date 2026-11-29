@@ -592,6 +592,13 @@ or retry replaces what the conflict compares. An API client can send it as
 the client read it, the daemon makes no change and returns
 `409 carddav_conflict_stale`. This needs API schema 5.31.0 or newer.
 
+`DELETE /api/v1/carddav/publications/{person_id}` likewise accepts
+`expected_address_book_id`, the book the client saw the person published in.
+The daemon then deletes the remote contact only from that book, and only while
+it is still the write target. Otherwise it returns
+`409 carddav_publication_changed`, after possibly finishing an earlier pending
+publication for that person.
+
 When a card's name comes from the display name, `keep_remote` handles it as
 follows:
 

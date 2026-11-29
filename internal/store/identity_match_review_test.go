@@ -730,7 +730,7 @@ func TestIdentityMatchReviewIgnoresPublicationTimestampRefresh(t *testing.T) {
 	require.NoError(err)
 	before, err := st.GetIdentityMatchReviewContext(ctx, candidate.ID)
 	require.NoError(err)
-	refreshed, err := st.RefreshCardDAVPublicationFenceContext(ctx, person.ID)
+	refreshed, err := st.RefreshCardDAVPublicationFenceContext(ctx, person.ID, 0)
 	require.NoError(err)
 	assert.Equal(publication.BookSyncRevision, refreshed.BookSyncRevision)
 	assert.Equal(publication.MappingRevision, refreshed.MappingRevision)
@@ -747,7 +747,7 @@ func TestIdentityMatchReviewIgnoresPublicationTimestampRefresh(t *testing.T) {
 	// A real fence change must still invalidate the review.
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books SET sync_revision = sync_revision + 1 WHERE id = ?`), book.ID)
 	require.NoError(err)
-	_, err = st.RefreshCardDAVPublicationFenceContext(ctx, person.ID)
+	_, err = st.RefreshCardDAVPublicationFenceContext(ctx, person.ID, 0)
 	require.NoError(err)
 	_, _, err = st.DecideIdentityMatchReviewedContext(ctx, candidate.ID,
 		before.ReviewToken, store.IdentityMatchStateRejected, nil)

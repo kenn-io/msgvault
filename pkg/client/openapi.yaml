@@ -19896,6 +19896,13 @@ paths:
             format: int64
             minimum: 1
             type: integer
+        - description: Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+          in: query
+          name: expected_address_book_id
+          schema:
+            format: int64
+            minimum: 1
+            type: integer
       responses:
         "200":
           content:

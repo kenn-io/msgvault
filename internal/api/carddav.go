@@ -41,7 +41,7 @@ type CardDAVOperations interface {
 	PublishPerson(ctx context.Context, personID int64) error
 	PreviewPublication(ctx context.Context, personID int64) (*carddav.PublicationPreview, error)
 	PublishReviewedPerson(ctx context.Context, personID int64, approvalToken string) error
-	UnpublishPerson(ctx context.Context, personID int64) error
+	UnpublishPersonFromBook(ctx context.Context, personID, expectedBookID int64) error
 	ListConflictViews(ctx context.Context) ([]carddav.ConflictListItem, error)
 	GetConflictView(ctx context.Context, conflictID int64) (*carddav.ConflictDetail, error)
 	ResolveConflictAtRevision(ctx context.Context, conflictID int64, choice carddav.ResolutionChoice, expectedRevision *int64) error
@@ -1256,6 +1256,12 @@ func cardDAVIDOperation(operationID, method, path, parameter, summary string) hu
 
 func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, path, parameter, summary string, handler http.HandlerFunc, errorStatuses ...int) {
 	op := cardDAVIDOperation(operationID, method, path, parameter, summary)
+	if operationID == "unpublishCardDAVPerson" {
+		minimum := float64(1)
+		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: queryParamLocation,
+			Description: "Refuse with carddav_publication_changed unless the person is published in this book and it is the write target",
+			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum}})
+	}
 	op.Responses = jsonResponsesFor[Resp](api)
 	addErrorResponses(api, op.Responses, errorStatuses...)
 	addCardDAVRetryAfterHeader(op.Responses)
@@ -1421,6 +1427,8 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
 		writeError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
+	case errors.Is(err, store.ErrCardDAVPublicationChanged):
+		writeError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
 	case errors.Is(err, store.ErrCardDAVRolesChanged):
 		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
@@ -1669,7 +1677,18 @@ func (s *Server) handleCardDAVPublish(w http.ResponseWriter, r *http.Request) {
 	s.mutatePublication(w, r, func(svc CardDAVOperations, id int64) error { return svc.PublishPerson(r.Context(), id) })
 }
 func (s *Server) handleCardDAVUnpublish(w http.ResponseWriter, r *http.Request) {
-	s.mutatePublication(w, r, func(svc CardDAVOperations, id int64) error { return svc.UnpublishPerson(r.Context(), id) })
+	var expected int64
+	if query := r.URL.Query(); query.Has("expected_address_book_id") {
+		value, err := strconv.ParseInt(query.Get("expected_address_book_id"), 10, 64)
+		if err != nil || value <= 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "expected_address_book_id must be positive")
+			return
+		}
+		expected = value
+	}
+	s.mutatePublication(w, r, func(svc CardDAVOperations, id int64) error {
+		return svc.UnpublishPersonFromBook(r.Context(), id, expected)
+	})
 }
 func (s *Server) handleCardDAVPublicationApprove(w http.ResponseWriter, r *http.Request) {
 	var req CardDAVPublicationApprovalRequest

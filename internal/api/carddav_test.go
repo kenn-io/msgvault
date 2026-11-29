@@ -1190,8 +1190,8 @@ func (f cardDAVListFixture) PublishPerson(context.Context, int64) error { return
 func (f cardDAVListFixture) PreviewPublication(context.Context, int64) (*carddav.PublicationPreview, error) {
 	return &carddav.PublicationPreview{PersonID: 7, Kind: carddav.PublicationReviewCurrent}, nil
 }
-func (f cardDAVListFixture) PublishReviewedPerson(context.Context, int64, string) error { return nil }
-func (f cardDAVListFixture) UnpublishPerson(context.Context, int64) error               { return nil }
+func (f cardDAVListFixture) PublishReviewedPerson(context.Context, int64, string) error  { return nil }
+func (f cardDAVListFixture) UnpublishPersonFromBook(context.Context, int64, int64) error { return nil }
 func (f cardDAVListFixture) ListConflicts(context.Context) ([]store.CardDAVConflict, error) {
 	return []store.CardDAVConflict{f.conflict}, nil
 }
@@ -1458,7 +1458,9 @@ func (f cardDAVErrorFixture) PublishReviewedPerson(_ context.Context, _ int64, t
 	}
 	return f.mutateErr
 }
-func (f cardDAVErrorFixture) UnpublishPerson(context.Context, int64) error { return f.mutateErr }
+func (f cardDAVErrorFixture) UnpublishPersonFromBook(context.Context, int64, int64) error {
+	return f.mutateErr
+}
 func (f cardDAVErrorFixture) GetConflictView(context.Context, int64) (*carddav.ConflictDetail, error) {
 	if f.conflictErr != nil {
 		return nil, f.conflictErr
@@ -1497,6 +1499,8 @@ func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.
 		{name: "role pending mutation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRoleChangePending}, want: http.StatusConflict},
 		{name: "role partial expectation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
 		{name: "role negative expected target", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true,"lookup_source":false,"write_target_book_id":-1}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "unpublish invalid expected book", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_address_book_id=0", service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "unpublish publication changed", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_address_book_id=3", service: cardDAVErrorFixture{mutateErr: store.ErrCardDAVPublicationChanged}, want: http.StatusConflict, code: "carddav_publication_changed", message: "CardDAV publication changed; read it again before retrying"},
 		{name: "role state changed", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":false,"lookup_source":false,"write_target_book_id":3}}`, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRolesChanged}, want: http.StatusConflict, code: "carddav_roles_changed", message: "CardDAV address book roles changed; read the books again before retrying"},
 		{name: "role follow-up storage", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{booksErr: errors.New("database unavailable")}, want: http.StatusInternalServerError},
 		{name: "publication person missing", method: http.MethodGet, path: "/api/v1/carddav/publications/7", service: cardDAVErrorFixture{pubErr: store.ErrPersonNotFound}, want: http.StatusNotFound},

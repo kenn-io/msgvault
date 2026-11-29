@@ -673,7 +673,9 @@ write target changed after approval; read the books again. A resolution
 applies only to the conflict version the approval showed; if a sync replaced
 it, the call is refused and the conflict must be read again. For
 `unpublish_carddav_person`, use a durable person ID from Directory or profile
-reads. Each write requires approval. Standalone `msgvault mcp` requires
+reads. It removes the contact only from the book the approval named; if the
+person was republished elsewhere or the write target moved, the call is
+refused with `carddav_publication_changed`. Each write requires approval. Standalone `msgvault mcp` requires
 `--allow-carddav-writes`, plus `--http-allow-writes` for HTTP. Native
 `msgvault serve` requires `--mcp-allow-writes` and
 `--mcp-allow-carddav-writes` on `/mcp/writes`. Both HTTP paths require
