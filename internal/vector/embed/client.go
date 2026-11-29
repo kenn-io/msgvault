@@ -1,4 +1,4 @@
-// Package embed implements an OpenAI-compatible /v1/embeddings HTTP client.
+// Package embed implements clients for text embedding HTTP endpoints.
 // It is used by the vector search pipeline to convert email text into
 // embedding vectors suitable for ANN search.
 package embed
@@ -26,10 +26,13 @@ var ErrPermanent4xx = vector.ErrPermanent4xx
 // Config controls an embeddings Client. The zero value is not usable; callers
 // must set Endpoint, Model, and Dimension at a minimum.
 type Config struct {
+	// API selects the wire protocol: OpenAI-compatible /embeddings (the
+	// default) or Kit /embed with document and query roles.
+	API embedconfig.API
 	// Kit supplies a host-managed embedding client.
 	Kit *embedclient.Client
 	// Endpoint is the base URL including /v1 (e.g. "http://host:8080/v1").
-	// The request path "/embeddings" is appended.
+	// The request path depends on API.
 	Endpoint string
 	// APIKey is an optional bearer token sent as Authorization: Bearer <key>.
 	APIKey string
@@ -58,7 +61,7 @@ type Config struct {
 	Builtin bool
 }
 
-// Client calls an OpenAI-compatible /v1/embeddings endpoint.
+// Client calls a text embedding endpoint.
 type Client struct {
 	cfg        Config
 	http       *http.Client
@@ -133,9 +136,10 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 	c.mu.Unlock()
 	client, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: c.cfg.Model, Dimensions: c.cfg.Dimension,
-			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
+			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone,
+			RequestDimensions: c.cfg.API == embedconfig.APIKit},
 		Roles:      embedconfig.Roles{DocumentPrefix: c.cfg.DocumentPrefix, QueryPrefix: c.cfg.QueryPrefix},
-		Deployment: embedconfig.Deployment{BaseURL: c.cfg.Endpoint, TrustPrivateNetwork: true},
+		Deployment: embedconfig.Deployment{API: c.cfg.API, BaseURL: c.cfg.Endpoint, TrustPrivateNetwork: true},
 		// The workers already pack batches and preserve document boundaries.
 		Batch:     embedconfig.Batch{Items: batchSize},
 		Transport: embedconfig.Transport{Timeout: c.cfg.Timeout},

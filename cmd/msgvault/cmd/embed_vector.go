@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -146,17 +147,19 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	}
 	defer func() { _ = closeFn() }()
 
-	gen, rebuildInProgress, err := pickEmbedGeneration(ctx, backend, embedGenerationOpts{
-		FullRebuild: opts.fullRebuild,
-		Model:       cfg.Vector.Embeddings.Model,
-		Dimension:   cfg.Vector.Embeddings.Dimension,
-		Fingerprint: cfg.Vector.GenerationFingerprint(),
+	genOpts := embedGenerationOpts{
+		FullRebuild:   opts.fullRebuild,
+		SetupIfNeeded: opts.setupIfNeeded,
+		Model:         cfg.Vector.Embeddings.Model,
+		Dimension:     cfg.Vector.Embeddings.Dimension,
+		Fingerprint:   cfg.Vector.GenerationFingerprint(),
 		Confirm: func() bool {
 			return opts.yes ||
 				confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. ")
 		},
 		Stderr: errOut,
-	})
+	}
+	gen, rebuildInProgress, err := pickEmbedGeneration(ctx, backend, genOpts)
 	if err != nil {
 		return err
 	}
@@ -282,7 +285,7 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		}
 		if !activated {
 			activated, err = activateBuiltGeneration(ctx, backend, runtime.Convergence, gen,
-				cfg.Vector.Embeddings.EffectiveAPIFormat(), out, errOut)
+				cfg.Vector.Embeddings.EffectiveAPIFormat(), out, errOut, opts.setupIfNeeded)
 			if err != nil {
 				return err
 			}
@@ -352,20 +355,26 @@ func activateBuiltGeneration(
 	apiFormat vector.EmbeddingAPIFormat,
 	stdout io.Writer,
 	stderr io.Writer,
+	strict bool,
 ) (bool, error) {
 	state, err := checker.CheckConvergence(ctx, gen)
 	if err != nil {
 		return false, fmt.Errorf("check generation convergence: %w", err)
 	}
 	if !state.Complete() {
-		if apiFormat == vector.APIFormatOpenAI && state.PersonCoverageComplete {
-			_, _ = fmt.Fprint(stderr, remainingCoverageHint(gen, state.MessageCoverageMissing))
+		var incomplete error
+		if apiFormat.PerMessage() && state.PersonCoverageComplete {
+			incomplete = errors.New(strings.TrimSpace(remainingCoverageHint(gen, state.MessageCoverageMissing)))
 		} else {
-			_, _ = fmt.Fprintln(stderr, convergenceError(gen, state))
+			incomplete = convergenceError(gen, state)
 		}
+		if strict {
+			return false, incomplete
+		}
+		_, _ = fmt.Fprintln(stderr, incomplete)
 		return false, nil
 	}
-	if apiFormat == vector.APIFormatOpenAI {
+	if apiFormat.PerMessage() {
 		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
 			return false, fmt.Errorf("activate generation: %w", err)
 		}
@@ -387,10 +396,11 @@ func activateBuiltGeneration(
 // Externalized so tests can drive the logic without the command-line
 // globals.
 type embedGenerationOpts struct {
-	FullRebuild bool
-	Model       string
-	Dimension   int
-	Fingerprint string // must equal Model:Dimension
+	FullRebuild   bool
+	SetupIfNeeded bool
+	Model         string
+	Dimension     int
+	Fingerprint   string // must equal Model:Dimension
 	// Confirm is only called when FullRebuild is true. Returns
 	// true if the user agreed to proceed.
 	Confirm func() bool
@@ -422,7 +432,16 @@ type embedGenerationOpts struct {
 // rebuildInProgress is true whenever the target is a building
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
-	if opts.FullRebuild {
+	if opts.SetupIfNeeded {
+		active, err := backend.ActiveGeneration(ctx)
+		if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
+			return 0, false, fmt.Errorf("lookup active generation: %w", err)
+		}
+		if err == nil && active.Fingerprint != opts.Fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
+			return 0, false, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+		}
+	}
+	if opts.FullRebuild && !opts.SetupIfNeeded {
 		if opts.Confirm != nil && !opts.Confirm() {
 			return 0, false, errors.New("aborted")
 		}
@@ -453,6 +472,15 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 		return 0, false, fmt.Errorf("lookup building generation: %w", bErr)
 	}
 	if building != nil {
+		if opts.SetupIfNeeded && building.Fingerprint != opts.Fingerprint {
+			if vector.NewerGenerationPolicy(building.Fingerprint) {
+				return 0, false, fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
+			}
+			if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
+				return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
+			}
+			return pickEmbedGeneration(ctx, backend, opts)
+		}
 		if building.Fingerprint == opts.Fingerprint {
 			// Resume the matching build. Under scan-and-fill there is no
 			// seed pass to re-run on resume — the worker discovers work by
@@ -469,7 +497,15 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 			building.Fingerprint, opts.Fingerprint)
 	}
 
+	if opts.FullRebuild {
+		opts.SetupIfNeeded = false
+		return pickEmbedGeneration(ctx, backend, opts)
+	}
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, opts.Fingerprint)
+	if opts.SetupIfNeeded && (errors.Is(err, vector.ErrIndexStale) || errors.Is(err, vector.ErrNotEnabled)) {
+		opts.FullRebuild = true
+		return pickEmbedGeneration(ctx, backend, opts)
+	}
 	switch {
 	case err == nil:
 		_, _ = fmt.Fprintf(opts.Stderr, "Using active generation %d (%s).\n", active.ID, active.Fingerprint)

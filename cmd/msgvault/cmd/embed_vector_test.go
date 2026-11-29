@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -202,7 +203,7 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			activated, err := activateBuiltGeneration(t.Context(), backend,
 				cliConvergenceChecker{state: state}, 7, vector.APIFormatVoyageContextual,
-				&stdout, &stderr)
+				&stdout, &stderr, false)
 			require.NoError(err)
 			assert.False(activated)
 			assert.Empty(backend.activateCalls)
@@ -216,7 +217,7 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
 		cliConvergenceChecker{state: complete}, 7, vector.APIFormatVoyageContextual,
-		&stdout, &stderr)
+		&stdout, &stderr, false)
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -237,11 +238,18 @@ func TestActivateBuiltGeneration_OpenAILegacyHintUnchanged(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr, false)
 	require.NoError(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
 	assert.Equal(remainingCoverageHint(7, 3), stderr.String())
+}
+
+func TestActivateBuiltGenerationSetupRejectsIncomplete(t *testing.T) {
+	state := scheduler.ConvergenceResult{MessageCoverageMissing: 3, PersonCoverageComplete: true, ReconciliationComplete: true}
+	activated, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: state}, 7, vector.APIFormatKit, io.Discard, io.Discard, true)
+	require.ErrorContains(t, err, "3 message(s) needing embedding")
+	assert.False(t, activated)
 }
 
 func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T) {
@@ -255,7 +263,7 @@ func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T
 	}
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr, false)
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -279,7 +287,7 @@ func TestActivateBuiltGenerationOpenAIReportsPersonCoverage(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr, false)
 	require.NoError(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
@@ -315,7 +323,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{err: vector.ErrGenerationRetired}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{}, false)
 		assert.False(t, activated)
 		require.ErrorIs(t, err, vector.ErrGenerationRetired)
 		assert.Empty(t, backend.activateCalls)
@@ -326,7 +334,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{activateErr: vector.ErrGenerationRetired}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{state: complete}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{}, false)
 		assert.False(activated)
 		require.ErrorIs(err, vector.ErrGenerationRetired)
 		assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -731,6 +739,70 @@ func openStderrSink(t *testing.T) *os.File {
 	require.NoError(t, err, "open /dev/null")
 	t.Cleanup(func() { _ = f.Close() })
 	return f
+}
+
+func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4:p1-111111:c100:e1")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
+	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
+	require.NoError(t, err)
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	_, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	current, err := backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+}
+
+func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
+	backend := openTestBackend(t)
+	original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	require.NoError(t, err)
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
+	require.ErrorContains(t, err, "unknown or newer embedding policy")
+	building, err := backend.BuildingGeneration(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, original, building.ID)
+}
+
+func TestReviewSwitchRejectsNewerActiveGeneration(t *testing.T) {
+	testSwitchRejectsNewerActiveGeneration(t, openTestBackend(t))
+}
+
+func testSwitchRejectsNewerActiveGeneration(t *testing.T, backend vector.Backend) {
+	t.Helper()
+	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(t.Context(), active, true))
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
+	require.ErrorContains(t, err, "unknown or newer embedding policy")
+	current, err := backend.ActiveGeneration(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+	building, err := backend.BuildingGeneration(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, building)
+}
+
+func TestSetupGenerationReusesCompletedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "server", Dimension: 4, Fingerprint: "server:4", Stderr: openStderrSink(t)}
+	gen, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	require.NoError(t, backend.ActivateGeneration(ctx, gen, true))
+	retried, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.Equal(t, gen, retried)
+	assert.False(t, building)
 }
 
 // TestPickEmbedGeneration_ResumesBuildingGeneration covers the main

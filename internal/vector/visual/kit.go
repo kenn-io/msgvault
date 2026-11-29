@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 // KitProvider sends visual inputs through Kit's embedding client.
@@ -25,7 +26,7 @@ type KitProvider struct {
 func NewKitProvider(api, endpoint, model string, dimension int, key string, client *http.Client, fingerprint string) (*KitProvider, error) {
 	roles := embedconfig.Roles{}
 	if strings.HasPrefix(model, "gemini-embedding-2") {
-		roles.QueryPrefix = "task: search result | query: "
+		roles.QueryPrefix = vector.GeminiQueryPrefix
 	}
 	c, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: model, Dimensions: dimension, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true}, Roles: roles,

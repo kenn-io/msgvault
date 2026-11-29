@@ -147,6 +147,9 @@ func semanticPersonEmbeddingPolicyForConfig(c Config) (semanticPersonEmbeddingPo
 		)
 	}
 	destination := endpoint + "/embeddings"
+	if format == APIFormatKit {
+		destination = strings.TrimRight(endpoint, "/") + "/embed"
+	}
 	if format == APIFormatVoyageContextual {
 		destination = strings.TrimRight(endpoint, "/") + "/contextualizedembeddings"
 	}
@@ -224,7 +227,7 @@ func validateSemanticPersonEmbeddingPolicy(policy semanticPersonEmbeddingPolicy)
 		return errors.New("vector.people: effective embedding destination must not contain a fragment")
 	}
 	switch policy.APIFormat {
-	case APIFormatOpenAI, APIFormatVoyageContextual:
+	case APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual:
 	default:
 		return fmt.Errorf("vector.people: embedding API format %q is invalid", policy.APIFormat)
 	}

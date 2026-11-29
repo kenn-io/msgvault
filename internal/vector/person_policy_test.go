@@ -160,3 +160,18 @@ func TestSemanticPersonEmbeddingValidationRejectsAmbiguousRuntimeIdentity(t *tes
 		})
 	}
 }
+
+func TestSemanticPersonEmbeddingKitDestination(t *testing.T) {
+	cfg := semanticPersonPolicyTestConfig()
+	cfg.Embeddings.APIFormat = APIFormatKit
+	policy, err := semanticPersonEmbeddingPolicyForConfig(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, "https://embedding.example.test/v1/embed", policy.Destination)
+	require.NoError(t, validateSemanticPersonEmbeddingPolicy(policy))
+	kit, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	cfg.Embeddings.APIFormat = APIFormatOpenAI
+	openAI, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	assert.NotEqual(t, openAI.Fingerprint, kit.Fingerprint)
+}

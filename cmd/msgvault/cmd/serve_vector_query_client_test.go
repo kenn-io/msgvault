@@ -131,3 +131,14 @@ func TestNewQueryEmbeddingClient_RejectsFormatsItCannotBuild(t *testing.T) {
 	require.Error(err)
 	assert.Contains(err.Error(), "voyage-large-4")
 }
+
+func TestNewQueryEmbeddingClientKitRole(t *testing.T) {
+	rec, endpoint := embedTestServer(t, `{"data":[{"index":0,"embedding":[0.25,0.5,0.75]}]}`)
+	cfg := queryClientTestConfig(endpoint, vector.APIFormatKit, "nomic-embed-text")
+	client, err := newQueryEmbeddingClient(cfg, "")
+	require.NoError(t, err)
+	_, err = client.EmbedQuery(t.Context(), "hello")
+	require.NoError(t, err)
+	path, _ := rec.seen()
+	assert.Equal(t, "/v1/embed", path)
+}

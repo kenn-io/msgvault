@@ -76,6 +76,8 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 			}}
 			if rebuild {
 				registerEmbeddingBuildFlags(cmd, &opts.fullRebuild, &opts.yes, &opts.backstop, &opts.accounts, &opts.collections)
+				cmd.Flags().BoolVar(&opts.setupIfNeeded, "setup-if-needed", false, "")
+				_ = cmd.Flags().MarkHidden("setup-if-needed")
 			} else {
 				registerEmbeddingBuildFlags(cmd, nil, nil, &opts.backstop, &opts.accounts, &opts.collections)
 			}

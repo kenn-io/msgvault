@@ -27,6 +27,7 @@ func TestConfig_Validate(t *testing.T) {
 		{"HTTPS_OK", func(c *Config) { c.Embeddings.Endpoint = "https://host:8080/v1" }, ""},
 		{"PgvectorBackend_OK", func(c *Config) { c.Backend = "pgvector" }, ""},
 		{"OpenAIAPIFormat_OK", func(c *Config) { c.Embeddings.APIFormat = APIFormatOpenAI }, ""},
+		{"KitAPIFormat_OK", func(c *Config) { c.Embeddings.APIFormat = APIFormatKit }, ""},
 		{"VoyageContextualAPIFormat_OK", func(c *Config) {
 			c.Embeddings.APIFormat = APIFormatVoyageContextual
 			c.Embeddings.Model = "voyage-context-4"
@@ -788,4 +789,65 @@ func TestKitVisualFingerprintIgnoresContext(t *testing.T) {
 	before := cfg.MultimodalGenerationFingerprint()
 	cfg.Multimodal.MaxContextChars++
 	assert.Equal(t, before, cfg.MultimodalGenerationFingerprint())
+}
+
+func TestKitTextFormatFingerprint(t *testing.T) {
+	cfg := validConfig()
+	openAI := cfg.GenerationFingerprint()
+	cfg.Embeddings.APIFormat = APIFormatOpenAI
+	cfg.Embeddings.Endpoint = "http://other.example:8080/v1"
+	assert.Equal(t, openAI, cfg.GenerationFingerprint(), "openai fingerprints stay endpoint-independent")
+
+	cfg.Embeddings.APIFormat = APIFormatKit
+	cfg.Embeddings.Endpoint = "http://server-a.example:8080/v1"
+	serverA := cfg.GenerationFingerprint()
+	assert.True(t, strings.HasPrefix(serverA, openAI+":akit:d"), serverA)
+	assert.NotContains(t, serverA, "server-a.example")
+
+	cfg.Embeddings.Endpoint = "HTTP://Server-A.example:8080/v1/"
+	assert.Equal(t, serverA, cfg.GenerationFingerprint(), "normalized destination")
+
+	cfg.Embeddings.Endpoint = "http://server-b.example:8080/v1"
+	assert.NotEqual(t, serverA, cfg.GenerationFingerprint(), "switching servers stales the generation")
+
+	cfg.Embeddings.Endpoint = "https://server.example/tenant/a%2Fb/v1"
+	escaped := cfg.GenerationFingerprint()
+	cfg.Embeddings.Endpoint = "https://server.example/tenant/a/b/v1"
+	assert.NotEqual(t, escaped, cfg.GenerationFingerprint(), "escaped path separators distinguish destinations")
+}
+
+func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
+	for _, endpoint := range []string{"https://server.example/v1/embed", "https://server.example/v1/embeddings/"} {
+		t.Run(endpoint, func(t *testing.T) {
+			cfg := validConfig().Embeddings
+			cfg.APIFormat, cfg.Endpoint = APIFormatKit, endpoint
+			assert.Error(t, cfg.Validate())
+		})
+	}
+}
+
+func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
+	cfg := validConfig()
+	known := cfg.GenerationFingerprint()
+	cfg.Embeddings.APIFormat = APIFormatKit
+	kit := cfg.GenerationFingerprint()
+	cfg.Embeddings.APIFormat = APIFormatVoyageContextual
+	contextual := cfg.GenerationFingerprint()
+	for _, tc := range []struct {
+		name        string
+		fingerprint string
+		want        bool
+	}{
+		{"current", known, false},
+		{"kit", kit, false},
+		{"contextual", contextual, false},
+		{"scope", known + ":smt-email,sms:src-3,7", false},
+		{"future preprocessing flag", strings.Replace(known, "p1-111111", "p1-1111111", 1), true},
+		{"future worker", strings.Replace(known, ":e1", ":e2", 1), true},
+		{"unknown suffix", known + ":zfuture:dabc", true},
+		{"unknown API", known + ":akit2:dabc", true},
+		{"unrecognized", "old:4", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
+	}
 }

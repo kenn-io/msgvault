@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -27,6 +28,9 @@ type EmbeddingAPIFormat string
 const (
 	// APIFormatOpenAI uses the OpenAI-compatible embeddings contract.
 	APIFormatOpenAI EmbeddingAPIFormat = "openai"
+	// APIFormatKit uses the Kit embedding server's /embed contract with
+	// document and query roles and requested dimensions.
+	APIFormatKit EmbeddingAPIFormat = "kit"
 	// APIFormatVoyageContextual uses Voyage contextualized embeddings.
 	APIFormatVoyageContextual EmbeddingAPIFormat = "voyage-contextual"
 	// contextPolicyVersion identifies the contextual document assembly policy.
@@ -206,6 +210,11 @@ func (e EmbeddingsConfig) EffectiveAPIFormat() EmbeddingAPIFormat {
 	return e.APIFormat
 }
 
+// PerMessage reports whether the format embeds message chunks independently.
+func (f EmbeddingAPIFormat) PerMessage() bool {
+	return f == APIFormatOpenAI || f == APIFormatKit
+}
+
 // LocalCompatible reports whether the shared local server supports this recipe.
 func (e EmbeddingsConfig) LocalCompatible() bool {
 	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Dimension != 768 {
@@ -232,10 +241,10 @@ func (e EmbeddingsConfig) IdentityDestination() string {
 // policy under their own enablement and consent controls.
 func (e EmbeddingsConfig) Validate() error {
 	switch e.EffectiveAPIFormat() {
-	case APIFormatOpenAI, APIFormatVoyageContextual:
+	case APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual:
 	default:
-		return fmt.Errorf("vector.embeddings.api_format: unknown format %q (supported: %q, %q)",
-			e.APIFormat, APIFormatOpenAI, APIFormatVoyageContextual)
+		return fmt.Errorf("vector.embeddings.api_format: unknown format %q (supported: %q, %q, %q)",
+			e.APIFormat, APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual)
 	}
 	if e.EffectiveAPIFormat() == APIFormatVoyageContextual && e.Model != "voyage-context-4" {
 		return fmt.Errorf("vector.embeddings.model: api_format=%q requires %q, got %q",
@@ -244,21 +253,27 @@ func (e EmbeddingsConfig) Validate() error {
 	if e.LocalOnly && !e.LocalCompatible() {
 		return errors.New("vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions")
 	}
-	if e.IdentityDestination() == "" {
-		return errors.New("vector.embeddings.endpoint: required")
-	}
-	u, err := url.Parse(e.IdentityDestination())
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("vector.embeddings.endpoint: must be an http or https URL with a host")
-	}
-	if u.User != nil {
-		return errors.New("vector.embeddings.endpoint: must not contain credentials")
-	}
-	if u.RawQuery != "" {
-		return errors.New("vector.embeddings.endpoint: must not contain a query")
-	}
-	if u.Fragment != "" {
-		return errors.New("vector.embeddings.endpoint: must not contain a fragment")
+	if e.EffectiveAPIFormat() == APIFormatKit {
+		if err := ValidateKitBaseURL(e.Endpoint); err != nil {
+			return fmt.Errorf("vector.embeddings.endpoint: %w", err)
+		}
+	} else {
+		if e.IdentityDestination() == "" {
+			return errors.New("vector.embeddings.endpoint: required")
+		}
+		u, err := url.Parse(e.IdentityDestination())
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return errors.New("vector.embeddings.endpoint: must be an http or https URL with a host")
+		}
+		if u.User != nil {
+			return errors.New("vector.embeddings.endpoint: must not contain credentials")
+		}
+		if u.RawQuery != "" {
+			return errors.New("vector.embeddings.endpoint: must not contain a query")
+		}
+		if u.Fragment != "" {
+			return errors.New("vector.embeddings.endpoint: must not contain a fragment")
+		}
 	}
 	if e.Model == "" {
 		return fmt.Errorf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", e.Fingerprint())
@@ -276,6 +291,18 @@ func (e EmbeddingsConfig) Validate() error {
 	}
 	if e.BatchSize <= 0 {
 		return fmt.Errorf("vector.embeddings.batch_size: must be positive, got %d", e.BatchSize)
+	}
+	return nil
+}
+
+// ValidateKitBaseURL checks the base URL used by Kit's embedding route.
+func ValidateKitBaseURL(endpoint string) error {
+	if err := (embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: endpoint, TrustPrivateNetwork: true}).Validate(); err != nil {
+		return fmt.Errorf("invalid Kit endpoint: %w", err)
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embed") || strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/embeddings") {
+		return errors.New("must be a base URL, without /embed or /embeddings")
 	}
 	return nil
 }
@@ -481,6 +508,9 @@ func (e EmbeddingsConfig) Fingerprint() string {
 // index generation against the configured policy. Format:
 // "<model>:<dimension>:<preprocess>:c<max_input_chars>:e<embed_policy>".
 // Non-empty document or query prefixes add a hashed ":t<digest>" segment.
+// Kit generations add ":akit:d<digest>", where the digest names the
+// normalized server destination without storing it, so switching servers
+// with the same model, dimensions, and prefixes stales the old generation.
 // Contextual generations add
 // ":avoyage-contextual:v<context_policy_version>" before any scope segment.
 // Every segment is derived from the effective config (or a code-level
@@ -517,6 +547,9 @@ func (c *Config) GenerationFingerprint() string {
 	} else if taskPrefixFingerprint := c.Embeddings.TaskPrefixFingerprint(); taskPrefixFingerprint != "" {
 		fp += ":t" + taskPrefixFingerprint
 	}
+	if c.Embeddings.EffectiveAPIFormat() == APIFormatKit {
+		fp += ":akit:d" + c.Embeddings.destinationFingerprint()
+	}
 	if c.Embeddings.EffectiveAPIFormat() == APIFormatVoyageContextual {
 		fp = fmt.Sprintf("%s:a%s:v%d", fp, APIFormatVoyageContextual, contextPolicyVersion)
 	}
@@ -524,6 +557,35 @@ func (c *Config) GenerationFingerprint() string {
 		fp = fmt.Sprintf("%s:s%s", fp, scopeFP)
 	}
 	return fp
+}
+
+// GeminiQueryPrefix is the search query prefix for Gemini embedding models.
+const GeminiQueryPrefix = "task: search result | query: "
+
+var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
+
+// NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
+func NewerGenerationPolicy(fingerprint string) bool {
+	match := generationPolicyPattern.FindStringSubmatch(fingerprint)
+	if match == nil {
+		return true
+	}
+	newer := func(value string, current uint64) bool {
+		version, err := strconv.ParseUint(value, 10, 64)
+		return err != nil || version > current
+	}
+	return newer(match[1], preprocessVersion) || newer(match[2], embedPolicyVersion) || (match[5] != "" && newer(match[5], contextPolicyVersion))
+}
+
+// destinationFingerprint hashes the normalized embedding destination so
+// generation identity follows the server without recording its URL.
+func (e EmbeddingsConfig) destinationFingerprint() string {
+	destination := strings.TrimSpace(e.IdentityDestination())
+	if canonical, err := embedconfig.CanonicalEndpoint(destination, true); err == nil {
+		destination = canonical
+	}
+	digest := sha256.Sum256([]byte("embedding-destination-v1:" + destination))
+	return hex.EncodeToString(digest[:])
 }
 
 // TaskPrefixFingerprint identifies document/query task-prefix policy without
