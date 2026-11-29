@@ -32,14 +32,11 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func operationMCPSession(t *testing.T, backend *daemonMCPOperations, families []mcpserver.OperationFamily, clientOptions *sdkmcp.ClientOptions, personBackend ...mcpserver.PersonCardDAVBackend) *sdkmcp.ClientSession {
+func operationMCPSession(t *testing.T, backend *daemonMCPOperations, families []mcpserver.OperationFamily, clientOptions *sdkmcp.ClientOptions) *sdkmcp.ClientSession {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	directory := filepath.Join(t.TempDir(), "mcp")
 	opts := daemonMCPServeOptions(ctx, backend.client, nil)
-	if len(personBackend) > 0 {
-		opts.PersonCardDAV = personBackend[0]
-	}
 	opts.OperationWriteFamilies = families
 	opts.AllowProfileWrites = slices.Contains(families, mcpserver.OperationFamilyRecords)
 	opts.AllowCardDAVWrites = slices.Contains(families, mcpserver.OperationFamilyCardDAV)

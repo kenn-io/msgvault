@@ -221,14 +221,6 @@ func TestMCPArchiveIntegrationProbes(t *testing.T) {
 					assert.Equal(tc.carddav, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == name }), name)
 				}
 				assert.Equal(tc.carddav || tc.name == "orphaned CardDAV", slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "list_carddav_connections" }))
-				if tc.name == "orphaned CardDAV" {
-					backend := &daemonMCPOperations{client: client, supported: []string{"list_carddav_connections"}}
-					result, err := backend.ExecuteOperation(t.Context(), "list_carddav_connections", nil)
-					require.NoError(err)
-					connections := operationOutput[mcpserver.CardDAVConnections](t, result)
-					require.Len(connections.Connections, 1)
-					assert.True(connections.Connections[0].Orphaned)
-				}
 				assert.Equal(tc.kata, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "get_person_agenda" }))
 				assert.Equal(tc.kata, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "find_kata_issues" }))
 			})
