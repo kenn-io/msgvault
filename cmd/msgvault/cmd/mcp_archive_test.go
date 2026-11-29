@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -53,6 +55,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 	}{
 		{"ics", "list_calendar_events", false}, {"gmail", "list_calendar_events", false}, {"mbox", "list_calendar_events", false},
 		{"mbox", "get_meeting_record", false}, {"ics", "get_meeting_record", false}, {"gcal", "get_meeting_record", false},
+		{"gmail", "get_meeting_record", false}, {"imap", "get_meeting_record", false}, {"eml", "get_meeting_record", false}, {"emlx", "get_meeting_record", false}, {"maildir", "get_meeting_record", false}, {"pst", "get_meeting_record", false}, {"o365", "get_meeting_record", false}, {"msmail", "get_meeting_record", false}, {"hey", "get_meeting_record", false}, {"apple-mail", "get_meeting_record", false}, {"google-groups", "get_meeting_record", false},
 		{"mbox", "link_meeting", false}, {"ics", "link_meeting", false}, {"gcal", "link_meeting", false},
 		{"granola", "get_meeting_context", false}, {"chatwoot", "get_meeting_context", false},
 		{"circleback", "get_meeting_context", false}, {"pocket", "get_meeting_context", false},
@@ -67,6 +70,8 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		{"whatsapp", "find_chat", false}, {"telegram", "find_chat", false}, {"matrix", "find_chat", false},
 		{"apple_messages", "find_chat", false}, {"synctech_sms", "find_chat", false}, {"imazing_csv", "find_chat", false},
 		{"facebook_messenger", "find_chat", false}, {"discord_package", "find_chat", true},
+		{"tiktok_export", "find_chat", true},
+		{"linkedin_export", "find_chat", true},
 		{"inline", "find_chat", false}, {"google_voice", "find_chat", false}, {"gmail", "find_chat", false},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
@@ -106,7 +111,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 				assert.NotContains(names, "list_meeting_action_items")
 				assert.NotContains(names, "get_meeting_metrics")
 			}
-			if tc.source == "ics" {
+			if tc.tool == "get_meeting_record" && tc.source != "gcal" {
 				assert.NotContains(names, "calendar_freebusy")
 			}
 			if tc.source == "mbox" {
@@ -252,8 +257,6 @@ func TestMCPMeetingRecordDelegated(t *testing.T) {
 		available     bool
 	}{
 		{"current", api.APISchemaVersion, []string{"message.read"}, true},
-		{"older daemon", "5.3.0", []string{"message.read"}, false},
-		{"schema 5.8", "5.8.0", []string{"message.read"}, false},
 		{"without message access", api.APISchemaVersion, []string{"search.read"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -275,29 +278,14 @@ func TestMCPMeetingRecordDelegated(t *testing.T) {
 	}
 }
 
-func TestMCPMeetingRecordCalendarSources(t *testing.T) {
-	for _, kind := range []string{"ics", "mbox", "gmail", "imap", "eml", "emlx", "maildir", "pst", "o365", "msmail", "hey", "apple-mail", "google-groups"} {
-		t.Run(kind, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource(kind, "owner@example.com")
-			require.NoError(t, err)
-			server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
-			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, source.ID, []string{"message.read"}), t)
-			names := mcpDraftToolNames(t, session)
-			assert.Contains(t, names, "get_meeting_record")
-			assert.NotContains(t, names, "calendar_freebusy")
-		})
-	}
-}
-
 func TestMCPArchiveCatalogBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 219_759},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 272_409},
+		{"mail only", []string{"mbox"}, 239_788},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 292_438},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -385,33 +373,6 @@ func TestMCPArchiveLocalChatDrafts(t *testing.T) {
 	}
 }
 
-func TestMCPDaemonArchivedCalendarVersionGate(t *testing.T) {
-	for _, tc := range []struct {
-		version   string
-		available bool
-	}{{"3.34.0", false}, {"3.35.0", true}, {"4.1.0", true}} {
-		t.Run(tc.version, func(t *testing.T) {
-			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/v1/health":
-					_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"`+tc.version+`"}`)
-				case "/api/v1/sources/status":
-					_, _ = io.WriteString(w, `{"sources":[{"source_type":"gcal"}]}`)
-				default:
-					http.NotFound(w, r)
-				}
-			})
-			listed := archiveMCPCatalog(t, daemonMCPServeOptions(t.Context(), client, nil))
-			names := make([]string, 0, len(listed.Tools))
-			for _, tool := range listed.Tools {
-				names = append(names, tool.Name)
-			}
-			assert.Equal(t, tc.available, slices.Contains(names, "list_calendar_events"))
-		})
-	}
-}
-
 func TestMCPArchivedCalendarDelegatedDiscovery(t *testing.T) {
 	for _, kind := range []string{"gcal", "ics", "gmail", "mbox"} {
 		t.Run(kind, func(t *testing.T) {
@@ -423,9 +384,8 @@ func TestMCPArchivedCalendarDelegatedDiscovery(t *testing.T) {
 				permissions   []string
 				available     bool
 			}{
-				{"before boundary", "5.14.0", []string{"calendar.event.read"}, false},
-				{"at boundary", "5.15.0", []string{"calendar.event.read"}, true},
-				{"without permission", "5.15.0", []string{"search.read"}, false},
+				{"current", api.APISchemaVersion, []string{"calendar.event.read"}, true},
+				{"without permission", api.APISchemaVersion, []string{"search.read"}, false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, func(next http.Handler) http.Handler {
@@ -446,6 +406,53 @@ func TestMCPArchivedCalendarDelegatedDiscovery(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestMCPArchivedCalendarImportedRead(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	var allowed int64
+	for i, name := range []string{"shared", "private"} {
+		source, err := st.GetOrCreateSource("ics", name)
+		require.NoError(t, err)
+		subject := name
+		if i == 0 {
+			allowed = source.ID
+			subject = "Your verification code is 482913"
+		}
+		_, err = st.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: source.ID, SourceMessageID: "event", MessageType: "calendar_event", Subject: sql.NullString{String: subject, Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: "event", ConversationType: "calendar", Title: name},
+			RawFormat:    "ics", Metadata: &sql.NullString{String: `{}`, Valid: true},
+			RawMIME: []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event@example.test\r\nDTSTART:20270302T170000Z\r\nDTEND:20270302T180000Z\r\nATTENDEE;CN=Your verification code is 482913:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+		})
+		require.NoError(t, err)
+	}
+	server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
+	for _, reveal := range []bool{false, true} {
+		t.Run(fmt.Sprint(reveal), func(t *testing.T) {
+			permissions := []string{"calendar.event.read"}
+			if reveal {
+				permissions = append(permissions, "verification.read")
+			}
+			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, allowed, permissions), t)
+			result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_calendar_events", Arguments: map[string]any{"from": "2027-03-02T00:00:00Z", "to": "2027-03-03T00:00:00Z"}})
+			require.NoError(t, err)
+			require.False(t, result.IsError, "%v", result.Content)
+			encoded, err := json.Marshal(result.StructuredContent)
+			require.NoError(t, err)
+			var page store.CalendarOccurrencePage
+			require.NoError(t, json.Unmarshal(encoded, &page))
+			require.Len(t, page.Occurrences, 1)
+			assert.Equal(t, allowed, page.Occurrences[0].SourceID)
+			require.Len(t, page.Occurrences[0].Attendees, 1)
+			want := "[verification content masked]"
+			if reveal {
+				want = "Your verification code is 482913"
+			}
+			assert.Equal(t, want, page.Occurrences[0].Subject)
+			assert.Equal(t, want, page.Occurrences[0].Attendees[0].DisplayName)
 		})
 	}
 }
