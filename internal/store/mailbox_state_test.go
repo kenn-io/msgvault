@@ -3,12 +3,14 @@ package store_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // providerMailboxState reads one message's row of the mailbox projection and
@@ -185,4 +187,79 @@ func msmailFixture(t *testing.T, st *store.Store) (sourceID, messageID int64) {
 	id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, SourceMessageID: "graph-1", ConversationID: conv, MessageType: "email"})
 	require.NoError(err)
 	return source.ID, id
+}
+
+// mailboxMergeMessage stores one email whose payload matches no other fixture.
+func mailboxMergeMessage(t *testing.T, st *store.Store, sourceID int64, providerID string) int64 {
+	t.Helper()
+	conv, err := st.EnsureConversation(t.Context(), sourceID, "thread-"+providerID, "Merge fixture")
+	require.NoError(t, err)
+	id, err := st.UpsertMessage(&store.Message{SourceID: sourceID, SourceMessageID: providerID, ConversationID: conv, MessageType: "email",
+		Subject: sql.NullString{String: "Subject " + providerID, Valid: true}})
+	require.NoError(t, err)
+	return id
+}
+
+// A merged message is archive-only: the destination provider never reports
+// it, so whatever its old account reported is not destination status.
+func TestProviderMailboxArchiveOnlyMessagesAreUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		// destinationLabels gives the destination Gmail system labels the
+		// incoming ones merge into; without them they lose provider IDs.
+		destinationLabels bool
+	}{{"gmail", true}, {"gmail", false}, {"msmail", false}, {"imap", false}} {
+		t.Run(fmt.Sprintf("%s/destination labels %v", tc.provider, tc.destinationLabels), func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			from, err := st.GetOrCreateSource(tc.provider, "history@example.test")
+			require.NoError(err)
+			into, err := st.GetOrCreateSource(tc.provider, "live@example.test")
+			require.NoError(err)
+			moved := mailboxMergeMessage(t, st, from.ID, "history-1")
+			live := mailboxMergeMessage(t, st, into.ID, "live-1")
+			switch tc.provider {
+			case "gmail":
+				for _, source := range []int64{from.ID, into.ID} {
+					if source == into.ID && !tc.destinationLabels {
+						continue
+					}
+					message := map[int64]int64{from.ID: moved, into.ID: live}[source]
+					var labels []int64
+					for _, system := range []string{"INBOX", "UNREAD"} {
+						label, err := st.EnsureLabel(t.Context(), source, system, system, "system")
+						require.NoError(err)
+						labels = append(labels, label)
+					}
+					require.NoError(st.AddMessageLabels(t.Context(), message, labels))
+				}
+			case "msmail":
+				for source, provider := range map[int64]string{from.ID: "history-1", into.ID: "live-1"} {
+					require.NoError(st.ObserveMicrosoftMailboxesContext(t.Context(), source,
+						[]store.MicrosoftMailboxObservation{{ProviderID: provider, Inbox: new(true), Read: new(false)}}))
+				}
+			case "imap":
+				for source, message := range map[int64]int64{from.ID: moved, into.ID: live} {
+					_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO imap_folder_state (source_id,mailbox,uidvalidity,uidnext) VALUES (?,'INBOX',1,2)`), source)
+					require.NoError(err)
+					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO imap_message_memberships (source_id,mailbox,uidvalidity,uid,message_id,flags) VALUES (?,'INBOX',1,1,?,'[]')`), source, message)
+					require.NoError(err)
+				}
+			}
+			wantLive, wantLiveRead := providerMailboxState(t, st, live)
+			gotInbox, gotRead := providerMailboxState(t, st, moved)
+			require.Equal("inbox", gotInbox, "fixture reports the old account's Inbox")
+			require.Equal("unread", gotRead)
+
+			_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
+			require.NoError(err)
+			gotInbox, gotRead = providerMailboxState(t, st, moved)
+			assert.Equal("unknown", gotInbox)
+			assert.Equal("unknown", gotRead)
+			gotInbox, gotRead = providerMailboxState(t, st, live)
+			assert.Equal(wantLive, gotInbox, "destination mail keeps its observed state")
+			assert.Equal(wantLiveRead, gotRead)
+		})
+	}
 }

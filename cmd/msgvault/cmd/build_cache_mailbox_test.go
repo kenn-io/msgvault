@@ -91,6 +91,27 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 			requirements.NoError(err)
 			assertions.True(result.IdentityOnly)
 			check(1)
+
+			// Merged mail is archive-only, so its old account's state is unknown.
+			var liveMicrosoft int64
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM sources WHERE source_type='msmail'").Scan(&liveMicrosoft))
+			history, err := st.GetOrCreateSource("msmail", "history@example.test")
+			requirements.NoError(err)
+			conv, err := st.EnsureConversation(t.Context(), history.ID, "history-thread", "Merged fixture")
+			requirements.NoError(err)
+			_, err = st.UpsertMessage(&store.Message{SourceID: history.ID, SourceMessageID: "history-1", ConversationID: conv, MessageType: "email", Subject: sql.NullString{String: "Merged fixture", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC), Valid: true}})
+			requirements.NoError(err)
+			requirements.NoError(st.ObserveMicrosoftMailboxesContext(t.Context(), history.ID, []store.MicrosoftMailboxObservation{
+				{ProviderID: "history-1", Inbox: new(true), Read: new(false)},
+			}))
+			_, err = buildCache(t.Context(), path, analytics, false)
+			requirements.NoError(err)
+			check(2)
+			_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: history.ID, IntoSourceID: liveMicrosoft})
+			requirements.NoError(err)
+			_, err = buildCache(t.Context(), path, analytics, false)
+			requirements.NoError(err)
+			check(1)
 		})
 	}
 }

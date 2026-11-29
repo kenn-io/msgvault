@@ -9,8 +9,10 @@ import (
 // which is separate from msgvault's local read state. It runs on SQLite,
 // PostgreSQL, and DuckDB over an attached SQLite archive; prefix is the
 // attached schema qualifier, such as "sqlite_db.". A message deleted from its
-// source, or one with no provider observation, is unknown: it has no row, or
-// for Gmail a row of unknowns.
+// source, one with no provider observation, or an archive-only message from a
+// merged account, which its destination provider never reports, is unknown:
+// it has no row, or for Gmail a row of unknowns. An archive-only message keeps
+// its labels, observations, and mailbox copies as history.
 //
 // Gmail state comes from the INBOX and UNREAD system labels, which sync keeps
 // current from full fetches and label history; a Gmail message with no labels
@@ -35,6 +37,7 @@ LEFT JOIN %[1]smessage_labels ml ON ml.message_id = m.id
 LEFT JOIN %[1]slabels l ON l.id = ml.label_id AND l.source_id = m.source_id
 	AND l.label_type = 'system' AND l.source_label_id IN ('INBOX', 'UNREAD')
 WHERE s.source_type = 'gmail' AND m.message_type = 'email' AND m.deleted_from_source_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM %[1]ssource_merge_archive_only_messages a WHERE a.message_id = m.id)
 GROUP BY m.id
 UNION ALL
 SELECT o.message_id,
@@ -43,6 +46,7 @@ SELECT o.message_id,
 FROM %[1]sprovider_mailbox_observations o
 JOIN %[1]smessages m ON m.id = o.message_id
 WHERE m.deleted_from_source_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM %[1]ssource_merge_archive_only_messages a WHERE a.message_id = m.id)
 UNION ALL
 SELECT copies.message_id,
 	CASE WHEN MAX(copies.in_inbox) = 1 THEN 'inbox'
@@ -59,6 +63,7 @@ FROM (
 	FROM %[1]simap_message_memberships mm
 	JOIN %[1]smessages m ON m.id = mm.message_id
 	WHERE m.deleted_from_source_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM %[1]ssource_merge_archive_only_messages a WHERE a.message_id = m.id)
 ) copies
 LEFT JOIN (
 	SELECT DISTINCT source_id FROM %[1]simap_folder_state WHERE UPPER(mailbox) = 'INBOX'
