@@ -456,3 +456,73 @@ func TestProviderMailboxGmailObservationNeedsOwnProviderLabels(t *testing.T) {
 	assert.Equal("unknown", inbox, "a history label without a provider ID is not a Gmail observation")
 	assert.Equal("unknown", read)
 }
+
+// A provider can adopt a retained label without renaming it or touching its
+// messages. Changes to what Gmail state reads from a label reach the cache
+// journal, and display-name changes do not.
+func TestLabelProviderStateChangesReachTheCacheJournal(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, src, id := tagFixture(t, "gmail", "provider-1")
+	skipCacheJournalOnPostgres(t, st)
+	var retained int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`INSERT INTO labels (source_id, name, label_type) VALUES (?, 'Receipts', 'user') RETURNING id`), src.ID).Scan(&retained))
+	require.NoError(st.AddMessageLabels(t.Context(), id, []int64{retained}))
+	journaled := func() int {
+		t.Helper()
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'mailbox_state' AND message_id = 0`).Scan(&count))
+		return count
+	}
+
+	before := journaled()
+	inbox, _ := providerMailboxState(t, st, id)
+	require.Equal("unknown", inbox)
+	_, err := st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{"Label_42": {Name: "Receipts", Type: "user"}})
+	require.NoError(err)
+	var adopted int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM labels WHERE source_label_id = 'Label_42'`).Scan(&adopted))
+	require.Equal(retained, adopted, "the sync adopts the retained row in place")
+	inbox, read := providerMailboxState(t, st, id)
+	assert.Equal("outside", inbox)
+	assert.Equal("read", read)
+	assert.Equal(before+1, journaled(), "adoption changes the message's state")
+
+	before = journaled()
+	_, err = st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{"Label_42": {Name: "Receipts 2026", Type: "user"}})
+	require.NoError(err)
+	assert.Equal(before, journaled(), "a display-name change leaves the state alone")
+	_, err = st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{"Label_42": {Name: "Receipts 2026", Type: "system"}})
+	require.NoError(err)
+	assert.Equal(before+1, journaled(), "a type change can change the state")
+}
+
+// An archive from before the trigger gains it when its schema is upgraded.
+func TestLabelProviderStateTriggerUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, src, _ := tagFixture(t, "gmail", "provider-1")
+	skipCacheJournalOnPostgres(t, st)
+	_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER trg_cache_label_provider_state_update`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value = '54' WHERE key = 'schema_version'`)
+	require.NoError(err)
+	require.NoError(st.InitSchema())
+	version, err := st.SchemaVersionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+	var installed int
+	require.NoError(st.DB().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_cache_label_provider_state_update'`).Scan(&installed))
+	assert.Equal(1, installed)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO labels (source_id, name, label_type) VALUES (?, 'Receipts', 'user')`), src.ID)
+	require.NoError(err)
+	_, err = st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{"Label_42": {Name: "Receipts", Type: "user"}})
+	require.NoError(err)
+	var journaled int
+	require.NoError(st.DB().QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'mailbox_state' AND message_id = 0`).Scan(&journaled))
+	assert.Equal(1, journaled)
+}

@@ -4497,6 +4497,15 @@ AFTER DELETE ON imap_message_memberships FOR EACH ROW BEGIN
     VALUES ('mailbox_state', OLD.message_id);
 END;
 
+-- Gmail mailbox state reads a label's owner, provider ID, and type. A provider
+-- can adopt a retained label without renaming it or touching its messages.
+CREATE TRIGGER IF NOT EXISTS trg_cache_label_provider_state_update
+AFTER UPDATE ON labels FOR EACH ROW
+WHEN OLD.source_id IS NOT NEW.source_id OR OLD.source_label_id IS NOT NEW.source_label_id
+    OR OLD.label_type IS NOT NEW.label_type BEGIN
+    INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('mailbox_state', 0);
+END;
+
 -- Whether an account syncs its Inbox decides whether IMAP messages without an
 -- Inbox copy are outside the Inbox or unknown. Message ID zero denotes a
 -- dataset-wide change.
