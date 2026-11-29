@@ -14,7 +14,7 @@ func operationRunDefinitions() []operationalDefinition {
 			"state":          stringSchema("Exact native operation state: queued, running, succeeded, partial, paused, failed, or cancelled"),
 			"started_from":   stringSchema("Inclusive canonical UTC RFC3339Nano lower bound with Z and no trailing fractional zeros"),
 			"started_before": stringSchema("Exclusive canonical UTC RFC3339Nano upper bound with Z and no trailing fractional zeros"),
-			"limit":          {Type: "integer", Description: "Maximum runs; default 25, maximum 100"},
+			toolArgLimit:     {Type: "integer", Description: "Maximum runs; default 25, maximum 100"},
 			"cursor":         stringSchema("Opaque cursor from the previous page"),
 		}), outputSchemaFor[generated.OperationRunsResponse](), false),
 		newOperationalDefinition("get_operation_run", "Read one durable run using its opaque archive-bound ID. supported_actions and related_status name daemon capabilities; this tool does not invoke them.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{"id": stringSchema("Opaque run ID returned by operation history or status")}, "id"), outputSchemaFor[generated.OperationRunDetail](), false),
