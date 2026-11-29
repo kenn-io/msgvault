@@ -15,8 +15,9 @@ import (
 // its labels, observations, and mailbox copies as history.
 //
 // Gmail state comes from the INBOX and UNREAD system labels, which sync keeps
-// current from full fetches and label history; a Gmail message with no labels
-// at all has no recorded observation. Microsoft state comes from
+// current from full fetches and label history. Only the account's own provider
+// labels record an observation: a Gmail message whose only labels came from
+// another source, or are history without a provider ID, is unknown. Microsoft state comes from
 // provider_mailbox_observations. IMAP state comes from the flags on the
 // message's archived mailbox copies, which IMAP sync keeps to each mailbox's
 // current UIDVALIDITY epoch. Every copy has its own \Seen flag, so a message
@@ -27,15 +28,14 @@ import (
 func MailboxStateSelectSQL(prefix string) string {
 	return fmt.Sprintf(`
 SELECT m.id AS message_id,
-	CASE WHEN COUNT(ml.label_id) = 0 THEN 'unknown'
-		WHEN MAX(CASE WHEN l.source_label_id = 'INBOX' THEN 1 ELSE 0 END) = 1 THEN 'inbox' ELSE 'outside' END AS inbox_state,
-	CASE WHEN COUNT(ml.label_id) = 0 THEN 'unknown'
-		WHEN MAX(CASE WHEN l.source_label_id = 'UNREAD' THEN 1 ELSE 0 END) = 1 THEN 'unread' ELSE 'read' END AS read_state
+	CASE WHEN COUNT(l.id) = 0 THEN 'unknown'
+		WHEN MAX(CASE WHEN l.label_type = 'system' AND l.source_label_id = 'INBOX' THEN 1 ELSE 0 END) = 1 THEN 'inbox' ELSE 'outside' END AS inbox_state,
+	CASE WHEN COUNT(l.id) = 0 THEN 'unknown'
+		WHEN MAX(CASE WHEN l.label_type = 'system' AND l.source_label_id = 'UNREAD' THEN 1 ELSE 0 END) = 1 THEN 'unread' ELSE 'read' END AS read_state
 FROM %[1]smessages m
 JOIN %[1]ssources s ON s.id = m.source_id
 LEFT JOIN %[1]smessage_labels ml ON ml.message_id = m.id
-LEFT JOIN %[1]slabels l ON l.id = ml.label_id AND l.source_id = m.source_id
-	AND l.label_type = 'system' AND l.source_label_id IN ('INBOX', 'UNREAD')
+LEFT JOIN %[1]slabels l ON l.id = ml.label_id AND l.source_id = m.source_id AND l.source_label_id <> ''
 WHERE s.source_type = 'gmail' AND m.message_type = 'email' AND m.deleted_from_source_at IS NULL
 	AND NOT EXISTS (SELECT 1 FROM %[1]ssource_merge_archive_only_messages a WHERE a.message_id = m.id)
 GROUP BY m.id
@@ -70,6 +70,19 @@ LEFT JOIN (
 ) inbox_synced ON inbox_synced.source_id = copies.source_id
 GROUP BY copies.message_id`, prefix)
 }
+
+// copyMergedLabelsSQL copies a hidden copy's labels onto the surviving message
+// of a source merge or deduplication. Its arguments are the survivor's and the
+// hidden copy's message IDs. A live Gmail survivor's own INBOX and UNREAD
+// labels are its provider status, so the hidden copy keeps those as history.
+const copyMergedLabelsSQL = `INSERT INTO message_labels(message_id, label_id)
+ SELECT survivor.id, ml.label_id FROM message_labels ml JOIN messages survivor ON survivor.id = ?
+ WHERE ml.message_id = ? AND NOT EXISTS (
+ SELECT 1 FROM labels l JOIN sources s ON s.id = survivor.source_id
+ WHERE l.id = ml.label_id AND l.source_id = survivor.source_id AND s.source_type = 'gmail'
+ AND l.label_type = 'system' AND l.source_label_id IN ('INBOX', 'UNREAD')
+ AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = survivor.id))
+ ON CONFLICT (message_id, label_id) DO NOTHING`
 
 // MicrosoftMailboxObservation is what one Graph response reported about a
 // message. A nil field is one the response did not report.

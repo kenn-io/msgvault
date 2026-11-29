@@ -337,16 +337,7 @@ const missingMergedAttachmentPredicate = `(
 ) OR COALESCE(a.content_hash, '') = ''`
 
 func copyMergedMessageEvidence(ctx context.Context, tx *loggedTx, from, into, originalSource int64) error {
-	// A live Gmail survivor's INBOX and UNREAD labels are its provider status.
-	// The hidden duplicate keeps the incoming account's copies as history.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO message_labels(message_id, label_id)
- SELECT survivor.id, ml.label_id FROM message_labels ml JOIN messages survivor ON survivor.id = ?
- WHERE ml.message_id = ? AND NOT EXISTS (
- SELECT 1 FROM labels l JOIN sources s ON s.id = survivor.source_id
- WHERE l.id = ml.label_id AND l.source_id = survivor.source_id AND s.source_type = 'gmail'
- AND l.label_type = 'system' AND l.source_label_id IN ('INBOX', 'UNREAD')
- AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = survivor.id))
- ON CONFLICT (message_id, label_id) DO NOTHING`, into, from); err != nil {
+	if _, err := tx.ExecContext(ctx, copyMergedLabelsSQL, into, from); err != nil {
 		return err
 	}
 	for _, statement := range []string{

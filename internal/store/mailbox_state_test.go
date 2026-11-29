@@ -305,22 +305,8 @@ func TestMergeKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
 	inbox, read = providerMailboxState(t, st, survivor)
 	assert.Equal("outside", inbox, "historical Inbox is not the destination's Inbox")
 	assert.Equal("read", read)
-	labelNames := func(id int64) []string {
-		t.Helper()
-		rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ? ORDER BY l.name`), id)
-		require.NoError(err)
-		defer func() { _ = rows.Close() }()
-		var names []string
-		for rows.Next() {
-			var name string
-			require.NoError(rows.Scan(&name))
-			names = append(names, name)
-		}
-		require.NoError(rows.Err())
-		return names
-	}
-	assert.Equal([]string{"Projects", "Receipts"}, labelNames(survivor), "other labels still copy to the survivor")
-	assert.Equal([]string{"INBOX", "Receipts", "UNREAD"}, labelNames(historical), "the hidden duplicate keeps its history")
+	assert.Equal([]string{"Projects", "Receipts"}, mailboxLabelNames(t, st, survivor), "other labels still copy to the survivor")
+	assert.Equal([]string{"INBOX", "Receipts", "UNREAD"}, mailboxLabelNames(t, st, historical), "the hidden duplicate keeps its history")
 	var historyInbox, historyUnread int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT
 		SUM(CASE WHEN label_id = ? THEN 1 ELSE 0 END), SUM(CASE WHEN label_id = ? THEN 1 ELSE 0 END)
@@ -330,4 +316,143 @@ func TestMergeKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
 	var recordedSurvivor int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT survivor_message_id FROM source_merge_messages WHERE message_id = ?`), historical).Scan(&recordedSurvivor))
 	assert.Equal(survivor, recordedSurvivor)
+}
+
+// mailboxLabelNames lists a message's label names in order.
+func mailboxLabelNames(t *testing.T, st *store.Store, id int64) []string {
+	t.Helper()
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ? ORDER BY l.name`), id)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		names = append(names, name)
+	}
+	require.NoError(t, rows.Err())
+	return names
+}
+
+func setRFC822ID(t *testing.T, st *store.Store, id int64, rfc822ID string) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id = ?`), rfc822ID, id)
+	require.NoError(t, err)
+}
+
+// Deduplication, like a source merge, leaves a live Gmail survivor's Inbox and
+// Unread state to its own labels, whether the hidden copy is another live
+// copy in the same account or merged history that Gmail later delivered again.
+func TestDedupKeepsLiveGmailSurvivorMailboxState(t *testing.T) {
+	for _, history := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same account", true: "merged history"}[history], func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			live, err := st.GetOrCreateSource("gmail", "live@example.test")
+			require.NoError(err)
+			hiddenSource := live.ID
+			if history {
+				from, err := st.GetOrCreateSource("gmail", "history@example.test")
+				require.NoError(err)
+				hiddenSource = from.ID
+			}
+			label := func(source int64, providerID, name, kind string) int64 {
+				id, err := st.EnsureLabel(t.Context(), source, providerID, name, kind)
+				require.NoError(err)
+				return id
+			}
+			hidden := emailMergeFixtureMessage(t, st, hiddenSource, "copy-a", []string{"recipient@example.test"}, true)
+			setRFC822ID(t, st, hidden, "duplicate@example.test")
+			require.NoError(st.AddMessageLabels(t.Context(), hidden, []int64{
+				label(hiddenSource, "INBOX", "INBOX", "system"), label(hiddenSource, "UNREAD", "UNREAD", "system"),
+				label(hiddenSource, "Label_9", "Receipts", "user"),
+			}))
+			label(live.ID, "INBOX", "INBOX", "system")
+			label(live.ID, "UNREAD", "UNREAD", "system")
+			projects := label(live.ID, "Label_1", "Projects", "user")
+			if history {
+				_, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: hiddenSource, IntoSourceID: live.ID})
+				require.NoError(err)
+			}
+			// Gmail delivers the same mail to the live account, read and archived.
+			survivor := emailMergeFixtureMessage(t, st, live.ID, "copy-b", []string{"recipient@example.test"}, true)
+			setRFC822ID(t, st, survivor, "duplicate@example.test")
+			require.NoError(st.AddMessageLabels(t.Context(), survivor, []int64{projects}))
+			groups, err := st.FindDuplicatesByRFC822ID(t.Context(), live.ID)
+			require.NoError(err)
+			require.Len(groups, 1)
+			preserved, err := st.DuplicateMergePreservesHistoryContext(t.Context(), survivor, []int64{hidden})
+			require.NoError(err)
+			require.True(preserved)
+
+			result, err := st.MergeDuplicates(t.Context(), survivor, []int64{hidden}, "batch-1")
+			require.NoError(err)
+			assert.Equal(1, result.LabelsTransferred)
+			inbox, read := providerMailboxState(t, st, survivor)
+			assert.Equal("outside", inbox)
+			assert.Equal("read", read)
+			assert.Equal([]string{"Projects", "Receipts"}, mailboxLabelNames(t, st, survivor))
+			assert.Equal([]string{"INBOX", "Receipts", "UNREAD"}, mailboxLabelNames(t, st, hidden), "the hidden copy keeps its labels")
+		})
+	}
+}
+
+// A Gmail message is observed only through its own account's provider
+// labels. Labels from another account, or historical labels without a
+// provider ID, do not make an unobserved message outside the Inbox and read.
+func TestProviderMailboxGmailObservationNeedsOwnProviderLabels(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	gmail, err := st.GetOrCreateSource("gmail", "live@example.test")
+	require.NoError(err)
+	other, err := st.GetOrCreateSource("imap", "other@example.test")
+	require.NoError(err)
+
+	// Cross-source deduplication copies an IMAP label.
+	crossSource := emailMergeFixtureMessage(t, st, gmail.ID, "gmail-1", []string{"recipient@example.test"}, true)
+	imapCopy := emailMergeFixtureMessage(t, st, other.ID, "INBOX|1", []string{"recipient@example.test"}, true)
+	setRFC822ID(t, st, crossSource, "cross@example.test")
+	setRFC822ID(t, st, imapCopy, "cross@example.test")
+	work, err := st.EnsureLabel(t.Context(), other.ID, "Work", "Work", "user")
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(t.Context(), imapCopy, []int64{work}))
+	_, err = st.MergeDuplicates(t.Context(), crossSource, []int64{imapCopy}, "batch-1")
+	require.NoError(err)
+	assert.Equal([]string{"Work"}, mailboxLabelNames(t, st, crossSource))
+	inbox, read := providerMailboxState(t, st, crossSource)
+	assert.Equal("unknown", inbox, "another source's label is not a Gmail observation")
+	assert.Equal("unknown", read)
+
+	// A label stored with an empty provider ID is not a provider label either.
+	unnamed := mailboxMergeMessage(t, st, gmail.ID, "gmail-3")
+	var empty int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO labels (source_id, source_label_id, name, label_type) VALUES (?, '', 'Imported', 'user') RETURNING id`), gmail.ID).Scan(&empty))
+	require.NoError(st.AddMessageLabels(t.Context(), unnamed, []int64{empty}))
+	inbox, read = providerMailboxState(t, st, unnamed)
+	assert.Equal("unknown", inbox, "a label without a provider ID is not a Gmail observation")
+	assert.Equal("unknown", read)
+
+	// A source merge moves a history label that has no destination
+	// counterpart, so it loses its provider ID.
+	st = testutil.NewTestStore(t)
+	gmail, err = st.GetOrCreateSource("gmail", "live@example.test")
+	require.NoError(err)
+	history, err := st.GetOrCreateSource("gmail", "history@example.test")
+	require.NoError(err)
+	merged := emailMergeFixtureMessage(t, st, gmail.ID, "gmail-2", []string{"recipient@example.test"}, true)
+	historical := emailMergeFixtureMessage(t, st, history.ID, "history-2", []string{"recipient@example.test"}, true)
+	setRFC822ID(t, st, merged, "merged@example.test")
+	setRFC822ID(t, st, historical, "merged@example.test")
+	receipts, err := st.EnsureLabel(t.Context(), history.ID, "Label_9", "Receipts", "user")
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(t.Context(), historical, []int64{receipts}))
+	result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: history.ID, IntoSourceID: gmail.ID})
+	require.NoError(err)
+	require.Equal(int64(1), result.DuplicatesHidden)
+	assert.Equal([]string{"Receipts"}, mailboxLabelNames(t, st, merged))
+	inbox, read = providerMailboxState(t, st, merged)
+	assert.Equal("unknown", inbox, "a history label without a provider ID is not a Gmail observation")
+	assert.Equal("unknown", read)
 }
