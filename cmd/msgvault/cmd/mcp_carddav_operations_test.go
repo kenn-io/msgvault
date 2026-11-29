@@ -331,6 +331,7 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"resolve_carddav_conflict", "not_found", "not_found", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_conflict_stale", "carddav_conflict_stale", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
+		{"resolve_carddav_conflict", "carddav_inference_review_required", "carddav_inference_review_required", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_upstream_failed", "operation_refused", map[string]any{"conflict_id": 1, "choice": "keep_local"}, true},
 		{"resolve_carddav_conflict", "carddav_remote_protected", "carddav_remote_protected", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},
 		{"resolve_carddav_conflict", "carddav_publication_pending", "carddav_publication_pending", map[string]any{"conflict_id": 1, "choice": "keep_remote"}, false},

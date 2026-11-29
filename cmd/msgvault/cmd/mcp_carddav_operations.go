@@ -94,12 +94,13 @@ func cardDAVRoleRefusal(code string) bool {
 
 // Native recovery and post-prepare stages can return these codes after a
 // remote or local mutation has already occurred; an unpublication can settle
-// an earlier pending create before it finds the publication changed.
+// an earlier pending create before it finds the publication changed. The code
+// is kept so the owner can act on it, such as reviewing inferred fields.
 func cardDAVUncertainRefusals(enabled bool) []string {
 	if !enabled {
 		return nil
 	}
-	return []string{"not_found", "carddav_conflict_stale", "carddav_publication_changed"}
+	return []string{"not_found", "carddav_conflict_stale", "carddav_publication_changed", "carddav_inference_review_required"}
 }
 
 func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, bool, error) {
