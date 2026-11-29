@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -384,8 +385,8 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 		}
 		for j, subject := range []string{"Your verification code is 482913", "Weekly sync"} {
 			_, err = st.PersistMessage(&store.MessagePersistData{
-				Message:      &store.Message{SourceID: source.ID, SourceMessageID: fmt.Sprint(j), MessageType: "calendar_event", Subject: sql.NullString{String: subject, Valid: true}},
-				Conversation: &store.ConversationPersistData{SourceConversationID: fmt.Sprint(j), ConversationType: "calendar", Title: name},
+				Message:      &store.Message{SourceID: source.ID, SourceMessageID: strconv.Itoa(j), MessageType: "calendar_event", Subject: sql.NullString{String: subject, Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: strconv.Itoa(j), ConversationType: "calendar", Title: name},
 				RawFormat:    "ics", Metadata: &sql.NullString{String: `{}`, Valid: true},
 				RawMIME: []byte(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event-%d@example.test\r\nDTSTART:20270302T170000Z\r\nDTEND:20270302T180000Z\r\nATTENDEE;CN=Your verification code is 482913:mailto:guest@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", j)),
 			})
@@ -394,7 +395,7 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 	}
 	server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
 	for _, reveal := range []bool{false, true} {
-		t.Run(fmt.Sprint(reveal), func(t *testing.T) {
+		t.Run(strconv.FormatBool(reveal), func(t *testing.T) {
 			permissions := []string{"calendar.event.read"}
 			if reveal {
 				permissions = append(permissions, "verification.read")

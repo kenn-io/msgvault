@@ -76,37 +76,6 @@ func TestCalendarEventsRoute(t *testing.T) {
 	}
 }
 
-func TestCalendarEventsEditedOccurrence(t *testing.T) {
-	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("gcal", "allowed@example.test")
-	requirements.NoError(err)
-	for _, tc := range []struct{ id, subject, raw string }{
-		{"series", "Your verification code is 482913", `{"id":"series","start":{"dateTime":"2027-03-04T17:00:00Z"},"end":{"dateTime":"2027-03-04T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=4"]}`},
-		{"edited", "Planning", `{"id":"edited","recurringEventId":"series","status":"confirmed","originalStartTime":{"dateTime":"2027-03-07T17:00:00Z"},"start":{"dateTime":"2027-03-07T17:00:00Z"},"end":{"dateTime":"2027-03-07T18:00:00Z"}}`},
-	} {
-		_, err := st.PersistMessage(&store.MessagePersistData{
-			Message:      &store.Message{SourceID: source.ID, SourceMessageID: tc.id, MessageType: "calendar_event", Subject: sql.NullString{String: tc.subject, Valid: true}},
-			Conversation: &store.ConversationPersistData{SourceConversationID: tc.id, ConversationType: "calendar", Title: tc.subject},
-			RawMIME:      []byte(tc.raw), RawFormat: "gcal_json", Metadata: &sql.NullString{String: `{"calendar_id":"example.test"}`, Valid: true},
-		})
-		requirements.NoError(err)
-	}
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Logger: testLogger()})
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	_, token, _, err := srv.agentGrants.Issue("edited", []agentgrant.Permission{agentgrant.PermissionCalendarEventRead}, []agentgrant.SourceRef{{ID: source.ID, Type: "gcal", Identifier: source.Identifier}}, time.Time{})
-	requirements.NoError(err)
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/calendar/events?from=2027-03-07T00:00:00Z&to=2027-03-08T00:00:00Z", nil)
-	r.Header.Set(apiprotocol.AgentTokenHeader, token)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, r)
-	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
-	var page store.CalendarOccurrencePage
-	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
-	requirements.Len(page.Occurrences, 1)
-	assert.Equal(t, "Planning", page.Occurrences[0].Subject)
-}
-
 func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -115,13 +84,18 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 	other, err := st.GetOrCreateSource("gcal", "other@example.test")
 	requirements.NoError(err)
 	for _, src := range []*store.Source{allowed, other} {
-		for _, event := range []struct{ id, subject, raw string }{
-			{"series", src.Identifier + " series", `{"id":"series","start":{"dateTime":"2027-03-04T17:00:00Z"},"end":{"dateTime":"2027-03-04T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"]}`},
-			{"edited", src.Identifier + " edited", `{"id":"edited","recurringEventId":"series","status":"confirmed","originalStartTime":{"dateTime":"2027-03-05T17:00:00Z"},"start":{"dateTime":"2027-03-05T17:00:00Z"},"end":{"dateTime":"2027-03-05T18:00:00Z"}}`},
+		seriesTitle := src.Identifier + " series"
+		if src.ID == allowed.ID {
+			seriesTitle = "482913"
+		}
+		for _, event := range []struct{ id, subject, body, raw string }{
+			{"series", seriesTitle, seriesTitle + "\nWhen: 2027-03-04 17:00 - 18:00\nYour verification code is 482913", `{"id":"series","description":"Your verification code is 482913","start":{"dateTime":"2027-03-04T17:00:00Z"},"end":{"dateTime":"2027-03-04T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"]}`},
+			{"edited", src.Identifier + " edited", src.Identifier + " edited\nWhen: 2027-03-05 17:00 - 18:00", `{"id":"edited","recurringEventId":"series","status":"confirmed","originalStartTime":{"dateTime":"2027-03-05T17:00:00Z"},"start":{"dateTime":"2027-03-05T17:00:00Z"},"end":{"dateTime":"2027-03-05T18:00:00Z"}}`},
 		} {
 			_, err := st.PersistMessage(&store.MessagePersistData{
 				Message:      &store.Message{SourceID: src.ID, SourceMessageID: event.id, MessageType: "calendar_event", Subject: sql.NullString{String: event.subject, Valid: true}},
 				Conversation: &store.ConversationPersistData{SourceConversationID: event.id, ConversationType: "calendar", Title: event.subject},
+				BodyText:     sql.NullString{String: event.body, Valid: true},
 				RawMIME:      []byte(event.raw), RawFormat: "gcal_json", Metadata: &sql.NullString{String: `{"calendar_id":"example.test"}`, Valid: true},
 			})
 			requirements.NoError(err)
@@ -138,8 +112,9 @@ func TestCalendarEventsAgentSourceScopeRealStore(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.CreateCollection("selected-calendar", "", []int64{allowed.ID})
 	requirements.NoError(err)
-	selected := map[string]int64{allowed.Identifier + " series": allowed.ID, allowed.Identifier + " edited": allowed.ID}
-	all := map[string]int64{allowed.Identifier + " series": allowed.ID, allowed.Identifier + " edited": allowed.ID, other.Identifier + " series": other.ID, other.Identifier + " edited": other.ID}
+	// Description-only verification cues leave the bare and edited titles visible.
+	selected := map[string]int64{"482913": allowed.ID, allowed.Identifier + " edited": allowed.ID}
+	all := map[string]int64{"482913": allowed.ID, allowed.Identifier + " edited": allowed.ID, other.Identifier + " series": other.ID, other.Identifier + " edited": other.ID}
 	for _, tc := range []struct {
 		name, header, token, query string
 		want                       map[string]int64
