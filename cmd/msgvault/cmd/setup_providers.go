@@ -1479,7 +1479,7 @@ func planServerVisual(loaded *config.Config, options setupProvidersOptions) setu
 	if !sameProviderOrigin(m.Endpoint, options.embeddingServer) {
 		candidate.APIKeyEnv = ""
 	}
-	if err := candidate.ValidateWithValidatedKitEndpoint(); err != nil {
+	if err := candidate.Validate(); err != nil {
 		lane.Action, lane.Reason = planActionKeep, err.Error()
 		return lane
 	}

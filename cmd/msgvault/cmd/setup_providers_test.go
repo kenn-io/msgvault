@@ -1719,26 +1719,42 @@ api_key_env = "SERVER_KEY"
 }
 
 func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
-	for _, args := range [][]string{
-		{"providers", "--embedding-server", "https://server.example/v1"},
-		{"providers", "--embedding-server", "https://server.example/v1", "--embedding-model", "m"},
-		serverSetupArgs(" ", 3),
-		serverSetupArgs("m", 0),
-		{"providers", "--embedding-server", "", "--embedding-model", "", "--embedding-dimensions", "0"},
-		{"providers", "--embedding-server", "https://server.example/v1/embed", "--embedding-model", "m", "--embedding-dimensions", "3"},
-		serverSetupArgs("m", 3, "--local-embeddings"),
+	for _, tc := range []struct {
+		args    []string
+		wantErr string
+	}{
+		{[]string{"providers", "--embedding-server", "https://server.example/v1"}, "required together"},
+		{[]string{"providers", "--embedding-server", "https://server.example/v1", "--embedding-model", "m"}, "required together"},
+		{serverSetupArgs(" ", 3), "required together"},
+		{serverSetupArgs("m", 0), "required together"},
+		{[]string{"providers", "--embedding-server", "", "--embedding-model", "", "--embedding-dimensions", "0"}, "required together"},
+		{[]string{"providers", "--embedding-server", "https://server.example/v1/embed", "--embedding-model", "m", "--embedding-dimensions", "3"}, "must be a base URL"},
+		{serverSetupArgs("m", 3, "--local-embeddings"), "none of the others can be"},
 	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			content := serverSetupOllamaText
 			f := newSetupProvidersFixture(t, content)
-			_, err := f.run(t, append(args, "--yes")...)
-			require.Error(t, err)
+			_, err := f.run(t, append(tc.args, "--yes")...)
+			require.ErrorContains(t, err, tc.wantErr)
 			assert.Equal(t, content, f.readConfig(t))
 		})
 	}
 }
 
 func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
+	sameEndpoint := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "https://server.example/v1"
+model = "nomic-embed-text"
+dimension = 768
+[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+`)
+	_, err := runServerSetup(t, sameEndpoint.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
 	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.people]
 enabled = true
 retention_posture = "no retention"
@@ -1747,7 +1763,7 @@ training_posture = "no training"
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
-	_, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
 	require.ErrorContains(t, err, "--retention-posture")
 	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
 	require.NoError(t, err)
@@ -1921,20 +1937,4 @@ func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, saved, f.readConfig(t))
 	assert.Equal(t, []string{"restart", "text"}, steps.calls)
-}
-
-func TestEmbeddingServerPeoplePosturesRequiredWhenFormatChanges(t *testing.T) {
-	f := newSetupProvidersFixture(t, `[vector]
-enabled = true
-[vector.embeddings]
-endpoint = "https://server.example/v1"
-model = "nomic-embed-text"
-dimension = 768
-[vector.people]
-enabled = true
-retention_posture = "no retention"
-training_posture = "no training"
-`)
-	_, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--yes")...)
-	require.ErrorContains(t, err, "--retention-posture")
 }

@@ -689,14 +689,7 @@ func (c *Config) Validate() error {
 // the provider and pinned destination before it reads or sends a credential.
 func (m MultimodalConfig) Validate() error { return m.validate() }
 
-// ValidateWithValidatedKitEndpoint checks a Kit configuration whose endpoint was already validated.
-func (m MultimodalConfig) ValidateWithValidatedKitEndpoint() error {
-	return m.validateKitEndpoint(false)
-}
-
-func (m MultimodalConfig) validate() error { return m.validateKitEndpoint(true) }
-
-func (m MultimodalConfig) validateKitEndpoint(checkEndpoint bool) error {
+func (m MultimodalConfig) validate() error {
 	if m.APIKeyEnv != "" && !envutil.ValidName(m.APIKeyEnv) {
 		return fmt.Errorf("vector.multimodal.api_key_env: must be a valid environment variable name, got %q", m.APIKeyEnv)
 	}
@@ -707,10 +700,8 @@ func (m MultimodalConfig) validateKitEndpoint(checkEndpoint bool) error {
 		return errors.New("vector.multimodal: at least one document media type must be enabled")
 	}
 	if m.UsesKit() {
-		if checkEndpoint {
-			if err := (embedconfig.Deployment{API: embedconfig.API(m.Provider), BaseURL: m.Endpoint, TrustPrivateNetwork: true}).Validate(); err != nil {
-				return fmt.Errorf("vector.multimodal.endpoint: %w", err)
-			}
+		if err := (embedconfig.Deployment{API: embedconfig.API(m.Provider), BaseURL: m.Endpoint, TrustPrivateNetwork: true}).Validate(); err != nil {
+			return fmt.Errorf("vector.multimodal.endpoint: %w", err)
 		}
 		if strings.TrimSpace(m.Model) == "" {
 			return errors.New("vector.multimodal.model: required")

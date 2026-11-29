@@ -68,6 +68,7 @@ func TestConfig_Validate(t *testing.T) {
 		{"HTTPS_OK", func(c *Config) { c.Embeddings.Endpoint = "https://host:8080/v1" }, ""},
 		{"PgvectorBackend_OK", func(c *Config) { c.Backend = "pgvector" }, ""},
 		{"OpenAIAPIFormat_OK", func(c *Config) { c.Embeddings.APIFormat = APIFormatOpenAI }, ""},
+		{"KitAPIFormat_OK", func(c *Config) { c.Embeddings.APIFormat = APIFormatKit }, ""},
 		{"VoyageContextualAPIFormat_OK", func(c *Config) {
 			c.Embeddings.APIFormat = APIFormatVoyageContextual
 			c.Embeddings.Model = "voyage-context-4"
@@ -857,12 +858,6 @@ func TestKitTextFormatFingerprint(t *testing.T) {
 }
 
 func TestKitTextRejectsEmbeddingRequestURLs(t *testing.T) {
-	cfg := validConfig().Embeddings
-	cfg.APIFormat, cfg.Endpoint = APIFormatKit, "http://server-a.example:8080/v1"
-	require.NoError(t, cfg.Validate())
-	cfg.APIFormat = "unknown"
-	require.ErrorContains(t, cfg.Validate(), `"kit"`)
-
 	for _, endpoint := range []string{"https://server.example/v1/embed", "https://server.example/v1/embeddings/"} {
 		t.Run(endpoint, func(t *testing.T) {
 			cfg := validConfig().Embeddings

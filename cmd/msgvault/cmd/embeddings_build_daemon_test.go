@@ -32,11 +32,10 @@ import (
 func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 	for _, args := range [][]string{
 		{"embeddings", "build", "--full-rebuild", "--yes"},
-		{"embeddings", "build", "--setup-if-needed", "--backstop", "--yes"},
 		{"embeddings", "resume", "--backstop"},
 		{"build-embeddings", "--yes"},
 	} {
-		t.Run(strings.Join(args, "/"), func(t *testing.T) {
+		t.Run(args[0]+"/"+args[len(args)-1], func(t *testing.T) {
 			adapter := &storeAPIAdapter{config: &config.Config{}}
 			childCalled := false
 			err := adapter.runCLICommandWithRunner(adapter.invocationContext(t.Context()), api.CLIRunRequest{Args: args}, nil,

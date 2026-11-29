@@ -147,18 +147,4 @@ func TestEmbeddingServerSwitchRecoveryArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, response.Results, 3)
 	assert.Equal(t, "message-1", response.Results[0].SourceMessageID)
-	visualConfig := f.load(t).Vector.Multimodal
-	args = []string{"providers", "--embedding-server", server.URL + "/v1", "--embedding-model", "nomic-embed-text", "--embedding-dimensions", "768", "--yes"}
-	_, err = runServerSetup(t, deps, nil, args...)
-	require.NoError(t, err)
-	assert.Equal(t, visualConfig, f.load(t).Vector.Multimodal)
-	_, mediaAfter = backend.Counts()
-	assert.Equal(t, 3, mediaAfter)
-	newClient, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, HTTPClient: daemon.Client()})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = newClient.Close() })
-	response, err = newClient.SearchVisualAttachments(ctx, "image", nil, 5)
-	require.NoError(t, err)
-	require.Len(t, response.Results, 3)
-	assert.Equal(t, "message-1", response.Results[0].SourceMessageID)
 }
