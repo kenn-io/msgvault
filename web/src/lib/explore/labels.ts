@@ -185,7 +185,7 @@ function kindPresentation(icon: string, label: string): EntryKindPresentation {
 // (internal/identityindex/schema.go).
 export const CHAT_MESSAGE_TYPES = new Set([
   'chat', 'text', 'google_chat', 'whatsapp', 'imessage', 'sms', 'mms', 'rcs',
-  'google_voice_text', 'teams', 'discord', 'beeper', 'slack', 'inline', 'fbmessenger', 'matrix', 'chatwoot', 'telegram', 'x_dm', 'tiktok_export', 'linkedin',
+  'google_voice_text', 'teams', 'discord', 'beeper', 'slack', 'inline', 'fbmessenger', 'matrix', 'chatwoot', 'telegram', 'x_dm', 'line', 'tiktok_export', 'linkedin',
   'facebook_comments',
   'instagram_comments',
   'instagram_mentions',
