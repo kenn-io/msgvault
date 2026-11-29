@@ -64,7 +64,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		{"slack", "get_slack_sync_policy", false},
 		{"imap", "draft_reply", false},
 		{"teams", "draft_compose", false}, {"discord", "draft_compose", false},
-		{"whatsapp", "find_chat", false}, {"telegram", "find_chat", false}, {"matrix", "find_chat", false},
+		{"whatsapp", "find_chat", false}, {"signal", "find_chat", true}, {"telegram", "find_chat", false}, {"matrix", "find_chat", false},
 		{"apple_messages", "find_chat", false}, {"synctech_sms", "find_chat", false}, {"imazing_csv", "find_chat", false},
 		{"facebook_messenger", "find_chat", false}, {"discord_package", "find_chat", true},
 		{"tiktok_export", "find_chat", true},

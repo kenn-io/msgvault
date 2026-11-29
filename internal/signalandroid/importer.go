@@ -207,9 +207,8 @@ func (r *run) resolveSelf(ctx context.Context) error {
 	}
 	if r.selfRecipientID < 0 {
 		for id, recipient := range r.recipients {
-			if recipient.GroupID == "" && recipient.E164 == r.opts.Phone {
+			if recipient.GroupID == "" && recipient.E164 == r.opts.Phone && (r.selfRecipientID < 0 || id < r.selfRecipientID) {
 				r.selfRecipientID = id
-				break
 			}
 		}
 		if r.selfRecipientID < 0 {
@@ -483,6 +482,9 @@ func (r *run) sharedChats(ctx context.Context, aci string, archived map[string]b
 	pid, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, ACIIdentifierType, aci)
 	if err != nil {
 		return nil, fmt.Errorf("look up Signal chat participant: %w", err)
+	}
+	if pid == 0 {
+		return nil, nil
 	}
 	shared, err := r.imp.store.SharedConversationsContext(ctx, r.participants[r.selfRecipientID], pid)
 	var keys []string
@@ -805,7 +807,7 @@ func (r *run) writeMessage(
 	if err != nil {
 		return 0, err
 	}
-	if mediaMissing == 0 {
+	if archivedID != 0 && mediaMissing == 0 {
 		if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
 			return 0, err
 		}

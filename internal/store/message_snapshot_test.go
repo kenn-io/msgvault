@@ -56,7 +56,7 @@ func TestPersistMessageAttachmentsAndReactions(t *testing.T) {
 
 	// A reaction failure must roll back text and attachment additions together.
 	data.BodyText.String = "Failed replacement"
-	data.Attachments = []store.AttachmentWrite{{Filename: "new.jpg", MIMEType: "image/jpeg", StoragePath: "new.jpg", SourcePartKey: "signal:attachment:new:0"}}
+	data.Attachments = []store.AttachmentWrite{{Filename: "new.jpg", MIMEType: "image/jpeg", ContentHash: "new-hash", StoragePath: "new.jpg", SourcePartKey: "signal:attachment:new:0"}}
 	query := `CREATE TRIGGER fail_reaction_snapshot BEFORE INSERT ON reactions BEGIN SELECT RAISE(ABORT, 'reaction failure'); END`
 	if f.Store.IsPostgreSQL() {
 		_, err := f.Store.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_reaction_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reaction failure'; END $$`)

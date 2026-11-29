@@ -2879,8 +2879,9 @@ See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
 ## import-signal
 
-Import a Signal Android backup that signalbackup-tools decrypted into a
-directory. Pass the directory or its `database.sqlite` file.
+Not in the latest release yet. Import a Signal Android backup that
+signalbackup-tools decrypted into a directory. Pass the directory or its
+`database.sqlite` file.
 
 ```bash
 msgvault import-signal <directory | database.sqlite> --phone <your-number>
