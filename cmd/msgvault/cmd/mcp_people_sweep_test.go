@@ -319,3 +319,19 @@ func TestPeopleSweepFixedArgumentsAndSafeErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestPeopleSweepRunDaemonUnavailableIsDefiniteRefusal(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client.EnableLocalDaemonRecovery(func(context.Context) (daemonclient.LocalDaemonEndpoint, error) {
+		return daemonclient.LocalDaemonEndpoint{}, errors.New("synthetic discovery failure")
+	})
+	backend := &daemonMCPOperations{client: client, supported: []string{"run_people_sweep"}}
+	result, err := backend.ExecuteOperation(t.Context(), "run_people_sweep", map[string]any{"limit": 1, "provider_fingerprint": strings.Repeat("a", 64)})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	assert.JSONEq(t, `{"error":"daemon_unavailable","operation_may_have_completed":false}`, sweepResultJSON(t, result))
+}

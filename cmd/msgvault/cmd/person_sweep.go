@@ -325,11 +325,11 @@ func writePersonSweepStatus(w io.Writer, output personSweepStatusOutput, jsonOut
 		oldestDirty = output.OldestDirtyAt.UTC().Format(time.RFC3339)
 	}
 	_, err := fmt.Fprintf(w,
-		"Enabled: %t\nSchedule: %s\nDirty: %d\nLeased: %d\nRetry: %d\nOldest dirty: %s\nJournal high water: %d\nCursor high water: %d\nProgram: %s\nCatalog: %s\nProvider: %s\nLast failure: %s\n",
+		"Enabled: %t\nSchedule: %s\nDirty: %d\nLeased: %d\nRetry: %d\nOldest dirty: %s\nJournal high water: %d\nCursor high water: %d\nProgram: %s\nCatalog: %s\nProvider: %s\nProvider name: %s\nWork batch size: %d\nLast failure: %s\n",
 		output.Enabled, output.Schedule, output.DirtyCount, output.LeasedCount,
 		output.RetryCount, oldestDirty, output.JournalHighWater, output.CursorHighWater,
 		output.ProgramFingerprint, output.CatalogFingerprint, output.ProviderFingerprint,
-		output.LastFailure)
+		output.Provider, output.WorkBatchSize, output.LastFailure)
 	if err != nil {
 		return fmt.Errorf("write person sweep status: %w", err)
 	}

@@ -162,6 +162,9 @@ func (b *daemonMCPOperations) runPeopleSweepCLI(ctx context.Context, name string
 	body := generated.RunCLIBody{Args: argv}
 	response, err := b.client.DoGeneratedStreamingRequestWithContext(ctx, http.MethodPost, "/api/v1/cli/run", &generated.RunCLIRequestOptions{Body: &body})
 	if err != nil {
+		if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
+			return nil, local.APIErrorCode(), false
+		}
 		return nil, "operation_failed", writes
 	}
 	defer func() { _ = response.Body.Close() }()
