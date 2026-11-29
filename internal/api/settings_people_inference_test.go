@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -658,14 +657,15 @@ func TestPeopleInferenceSettingsCanOmitCredentialStatus(t *testing.T) {
 	srv.cfg.HomeDir = t.TempDir()
 	srv.cfg.Data.DataDir = srv.cfg.HomeDir
 	tokensDir := srv.cfg.TokensDir()
-	before, err := providercredentials.Read(tokensDir)
+	// Secure the parent before creating the legacy child so its Windows
+	// access survives the next credential store write.
+	empty, err := providercredentials.Read(tokensDir)
 	require.NoError(t, err)
-	if runtime.GOOS == "windows" {
-		// Secure the parent directory before creating the legacy child so
-		// Windows does not strip the child's inherited access during import.
-		before, err = providercredentials.Delete(tokensDir, before.ETag, providercredentials.PeopleProviderID("unused-fixture"))
-		require.NoError(t, err)
-	}
+	unused := providercredentials.PeopleProviderID("unused-fixture")
+	absent, err := empty.Revision(unused)
+	require.NoError(t, err)
+	before, err := providercredentials.DeleteIfRevision(tokensDir, absent, unused, func() error { return nil })
+	require.NoError(t, err)
 	legacyPath := filepath.Join(tokensDir, "people-providers", "remote.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(legacyPath), 0o700))
 	legacy := []byte(`{"scheme":"bearer","value":"synthetic-legacy-key"}`)
