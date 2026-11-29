@@ -288,6 +288,12 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	assert.NotContains(limited.capabilities(), "resolve_carddav_conflict")
 	assert.NotContains(limited.capabilities(), "unpublish_carddav_person")
 	assert.Contains(limited.capabilities(), "list_carddav_books")
+	// Each missing dependency starts from the daemon's full capabilities.
+	full, err := backend.client.MCPCapabilities(t.Context())
+	require.NoError(err)
+	for _, name := range []string{"update_carddav_book_roles", "resolve_carddav_conflict", "unpublish_carddav_person"} {
+		require.Contains(newDaemonMCPOperations(backend.client, full).capabilities(), name)
+	}
 	for _, tc := range []struct {
 		missing string
 		dropped []string
@@ -296,8 +302,8 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 		{"getCardDAVConflict", []string{"get_carddav_conflict", "resolve_carddav_conflict"}},
 		{"getCardDAVPublication", []string{"unpublish_carddav_person"}},
 	} {
-		copyCaps := *caps
-		copyCaps.Routes = slices.DeleteFunc(slices.Clone(caps.Routes), func(r apiprotocol.MCPRouteDescriptor) bool { return r.OperationID == tc.missing })
+		copyCaps := *full
+		copyCaps.Routes = slices.DeleteFunc(slices.Clone(full.Routes), func(r apiprotocol.MCPRouteDescriptor) bool { return r.OperationID == tc.missing })
 		pruned := newDaemonMCPOperations(backend.client, &copyCaps).capabilities()
 		for _, name := range tc.dropped {
 			assert.NotContains(pruned, name, tc.missing)
