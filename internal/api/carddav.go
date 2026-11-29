@@ -766,6 +766,14 @@ type CardDAVBookRolesRequest struct {
 	WriteTarget  *bool `json:"write_target" nullable:"false"`
 	Subscribed   *bool `json:"subscribed" nullable:"false"`
 	LookupSource *bool `json:"lookup_source" nullable:"false"`
+	// Expected refuses the change with carddav_roles_changed unless the
+	// book's roles and the write target still match what the caller read.
+	Expected *CardDAVBookRolesExpectation `json:"expected,omitempty" nullable:"false"`
+}
+type CardDAVBookRolesExpectation struct {
+	Subscribed        *bool  `json:"subscribed" nullable:"false"`
+	LookupSource      *bool  `json:"lookup_source" nullable:"false"`
+	WriteTargetBookID *int64 `json:"write_target_book_id" nullable:"false" minimum:"0" doc:"Current write-target book ID, or 0 when there is none"`
 }
 type CardDAVPublicationResponse struct {
 	PersonID         int64                               `json:"person_id" minimum:"1"`
@@ -1409,6 +1417,8 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
 		writeError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
+	case errors.Is(err, store.ErrCardDAVRolesChanged):
+		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
 		writeError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
 	case errors.Is(err, store.ErrCardDAVStalePlan),
@@ -1571,8 +1581,16 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
+	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource}
+	if e := req.Expected; e != nil {
+		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")
+			return
+		}
+		roles.Expected = &store.CardDAVBookRoleExpectation{IsSubscribed: *e.Subscribed, IsLookupSource: *e.LookupSource, WriteTargetBookID: *e.WriteTargetBookID}
+	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
-	if err = svc.SetBookRoles(r.Context(), id, carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource}); err != nil {
+	if err = svc.SetBookRoles(r.Context(), id, roles); err != nil {
 		s.writeCardDAVOperationError(w, err, "CardDAV role update failed")
 		return
 	}

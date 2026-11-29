@@ -375,7 +375,7 @@ func TestCurrentPublicationApprovalScopeChangesAfterUnpublishAndNewTarget(t *tes
 	require.NoError(err)
 	require.Greater(updatedAccount.ConnectionGeneration, account.ConnectionGeneration)
 	require.Len(books, 2)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}, nil))
 	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
 	require.ErrorIs(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken), store.ErrCardDAVReviewStale)
 	fresh, err := service.PreviewPublication(t.Context(), personID)
@@ -605,7 +605,7 @@ func TestImportConnectionIdentityChangeReviewsExposedInferredFullName(t *testing
 			require.NotEqual(publicationBook.AccountID, importBook.AccountID)
 			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), importBook.ID, store.CardDAVBookRoles{
 				IsSubscribed: true, IsLookupSource: true,
-			}))
+			}, nil))
 			books, err = st.ListCardDAVAddressBooksContext(t.Context(), account.ID)
 			require.NoError(err)
 			require.Len(books, 1)
@@ -705,7 +705,7 @@ func TestKeepRemoteFullNameRemovalReviewsInferredNameInAnotherBook(t *testing.T)
 			require.Len(books, 2)
 			importBook := books[1]
 			require.NotEqual(publicationBook.ID, importBook.ID)
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), importBook.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), importBook.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
 			mapping, err := st.GetCardDAVResourceContext(t.Context(), importBook.ID, server.URL+imported.href)

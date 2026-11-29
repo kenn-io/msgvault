@@ -27,7 +27,7 @@ func (m *cardDAVManagerOperations) SetBookRoles(ctx context.Context, id int64, r
 	m.controller.saveLock().Lock()
 	defer m.controller.saveLock().Unlock()
 	return m.controller.store.SetCardDAVBookRolesContext(ctx, id, store.CardDAVBookRoles{
-		IsWriteTarget: roles.WriteTarget, IsSubscribed: roles.Subscribed, IsLookupSource: roles.LookupSource})
+		IsWriteTarget: roles.WriteTarget, IsSubscribed: roles.Subscribed, IsLookupSource: roles.LookupSource}, roles.Expected)
 }
 
 func (m *cardDAVManagerOperations) forBook(ctx context.Context, id int64) (CardDAVOperations, error) {

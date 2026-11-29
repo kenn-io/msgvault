@@ -6,6 +6,9 @@ import "strings"
 // A nil snapshot preserves the catalog for embedders without archive discovery.
 type ArchiveFamilies struct {
 	Calendar, CalendarRecords, Meetings, Chat, Slack, Drafts, CardDAV, Kata bool
+	// CardDAVSaved also counts orphaned saved connections, whose stored books,
+	// runs and conflicts remain readable without a configured connection.
+	CardDAVSaved bool
 }
 
 func (f *ArchiveFamilies) allows(name string) bool {
@@ -34,5 +37,5 @@ func (f *ArchiveFamilies) allows(name string) bool {
 	case ToolGetCardDAVPublication, ToolPreviewCardDAVPublication, ToolApproveCardDAVPublication, ToolSyncCardDAV, ToolGetCardDAVSyncStatus:
 		return f.CardDAV
 	}
-	return true
+	return !strings.Contains(name, "_carddav_") || f.CardDAVSaved
 }

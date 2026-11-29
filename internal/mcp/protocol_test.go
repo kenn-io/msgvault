@@ -399,8 +399,8 @@ func TestMCPHTTPConfirmationWritesRequireModernProtocol(t *testing.T) {
 		AllowPersonMerges: true, AllowCardDAVWrites: true, AllowIdentityScoring: true,
 		Calendar: calendar, AllowCalendarWrites: true,
 		Operations:             operationalTestBackend{},
-		OperationCapabilities:  []string{"get_source_scheduler_status", "sync_source", "update_slack_sync_policy", "set_person_display_name", "list_open_loops", "close_open_loop", "snooze_open_loop", "reopen_open_loop", "get_import_job", "create_import_job", "get_enrichment_policy", "update_enrichment_policy"},
-		OperationWriteFamilies: []OperationFamily{OperationFamilySources, OperationFamilyRecords, OperationFamilyLoops, OperationFamilyImports, OperationFamilyEnrichmentSettings},
+		OperationCapabilities:  []string{"get_source_scheduler_status", "sync_source", "update_slack_sync_policy", "set_person_display_name", "list_open_loops", "close_open_loop", "snooze_open_loop", "reopen_open_loop", "get_import_job", "create_import_job", "get_enrichment_policy", "update_enrichment_policy", "list_carddav_books", "update_carddav_book_roles", "resolve_carddav_conflict", "unpublish_carddav_person"},
+		OperationWriteFamilies: []OperationFamily{OperationFamilySources, OperationFamilyRecords, OperationFamilyLoops, OperationFamilyImports, OperationFamilyEnrichmentSettings, OperationFamilyCardDAV},
 		PeopleBackend:          &namedPromotionTestBackend{recordingPeopleBackend: &recordingPeopleBackend{}}, AllowProfileWrites: true,
 	}
 	handler := newMCPHTTPServer(opts, HTTPOptions{AllowWrites: true}).Handler
@@ -435,6 +435,7 @@ func TestMCPHTTPConfirmationWritesRequireModernProtocol(t *testing.T) {
 			assert.Contains(names, "list_open_loops")
 			assert.Contains(names, "get_import_job")
 			assert.Contains(names, "get_enrichment_policy")
+			assert.Contains(names, "list_carddav_books")
 			assert.Contains(names, ToolPromotePerson)
 			tools, ok := listed.Result["tools"].([]any)
 			require.True(t, ok)
@@ -450,7 +451,7 @@ func TestMCPHTTPConfirmationWritesRequireModernProtocol(t *testing.T) {
 					}
 				}
 			}
-			for _, name := range []string{ToolAcceptIdentityMatch, ToolRejectIdentityMatch, ToolScoreIdentityMatches, ToolMergePerson, ToolApproveCardDAVPublication, ToolSyncCardDAV, "calendar_create", "calendar_update", "calendar_delete", "calendar_move", "calendar_respond", "sync_source", "update_slack_sync_policy", "set_person_display_name", "close_open_loop", "snooze_open_loop", "reopen_open_loop", "create_import_job", "update_enrichment_policy"} {
+			for _, name := range []string{ToolAcceptIdentityMatch, ToolRejectIdentityMatch, ToolScoreIdentityMatches, ToolMergePerson, ToolApproveCardDAVPublication, ToolSyncCardDAV, "calendar_create", "calendar_update", "calendar_delete", "calendar_move", "calendar_respond", "sync_source", "update_slack_sync_policy", "set_person_display_name", "close_open_loop", "snooze_open_loop", "reopen_open_loop", "create_import_job", "update_enrichment_policy", "update_carddav_book_roles", "resolve_carddav_conflict", "unpublish_carddav_person"} {
 				if version == task3ModernProtocolVersion {
 					assert.Contains(names, name)
 				} else {

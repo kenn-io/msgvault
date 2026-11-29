@@ -57,6 +57,7 @@ func discoverMCPFamilies(ctx context.Context, st *daemonclient.Client, log *slog
 		log.Warn("MCP CardDAV tools hidden because connection discovery failed", "error", err)
 	} else {
 		for _, connection := range connections.JSON200.Connections {
+			families.CardDAVSaved = true
 			if !connection.Orphaned {
 				families.CardDAV = true
 			}

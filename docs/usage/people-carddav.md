@@ -286,6 +286,13 @@ false. Only one book across all connections can be the write target. If
 publications, pending writes, or conflicts still depend on a book, msgvault
 rejects incompatible role changes until you resolve those dependencies.
 
+An API client can send `expected` with
+`PATCH /api/v1/carddav/books/{id}`: the book's current `subscribed` and
+`lookup_source` roles and the current `write_target_book_id` (`0` when there
+is none). If any of them changed since the client read them, the daemon makes
+no change and returns `409 carddav_roles_changed`. This needs API schema
+5.31.0 or newer.
+
 ## Connect cards to archived identities
 
 After upgrading to a version with participant binding, the next CardDAV sync

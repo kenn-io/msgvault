@@ -215,9 +215,20 @@ func TestMCPArchiveIntegrationProbes(t *testing.T) {
 				if tc.failed != "" {
 					assert.Equal(10*time.Second, time.Since(started))
 				}
-				listed := archiveMCPCatalog(t, mcpserver.ServeOptions{Calendar: client, PersonCardDAV: client, Kata: client, KataLookup: true, PersonAgendaBackend: client, Families: families})
+				listed := archiveMCPCatalog(t, mcpserver.ServeOptions{Calendar: client, PersonCardDAV: client, Kata: client, KataLookup: true, PersonAgendaBackend: client, Families: families, Operations: &daemonMCPOperations{client: client, supported: []string{"list_carddav_connections"}}, OperationCapabilities: []string{"list_carddav_connections"}})
 				assert.Equal(tc.failed != "/api/v1/sources/status", slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "calendar_freebusy" }))
-				assert.Equal(tc.carddav, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "get_carddav_publication" }))
+				for _, name := range []string{"get_carddav_publication", "get_carddav_sync_status"} {
+					assert.Equal(tc.carddav, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == name }), name)
+				}
+				assert.Equal(tc.carddav || tc.name == "orphaned CardDAV", slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "list_carddav_connections" }))
+				if tc.name == "orphaned CardDAV" {
+					backend := &daemonMCPOperations{client: client, supported: []string{"list_carddav_connections"}}
+					result, err := backend.ExecuteOperation(t.Context(), "list_carddav_connections", nil)
+					require.NoError(err)
+					connections := operationOutput[mcpserver.CardDAVConnections](t, result)
+					require.Len(connections.Connections, 1)
+					assert.True(connections.Connections[0].Orphaned)
+				}
 				assert.Equal(tc.kata, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "get_person_agenda" }))
 				assert.Equal(tc.kata, slices.ContainsFunc(listed.Tools, func(tool *sdkmcp.Tool) bool { return tool.Name == "find_kata_issues" }))
 			})

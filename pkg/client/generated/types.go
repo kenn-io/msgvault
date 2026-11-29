@@ -1670,10 +1670,38 @@ func (c CardDAVBookResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
-type CardDAVBookRolesRequest struct {
+type CardDAVBookRolesExpectation struct {
 	LookupSource bool `json:"lookup_source"`
 	Subscribed   bool `json:"subscribed"`
-	WriteTarget  bool `json:"write_target"`
+
+	// WriteTargetBookID Current write-target book ID, or 0 when there is none
+	WriteTargetBookID int64 `json:"write_target_book_id" validate:"gte=0"`
+}
+
+func (c CardDAVBookRolesExpectation) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CardDAVBookRolesRequest struct {
+	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
+	LookupSource bool                         `json:"lookup_source"`
+	Subscribed   bool                         `json:"subscribed"`
+	WriteTarget  bool                         `json:"write_target"`
+}
+
+func (c CardDAVBookRolesRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if c.Expected != nil {
+		if v, ok := any(c.Expected).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Expected", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CardDAVBooksResponse struct {

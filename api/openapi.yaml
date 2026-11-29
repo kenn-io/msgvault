@@ -1875,9 +1875,28 @@ components:
         - lookup_source
         - needs_full_reconcile
       type: object
+    CardDAVBookRolesExpectation:
+      additionalProperties: false
+      properties:
+        lookup_source:
+          type: boolean
+        subscribed:
+          type: boolean
+        write_target_book_id:
+          description: Current write-target book ID, or 0 when there is none
+          format: int64
+          minimum: 0
+          type: integer
+      required:
+        - subscribed
+        - lookup_source
+        - write_target_book_id
+      type: object
     CardDAVBookRolesRequest:
       additionalProperties: false
       properties:
+        expected:
+          $ref: "#/components/schemas/CardDAVBookRolesExpectation"
         lookup_source:
           type: boolean
         subscribed:

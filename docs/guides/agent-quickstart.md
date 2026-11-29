@@ -255,7 +255,10 @@ backend checks for action permissions, source scope, and sender identity, and
 | `calendar_respond` | calendar_write | `--allow-calendar-writes` | backend-dependent |
 | `calendar_update` | calendar_write | `--allow-calendar-writes` | backend-dependent |
 | `approve_carddav_publication` | carddav_write | `--allow-carddav-writes` | owner-only |
+| `resolve_carddav_conflict` | carddav_write | `--allow-carddav-writes` | owner-only |
 | `sync_carddav` | carddav_write | `--allow-carddav-writes` | owner-only |
+| `unpublish_carddav_person` | carddav_write | `--allow-carddav-writes` | owner-only |
+| `update_carddav_book_roles` | carddav_write | `--allow-carddav-writes` | owner-only |
 | `patch_person_record` | curated_write | `--allow-curated-writes` | owner-only |
 | `update_enrichment_policy` | enrichment_settings_write | `--allow-enrichment-settings-writes` | owner-only |
 | `accept_identity_match` | identity_decision | `--allow-identity-decisions` | owner-only |
@@ -288,6 +291,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_attachment` | read | — | attachment.read |
 | `get_attribute_definition` | read | — | owner-only |
 | `get_cache_build_status` | read | — | owner-only |
+| `get_carddav_conflict` | read | — | owner-only |
 | `get_carddav_publication` | read | — | owner-only |
 | `get_carddav_sync_status` | read | — | owner-only |
 | `get_deletion` | read | — | owner-only |
@@ -326,6 +330,10 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_stats` | read | — | stats.read |
 | `list_attribute_definitions` | read | — | owner-only |
 | `list_calendar_events` | read | — | calendar.event.read |
+| `list_carddav_books` | read | — | owner-only |
+| `list_carddav_conflicts` | read | — | owner-only |
+| `list_carddav_connections` | read | — | owner-only |
+| `list_carddav_runs` | read | — | owner-only |
 | `list_changes` | read | — | search.read |
 | `list_deletions` | read | — | owner-only |
 | `list_directory_people` | read | — | owner-only |
