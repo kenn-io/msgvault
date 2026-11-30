@@ -26,6 +26,9 @@ func (s *Syncer) Incremental(ctx context.Context, source *store.Source) (summary
 	if source == nil {
 		return nil, errors.New("no source provided - run full sync first")
 	}
+	if s.opts.RefreshLabels {
+		return nil, errors.New("label refresh requires a full sync")
+	}
 	return s.runWithSyncExecution(ctx, source.ID, func(execution *store.SyncExecution) (*gmail.SyncSummary, error) {
 		prior, err := s.store.GetLatestCheckpointedSync(source.ID)
 		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
@@ -458,6 +461,15 @@ func (s *Syncer) replayAcquisitionFailures(
 	if err != nil {
 		return nil, fmt.Errorf("check replay messages: %w", err)
 	}
+	// An archived message whose original is missing is restored even in Spam
+	// or Trash; only new mail there is skipped.
+	var archived map[string]int64
+	if s.opts.GmailSkipSpamTrash {
+		archived, err = s.store.MessageExistsBatchContext(ctx, sourceID, messageIDs)
+		if err != nil {
+			return nil, fmt.Errorf("check archived replay messages: %w", err)
+		}
+	}
 	fetchIDs := make([]string, 0, len(messageIDs))
 	reconcileIDs := make([]string, 0, len(messageIDs))
 	for _, messageID := range messageIDs {
@@ -526,7 +538,7 @@ func (s *Syncer) replayAcquisitionFailures(
 				continue
 			}
 
-			if s.skipGmailAcquisition(syncID, messageID, result.Message.LabelIDs) {
+			if _, ok := archived[messageID]; !ok && s.skipGmailAcquisition(syncID, messageID, result.Message.LabelIDs) {
 				summary.MessagesSkipped++
 				continue
 			}

@@ -14,7 +14,10 @@ import (
 const gmailSpamTrashQuery = "in:spam OR in:trash"
 
 func (s *Syncer) listAcquisitionMessages(ctx context.Context, pageToken string) (*gmail.MessageListResponse, error) {
-	if !s.opts.GmailSkipSpamTrash {
+	// A label refresh must see archived mail that has since moved to Spam or
+	// Trash. It acquires only archived or pending messages, and
+	// skipGmailAcquisition still drops new Spam and Trash acquisitions.
+	if !s.opts.GmailSkipSpamTrash || s.opts.RefreshLabels {
 		return s.client.ListMessages(ctx, s.opts.Query, pageToken)
 	}
 	reader, ok := s.client.(gmail.SpamTrashExcludingLister)

@@ -44,19 +44,20 @@ type CLIStats struct {
 type CLICacheStats = cacheops.CacheStats
 
 type CLISyncRequest struct {
-	Full         bool
-	BuildCache   bool
-	NoBuildCache bool
-	Email        string
-	SourceID     int64
-	SourceIDSet  bool
-	Query        string
-	NoResume     bool
-	Before       string
-	After        string
-	Limit        int
-	Folders      []string
-	SkipFolders  []string
+	Full          bool
+	BuildCache    bool
+	NoBuildCache  bool
+	Email         string
+	SourceID      int64
+	SourceIDSet   bool
+	Query         string
+	NoResume      bool
+	RefreshLabels bool
+	Before        string
+	After         string
+	Limit         int
+	Folders       []string
+	SkipFolders   []string
 }
 
 type CLIVerifyRequest struct {
@@ -444,22 +445,28 @@ func (c *Client) RunCLISync(
 	req CLISyncRequest,
 	output func(stream, data string) error,
 ) error {
+	if req.RefreshLabels {
+		if !req.Full {
+			return errors.New("label refresh requires a full sync")
+		}
+	}
 	path := "/api/v1/cli/sync"
 	if req.Full {
 		path = "/api/v1/cli/sync-full"
 		return c.runCLIStream(ctx, path, "sync", &generated.SyncFullCLIRequestOptions{
 			Query: &generated.SyncFullCLIQuery{
-				BuildCache:   optionalBool(req.BuildCache),
-				NoBuildCache: optionalBool(req.NoBuildCache),
-				Email:        optionalString(req.Email),
-				SourceID:     optionalCLIIdentitySourceID(req.SourceID, req.SourceIDSet),
-				Query:        optionalString(req.Query),
-				Noresume:     optionalBool(req.NoResume),
-				Before:       optionalString(req.Before),
-				After:        optionalString(req.After),
-				Limit:        optionalPositiveInt64(req.Limit),
-				Folder:       req.Folders,
-				SkipFolder:   req.SkipFolders,
+				BuildCache:    optionalBool(req.BuildCache),
+				NoBuildCache:  optionalBool(req.NoBuildCache),
+				Email:         optionalString(req.Email),
+				SourceID:      optionalCLIIdentitySourceID(req.SourceID, req.SourceIDSet),
+				Query:         optionalString(req.Query),
+				Noresume:      optionalBool(req.NoResume),
+				RefreshLabels: optionalBool(req.RefreshLabels),
+				Before:        optionalString(req.Before),
+				After:         optionalString(req.After),
+				Limit:         optionalPositiveInt64(req.Limit),
+				Folder:        req.Folders,
+				SkipFolder:    req.SkipFolders,
 			},
 		}, output)
 	}

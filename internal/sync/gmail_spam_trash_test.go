@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
@@ -152,4 +153,77 @@ func TestGmailSkipSpamTrashHistory(t *testing.T) {
 	summary = runIncrementalSync(t, env)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
 	assertMessageHasLabel(t, env.Store, "spam", "INBOX")
+}
+
+func TestGmailSkipSpamTrashLabelRefreshSeesArchivedMoves(t *testing.T) {
+	env := gmailCoverageEnv(t)
+	provider := &gmailCoverageTransport{history: 1000}
+	client := gmailTransportClient(t, provider)
+	opts := DefaultOptions()
+	opts.GmailSkipSpamTrash = true
+	env.Syncer = New(client, env.Store, opts)
+	runFullSync(t, env)
+
+	// Archived messages move to Trash and Spam. The filtered acquisition
+	// listing would omit them, so their archived INBOX labels would never be
+	// replaced. normal2 has also lost its original.
+	source := gmailCoverageSource(t.Context(), t, env)
+	before, err := env.Store.MessageExistsBatchContext(t.Context(), source.ID, []string{"normal2"})
+	require.NoError(t, err)
+	require.Contains(t, before, "normal2")
+	_, err = env.Store.DB().ExecContext(t.Context(), env.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), before["normal2"])
+	require.NoError(t, err)
+	provider.requests = nil
+	provider.labels = map[string]string{"normal1": "TRASH", "normal2": "SPAM"}
+	opts.RefreshLabels = true
+	env.Syncer = New(client, env.Store, opts)
+	runFullSync(t, env)
+	assert.Equal(t, []string{"true ", "true "}, gmailMessageLists(t, provider.requests))
+	assertMessageHasLabel(t, env.Store, "normal1", "TRASH")
+	assertMessageNotHasLabel(t, env.Store, "normal1", "INBOX")
+	assertMessageHasLabel(t, env.Store, "normal2", "SPAM")
+	assertMessageNotHasLabel(t, env.Store, "normal2", "INBOX")
+	gmailCoverageRaw(t, env, "normal2")
+	after, err := env.Store.MessageExistsBatchContext(t.Context(), source.ID, []string{"normal2"})
+	require.NoError(t, err)
+	assert.Equal(t, before["normal2"], after["normal2"], "restoring the original keeps the archive identity")
+	gmailCoverageAbsent(t, env, "spam")
+	gmailCoverageAbsent(t, env, "trash")
+}
+
+func TestGmailSkipSpamTrashReplayRestoresArchivedOriginal(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Labels = []*gmail.Label{
+		{ID: "INBOX", Name: "INBOX", Type: "system"},
+		{ID: "SPAM", Name: "SPAM", Type: "system"},
+	}
+	seedMessages(env, 1, 1000, "archived")
+	runFullSync(t, env)
+	env.SetOptions(t, func(opts *Options) { opts.GmailSkipSpamTrash = true })
+	source := gmailCoverageSource(t.Context(), t, env)
+	rows, err := env.Store.MessageExistsBatchContext(t.Context(), source.ID, []string{"archived"})
+	require.NoError(t, err)
+	require.Contains(t, rows, "archived")
+	_, err = env.Store.DB().ExecContext(t.Context(), env.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), rows["archived"])
+	require.NoError(t, err)
+
+	// The archived message moved to Spam, and an earlier attempt to restore
+	// its original failed.
+	env.Mock.Messages["archived"].LabelIDs = []string{"SPAM"}
+	previous, err := env.Store.GetLatestSyncContext(t.Context(), source.ID, 0)
+	require.NoError(t, err)
+	require.NoError(t, env.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+		SyncRunID: previous.ID, SourceMessageID: "archived", Phase: syncItemPhaseFetch,
+		Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError, ErrorMessage: "synthetic fetch failure",
+	}))
+
+	runIncrementalSync(t, env)
+	raw, err := env.Store.GetMessageRaw(rows["archived"])
+	require.NoError(t, err)
+	assert.NotEmpty(t, raw, "the replay restores the archived original")
+	assertMessageHasLabel(t, env.Store, "archived", "SPAM")
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
 }
