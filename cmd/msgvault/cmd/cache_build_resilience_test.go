@@ -109,8 +109,9 @@ func TestCacheRelatedRefreshRaceFallsBackToFullBuild(t *testing.T) {
 			wantMessages: 2,
 		},
 		{
-			name:         "sync updates cached messages",
-			write:        `UPDATE messages SET subject = 'Edited' WHERE id = 2`,
+			name: "sync updates cached messages",
+			write: `INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_updated)
+				VALUES (1, datetime('now'), datetime('now'), 'completed', 1)`,
 			wantMessages: 1,
 		},
 	}

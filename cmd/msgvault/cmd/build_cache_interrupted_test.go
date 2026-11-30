@@ -44,9 +44,6 @@ func interruptedSyncStoreFixture(t *testing.T) (
 		SentAt:          sql.NullTime{Time: time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC), Valid: true},
 	})
 	require.NoError(t, err)
-	// Archived long before the syncs below start.
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET content_changed_at = '2026-01-01 00:00:00.000'`)
-	require.NoError(t, err)
 	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(t, err)
 	require.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the fresh cache starts current")
@@ -131,13 +128,9 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 	}
 	insert("m1")
 	insert("chat:chat-1:m1")
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET content_changed_at = '2026-01-01 00:00:00.000'`)
-	require.NoError(t, err)
 	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(t, err)
 	insert("m2")
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET content_changed_at = '2026-01-01 00:00:00.000'`)
-	require.NoError(t, err)
 	runID, err := st.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
 	stale := cacheNeedsBuild(dbPath, analyticsDir)
@@ -163,21 +156,6 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
-func TestCacheNeedsBuild_ClockMovesBackDuringInterruptedEdit(t *testing.T) {
-	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
-	runID, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET started_at = '2099-01-01 00:00:00' WHERE id = ?`, runID)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject = 'Edited' WHERE source_id = ?`, source.ID)
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(jobctx.ErrYieldedToWaiter)
-	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{}))
-	stale := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.True(t, stale.FullRebuild, "%+v", stale)
-}
-
 func TestCacheNeedsBuild_InterruptedBookkeepingDoesNotRebuild(t *testing.T) {
 	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
 	yieldedSync(`UPDATE messages SET embed_gen = 42 WHERE source_message_id = 'm1'`)
@@ -190,21 +168,6 @@ func TestCacheNeedsBuild_IdleInterruptionAfterCoveredEdit(t *testing.T) {
 	yieldedSync(`UPDATE messages SET subject = 'Edited' WHERE source_message_id = 'm1'`)
 	_, err := buildCacheAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(t, err)
-	yieldedSync("")
-	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
-}
-
-func TestCacheNeedsBuild_IdleInterruptionAfterBuildSecond(t *testing.T) {
-	dbPath, analyticsDir, st, _, yieldedSync := interruptedSyncStoreFixture(t)
-	yieldedSync("")
-	buildAt := time.Date(2026, 9, 1, 12, 0, 0, 400_000_000, time.UTC)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET started_at = '2026-09-01 11:55:00', completed_at = '2026-09-01 12:00:00' WHERE status = 'cancelled'`)
-	require.NoError(t, err)
-	cacheExportNow = func() time.Time { return buildAt }
-	t.Cleanup(func() { cacheExportNow = time.Now })
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(t, err)
-	cacheExportNow = time.Now
 	yieldedSync("")
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }

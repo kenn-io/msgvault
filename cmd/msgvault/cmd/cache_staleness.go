@@ -376,6 +376,18 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		if err != nil {
 			return cacheStalenessFailure(ctx, "cannot verify sync history")
 		}
+		if counters.updates != state.LastCacheUpdateCount {
+			result.HasUpdated = true
+			result.FullRebuild = true
+			if updateDelta := counters.updates - state.LastCacheUpdateCount; updateDelta > 0 {
+				reasons = append(reasons,
+					fmt.Sprintf("%d updated messages", updateDelta))
+			} else {
+				reasons = append(reasons, fmt.Sprintf(
+					"cache update watermark changed from %d to %d",
+					state.LastCacheUpdateCount, counters.updates))
+			}
+		}
 		if counters.additions != state.LastCacheAdditionCount {
 			if delta := counters.additions - state.LastCacheAdditionCount; delta > 0 {
 				result.PendingAdditions = delta

@@ -65,6 +65,7 @@ type CacheSyncState struct {
 	SchemaVersion          int       `json:"schema_version,omitzero"`
 	LastCompletedSyncRunID int64     `json:"last_completed_sync_run_id,omitzero"`
 	LastCacheAdditionCount int64     `json:"last_cache_addition_count,omitzero"`
+	LastCacheUpdateCount   int64     `json:"last_cache_update_count,omitzero"`
 	// ArchivedMessageCount counts physical rows, including Cold, for export repair.
 	ArchivedMessageCount int64 `json:"archived_message_count"`
 	// LastRelatedChangeSeq is the highest child-row journal entry represented
@@ -150,12 +151,13 @@ func (e *CacheUnavailableError) Unwrap() error { return ErrCacheUnavailable }
 // Revision identifies one committed cache publication. It intentionally uses
 // only commit-marker fields, never ambient filesystem state.
 func (s CacheSyncState) Revision() string {
-	payload := fmt.Sprintf("v=%d|message=%d|watermark=%s|run=%d|add=%d|related=%d|identity=%d|derived_data=%d|account_identity=%d|participant_identifier=%d|participant_display_name=%d|person_display_name=%d|conversation_policy=%d|published=%s",
+	payload := fmt.Sprintf("v=%d|message=%d|watermark=%s|run=%d|add=%d|update=%d|related=%d|identity=%d|derived_data=%d|account_identity=%d|participant_identifier=%d|participant_display_name=%d|person_display_name=%d|conversation_policy=%d|published=%s",
 		s.SchemaVersion,
 		s.LastMessageID,
 		s.LastSyncAt.UTC().Format(time.RFC3339Nano),
 		s.LastCompletedSyncRunID,
 		s.LastCacheAdditionCount,
+		s.LastCacheUpdateCount,
 		s.LastRelatedChangeSeq,
 		s.IdentityRevision,
 		s.DerivedDataRevision,

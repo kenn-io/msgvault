@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -126,5 +127,8 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	require.NoError(duckDB.QueryRowContext(t.Context(), `SELECT snippet FROM read_parquet(?, hive_partitioning=true)
 		WHERE source_message_id = 'C01:1750000060.000001'`, messagePattern).Scan(&snippet))
 	assert.Equal("Updated reply @Example", snippet)
+	state, err := query.ReadCacheSyncState(analyticsDir)
+	require.NoError(err)
+	assert.Zero(state.LastCacheUpdateCount)
 	assert.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the repaired cache must converge")
 }

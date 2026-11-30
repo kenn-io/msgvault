@@ -51,13 +51,12 @@ func TestCacheCatchUpRepairsNewlyExportableOldMessage(t *testing.T) {
 				require.NoError(err)
 				wantCount++
 			} else {
-				// Serving defers the population check to the builder. Background
-				// inspection still detects the missing old message facts.
+				// The message edit journal detects the missing old message facts.
 				light, err := cacheNeedsBuildForServing(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
 				require.NoError(err)
 				assert.True(light.NeedsBuild)
 				assert.True(light.HasRelatedRowDrift)
-				assert.False(light.FullRebuild, "builder verifies the population before repair")
+				assert.True(light.FullRebuild)
 				assert.True(cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).FullRebuild)
 			}
 			built, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
