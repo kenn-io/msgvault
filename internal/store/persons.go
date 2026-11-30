@@ -251,7 +251,7 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
 			return false, err
 		}
-		if err := s.invalidatePersonBackedParticipantValuesTx(ctx, tx, bound); err != nil {
+		if err := s.invalidatePersonLinkedParticipantContextTx(ctx, tx, bound); err != nil {
 			return false, err
 		}
 	}

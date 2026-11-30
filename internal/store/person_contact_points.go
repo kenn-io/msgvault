@@ -277,7 +277,10 @@ func (s *Store) invalidatePersonContactPointParticipantsTx(
 	if len(participantIDs) == 0 {
 		return nil
 	}
-	if err := s.invalidatePersonBackedParticipantValuesTx(ctx, tx, participantIDs); err != nil {
+	if err := s.bumpParticipantDisplayNameRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	if err := s.invalidateContextualParticipantMessagesTx(ctx, tx, participantIDs); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE person_contact_state SET dirty_at=COALESCE(dirty_at,`+
@@ -287,19 +290,16 @@ func (s *Store) invalidatePersonContactPointParticipantsTx(
 	return nil
 }
 
-// invalidatePersonBackedParticipantValuesTx refreshes participants whose
-// person support changed. A saved contact point on the linked person can be
-// the only support for a value first seen in a room excluded from people
-// features, so linking, unlinking, or editing it changes which values the
-// participant's cached views and message contexts may use.
-func (s *Store) invalidatePersonBackedParticipantValuesTx(
+// invalidatePersonLinkedParticipantContextTx rebuilds message context for
+// participants whose person link changed. A contact point on the linked
+// person can be the only support for a value first seen in a room excluded
+// from people features. The link's identity revision already restages the
+// participant cache.
+func (s *Store) invalidatePersonLinkedParticipantContextTx(
 	ctx context.Context, tx *loggedTx, participantIDs []int64,
 ) error {
 	if len(participantIDs) == 0 {
 		return nil
-	}
-	if err := s.bumpParticipantDisplayNameRevisionContext(ctx, tx); err != nil {
-		return err
 	}
 	return s.invalidateContextualParticipantMessagesTx(ctx, tx, participantIDs)
 }

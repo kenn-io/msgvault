@@ -251,7 +251,7 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		changed[binding.personID] = struct{}{}
 		released = append(released, binding.participantID)
 	}
-	if err := s.invalidatePersonBackedParticipantValuesTx(ctx, tx, released); err != nil {
+	if err := s.invalidatePersonLinkedParticipantContextTx(ctx, tx, released); err != nil {
 		return err
 	}
 	for _, binding := range plan.add {
