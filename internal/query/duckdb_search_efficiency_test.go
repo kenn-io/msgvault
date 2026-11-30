@@ -51,6 +51,13 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 	b.AddFrom(second, email, "Header Sender")
 	b.AddFrom(second, other, "Other Sender")
 	engine := b.BuildEngine()
+	listed, err := engine.ListMessages(t.Context(), MessageFilter{})
+	require.NoError(t, err)
+	require.Len(t, listed, 2)
+	senders := make(map[int64]MessageSummary, len(listed))
+	for _, msg := range listed {
+		senders[msg.ID] = msg
+	}
 
 	for _, input := range []string{"has:attachment", "invoice", "Phone", "has:attachment | Phone"} {
 		t.Run(input, func(t *testing.T) {
@@ -62,6 +69,11 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(len(all)), count)
 			for i, want := range all {
+				require.Contains(t, senders, want.ID)
+				listedSender := senders[want.ID]
+				assert.Equal(t, listedSender.FromEmail, want.FromEmail)
+				assert.Equal(t, listedSender.FromName, want.FromName)
+				assert.Equal(t, listedSender.FromPhone, want.FromPhone)
 				for _, view := range []ViewType{ViewNoStats, ViewSenders} {
 					got, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, view, 1, i)
 					require.NoError(t, err)

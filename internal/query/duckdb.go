@@ -2106,28 +2106,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 			ORDER BY %s
 			LIMIT ? OFFSET ?
 		),
-		msg_sender AS (
-			SELECT mr.message_id,
-				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
-				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
-				   FIRST(COALESCE(p.phone_number, '')) as from_phone
-			FROM mr
-			JOIN p ON p.id = mr.participant_id
-			WHERE mr.recipient_type = 'from'
-			  AND mr.message_id IN (SELECT id FROM filtered_msgs)
-			GROUP BY mr.message_id
-		),
-		direct_sender AS (
-			SELECT msg.id as message_id,
-				   COALESCE(p.email_address, '') as from_email,
-				   `+directSenderNameExpr("p", "")+` as from_name,
-				   COALESCE(p.phone_number, '') as from_phone
-			FROM msg
-			JOIN filtered_msgs fm ON fm.id = msg.id
-			JOIN p ON p.id = msg.sender_id
-			WHERE msg.sender_id IS NOT NULL
-			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
-		)
+		%s
 		SELECT
 			msg.id,
 			CAST(msg.source_id AS BIGINT) as source_id,
@@ -2153,7 +2132,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		ORDER BY %s
-	`, e.parquetCTEs(), where, orderBy, orderBy)
+	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), orderBy)
 
 	args = append(args, limit, filter.Pagination.Offset)
 
@@ -2827,12 +2806,12 @@ var RequiredParquetDirs = []string{
 	identityindex.DatasetMeetingGroups,
 }
 
-// duckDBSenderCTEs reconstructs sender fields, optionally for a page of messages.
-func duckDBSenderCTEs(pageOnly bool) string {
+// duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
+func duckDBSenderCTEs(scope string) string {
 	mrScope, msgScope := "", ""
-	if pageOnly {
-		mrScope = " AND mr.message_id IN (SELECT id FROM page)"
-		msgScope = " AND msg.id IN (SELECT id FROM page)"
+	if scope != "" {
+		mrScope = " AND mr.message_id IN (SELECT id FROM " + scope + ")"
+		msgScope = " AND msg.id IN (SELECT id FROM " + scope + ")"
 	}
 	return `msg_sender AS (
 			SELECT mr.message_id,
@@ -2878,8 +2857,9 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 	}
 
 	pageCTE, from, where, pagination := "", "msg", strings.Join(conditions, " AND "), "LIMIT ? OFFSET ?"
-	pageOnly := !q.HasTextTerms()
-	if pageOnly {
+	senderScope := ""
+	if !q.HasTextTerms() {
+		senderScope = "page"
 		pageCTE = "page AS (SELECT msg.* FROM msg WHERE " + where + " ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?),"
 		from, where, pagination = "page msg", "1=1", ""
 	}
@@ -2924,7 +2904,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		WHERE %s
 		ORDER BY msg.sent_at DESC, msg.id DESC
 		%s
-	`, e.parquetCTEsWithCold(q.IncludeCold), pageCTE, duckDBSenderCTEs(pageOnly), from, where, pagination)
+	`, e.parquetCTEsWithCold(q.IncludeCold), pageCTE, duckDBSenderCTEs(senderScope), from, where, pagination)
 
 	args = append(args, limit, offset)
 
@@ -2999,7 +2979,7 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 
 	senderCTEs, senderJoins := "", ""
 	if q.HasTextTerms() {
-		senderCTEs = "," + duckDBSenderCTEs(false)
+		senderCTEs = "," + duckDBSenderCTEs("")
 		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
 	}
 
@@ -3070,7 +3050,7 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 	senderCTEs, senderJoins := "", ""
 	senderFields := "sm.from_email, sm.from_name, sm.from_phone"
 	if !cachedSender {
-		senderCTEs = "," + duckDBSenderCTEs(true)
+		senderCTEs = "," + duckDBSenderCTEs("page")
 		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = sm.id LEFT JOIN direct_sender ds ON ds.message_id = sm.id"
 		senderFields = "COALESCE(ms.from_email, ds.from_email, ''), COALESCE(ms.from_name, ds.from_name, ''), COALESCE(ms.from_phone, ds.from_phone, '')"
 	}
@@ -3302,7 +3282,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 
 	senderCTEs, senderJoins, senderFields := "", "", ""
 	if q.HasTextTerms() {
-		senderCTEs = "," + duckDBSenderCTEs(false)
+		senderCTEs = "," + duckDBSenderCTEs("")
 		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
 		senderFields = ", COALESCE(ms.from_email, ds.from_email, '') AS from_email, COALESCE(ms.from_name, ds.from_name, '') AS from_name, COALESCE(ms.from_phone, ds.from_phone, '') AS from_phone"
 	}
