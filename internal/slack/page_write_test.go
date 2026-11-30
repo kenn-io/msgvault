@@ -9,6 +9,7 @@ import (
 )
 
 func TestFailedPageReportsOnlyCommittedMessages(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the second message")
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("slack", "T01:UME")
 	require.NoError(t, err)
@@ -17,11 +18,12 @@ func TestFailedPageReportsOnlyCommittedMessages(t *testing.T) {
 	imp := NewImporter(st, nil, "T01")
 	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
 	sum := &ImportSummary{}
-	msgs := []Message{{Type: "message", TS: "100.000001", Text: "one", Raw: []byte(`{"type":"message","ts":"100.000001"}`)}, {Type: "message", TS: "101.000001", Text: "bad"}}
-	require.Error(t, imp.processPage(t.Context(), cc, msgs, sum))
-	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:100.000001", "C01:101.000001"})
+	msgs := []Message{{Type: "message", TS: "100.000001", Text: "one", Raw: []byte(`{"type":"message","ts":"100.000001"}`)}, {Type: "message", TS: "101.000001", Text: "two", Raw: []byte(`{"type":"message","ts":"101.000001"}`)}}
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_second_message BEFORE INSERT ON message_raw
+		WHEN (SELECT source_message_id FROM messages WHERE id = NEW.message_id) = 'C01:101.000001'
+		BEGIN SELECT RAISE(ABORT, 'failed second message'); END`)
 	require.NoError(t, err)
-	assert.Empty(t, ids)
+	require.ErrorContains(t, imp.processPage(t.Context(), cc, msgs, sum), "failed second message")
 	assert.Zero(t, sum.MessagesAdded)
 	assert.Zero(t, sum.MessagesProcessed)
 }

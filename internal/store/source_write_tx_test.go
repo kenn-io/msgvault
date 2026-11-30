@@ -26,25 +26,6 @@ func sourceWriteTxFixture(t *testing.T) (*store.Store, int64, int64) {
 	return st, source.ID, id
 }
 
-// A failed store call inside a batch transaction leaves the batch usable, as
-// it would on its own: PostgreSQL otherwise aborts every later statement.
-func TestSourceWriteTxSurvivesFailedJoinedCall(t *testing.T) {
-	t.Parallel()
-	st, sourceID, messageID := sourceWriteTxFixture(t)
-	body := sql.NullString{String: "kept", Valid: true}
-
-	err := st.WithSourceWriteTxContext(t.Context(), sourceID, func(ctx context.Context) error {
-		missing := st.UpsertMessageBodyContext(ctx, messageID+1000, body, sql.NullString{})
-		require.Error(t, missing, "a body for a missing message violates its foreign key")
-		return st.UpsertMessageBodyContext(ctx, messageID, body, sql.NullString{})
-	})
-	require.NoError(t, err)
-
-	got, err := st.GetMessageBodyText(t.Context(), messageID)
-	require.NoError(t, err)
-	assert.Equal(t, "kept", got)
-}
-
 // A batch item rolled back through its savepoint leaves no writes, while the
 // rest of the batch commits.
 func TestSavepointRollsBackOneBatchItem(t *testing.T) {
@@ -76,11 +57,8 @@ func TestSavepointRollsBackOneBatchItem(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "body", got, "the kept item commits with the batch")
 	got, err = st.GetMessageBodyText(t.Context(), first)
-	if err == nil {
-		assert.Empty(t, got, "the rolled-back item leaves no body")
-	} else {
-		require.ErrorIs(t, err, sql.ErrNoRows)
-	}
+	require.NoError(t, err)
+	assert.Empty(t, got, "the rolled-back item leaves no body")
 }
 
 func TestSourceWriteTxRollsBackFailedJoinedCall(t *testing.T) {
@@ -94,11 +72,14 @@ func TestSourceWriteTxRollsBackFailedJoinedCall(t *testing.T) {
 	err = st.WithSourceWriteTxContext(t.Context(), sourceID, func(ctx context.Context) error {
 		err := st.ReplaceMessageRecipientsContext(ctx, messageID, "to", []int64{second, 999999999}, nil)
 		require.Error(t, err)
-		return nil
+		return st.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: "kept", Valid: true}, sql.NullString{})
 	})
 	require.NoError(t, err)
 	var got int64
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT participant_id FROM message_recipients WHERE message_id = ? AND recipient_type = ?`), messageID, "to").Scan(&got)
 	require.NoError(t, err)
 	assert.Equal(t, first, got)
+	body, err := st.GetMessageBodyText(t.Context(), messageID)
+	require.NoError(t, err)
+	assert.Equal(t, "kept", body)
 }
