@@ -25,8 +25,8 @@ func TestHexCaptureNextStepNamesMissingScheduleSettings(t *testing.T) {
 		want     []string
 		unwanted []string
 	}{
-		{"scheduled daemon", config.HexSource{Identifier: "mac", Enabled: true, Schedule: "*/5 * * * *"}, false, []string{"Keep the daemon running for scheduled capture."}, []string{"off", "--watch"}},
-		{"scheduled recorder", config.HexSource{Identifier: "mac", Enabled: true, Schedule: "*/5 * * * *"}, true, []string{"msgvault sync-hex mac --watch"}, []string{"off"}},
+		{"scheduled daemon", config.HexSource{Identifier: "mac", Enabled: true, Schedule: "*/5 * * * *"}, false, []string{"Keep the daemon running for scheduled capture.", "msgvault daemon restart"}, []string{"off", "--watch"}},
+		{"scheduled recorder", config.HexSource{Identifier: "mac", Enabled: true, Schedule: "*/5 * * * *"}, true, []string{"msgvault sync-hex mac --watch"}, []string{"off", "restart"}},
 		{"default config", config.HexSource{Identifier: "mac"}, false, []string{"Scheduled capture is off.", "enabled = true and a schedule", "msgvault daemon restart"}, []string{"--watch"}},
 		{"disabled recorder", config.HexSource{Identifier: "mac", Schedule: "*/5 * * * *"}, true, []string{"Scheduled capture is off.", "Add enabled = true to", "msgvault sync-hex mac --watch"}, []string{"a schedule", "restart"}},
 		{"unscheduled daemon", config.HexSource{Identifier: "mac", Enabled: true}, false, []string{"Add a schedule to", "msgvault daemon restart"}, []string{"enabled = true"}},

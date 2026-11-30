@@ -212,11 +212,11 @@ func hexCaptureNextStep(source config.HexSource, remote bool) string {
 	case len(missing) == 0 && remote:
 		return "Keep this running on the recorder for scheduled capture:\n" + watch + expiry
 	case len(missing) == 0:
-		return "Keep the daemon running for scheduled capture. " + expiry
+		// The daemon reads schedules only at startup.
+		return "Keep the daemon running for scheduled capture. If you added or changed this schedule since the daemon started, run msgvault daemon restart. " + expiry
 	case remote:
 		return "Scheduled capture is off. Add " + strings.Join(missing, " and ") + " to this [[hex]] entry, then keep this running on the recorder:\n" + watch + expiry
 	default:
-		// The daemon reads schedules only at startup.
 		return "Scheduled capture is off. Add " + strings.Join(missing, " and ") + " to this [[hex]] entry, run msgvault daemon restart, and keep the daemon running. " + expiry
 	}
 }

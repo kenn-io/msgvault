@@ -72,6 +72,11 @@ func TestRecorderImportRetriesImmutableAuthenticatedBody(t *testing.T) {
 func TestRecorderImportWaitsOutRateLimit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
+	// A short default delay makes the timing check fail unless the client
+	// waits for the server's requested Retry-After.
+	oldDelay := operationBusyRetryDelay
+	operationBusyRetryDelay = time.Millisecond
+	t.Cleanup(func() { operationBusyRetryDelay = oldDelay })
 	var attempts []time.Time
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		attempts = append(attempts, time.Now())
