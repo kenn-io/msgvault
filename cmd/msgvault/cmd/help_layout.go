@@ -184,6 +184,7 @@ var topLevelCommandGroups = map[string]string{
 	"sync-granola":             helpGroupSources,
 	"sync-inline":              helpGroupSources,
 	"sync-matrix":              helpGroupSources,
+	"sync-telegram":            helpGroupSources,
 	"sync-muesli":              helpGroupSources,
 	"sync-notion-meetings":     helpGroupSources,
 	"sync-omi":                 helpGroupSources,
