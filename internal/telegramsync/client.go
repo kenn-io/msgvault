@@ -1,0 +1,107 @@
+package telegramsync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"time"
+
+	"github.com/gotd/contrib/middleware/floodwait"
+	"github.com/gotd/contrib/middleware/ratelimit"
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/session"
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+	"golang.org/x/time/rate"
+)
+
+const DeviceModel = "msgvault"
+
+const maxFloodWait = 5 * time.Minute
+
+var readOnlyMethods = map[uint32]string{
+	tg.HelpGetConfigRequestTypeID:           "help.getConfig",
+	tg.HelpGetNearestDCRequestTypeID:        "help.getNearestDc",
+	tg.AuthExportLoginTokenRequestTypeID:    "auth.exportLoginToken",
+	tg.AuthImportLoginTokenRequestTypeID:    "auth.importLoginToken",
+	tg.AuthExportAuthorizationRequestTypeID: "auth.exportAuthorization",
+	tg.AuthImportAuthorizationRequestTypeID: "auth.importAuthorization",
+	tg.AccountGetPasswordRequestTypeID:      "account.getPassword",
+	tg.AuthCheckPasswordRequestTypeID:       "auth.checkPassword",
+	tg.AuthLogOutRequestTypeID:              "auth.logOut",
+	tg.UsersGetUsersRequestTypeID:           "users.getUsers",
+	tg.MessagesGetDialogsRequestTypeID:      "messages.getDialogs",
+	tg.MessagesGetHistoryRequestTypeID:      "messages.getHistory",
+}
+
+var ErrBlockedMethod = errors.New("telegram: request blocked by the read-only guard")
+
+type typed interface{ TypeID() uint32 }
+
+func readOnly() telegram.Middleware {
+	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			req, ok := input.(typed)
+			if !ok {
+				return fmt.Errorf("%w: %T", ErrBlockedMethod, input)
+			}
+			if _, ok := readOnlyMethods[req.TypeID()]; !ok {
+				return fmt.Errorf("%w: %T", ErrBlockedMethod, input)
+			}
+			return next.Invoke(ctx, input, output)
+		}
+	})
+}
+
+func middlewares() []telegram.Middleware {
+	return []telegram.Middleware{
+		readOnly(),
+		floodwait.NewSimpleWaiter().WithMaxWait(maxFloodWait).WithMaxRetries(5),
+		ratelimit.New(rate.Every(time.Second), 1),
+	}
+}
+
+type ClientOptions struct {
+	APIID         int
+	APIHash       string
+	AppVersion    string
+	Storage       session.Storage
+	UpdateHandler telegram.UpdateHandler
+}
+
+func NewClient(opts ClientOptions) *telegram.Client {
+	appVersion := opts.AppVersion
+	if appVersion == "" {
+		appVersion = "dev"
+	}
+	return telegram.NewClient(opts.APIID, opts.APIHash, telegram.Options{
+		SessionStorage: opts.Storage,
+		UpdateHandler:  opts.UpdateHandler,
+		NoUpdates:      opts.UpdateHandler == nil,
+		Middlewares:    middlewares(),
+		Device: telegram.DeviceConfig{
+			DeviceModel:   DeviceModel,
+			SystemVersion: runtime.GOOS,
+			AppVersion:    appVersion,
+		},
+	})
+}
+
+type FloodWaitError struct{ Wait time.Duration }
+
+func (e *FloodWaitError) Error() string {
+	return fmt.Sprintf("telegram asked to wait %s before the next request", e.Wait.Round(time.Second))
+}
+
+func asFloodWait(err error) error {
+	if d, ok := tgerr.AsFloodWait(err); ok {
+		return &FloodWaitError{Wait: d}
+	}
+	return err
+}
+
+func IsSessionRevoked(err error) bool {
+	return tgerr.Is(err, "AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "SESSION_EXPIRED", "USER_DEACTIVATED")
+}

@@ -1772,6 +1772,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"activity",
 		"add-beeper",
 		"add-matrix",
+		"add-telegram",
 		"add-calendar",
 		"add-circleback",
 		"add-chatwoot",

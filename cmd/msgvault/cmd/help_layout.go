@@ -43,6 +43,7 @@ var topLevelCommandGroups = map[string]string{
 	"add-imap":                 helpGroupSources,
 	"add-inline":               helpGroupSources,
 	"add-matrix":               helpGroupSources,
+	"add-telegram":             helpGroupSources,
 	"add-muesli":               helpGroupSources,
 	"add-notion-meetings":      helpGroupSources,
 	"add-o365":                 helpGroupSources,

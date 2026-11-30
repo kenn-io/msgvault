@@ -1,0 +1,82 @@
+package telegramsync
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+	"github.com/gotd/td/tgmock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func chain(next tg.Invoker, mw ...telegram.Middleware) tg.Invoker {
+	for _, m := range slices.Backward(mw) {
+		next = m.Handle(next)
+	}
+	return next
+}
+
+func TestGuardAllowsReadMethod(t *testing.T) {
+	mock := tgmock.New(t)
+	mock.ExpectFunc(func(b bin.Encoder) {
+		_, ok := b.(*tg.MessagesGetHistoryRequest)
+		assert.True(t, ok)
+	}).ThenResult(&tg.MessagesMessages{})
+	api := tg.NewClient(chain(mock, readOnly()))
+
+	_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
+	require.NoError(t, err)
+	assert.True(t, mock.AllWereMet())
+}
+
+func TestGuardBlocksWriteMethodBeforeSend(t *testing.T) {
+	sent := false
+	next := tgmock.Invoker(func(bin.Encoder) (bin.Encoder, error) {
+		sent = true
+		return &tg.BoolTrue{}, nil
+	})
+	api := tg.NewClient(chain(next, readOnly()))
+
+	_, err := api.MessagesSendMessage(t.Context(), &tg.MessagesSendMessageRequest{Peer: &tg.InputPeerSelf{}, Message: "x"})
+	require.ErrorIs(t, err, ErrBlockedMethod)
+	_, err = api.MessagesReadHistory(t.Context(), &tg.MessagesReadHistoryRequest{Peer: &tg.InputPeerSelf{}})
+	require.ErrorIs(t, err, ErrBlockedMethod)
+	_, err = api.AccountUpdateProfile(t.Context(), &tg.AccountUpdateProfileRequest{})
+	require.ErrorIs(t, err, ErrBlockedMethod)
+	assert.False(t, sent)
+}
+
+func TestClientWaitsOutShortFloodWait(t *testing.T) {
+	mock := tgmock.New(t)
+	mock.Expect().ThenFlood(1)
+	mock.Expect().ThenResult(&tg.MessagesMessages{})
+	api := tg.NewClient(chain(mock, middlewares()...))
+
+	start := time.Now()
+	_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, time.Since(start), time.Second)
+	assert.True(t, mock.AllWereMet())
+}
+
+func TestClientReturnsPauseForLongFloodWait(t *testing.T) {
+	mock := tgmock.New(t)
+	mock.Expect().ThenFlood(int((maxFloodWait + time.Minute) / time.Second))
+	api := tg.NewClient(chain(mock, middlewares()...))
+
+	_, err := api.MessagesGetHistory(t.Context(), &tg.MessagesGetHistoryRequest{Peer: &tg.InputPeerSelf{}})
+	require.Error(t, err)
+	var flood *FloodWaitError
+	require.ErrorAs(t, asFloodWait(err), &flood)
+	assert.Equal(t, maxFloodWait+time.Minute, flood.Wait)
+}
+
+func TestIsSessionRevoked(t *testing.T) {
+	assert.True(t, IsSessionRevoked(tgerr.New(401, "AUTH_KEY_UNREGISTERED")))
+	assert.False(t, IsSessionRevoked(tgerr.New(400, "PEER_ID_INVALID")))
+}
