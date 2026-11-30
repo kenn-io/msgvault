@@ -469,29 +469,15 @@ func (imp *Importer) fetchFile(ctx context.Context, f *File, occurrence fileOccu
 // checks persistFiles makes before its download, in the same order, so it
 // fetches no file that persistFiles would not; a file it misses is fetched
 // by persistFiles as before.
-func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []Message) error {
+func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []Message, messageIDs map[string]int64) error {
 	opts := cc.opts
 	if opts.NoMedia || opts.AttachmentsDir == "" {
 		return nil
-	}
-	var ids []string
-	for i := range msgs {
-		if len(msgs[i].Files) > 0 && msgs[i].Type == "message" && msgs[i].TS != "" {
-			ids = append(ids, sourceMessageID(cc.channelID, msgs[i].TS))
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	messageIDs, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, ids)
-	if err != nil {
-		return fmt.Errorf("check existing Slack messages: %w", err)
 	}
 	_, maxBytes := mediaLimits(opts)
 	if imp.fetched == nil {
 		imp.fetched = make(map[fileOccurrence]fetchedFile)
 	}
-	successes := make(map[string]fetchedFile)
 	for i := range msgs {
 		m := &msgs[i]
 		if len(m.Files) == 0 || m.Type != "message" || m.TS == "" {
@@ -499,6 +485,7 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 		}
 		var existing map[string]store.AttachmentRef
 		if id, ok := messageIDs[sourceMessageID(cc.channelID, m.TS)]; ok {
+			var err error
 			if existing, err = imp.store.MessageSlackAttachmentsContext(ctx, id); err != nil {
 				return fmt.Errorf("read attachment rows: %w", err)
 			}
@@ -511,18 +498,7 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 				continue
 			}
 			occurrence := fileOccurrence{messageTS: m.TS, index: j}
-			if got, ok := successes[sourceAttID]; ok {
-				imp.fetched[occurrence] = got
-				continue
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			got := imp.fetchFile(ctx, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
-			imp.fetched[occurrence] = got
-			if got.err == nil && got.storeErr == nil && got.storagePath != "" {
-				successes[sourceAttID] = got
-			}
+			imp.fetched[occurrence] = imp.fetchFile(ctx, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
 		}
 	}
 	return nil

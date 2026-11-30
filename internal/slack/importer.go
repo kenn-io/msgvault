@@ -916,9 +916,12 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 		reanchored := false
 		preDrained := pt.DrainedTo
 		saved := *pt
-		budgetUsed, repliesFetched := cc.budgetUsed, sum.RepliesFetched
-		// Archived parents are skipped below, so their files are not fetched.
-		prepare := make([]Message, 0, len(page.Messages))
+		// The response leads with the parent regardless of bounds. Skip it
+		// when already archived — no write, no charge: re-persisting would
+		// refresh its content and reactions, which is --maintenance work, not
+		// the drain's. It is only processed when missing (this fetch is then
+		// the first to see the root, and SetReplyTo needs it in place).
+		msgs := make([]Message, 0, len(page.Messages))
 		for i := range page.Messages {
 			if m := &page.Messages[i]; !m.IsThreadReply() {
 				archived, err := imp.parentArchived(ctx, cc.sourceID, cc.channelID, m.TS)
@@ -929,11 +932,11 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 					continue
 				}
 			}
-			prepare = append(prepare, page.Messages[i])
+			msgs = append(msgs, page.Messages[i])
 		}
-		err = imp.writePage(ctx, cc, prepare, sum, func(ctx context.Context) error {
-			for i := range page.Messages {
-				m := &page.Messages[i]
+		err = imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context) error {
+			for i := range msgs {
+				m := &msgs[i]
 				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
 					// The entry was anchored at a REPLY (an unparseable-permalink
 					// sweep hit): replies(ts=<reply>) serves ONLY that reply
@@ -944,30 +947,13 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 					pt.RootTS = m.ThreadTS
 					reanchored = true
 				}
-				if !m.IsThreadReply() {
-					// The response leads with the parent regardless of bounds.
-					// Skip it when already archived — no write, no charge:
-					// re-persisting would refresh its content and reactions,
-					// which is --maintenance work, not the drain's. It is only
-					// processed when missing (this fetch is then the first to
-					// see the root, and SetReplyTo needs it in place).
-					archived, err := imp.parentArchived(ctx, cc.sourceID, cc.channelID, m.TS)
-					if err != nil {
-						return fmt.Errorf("check archived thread parent: %w", err)
-					}
-					if archived {
-						continue
-					}
-					if err := imp.processMessage(ctx, cc, m, sum); err != nil {
-						return err
-					}
-					cc.budgetUsed++
-					continue
-				}
 				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 					return err
 				}
 				cc.budgetUsed++
+				if !m.IsThreadReply() {
+					continue
+				}
 				sum.RepliesFetched++
 				if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
 					pt.DrainedTo = m.TS
@@ -983,7 +969,6 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			// The page rolled back. An interrupted run saves this resume
 			// point, so keep it where the committed replies left it.
 			*pt = saved
-			cc.budgetUsed, sum.RepliesFetched = budgetUsed, repliesFetched
 			return err
 		}
 		if page.NextCursor == "" {

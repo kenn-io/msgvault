@@ -188,20 +188,10 @@ func (d *loggedDB) ExecContext(
 	query = d.rebind(query)
 	start := time.Now()
 	var executor contextQuerier = d.DB
-	tx := writableSnapshot(ctx, d.DB)
-	if tx != nil {
+	if tx := writableSnapshot(ctx, d.DB); tx != nil {
 		executor = tx.Tx
 	}
-	var res sql.Result
-	var err error
-	if tx != nil && tx.isolateJoinedStatements {
-		err = tx.inSavepoint(ctx, func() error {
-			res, err = executor.ExecContext(ctx, query, args...)
-			return err
-		})
-	} else {
-		res, err = executor.ExecContext(ctx, query, args...)
-	}
+	res, err := executor.ExecContext(ctx, query, args...)
 	elapsed := time.Since(start)
 	rowsAffected := int64(-1)
 	if err == nil && res != nil {
@@ -255,8 +245,6 @@ type loggedTx struct {
 	// its own savepoint. PostgreSQL aborts the whole transaction on any failed
 	// statement, while SQLite needs to roll back earlier writes in a failed call.
 	isolateJoinedCalls bool
-	// PostgreSQL also needs to recover individual failed standalone statements.
-	isolateJoinedStatements bool
 	// accountCatalogChanged is set when this transaction wrote account
 	// attribution; Commit then bumps the catalog revision once.
 	accountCatalogChanged bool
@@ -286,7 +274,6 @@ func (t *loggedTx) Exec(
 	return t.ExecContext(context.Background(), query, args...)
 }
 
-// ExecContext rebinds before delegating.
 // inSavepoint runs fn in a savepoint when the transaction isolates joined
 // calls, rolling fn's writes back if it fails, and runs fn directly otherwise.
 func (t *loggedTx) inSavepoint(ctx context.Context, fn func() error) error {
@@ -309,6 +296,7 @@ func (t *loggedTx) inSavepoint(ctx context.Context, fn func() error) error {
 	return nil
 }
 
+// ExecContext rebinds before delegating.
 func (t *loggedTx) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {

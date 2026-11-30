@@ -32,7 +32,6 @@ func (s *Syncer) ingestFetchedBatch(
 	}
 	defer clear(s.prepared)
 	if err := s.prepareBatch(ctx, sourceID, ids, raws, threadIDs, eligible); err != nil {
-		clear(s.prepared)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

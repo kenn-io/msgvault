@@ -270,7 +270,6 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
 		tx.isolateJoinedCalls = true
-		tx.isolateJoinedStatements = s.IsPostgreSQL()
 		return nil
 	}, func(tx *loggedTx) error {
 		if err := fn(withWritableSnapshot(ctx, s.db.DB, tx)); err != nil {
