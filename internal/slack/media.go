@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
@@ -183,7 +184,7 @@ func (c *Client) DownloadFile(ctx context.Context, rawURL string, maxBytes int64
 // STORE failures are fatal and hold the cursor — a row write that fails
 // leaves downloaded bytes orphaned in CAS with no marker, invisible to
 // backfill forever, so the run must stop rather than advance past it.
-func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, messageID int64, channel string, m *Message, opts ImportOptions, sum *ImportSummary) error {
+func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, m *Message, opts ImportOptions, sum *ImportSummary) error {
 	existing, err := imp.store.MessageSlackAttachmentsContext(ctx, messageID)
 	if err != nil {
 		return fmt.Errorf("read attachment rows: %w", err)
@@ -191,23 +192,36 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 	if len(m.Files) == 0 && len(existing) == 0 {
 		return nil
 	}
-	_, maxBytes := mediaLimits(opts)
+	maxBytes := opts.MaxMediaBytes
+	if opts.MediaPolicy.MaxBytes > 0 {
+		maxBytes = opts.MediaPolicy.MaxBytes
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxMediaBytes
+	}
+	policy := opts.MediaPolicy
+	policy.MaxBytes = maxBytes
 	refs := make([]store.AttachmentRef, 0, len(m.Files))
 	seen := map[string]bool{}
 	for i := range m.Files {
+		if ctx.Err() != nil {
+			break
+		}
 		f := &m.Files[i]
-		sourceAttID := slackAttachmentID(f.ID)
-		prev := existing[sourceAttID]
-		fetchRef, decision, reason := decideFileFetch(f, prev, opts)
-		if decision == fileIgnore {
+		if f.ID == "" || f.Mode == "tombstone" {
 			continue // preserved below if a downloaded row already exists
 		}
+		sourceAttID := slackAttachmentID(f.ID)
 		seen[sourceAttID] = true
-		if decision == fileStored {
+		if prev, ok := existing[sourceAttID]; ok && prev.ContentHash != "" {
 			prev.Role = store.AttachmentRoleStandalone
 			prev.RoleSource = store.AttachmentRoleSourceProviderExplicit
 			refs = append(refs, prev)
 			continue
+		}
+		fetchRef := f.URLPrivate
+		if fetchRef == "" {
+			fetchRef = f.URLPrivateDownload
 		}
 		// The store write silently skips rows with an empty storage path, so
 		// a file Slack serves without a permalink would lose its marker (and
@@ -267,12 +281,12 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 				sum.Errors++
 			}
 		}
-		if decision == fileLink {
+		if _, herr := fetchableURL(fetchRef); herr != nil || f.IsExternal {
 			// Off-host / external: never fetched with the token (see mediaHost).
 			refs = append(refs, linkRow)
 			continue
 		}
-		if decision == filePending {
+		if opts.NoMedia || opts.AttachmentsDir == "" {
 			// Deferred, not declined: a pending marker keeps the file
 			// discoverable by backfill-slack-media once media is enabled.
 			// A link row here would hide it from the pending queries
@@ -283,7 +297,7 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 			sum.AttachmentsPending++
 			continue
 		}
-		if decision == filePolicy {
+		if reason := policy.Evaluate(opts.MediaConversation, int64(pendingRow.Size)); reason != "" {
 			if reason == attachmentpolicy.SkipSizeCap {
 				pendingRow.SkipReason = reason
 				pend(store.SyncRunItemStatusSkipped, "slack_media_too_large",
@@ -298,13 +312,12 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 			sum.AttachmentsSkipped++
 			continue
 		}
-		if decision == fileOversize {
+		if f.Size > 0 && f.Size > maxBytes {
 			pend(store.SyncRunItemStatusSkipped, "slack_media_too_large",
 				fmt.Errorf("file %s is %d bytes (cap %d)", f.ID, f.Size, maxBytes))
 			continue
 		}
-		got := imp.fetchFile(ctx, sourceID, channel, f, fileOccurrence{messageTS: m.TS, index: i}, fetchRef, maxBytes, opts.AttachmentsDir)
-		derr := got.err
+		data, derr := imp.client.DownloadFile(ctx, fetchRef, maxBytes)
 		if errors.Is(derr, ErrAssetTooLarge) {
 			pendingRow.Size = attachmentpolicy.OversizeMarkerSize(maxBytes, int64(pendingRow.Size))
 			pend(store.SyncRunItemStatusSkipped, "slack_media_too_large", derr)
@@ -326,21 +339,23 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 				// Interrupted: keep the pending marker without charging an error.
 				refs = append(refs, pendingRow)
 				sum.AttachmentsPending++
-				continue
+				break
 			}
 			pend(store.SyncRunItemStatusError, "slack_media_error", derr)
 			continue
 		}
-		if got.storeErr != nil || got.storagePath == "" {
-			pend(store.SyncRunItemStatusError, "slack_media_error", got.storeErr)
+		ma := &mime.Attachment{Filename: f.Name, ContentType: f.Mimetype, Content: data}
+		storagePath, serr := export.StoreAttachmentFile(opts.AttachmentsDir, ma)
+		if serr != nil || storagePath == "" {
+			pend(store.SyncRunItemStatusError, "slack_media_error", serr)
 			continue
 		}
 		stored := store.AttachmentRef{
 			Filename:           f.Name,
 			MimeType:           f.Mimetype,
-			StoragePath:        got.storagePath,
-			ContentHash:        got.contentHash,
-			Size:               got.size,
+			StoragePath:        storagePath,
+			ContentHash:        ma.ContentHash,
+			Size:               len(data),
 			SourceAttachmentID: sourceAttID,
 			MediaType:          mediaTypeOf(f),
 			Role:               store.AttachmentRoleStandalone,
@@ -364,160 +379,29 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 	sort.Strings(keep)
 	for _, id := range keep {
 		ref := existing[id]
-		if ref.ContentHash == "" && ref.MediaType != "link" {
+		if ctx.Err() == nil && ref.ContentHash == "" && ref.MediaType != "link" {
 			ref.MediaType = "link"
 		}
 		refs = append(refs, ref)
 	}
-	if err := imp.store.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
-		return fmt.Errorf("replace attachment rows: %w", err)
-	}
-	if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-		return fmt.Errorf("recompute attachment stats: %w", err)
-	}
-	return nil
-}
-
-// mediaLimits returns the run's media policy and per-file byte cap.
-func mediaLimits(opts ImportOptions) (attachmentpolicy.Policy, int64) {
-	maxBytes := opts.MaxMediaBytes
-	if opts.MediaPolicy.MaxBytes > 0 {
-		maxBytes = opts.MediaPolicy.MaxBytes
-	}
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxMediaBytes
-	}
-	policy := opts.MediaPolicy
-	policy.MaxBytes = maxBytes
-	return policy, maxBytes
-}
-
-type fileDecision int
-
-const (
-	fileFetch fileDecision = iota
-	fileIgnore
-	fileStored
-	fileLink
-	filePending
-	filePolicy
-	fileOversize
-)
-
-func decideFileFetch(f *File, previous store.AttachmentRef, opts ImportOptions) (string, fileDecision, attachmentpolicy.SkipReason) {
-	if f.ID == "" || f.Mode == "tombstone" {
-		return "", fileIgnore, ""
-	}
-	if previous.ContentHash != "" {
-		return "", fileStored, ""
-	}
-	ref := f.URLPrivate
-	if ref == "" {
-		ref = f.URLPrivateDownload
-	}
-	if _, err := fetchableURL(ref); err != nil || f.IsExternal {
-		return ref, fileLink, ""
-	}
-	if opts.NoMedia || opts.AttachmentsDir == "" {
-		return ref, filePending, ""
-	}
-	policy, maxBytes := mediaLimits(opts)
-	size := max(int(f.Size), previous.Size)
-	if reason := policy.Evaluate(opts.MediaConversation, int64(size)); reason != "" {
-		return ref, filePolicy, reason
-	}
-	if f.Size > 0 && f.Size > maxBytes {
-		return ref, fileOversize, ""
-	}
-	return ref, fileFetch, ""
-}
-
-type fileOccurrence struct {
-	messageTS string
-	index     int
-}
-
-// fetchedFile is one file download and its content-addressed store result.
-type fetchedFile struct {
-	storagePath string
-	contentHash string
-	size        int
-	err         error // download failure
-	storeErr    error // local store failure
-}
-
-// fetchFile downloads f and stores it in content-addressed storage, or
-// returns the prefetched result for this occurrence.
-func (imp *Importer) fetchFile(ctx context.Context, sourceID int64, channel string, f *File, occurrence fileOccurrence, fetchRef string, maxBytes int64, dir string) fetchedFile {
-	if got, ok := imp.fetched[occurrence]; ok {
-		return got
-	}
-	key := fileRefKeyFor(sourceID, channel, dir, f)
-	if got, ok := imp.fileRefs.get(key); ok && int64(got.size) <= maxBytes {
-		return got
-	}
-	data, err := imp.client.DownloadFile(ctx, fetchRef, maxBytes)
-	if err != nil {
-		return fetchedFile{err: err}
-	}
-	ma := &mime.Attachment{Filename: f.Name, ContentType: f.Mimetype, Content: data}
-	storagePath, err := export.StoreAttachmentFile(dir, ma)
-	got := fetchedFile{storagePath: storagePath, contentHash: ma.ContentHash, size: len(data), storeErr: err}
-	if err == nil && storagePath != "" {
-		imp.fileRefs.put(key, got)
-	}
-	return got
-}
-
-// fetchPageFiles downloads, before the page's write transaction, every file
-// persistFiles would download for the page's messages. It applies the same
-// checks persistFiles makes before its download, in the same order, so it
-// fetches no file that persistFiles would not; a file it misses is fetched
-// by persistFiles as before.
-func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []Message, messageIDs map[string]int64) error {
-	opts := cc.opts
-	if opts.NoMedia || opts.AttachmentsDir == "" {
-		return ctx.Err()
-	}
-	_, maxBytes := mediaLimits(opts)
-	if imp.fetched == nil {
-		imp.fetched = make(map[fileOccurrence]fetchedFile)
-	}
-	for i := range msgs {
-		if err := ctx.Err(); err != nil {
-			return err
+	writeRefs := func(ctx context.Context) error {
+		if err := imp.store.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
+			return fmt.Errorf("replace attachment rows: %w", err)
 		}
-		m := &msgs[i]
-		if len(m.Files) == 0 || m.Type != "message" || m.TS == "" {
-			continue
+		if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
+			return fmt.Errorf("recompute attachment stats: %w", err)
 		}
-		archived, err := imp.archivedTombstone(ctx, cc, m)
+		return nil
+	}
+	err = writeRefs(ctx)
+	if ctx.Err() != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
 		if err != nil {
-			return err
+			// Finish recording downloaded bytes and the remaining pending files.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			err = writeRefs(cleanupCtx)
 		}
-		if archived || len(m.Raw) == 0 {
-			continue
-		}
-		var existing map[string]store.AttachmentRef
-		if id, ok := messageIDs[sourceMessageID(cc.channelID, m.TS)]; ok {
-			var err error
-			if existing, err = imp.store.MessageSlackAttachmentsContext(ctx, id); err != nil {
-				return fmt.Errorf("read attachment rows: %w", err)
-			}
-		}
-		for j := range m.Files {
-			f := &m.Files[j]
-			sourceAttID := slackAttachmentID(f.ID)
-			fetchRef, decision, _ := decideFileFetch(f, existing[sourceAttID], opts)
-			if decision != fileFetch {
-				continue
-			}
-			occurrence := fileOccurrence{messageTS: m.TS, index: j}
-			imp.fetched[occurrence] = imp.fetchFile(ctx, cc.sourceID, cc.channelID, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
-			if imp.fetched[occurrence].err != nil && ctx.Err() != nil {
-				return ctx.Err()
-			}
-		}
+		return errors.Join(ctx.Err(), err)
 	}
-	return ctx.Err()
+	return err
 }

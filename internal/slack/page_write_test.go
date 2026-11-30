@@ -8,40 +8,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestPageUsesMergedParticipantForCachedSlackIDs(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("slack", "T01:UME")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
-	require.NoError(t, err)
-	imp := NewImporter(st, nil, "T01")
-	imp.res.users["UC"] = User{ID: "UC", Profile: UserProfile{Email: "old@example.com"}}
-	old, err := imp.res.resolveID(t.Context(), "UC")
-	require.NoError(t, err)
-	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), old, participantIdentifierType, imp.res.identifierValue("UA")))
-	fallback, err := imp.res.resolveID(t.Context(), "UA")
-	require.NoError(t, err)
-	require.Equal(t, old, fallback)
-	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), old, participantIdentifierType, imp.res.identifierValue("UB")))
-	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "user@example.com"}}
-	merged, err := imp.res.resolveID(t.Context(), "UB")
-	require.NoError(t, err)
-	require.NotEqual(t, old, merged)
-	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
-	sum := &ImportSummary{}
-	for i, user := range []string{"UA", "UC"} {
-		got, err := imp.res.resolveID(t.Context(), user)
-		require.NoError(t, err)
-		assert.Equal(t, merged, got)
-		msg := Message{Type: "message", TS: []string{"100.000001", "101.000001"}[i], User: user, Text: "hello", Raw: []byte(`{"type":"message"}`)}
-		require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg}, sum))
-		var sender int64
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:"+msg.TS).Scan(&sender))
-		assert.Equal(t, merged, sender)
-	}
-	assert.Equal(t, 2, sum.MessagesAdded)
-}
-
 func TestFailedPageRollsBackMessagesAndIdentity(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("slack", "T01:UME")
@@ -57,7 +23,8 @@ func TestFailedPageRollsBackMessagesAndIdentity(t *testing.T) {
 	imp = NewImporter(st, nil, "T01")
 	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "user@example.com"}}
 	added := Message{Type: "message", TS: "101.000001", Raw: []byte(`{"type":"message"}`)}
-	bad := Message{Type: "message", TS: "102.000001"}
+	bad := Message{Type: "message", TS: "102.000001", Raw: []byte(`{"type":"message"}`), Files: []File{{ID: "F01", URLPrivate: "https://files.slack.com/files-pri/F01"}}}
+	releaseFailure := installAttachmentInsertFailure(t, st)
 	sum := &ImportSummary{}
 	require.Error(t, imp.processPage(t.Context(), cc, []Message{msg, added, bad}, sum))
 	assert.Zero(t, sum.MessagesAdded)
@@ -68,7 +35,7 @@ func TestFailedPageRollsBackMessagesAndIdentity(t *testing.T) {
 	var after int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
 	assert.Equal(t, before, after)
-	bad.Raw = []byte(`{"type":"message"}`)
+	releaseFailure()
 	require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg, added, bad}, &ImportSummary{}))
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
 	assert.NotEqual(t, before, after)

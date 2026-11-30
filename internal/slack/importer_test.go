@@ -3637,7 +3637,7 @@ func TestTombstonePlaceholderKeepsOrphanedReplies(t *testing.T) {
 	assert.Equal(1, n)
 }
 
-func TestTombstonePlaceholderRetriesIncompletePersistence(t *testing.T) {
+func TestTombstonePageRetriesAfterFailedPersistence(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
@@ -3653,16 +3653,12 @@ func TestTombstonePlaceholderRetriesIncompletePersistence(t *testing.T) {
 	require.Error(err, "the auxiliary store failure must abort the run")
 
 	rootID := "C80:" + rootTS
-	// An older interrupted import could leave a row without raw JSON. This
-	// fixture has no body, a weaker state than that older write path produced.
-	var sourceID, conversationID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id, id FROM conversations WHERE source_conversation_id = ?`), "C80").Scan(&sourceID, &conversationID))
-	_, err = st.UpsertMessage(&store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: rootID, MessageType: messageType})
-	require.NoError(err)
+	var rows int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), rootID).Scan(&rows))
+	require.Zero(rows)
 
 	// Once the store heals, the held cursor re-serves the tombstone. A row
-	// without the completion marker must be processed rather than mistaken
-	// for a previously archived original.
+	// after the failed page must be processed on the next attempt.
 	require.NoError(st.InitSchema())
 	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(err)

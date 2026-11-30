@@ -2,8 +2,12 @@ package slack
 
 import (
 	"context"
-	"fmt"
 )
+
+type pageMedia struct {
+	messageID int64
+	message   *Message
+}
 
 // writePage runs a page's message writes in one source write transaction.
 //
@@ -13,20 +17,11 @@ import (
 // indexes) and fsyncs. A backfill wrote hundreds of kilobytes per message that
 // way. One transaction per page writes each touched page once per page.
 //
-// Download files before the transaction; resolve participants inside it so
-// identity merges roll back with the page. Store calls join via its context.
-//
-// msgs are the messages write may persist; a caller that skips some of the
-// page, such as archived thread parents, leaves them out so their files are
-// not fetched.
-func (imp *Importer) writePage(ctx context.Context, cc *convScope, msgs []Message, existing map[string]int64, sum *ImportSummary, write func(context.Context) error) error {
-	defer func() { clear(imp.fetched) }()
-	imp.fileRefs.retainPage(cc.sourceID, cc.channelID, cc.opts.AttachmentsDir, msgs)
-	if !cc.filesHandledExternally {
-		if err := imp.fetchPageFiles(ctx, cc, msgs, existing); err != nil {
-			return fmt.Errorf("fetch page files: %w", err)
-		}
-	}
+// Stage attachment markers in the transaction and download after commit.
+func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSummary, write func(context.Context) error) error {
+	var pending []pageMedia
+	cc.mediaQueue = &pending
+	defer func() { cc.mediaQueue = nil }()
 	saved := *sum
 	if err := imp.store.WithSourceIdentityWriteTxContext(ctx, cc.sourceID, write); err != nil {
 		// Identities cached during the transaction may have rolled back.
@@ -35,10 +30,9 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, msgs []Messag
 		*sum = saved
 		return err
 	}
-	for i := range msgs {
-		for j := range msgs[i].Files {
-			f := &msgs[i].Files[j]
-			imp.fileRefs.remove(fileRefKeyFor(cc.sourceID, cc.channelID, cc.opts.AttachmentsDir, f))
+	for _, media := range pending {
+		if err := imp.persistFiles(ctx, cc.syncID, media.messageID, media.message, cc.opts, sum); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -50,7 +44,7 @@ func (imp *Importer) processPage(ctx context.Context, cc *convScope, msgs []Mess
 	if err != nil {
 		return err
 	}
-	return imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context) error {
+	return imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 		for i := range msgs {
 			if err := imp.processMessageWithExisting(ctx, cc, &msgs[i], existing, sum); err != nil {
 				return err

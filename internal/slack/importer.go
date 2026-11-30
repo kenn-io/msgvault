@@ -43,6 +43,7 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
+	mediaQueue             *[]pageMedia
 	budgetUsed             int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
@@ -125,21 +126,11 @@ type Importer struct {
 	// ownerID is the source owner's Slack user ID, which may differ from
 	// opts.UserID after a credential replacement.
 	ownerID string
-	// fetched holds files downloaded and stored before the page's
-	// write transaction, keyed by message and file position; persistFiles takes them.
-	fetched  map[fileOccurrence]fetchedFile
-	fileRefs *FileRefCache
 }
 
 // NewImporter creates an Importer backed by the given store and Slack client.
 func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
 	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval}
-}
-
-// WithFileRefCache retains completed downloads across scheduled import runs.
-func (imp *Importer) WithFileRefCache(cache *FileRefCache) *Importer {
-	imp.fileRefs = cache
-	return imp
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -322,7 +313,6 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	if err != nil {
 		return sum, fmt.Errorf("enumerate slack conversations: %w", err)
 	}
-	imp.fileRefs.retainConversations(src.ID, listed)
 	for _, id := range opts.ChannelIDs {
 		if !listed[id] {
 			// The credential user no longer sees this conversation: it was
@@ -942,7 +932,7 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			}
 			msgs = append(msgs, page.Messages[i])
 		}
-		err = imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context) error {
+		err = imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
 			for i := range msgs {
 				m := &msgs[i]
 				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
@@ -1324,17 +1314,6 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	return imp.processMessageWithExisting(ctx, cc, m, nil, sum)
 }
 
-func (imp *Importer) archivedTombstone(ctx context.Context, cc *convScope, m *Message) (bool, error) {
-	if m.Subtype != "tombstone" {
-		return false, nil
-	}
-	ids, err := imp.store.MessageExistsWithRawBatchContext(ctx, cc.sourceID, []string{sourceMessageID(cc.channelID, m.TS)})
-	if err != nil {
-		return false, fmt.Errorf("tombstone existence check: %w", err)
-	}
-	return len(ids) > 0, nil
-}
-
 func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
@@ -1353,11 +1332,11 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		// an interrupted attempt and must be retried. The probe cannot swallow
 		// its error toward "missing" — that direction overwrites — so store
 		// failure aborts like every other store op.
-		archived, err := imp.archivedTombstone(ctx, cc, m)
+		ids, err := imp.store.MessageExistsWithRawBatchContext(ctx, cc.sourceID, []string{sourceMessageID(cc.channelID, m.TS)})
 		if err != nil {
-			return err
+			return fmt.Errorf("tombstone existence check: %w", err)
 		}
-		if archived {
+		if len(ids) > 0 {
 			if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS)); err != nil {
 				return fmt.Errorf("mark Slack message deleted: %w", err)
 			}
@@ -1418,7 +1397,15 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	}
 
 	if !cc.filesHandledExternally {
-		if err := imp.persistFiles(ctx, cc.syncID, cc.sourceID, messageID, cc.channelID, m, cc.opts, sum); err != nil {
+		opts, mediaSum := cc.opts, sum
+		if cc.mediaQueue != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
+			opts.NoMedia = true
+			mediaSum = &ImportSummary{}
+			if len(m.Files) > 0 {
+				*cc.mediaQueue = append(*cc.mediaQueue, pageMedia{messageID: messageID, message: m})
+			}
+		}
+		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, opts, mediaSum); err != nil {
 			return err
 		}
 	}
@@ -1721,8 +1708,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (_ *
 		itemOpts.MediaConversation = attachmentpolicy.Conversation{
 			Type: item.ConversationType, ParticipantCount: item.ParticipantCount,
 		}
-		channel, _, _ := strings.Cut(item.SourceMessageID, ":")
-		if err = imp.persistFiles(ctx, syncID, src.ID, item.MessageID, channel, &m, itemOpts, sum); err != nil {
+		if err = imp.persistFiles(ctx, syncID, item.MessageID, &m, itemOpts, sum); err != nil {
 			return sum, err
 		}
 		sum.MessagesProcessed++
