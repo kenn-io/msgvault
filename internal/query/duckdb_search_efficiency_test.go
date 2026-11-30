@@ -1,6 +1,11 @@
 package query
 
 import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,10 +44,12 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	b.AddSource("owner@example.com")
 	email := b.AddParticipant("sender@example.com", "example.com", "Email Sender")
+	other := b.AddParticipant("other@example.com", "example.com", "Other Sender")
 	phone := b.AddPhoneParticipant("+12025550123", "Phone Sender")
 	first := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
 	second := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
 	b.AddFrom(second, email, "Header Sender")
+	b.AddFrom(second, other, "Other Sender")
 	engine := b.BuildEngine()
 
 	for _, input := range []string{"has:attachment", "invoice", "Phone", "has:attachment | Phone"} {
@@ -82,5 +89,48 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 				assert.Equal(t, "Phone Sender", all[1].FromName)
 			}
 		})
+	}
+}
+
+func TestMetadataSearchColdDirectSender(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	sender := b.AddParticipant("cold@example.com", "example.com", "Cold Sender")
+	cold := b.AddMessage(MessageOpt{Subject: "cold report", HasAttachments: true, SenderID: &sender})
+	b.AddMessage(MessageOpt{Subject: "full report", HasAttachments: true})
+	dir, cleanup := b.Build()
+	t.Cleanup(cleanup)
+	files, err := filepath.Glob(filepath.Join(dir, "messages", "*", "*.parquet"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	db, err := sql.Open("duckdb", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	replacement := filepath.Join(t.TempDir(), "messages.parquet")
+	_, err = db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT *, CASE WHEN id = %d THEN 'cold' ELSE 'full' END AS conversation_tier FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET)", cold, escapePath(files[0]), escapePath(replacement)))
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(replacement, files[0]))
+	state, err := ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	state.DatasetFingerprint, err = CacheDatasetFingerprint(dir)
+	require.NoError(t, err)
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0o600))
+	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+
+	for _, input := range []string{"has:attachment include:cold", "cold include:cold"} {
+		q := search.ParseOR(input)
+		want, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 100, 0)
+		require.NoError(t, err)
+		require.NotEmpty(t, want)
+		got, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, ViewNoStats, 100, 0)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.Messages)
+		assert.Equal(t, "cold@example.com", got.Messages[len(got.Messages)-1].FromEmail)
+		assert.Equal(t, "Cold Sender", got.Messages[len(got.Messages)-1].FromName)
 	}
 }
