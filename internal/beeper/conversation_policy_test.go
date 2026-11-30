@@ -329,7 +329,7 @@ func TestBeeperGrownRoomIsDemotedBeforeMessageFirstVisit(t *testing.T) {
 	requirements.NoError(err)
 	requirements.False(complete, "the message-first visit defers the changed roster")
 	message := &Message{ID: "mention-after-growth", SenderID: "@member0:beeper.local", Text: "Synthetic text", Mentions: []string{"@phone-member:beeper.local"}}
-	requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: conversationID, sourceID: sourceID, cs: &ChatState{}}, message, &ImportSummary{}))
+	requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: conversationID, sourceID: sourceID, cs: &ChatState{}}, message, nil, &ImportSummary{}))
 	member, _, err := s.ParticipantByIdentifier("beeper", beeperidentity.Fallback("account", "@phone-member:beeper.local"))
 	requirements.NoError(err)
 	assertions.NotZero(member)
