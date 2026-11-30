@@ -548,7 +548,8 @@ Beeper users who share the same numeric Telegram user ID; for Beeper users
 already in your archive, the link appears when a sync revisits their chat
 (`sync-beeper --full` covers quiet chats).
 
-If you also sync Telegram through Beeper,
+To download new messages from your account without an export, use
+[Telegram sync](telegram.md). If you also sync Telegram through Beeper,
 [choose which copy of each chat to search](searching.md#search-one-copy-of-overlapping-chats).
 
 Every exported chat becomes a conversation, even if it has no messages. On

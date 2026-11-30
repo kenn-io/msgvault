@@ -3076,6 +3076,64 @@ and unknown-value and media coverage.
 
 ---
 
+## add-telegram
+
+Not in the latest release yet. Sign in to your own Telegram account and add it
+as a `telegram_sync` source. See [Telegram](usage/telegram.md).
+
+```bash
+msgvault add-telegram --api-id 123456
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--api-id` | required | API ID from my.telegram.org |
+| `--no-default-identity` | `false` | Do not auto-confirm `user<id>` as this source's "me" identity |
+
+The API hash comes from a hidden prompt, stdin, or `MSGVAULT_TELEGRAM_API_HASH`.
+msgvault saves the session, named `msgvault`, in an owner-only file
+under `tokens/`. Signing in again with the same account replaces its session
+and logs out the old one; another account adds another source.
+
+---
+
+## list-telegram-chats
+
+Not in the latest release yet. Print the chats of one or all Telegram accounts.
+
+```bash
+msgvault list-telegram-chats
+msgvault list-telegram-chats user123456
+```
+
+The table has the columns `ACCOUNT`, `KEY`, `TYPE` (`private`, `bot`, `saved`
+for Saved Messages, `group`, or `channel`), and `TITLE`. `KEY` is the value for
+`[telegram] chats` and `exclude_chats`.
+
+---
+
+## sync-telegram
+
+Not in the latest release yet. Download new text messages from every
+Telegram account added with `add-telegram`.
+
+```bash
+msgvault sync-telegram
+msgvault sync-telegram --after 2026-11-01
+msgvault sync-telegram --account user123456 --limit 1000
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--account` | all accounts | Sync only this account (`user<id>`) |
+| `--after` | whole history | For chats with no stored messages, start after this time (`YYYY-MM-DD` or RFC3339) |
+| `--limit` | `0` | Store at most this many new messages per account, then pause; `0` means no limit |
+
+Later runs continue from the last stored message of each chat. Chat selection
+comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
+interrupted runs and skipped chats.
+
+---
 ## import-telegram
 
 Import a Telegram Desktop machine-readable JSON export along with available
@@ -6250,8 +6308,9 @@ preview or run them.
 
 Permanently remove an account or source and all of its archived data (messages,
 labels, sync state, unshared credentials, and unique attachment files) from the
-selected archive. This cannot be undone, though it never touches the remote
-provider.
+selected archive. This cannot be undone. It does not change data at the
+provider. For Matrix and Telegram sources it first logs out the device or
+session that msgvault created, and keeps the source if that logout fails.
 
 ```bash
 msgvault remove-account [account] [flags]
