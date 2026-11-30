@@ -102,13 +102,11 @@ type DuckDBEngine struct {
 
 	// Search result cache: keeps the materialized temp table alive across
 	// pagination calls for the same search query, avoiding repeated Parquet scans.
-	searchCacheMu         sync.Mutex       // protects cache fields from concurrent goroutines
-	searchCacheKey        string           // deterministic key from conditions+args
-	searchCacheTable      string           // temp table name (e.g. "_search_matches_42")
-	searchCacheCount      int64            // cached COUNT(*) from materialization
-	searchCacheStats      *TotalStats      // cached stats from Phase 4
-	searchCachePage       []MessageSummary // one prefetched page and its overlapping row
-	searchCachePageOffset int
+	searchCacheMu    sync.Mutex  // protects cache fields from concurrent goroutines
+	searchCacheKey   string      // deterministic key from conditions+args
+	searchCacheTable string      // temp table name (e.g. "_search_matches_42")
+	searchCacheCount int64       // cached COUNT(*) from materialization
+	searchCacheStats *TotalStats // cached stats from Phase 4
 
 	// exploreFastPathDisabled forces Explore and SearchFiles onto the
 	// single-pass legacy listing queries. Test hook only: the fast-path
@@ -3025,40 +3023,12 @@ func (e *DuckDBEngine) dropSearchCache() {
 	e.searchCacheKey = ""
 	e.searchCacheTable = ""
 	e.searchCacheCount = 0
-	e.searchCacheStats, e.searchCachePage = nil, nil
+	e.searchCacheStats = nil
 }
 
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
-func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold, cachedSender bool) (*SearchFastResult, error) {
-	if cachedSender || limit <= 0 {
-		return e.readSearchPageFromCache(ctx, limit, offset, includeStats, includeCold, cachedSender)
-	}
-	start := offset - e.searchCachePageOffset
-	if e.searchCachePage != nil && start >= 0 && start <= len(e.searchCachePage) && limit <= len(e.searchCachePage)-start {
-		result := &SearchFastResult{Messages: e.searchCachePage[start : start+limit], TotalCount: e.searchCacheCount}
-		if includeStats && e.searchCacheStats != nil {
-			stats := *e.searchCacheStats
-			result.Stats = &stats
-		}
-		e.searchCachePage = nil
-		return result, nil
-	}
-	e.searchCachePage = nil
-	result, err := e.readSearchPageFromCache(ctx, 2*limit, offset, includeStats, includeCold, cachedSender)
-	if err != nil {
-		return nil, err
-	}
-	if len(result.Messages) > limit {
-		// Some callers request an extra row and advance by one less than limit.
-		e.searchCachePage = append([]MessageSummary(nil), result.Messages[limit-1:]...)
-		e.searchCachePageOffset = offset + limit - 1
-		result.Messages = result.Messages[:limit]
-	}
-	return result, nil
-}
-
-func (e *DuckDBEngine) readSearchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold, cachedSender bool) (*SearchFastResult, error) {
+func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats bool) (*SearchFastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -3069,13 +3039,6 @@ func (e *DuckDBEngine) readSearchPageFromCache(ctx context.Context, limit, offse
 			result.Stats = &stats
 		}
 		return result, nil
-	}
-	senderCTEs, senderJoins := "", ""
-	senderFields := "sm.from_email, sm.from_name, sm.from_phone"
-	if !cachedSender {
-		senderCTEs = "," + duckDBSenderCTEs("page")
-		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = sm.id LEFT JOIN direct_sender ds ON ds.message_id = sm.id"
-		senderFields = "COALESCE(ms.from_email, ds.from_email, ''), COALESCE(ms.from_name, ds.from_name, ''), COALESCE(ms.from_phone, ds.from_phone, '')"
 	}
 	pageQuery := fmt.Sprintf(`
 		WITH %s,
@@ -3090,7 +3053,8 @@ func (e *DuckDBEngine) readSearchPageFromCache(ctx context.Context, limit, offse
 			JOIN lbl ON lbl.id = ml.label_id
 			WHERE ml.message_id IN (SELECT id FROM page)
 			GROUP BY ml.message_id
-		)%s
+		),
+		%s
 		SELECT
 			sm.id,
 			CAST(sm.source_id AS BIGINT) as source_id,
@@ -3099,7 +3063,9 @@ func (e *DuckDBEngine) readSearchPageFromCache(ctx context.Context, limit, offse
 			COALESCE(c.source_conversation_id, '') as source_conversation_id,
 			sm.subject,
 			sm.snippet,
-			%s,
+			COALESCE(ms.from_email, ds.from_email, ''),
+			COALESCE(ms.from_name, ds.from_name, ''),
+			COALESCE(ms.from_phone, ds.from_phone, ''),
 			sm.sent_at,
 			sm.size_estimate,
 			sm.has_attachments,
@@ -3111,12 +3077,13 @@ func (e *DuckDBEngine) readSearchPageFromCache(ctx context.Context, limit, offse
 			COALESCE(c.title, '') as conv_title
 		FROM %s sm
 		JOIN page p ON p.id = sm.id
-		%s
+		LEFT JOIN msg_sender ms ON ms.message_id = sm.id
+		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
 		LEFT JOIN att ON att.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
 		ORDER BY sm.sent_at DESC, sm.id DESC
-	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, senderCTEs, senderFields, e.searchCacheTable, senderJoins)
+	`, e.parquetCTEs(), e.searchCacheTable, duckDBSenderCTEs("page"), e.searchCacheTable)
 
 	rows, err := e.db.QueryContext(ctx, pageQuery, limit, offset)
 	if err != nil {
@@ -3236,7 +3203,7 @@ func (e *DuckDBEngine) computeSearchStats(ctx context.Context) *TotalStats {
 // It denormalizes matching messages into a temp table using one
 // Parquet scan, then reuses the in-memory temp table for count, pagination, and stats
 // — avoiding repeated scans for matching messages. Labels and sender fields
-// not needed for text matching are loaded for the returned and next pages.
+// are loaded for the returned page.
 //
 // The temp table is cached internally: if the same search conditions+args are
 // requested again (e.g. pagination), the Parquet scan is skipped and the page
@@ -3293,7 +3260,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, q.HasTextTerms())
+		return e.searchPageFromCache(ctx, limit, offset, includeStats)
 	}
 
 	// Cache miss — drop old cache and materialize fresh.
@@ -3303,15 +3270,14 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	seq := e.tempTableSeq.Add(1)
 	tempTable := fmt.Sprintf("_search_matches_%d", seq)
 
-	senderCTEs, senderJoins, senderFields := "", "", ""
+	senderCTEs, senderJoins := "", ""
 	if q.HasTextTerms() {
 		senderCTEs = "," + duckDBSenderCTEs("")
 		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
-		senderFields = ", COALESCE(ms.from_email, ds.from_email, '') AS from_email, COALESCE(ms.from_name, ds.from_name, '') AS from_name, COALESCE(ms.from_phone, ds.from_phone, '') AS from_phone"
 	}
 
 	// Phase 1: Materialize matching messages into temp table (single Parquet scan).
-	// Text searches retain the sender fields needed to evaluate their conditions.
+	// Text searches join sender fields only to evaluate their conditions.
 	materializeQuery := fmt.Sprintf(`
 		CREATE TEMP TABLE %s AS
 		WITH %s%s
@@ -3320,7 +3286,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 			COALESCE(msg.source_message_id, '') as source_message_id,
 			COALESCE(msg.conversation_id, 0) as conversation_id,
 			COALESCE(msg.subject, '') as subject,
-			COALESCE(msg.snippet, '') as snippet%s,
+			COALESCE(msg.snippet, '') as snippet,
 			msg.sent_at,
 			COALESCE(CAST(msg.size_estimate AS BIGINT), 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
@@ -3331,7 +3297,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		FROM msg
 		%s
 		WHERE %s
-	`, tempTable, e.parquetCTEsWithCold(q.IncludeCold), senderCTEs, senderFields, senderJoins, strings.Join(conditions, " AND "))
+	`, tempTable, e.parquetCTEsWithCold(q.IncludeCold), senderCTEs, senderJoins, strings.Join(conditions, " AND "))
 
 	if _, err := e.db.ExecContext(ctx, materializeQuery, args...); err != nil {
 		return nil, fmt.Errorf("materialize search matches: %w", err)
@@ -3368,7 +3334,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	e.searchCacheKey = cacheKey
 
 	// Phase 3: Paginated results from cached temp table.
-	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, q.HasTextTerms())
+	return e.searchPageFromCache(ctx, limit, offset, includeStats)
 }
 
 // buildSearchConditions builds WHERE conditions for search queries.

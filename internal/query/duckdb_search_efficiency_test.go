@@ -2,7 +2,6 @@ package query
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,7 +53,18 @@ func TestMetadataSearchCountProfile(t *testing.T) {
 				return err
 			})
 			require.NoError(t, err)
-			assert.Equal(t, tc.readsRecipients, strings.Contains(fmt.Sprintf("%+v", profile), "message_recipients"))
+			var readsRecipients bool
+			var visit func(domainPopulationProfile)
+			visit = func(p domainPopulationProfile) {
+				if filename, ok := p.ExtraInfo["Filename(s)"].(string); p.Type == "TABLE_SCAN" && ok && filepath.Base(filepath.Dir(filename)) == "message_recipients" {
+					readsRecipients = true
+				}
+				for _, child := range p.Children {
+					visit(child)
+				}
+			}
+			visit(profile)
+			assert.Equal(t, tc.readsRecipients, readsRecipients)
 		})
 	}
 }
@@ -76,6 +86,11 @@ func TestMetadataSearchPageSenderProfile(t *testing.T) {
 		return err
 	})
 	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, searchSenderGroupRows(profile))
+	assert.Len(t, messages, 2)
+}
+
+func searchSenderGroupRows(profile domainPopulationProfile) []int64 {
 	var senderGroups []int64
 	var visit func(domainPopulationProfile)
 	visit = func(p domainPopulationProfile) {
@@ -87,45 +102,33 @@ func TestMetadataSearchPageSenderProfile(t *testing.T) {
 		}
 	}
 	visit(profile)
-	assert.Equal(t, []int64{2}, senderGroups)
-	assert.Len(t, messages, 2)
+	return senderGroups
 }
 
-func TestMetadataSearchPrefetchedPage(t *testing.T) {
+func TestMetadataSearchCachedPageSenderProfile(t *testing.T) {
 	t.Parallel()
 	b := NewTestDataBuilder(t)
 	b.AddSource("owner@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
-	label := b.AddLabel("inbox")
 	for range 4 {
-		id := b.AddMessage(MessageOpt{HasAttachments: true, SenderID: &sender})
+		id := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &sender})
 		b.AddFrom(id, sender, "Sender")
-		b.AddMessageLabel(id, label)
 	}
 	engine := b.BuildEngine()
-	q := search.Parse("has:attachment")
-	want, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 10, 0)
-	require.NoError(t, err)
-	require.Len(t, want, 4)
-	first, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewSenders, 2, 0)
-	require.NoError(t, err)
-	require.Equal(t, want[:2], first.Messages)
-
-	path := filepath.Join(t.TempDir(), "next-page.json")
-	_, err = engine.db.ExecContext(t.Context(), "SET enable_profiling = 'json'")
-	require.NoError(t, err)
-	_, err = engine.db.ExecContext(t.Context(), "SET profiling_output = '"+escapePath(path)+"'")
-	require.NoError(t, err)
-	second, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewSenders, 2, 1)
-	require.NoError(t, err)
-	assert.Equal(t, want[1:3], second.Messages)
-	require.NotNil(t, first.Stats)
-	require.NotNil(t, second.Stats)
-	assert.Equal(t, first.Stats, second.Stats)
-	_, err = os.Stat(path)
-	assert.ErrorIs(t, err, os.ErrNotExist, "the next page should be served without another query")
-	_, err = engine.db.ExecContext(t.Context(), "PRAGMA disable_profiling")
-	require.NoError(t, err)
+	for _, input := range []string{"has:attachment", "invoice"} {
+		t.Run(input, func(t *testing.T) {
+			var result *SearchFastResult
+			profile, err := profileQuery(t, engine, func() error {
+				var err error
+				result, err = engine.SearchFastWithStats(t.Context(), search.Parse(input), input, MessageFilter{}, ViewNoStats, 2, 0)
+				return err
+			})
+			require.NoError(t, err)
+			require.Len(t, result.Messages, 2)
+			assert.Equal(t, []int64{2}, searchSenderGroupRows(profile))
+			assert.Equal(t, "sender@example.com", result.Messages[0].FromEmail)
+		})
+	}
 }
 
 func TestMetadataSearchPageSenders(t *testing.T) {
@@ -158,9 +161,9 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 			for i, want := range all {
 				require.Contains(t, senders, want.ID)
 				listedSender := senders[want.ID]
-				assert.Equal(t, listedSender.FromEmail, want.FromEmail)
-				assert.Equal(t, listedSender.FromName, want.FromName)
-				assert.Equal(t, listedSender.FromPhone, want.FromPhone)
+				assert.Equal(t, want.FromEmail, listedSender.FromEmail)
+				assert.Equal(t, want.FromName, listedSender.FromName)
+				assert.Equal(t, want.FromPhone, listedSender.FromPhone)
 				for _, view := range []ViewType{ViewNoStats, ViewSenders} {
 					got, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, view, 1, i)
 					require.NoError(t, err)
