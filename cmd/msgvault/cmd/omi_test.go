@@ -142,8 +142,6 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				assert.Equal(completedID, after.LastCompletedSyncRunID)
 				assert.Greater(after.LastCompletedSyncRunID, before.LastCompletedSyncRunID)
 				assert.Equal(int64(1), after.LastCacheUpdateCount)
-				assert.Equal(before.LastFailedSyncRunCount, after.LastFailedSyncRunCount)
-				assert.Equal(before.LastFailedSyncRunIDSum, after.LastFailedSyncRunIDSum)
 				assert.Equal(before.DerivedDataRevision, after.DerivedDataRevision)
 				assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
 				return

@@ -212,8 +212,6 @@ func TestCacheRevisionUsesOnlyCommittedStateWatermarks(t *testing.T) {
 		LastCompletedSyncRunID:         5,
 		LastCacheAdditionCount:         37,
 		LastCacheUpdateCount:           3,
-		LastFailedSyncRunCount:         2,
-		LastFailedSyncRunIDSum:         19,
 		IdentityRevision:               7,
 		ParticipantIdentifierRevision:  11,
 		ParticipantDisplayNameRevision: 13,
@@ -224,9 +222,6 @@ func TestCacheRevisionUsesOnlyCommittedStateWatermarks(t *testing.T) {
 
 	changed := state
 	changed.LastCacheUpdateCount++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.LastFailedSyncRunIDSum++
 	assert.NotEqual(revision, changed.Revision())
 	changed = state
 	changed.LastRelatedChangeSeq++
@@ -283,4 +278,12 @@ func writeReadinessState(t *testing.T, dir string, state CacheSyncState) {
 	data, err := json.Marshal(state)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0o600))
+}
+
+func TestCacheSyncStateReadsEarlierInterruptionWatermarks(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(CacheStatePath(dir), []byte(`{"last_message_id":42,"last_failed_sync_run_count":2,"last_failed_sync_run_id_sum":19}`), 0o600))
+	state, err := ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	assert.EqualValues(t, 42, state.LastMessageID)
 }

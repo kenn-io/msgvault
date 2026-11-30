@@ -1806,13 +1806,12 @@ func TestBuildCache_PublishesSnapshotWhenZeroCounterRunInterruptedDuringExport(t
 			require.NoError(readErr)
 			assert.NotEqual(stateBefore, stateAfter, "snapshot publication replaces committed state")
 			stale := cacheNeedsBuild(dbPath, analyticsDir)
-			assert.True(stale.NeedsBuild, "run interrupted during export leaves the cache stale: %+v", stale)
-			assert.True(stale.FullRebuild, "partial snapshot needs a full rebuild: %+v", stale)
+			assert.False(stale.NeedsBuild, "write-free interruption leaves the cache current: %+v", stale)
 		})
 	}
 }
 
-func TestCacheNeedsBuild_DetectsOlderRunFailingAfterNewerFailure(t *testing.T) {
+func TestCacheNeedsBuild_IgnoresWriteFreeOlderRunFailingAfterNewerFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := setupTestSQLite(t)
@@ -1858,9 +1857,7 @@ func TestCacheNeedsBuild_DetectsOlderRunFailingAfterNewerFailure(t *testing.T) {
 	require.NoError(db.Close())
 
 	staleness := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.True(staleness.NeedsBuild, "every newly failed run must invalidate cache: %+v", staleness)
-	assert.True(staleness.FullRebuild, "failed-run progress requires a full rebuild: %+v", staleness)
-	assert.Contains(staleness.Reason, "interrupted sync")
+	assert.False(staleness.NeedsBuild, "write-free failure leaves the cache current: %+v", staleness)
 }
 
 func TestBuildCache_PublishesSnapshotWhenOlderRunFailsDuringExport(t *testing.T) {
@@ -1915,8 +1912,7 @@ func TestBuildCache_PublishesSnapshotWhenOlderRunFailsDuringExport(t *testing.T)
 	require.NoError(err, "a counter change during export publishes the snapshot")
 	buildCacheBeforeStateWriteHook = nil
 	stale := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.True(stale.NeedsBuild, "older run failing during export leaves the cache stale: %+v", stale)
-	assert.True(stale.FullRebuild, "partial snapshot needs a full rebuild: %+v", stale)
+	assert.False(stale.NeedsBuild, "write-free failure leaves the cache current: %+v", stale)
 
 	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)

@@ -185,14 +185,12 @@ func refreshDerivedDatasetsOnly(
 	if repairRelated {
 		// A late terminal sync can add children to an already-exported parent.
 		// Acknowledge its addition counter only from the same snapshot used to
-		// repair those children. Changed facts or interrupted runs remain full repairs.
+		// repair those children. Changed facts remain full repairs.
 		counters, err := readCacheSyncCountersContext(ctx, sourceSnapshot)
 		if err != nil {
 			return nil, fmt.Errorf("read related-refresh sync counters: %w", err)
 		}
 		if counters.updates != state.LastCacheUpdateCount ||
-			counters.failedRunCount != state.LastFailedSyncRunCount ||
-			counters.failedRunIDSum != state.LastFailedSyncRunIDSum ||
 			counters.additions < state.LastCacheAdditionCount {
 			return nil, fmt.Errorf("%w: sync counters require a full repair",
 				ErrDerivedRefreshRequiresFullBuild)

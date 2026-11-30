@@ -388,15 +388,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 					state.LastCacheUpdateCount, counters.updates))
 			}
 		}
-		if counters.failedRunCount != state.LastFailedSyncRunCount ||
-			counters.failedRunIDSum != state.LastFailedSyncRunIDSum {
-			result.HasUpdated = true
-			result.FullRebuild = true
-			reasons = append(reasons, fmt.Sprintf(
-				"interrupted sync watermark changed from count=%d,sum=%d to count=%d,sum=%d",
-				state.LastFailedSyncRunCount, state.LastFailedSyncRunIDSum,
-				counters.failedRunCount, counters.failedRunIDSum))
-		}
 		if counters.additions != state.LastCacheAdditionCount {
 			if delta := counters.additions - state.LastCacheAdditionCount; delta > 0 {
 				result.PendingAdditions = delta

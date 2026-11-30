@@ -1326,6 +1326,11 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			if err != nil {
 				return fmt.Errorf("delete legacy source_message_id: %w", err)
 			}
+			if legacyErr == nil && !s.IsPostgreSQL() {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', ?)`, legacyID); err != nil {
+					return fmt.Errorf("record deleted legacy message: %w", err)
+				}
+			}
 			return nil
 		}
 
