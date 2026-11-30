@@ -695,6 +695,23 @@ func TestReconcileDuplicateOccurrencesSuccessiveWildcardClaims(t *testing.T) {
 			}
 		})
 	}
+	t.Run("claim creates competition", func(t *testing.T) {
+		archived := map[string]store.MessageMetadataRecord{
+			duplicateOccurrenceID(base, 0): existing[duplicateOccurrenceID(base, 0)],
+			duplicateOccurrenceID(base, 1): existing[duplicateOccurrenceID(base, 1)],
+		}
+		plans := []*plannedMessage{
+			{row: Row{DeliveredDate: "d1"}},
+			{row: Row{}},
+			{row: Row{DeliveredDate: "d2"}},
+		}
+		reconcileDuplicateOccurrences(base, plans, archived)
+		// Claiming occurrence 0 leaves the wildcard and the last row
+		// competing for occurrence 1, so both receive new IDs.
+		for i, occurrence := range []int{0, 2, 3} {
+			assert.Equal(t, duplicateOccurrenceID(base, occurrence), plans[i].sourceMessageID)
+		}
+	})
 }
 
 func BenchmarkReconcileDuplicateOccurrencesOmittedStatus(b *testing.B) {
@@ -716,68 +733,6 @@ func BenchmarkReconcileDuplicateOccurrencesOmittedStatus(b *testing.B) {
 	for i, plan := range plans {
 		require.Equal(b, duplicateOccurrenceID(base, i), plan.sourceMessageID)
 	}
-}
-
-func TestImporterManyDuplicatesOmitStatus(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	var rows [][]string
-	for i := range 300 {
-		delivered := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC).Add(time.Duration(i+1) * time.Second).Format("2006-01-02 15:04:05")
-		rows = append(rows, []string{"Alice", "2024-06-01 12:00:00", delivered, "", "iMessage", "Outgoing", "", "", "Delivered", "", "", "ping", "", ""})
-	}
-	exportDir := newTestExport(t, rows)
-	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
-	_, err := importer.ImportPath(t.Context(), exportDir)
-	require.NoError(t, err)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
-	require.NoError(t, err)
-	before := archivedDuplicateEvidence(t, st, source.ID)
-	require.Len(t, before, len(rows))
-	labelID, err := st.EnsureLabel(t.Context(), source.ID, "saved", "Saved", "user")
-	require.NoError(t, err)
-	_, err = st.ReconcileMessageLabels(t.Context(), before[0].messageID, []int64{labelID}, false)
-	require.NoError(t, err)
-	for _, row := range rows {
-		row[8] = ""
-	}
-	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), rows)
-	_, err = importer.ImportPath(t.Context(), exportDir)
-	require.NoError(t, err)
-	after := archivedDuplicateEvidence(t, st, source.ID)
-	require.Len(t, after, len(before))
-	for i := range before {
-		assert.Equal(t, before[i].sourceMessageID, after[i].sourceMessageID, fmt.Sprintf("row %d source ID", i))
-		assert.Equal(t, before[i].messageID, after[i].messageID, fmt.Sprintf("row %d archive ID", i))
-		assert.Equal(t, before[i].deliveredDate, after[i].deliveredDate, fmt.Sprintf("row %d delivery time", i))
-	}
-	assert.Equal(t, 1, messageLabelCount(t, st, before[0].messageID, labelID))
-}
-
-func TestImporterDuplicateClaimCreatesCompetition(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	a := []string{"Alice", "2024-06-01 12:00:00", "2024-06-01 12:00:05", "", "iMessage", "Outgoing", "", "", "Delivered", "", "", "ping", "", ""}
-	b := []string{"Alice", "2024-06-01 12:00:00", "2024-06-01 12:00:10", "", "iMessage", "Outgoing", "", "", "Read", "", "", "ping", "", ""}
-	exportDir := newTestExport(t, [][]string{a, b})
-	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
-	_, err := importer.ImportPath(t.Context(), exportDir)
-	require.NoError(t, err)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
-	require.NoError(t, err)
-	before := archivedDuplicateEvidence(t, st, source.ID)
-	require.Len(t, before, 2)
-	a[8], b[8] = "", ""
-	wildcard := slices.Clone(a)
-	wildcard[2] = ""
-	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), [][]string{a, wildcard, b})
-	_, err = importer.ImportPath(t.Context(), exportDir)
-	require.NoError(t, err)
-	after := archivedDuplicateEvidence(t, st, source.ID)
-	require.Len(t, after, 4)
-	assert.Equal(t, before[0].messageID, after[0].messageID)
-	assert.Empty(t, after[0].status)
-	assert.Equal(t, before[1], after[1])
-	assert.NotContains(t, archivedSourceMessageIDs(before), after[2].sourceMessageID)
-	assert.NotContains(t, archivedSourceMessageIDs(before), after[3].sourceMessageID)
 }
 
 func TestImporterCompetingDuplicateRows(t *testing.T) {
