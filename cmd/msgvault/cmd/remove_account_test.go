@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/telegramsync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -2181,4 +2182,64 @@ func TestRemoveMicrosoftMailTokensPreservesRemainingSource(t *testing.T) {
 	require.NoError(t, err)
 	_, err = os.Stat(namedPath)
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func runRemoveTelegramAccount(t *testing.T, logOutErr error) (*config.Config, string, int64, []string) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "msgvault.db")
+	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	testCfg := &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
+	require.NoError(t, telegramsync.SaveCredentials(testCfg.TokensDir(), telegramsync.Credentials{
+		UserID: 42, APIID: 1001, APIHash: "hash", Session: []byte(`{"session":"live"}`),
+	}))
+	var calls []string
+	prev := telegramLogOut
+	t.Cleanup(func() { telegramLogOut = prev })
+	telegramLogOut = func(_ context.Context, creds telegramsync.Credentials, _ string) error {
+		calls = append(calls, string(creds.Session))
+		return logOutErr
+	}
+
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), testCfg, invocationOptions{}))
+	root.AddCommand(newRemoveAccountLocalTestCmd())
+	root.SetArgs([]string{"remove-account", "user42", "--type", telegramsync.SourceType, "--yes"})
+	err = root.Execute()
+	if logOutErr == nil {
+		require.NoError(t, err)
+	} else {
+		require.ErrorContains(t, err, "account was not removed")
+	}
+	return testCfg, dbPath, source.ID, calls
+}
+
+func TestRemoveTelegramAccountLogsOutBeforeDelete(t *testing.T) {
+	cfg, dbPath, sourceID, calls := runRemoveTelegramAccount(t, nil)
+
+	assert.Equal(t, []string{`{"session":"live"}`}, calls)
+	_, err := telegramsync.LoadCredentials(cfg.TokensDir(), 42)
+	require.ErrorIs(t, err, telegramsync.ErrNoCredentials)
+	s, err := store.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	_, err = s.GetSourceByID(sourceID)
+	require.Error(t, err)
+}
+
+func TestRemoveTelegramAccountKeepsSourceWhenLogoutFails(t *testing.T) {
+	cfg, dbPath, sourceID, calls := runRemoveTelegramAccount(t, errors.New("network down"))
+
+	assert.Len(t, calls, 1)
+	_, err := telegramsync.LoadCredentials(cfg.TokensDir(), 42)
+	require.NoError(t, err)
+	s, err := store.Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	_, err = s.GetSourceByID(sourceID)
+	require.NoError(t, err)
 }
