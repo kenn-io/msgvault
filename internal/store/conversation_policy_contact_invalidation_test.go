@@ -364,3 +364,60 @@ func TestCardDAVContactPointRetirementRefreshesParticipantProjectionAndContext(t
 	assertions.Greater(embeddingRevisionAfter, embeddingRevisionBefore,
 		"CardDAV contact retirement must invalidate in-flight contextual publication")
 }
+
+// A CardDAV contact can be the only support for a chat participant's email.
+// Binding and undoing the binding both change what message context may use.
+func TestCardDAVParticipantBindingRefreshesParticipantContext(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	s, account, book := newCardDAVResourceStore(t)
+	ctx := t.Context()
+	const email = "bound-contact@example.test"
+
+	source, err := s.GetOrCreateSource("beeper", "carddav-binding-context")
+	requirements.NoError(err)
+	room, err := s.EnsureConversation(ctx, source.ID, "full-room", "Full room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "full-room", conversationpolicy.Full))
+	participantID, err := s.EnsureParticipantContext(ctx, email, "", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(ctx, room, participantID, "member"))
+	messageID, err := s.UpsertMessageContext(ctx, &store.Message{
+		SourceID: source.ID, ConversationID: room,
+		SourceMessageID: "carddav-binding-context", MessageType: "beeper",
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetEmbedGen(ctx, []int64{messageID}, 73))
+
+	eligible := func() bool {
+		var value bool
+		requirements.NoError(s.DB().QueryRowContext(ctx, s.Rebind(`SELECT `+
+			store.FullParticipantValueWhere("p.id", "'email'", "p.email_address")+
+			` FROM participants p WHERE p.id=?`), participantID).Scan(&value))
+		return value
+	}
+	embedding := func() (sql.NullInt64, int64) {
+		var generation sql.NullInt64
+		var revision int64
+		requirements.NoError(s.DB().QueryRowContext(ctx, s.Rebind(
+			`SELECT embed_gen,embedding_revision FROM messages WHERE id=?`), messageID).Scan(&generation, &revision))
+		return generation, revision
+	}
+
+	assertions.False(eligible(), "the chat-derived email has no support before the binding")
+	_, before := embedding()
+	applyParticipantBindingCards(t, s, account, book,
+		remoteResource(book.CanonicalURL+"bound.vcf", "bound-contact", "Bound Contact", email, "one"))
+	requirements.True(eligible(), "the bound contact supports the email")
+	generation, afterBind := embedding()
+	assertions.False(generation.Valid, "context built without the newly supported email must be rebuilt")
+	assertions.Greater(afterBind, before)
+
+	requirements.NoError(s.SetEmbedGen(ctx, []int64{messageID}, 74))
+	_, err = s.ReconcileCardDAVParticipantBindingsContext(ctx, store.CardDAVParticipantBindingOptions{Undo: true})
+	requirements.NoError(err)
+	assertions.False(eligible(), "undoing the binding withdraws the contact's support")
+	generation, afterUndo := embedding()
+	assertions.False(generation.Valid, "context that used the withdrawn email must be rebuilt")
+	assertions.Greater(afterUndo, afterBind)
+}

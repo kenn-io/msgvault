@@ -233,7 +233,7 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 	insert := s.dialect.InsertOrIgnore(
 		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
 	)
-	bindingsChanged := false
+	var bound []int64
 	for _, memberID := range members {
 		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
 		if err != nil {
@@ -243,14 +243,19 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 		if err != nil {
 			return false, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
 		}
-		bindingsChanged = bindingsChanged || changed > 0
+		if changed > 0 {
+			bound = append(bound, memberID)
+		}
 	}
-	if bindingsChanged {
+	if len(bound) > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
 			return false, err
 		}
+		if err := s.invalidatePersonBackedParticipantValuesTx(ctx, tx, bound); err != nil {
+			return false, err
+		}
 	}
-	return bindingsChanged, nil
+	return len(bound) > 0, nil
 }
 
 func (s *Store) DeletePerson(id, expectedRevision int64) error {

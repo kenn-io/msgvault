@@ -226,6 +226,9 @@ func (s *Store) splitPersonMergeOnce(
 			} else if moved != int64(len(request.ParticipantIDs)) {
 				return fmt.Errorf("%w: participant binding changed during split", ErrPersonSplitParticipants)
 			}
+			if err := s.invalidatePersonBackedParticipantValuesTx(ctx, tx, request.ParticipantIDs); err != nil {
+				return err
+			}
 		}
 
 		unrestored := []PersonMergeRowRef{}
