@@ -203,3 +203,26 @@ func TestVisualColdPolicyRejectedRequestReportsUsage(t *testing.T) {
 	assertions.Empty(backend.vectors)
 	assertions.Equal(Usage{Available: true, TotalTokens: 7}, result.Usage, "the billed request's usage is reported")
 }
+
+// A Kit or Vertex upload carries the attachment itself, so a room that turns
+// Cold after the worker's check must stop the upload, not only its vector.
+func TestVisualColdPolicyKitChecksRoomBeforeUpload(t *testing.T) {
+	f, _, work := workerFixture(t, 1)
+	item := work[0]
+	token, err := f.Store.PrepareVisualPublication(item.policyContext, store.PreparedVisualPublication{Claim: item.Claim, RepresentativeAttachmentID: item.Candidate.RepresentativeAttachmentID, Role: item.Candidate.Role, RoleSource: item.Candidate.RoleSource})
+	require.NoError(t, err)
+	ctx := store.WithConversationPolicyVisualTokens(item.policyContext, []string{token})
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, err := w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	provider, err := NewKitProvider("kit", server.URL+"/v1", "gemini-embedding-2", 2, "", server.Client(), "generation")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.SetConversationPolicyOverride(t.Context(), f.Source.ID, "default-thread", conversationpolicy.Cold))
+	_, err = provider.EmbedDocuments(ctx, []DocumentInput{item.Document})
+	require.ErrorIs(t, err, store.ErrConversationPolicyStale)
+	assert.Equal(t, int64(0), requests.Load(), "a Cold room's attachment must not be uploaded")
+}
