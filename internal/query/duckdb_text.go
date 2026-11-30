@@ -491,7 +491,17 @@ func (e *DuckDBEngine) listConversationMessages(
 			  AND mr.message_id IN (SELECT id FROM filtered_msgs)
 			GROUP BY mr.message_id
 		),
-		direct_sender AS (%s)
+		direct_sender AS (
+			SELECT msg.id AS message_id,
+				COALESCE(p.email_address, '') AS from_email,
+				`+directSenderNameExpr("p", "")+` AS from_name,
+				COALESCE(p.phone_number, '') AS from_phone
+			FROM msg
+			JOIN filtered_msgs fm ON fm.id = msg.id
+			JOIN p ON p.id = msg.sender_id
+			WHERE msg.sender_id IS NOT NULL
+			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
+		)
 		SELECT
 			msg.id,
 			COALESCE(msg.source_message_id, '') AS source_message_id,
@@ -516,8 +526,7 @@ func (e *DuckDBEngine) listConversationMessages(
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		ORDER BY msg.sent_at %s, msg.id %s
-	`, e.archivalParquetCTEs(), where, direction, direction,
-		sqlDirectSenderRows("msg", "p", "msg.id IN (SELECT id FROM filtered_msgs) AND msg.id NOT IN (SELECT message_id FROM msg_sender)", ""), direction, direction)
+	`, e.archivalParquetCTEs(), where, direction, direction, direction, direction)
 
 	args = append(args, limit, filter.Pagination.Offset)
 

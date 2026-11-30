@@ -839,50 +839,39 @@ LEFT JOIN participants p ON p.id = mr.participant_id
 GROUP BY c.id, c.source_conversation_id, c.title, c.conversation_type
 `
 
-// sqlSenderRows supplies the sender projections used by views and searches.
-func sqlSenderRows(messages, recipients, participants, messageIDs string, includeDomain bool) (string, string) {
-	recipientScope, messageScope := "", ""
-	if messageIDs != "" {
-		recipientScope = " AND mr.message_id IN (" + messageIDs + ")"
-		messageScope = "msg.id IN (" + messageIDs + ")"
-	}
-	recipientDomain, directDomain := "", ""
-	if includeDomain {
-		recipientDomain = ", FIRST(" + identityindex.SenderDomainExpr("mr", "p") + ") AS from_domain"
-		directDomain = ", COALESCE(p.domain, '') AS from_domain"
-	}
-	recipient := fmt.Sprintf(`SELECT mr.message_id,
-		FIRST(%s) AS from_email, FIRST(%s) AS from_name%s,
-		FIRST(COALESCE(p.phone_number, '')) AS from_phone
-		FROM %s mr JOIN %s p ON p.id = mr.participant_id
-		WHERE mr.recipient_type = 'from'%s GROUP BY mr.message_id`,
-		identityindex.SenderAddressExpr("mr", "p"), recipientNameExpr("mr", "p"),
-		recipientDomain, recipients, participants, recipientScope)
-	direct := sqlDirectSenderRows(messages, participants, messageScope, directDomain)
+// sqlMessageSenderJoins resolves a message's From recipient before its direct
+// sender. Separate fragments let page queries bound each input before aggregation.
+var sqlMessageSenderJoins = sqlMessageSenderJoinsStart + sqlMessageSenderJoinsMiddle + sqlMessageSenderJoinsEnd
 
-	return recipient, direct
-}
+var sqlMessageSenderJoinsStart = `LEFT JOIN (
+    SELECT
+        mr.message_id,
+        FIRST(` + identityindex.SenderAddressExpr("mr", "p") + `) AS from_email,
+        FIRST(
+            ` + recipientNameExpr("mr", "p") + `
+        ) AS from_name,
+        FIRST(` + identityindex.SenderDomainExpr("mr", "p") + `) AS from_domain,
+        FIRST(COALESCE(p.phone_number, '')) AS from_phone
+    FROM message_recipients mr
+    JOIN participants p ON p.id = mr.participant_id
+    WHERE mr.recipient_type = 'from'`
 
-// sqlDirectSenderRows resolves senders stored directly on messages.
-func sqlDirectSenderRows(messages, participants, condition, domain string) string {
-	where := ""
-	if condition != "" {
-		where = " WHERE " + condition
-	}
-	return fmt.Sprintf(`SELECT msg.id AS message_id,
-		COALESCE(p.email_address, '') AS from_email, %s AS from_name,
-		COALESCE(p.phone_number, '') AS from_phone%s
-		FROM %s msg JOIN %s p ON p.id = msg.sender_id%s`,
-		directSenderNameExpr("p", ""), domain, messages, participants, where)
-}
+var sqlMessageSenderJoinsMiddle = `
+    GROUP BY mr.message_id
+) ms ON ms.message_id = m.id
+LEFT JOIN (
+    SELECT
+        msg.id AS message_id,
+        COALESCE(p.email_address, '') AS from_email,
+        ` + directSenderNameExpr("p", "") + ` AS from_name,
+        COALESCE(p.domain, '') AS from_domain,
+        COALESCE(p.phone_number, '') AS from_phone
+    FROM messages msg
+    JOIN participants p ON p.id = msg.sender_id
+    WHERE msg.sender_id IS NOT NULL`
 
-func sqlSenderJoins(messageIDs string) string {
-	recipient, direct := sqlSenderRows("messages", "message_recipients", "participants", messageIDs, true)
-	return "LEFT JOIN (" + recipient + ") ms ON ms.message_id = m.id LEFT JOIN (" + direct + ") ds ON ds.message_id = m.id AND ms.message_id IS NULL"
-}
-
-// sqlMessageSenderJoins resolves a From recipient before the direct sender.
-var sqlMessageSenderJoins = sqlSenderJoins("")
+const sqlMessageSenderJoinsEnd = `
+) ds ON ds.message_id = m.id AND ms.message_id IS NULL`
 
 // sqlPageSenderLabels reuses v_messages' sender relation with bounded inputs.
 // Only the page label falls back from an unnamed direct sender to its identifier.
@@ -891,6 +880,7 @@ func sqlPageSenderLabels(messageIDs string) string {
 		COALESCE(NULLIF(TRIM(COALESCE(ms.from_name, ds.from_name)), ''),
 			NULLIF(COALESCE(ms.from_phone, ds.from_phone), ''), ms.from_email, ds.from_email, '') AS sender_label
 	FROM messages m
-	` + sqlSenderJoins(messageIDs) + `
+	` + sqlMessageSenderJoinsStart + " AND mr.message_id IN (" + messageIDs + ")" +
+		sqlMessageSenderJoinsMiddle + " AND msg.id IN (" + messageIDs + ")" + sqlMessageSenderJoinsEnd + `
 	WHERE m.id IN (` + messageIDs + `)`
 }

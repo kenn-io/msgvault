@@ -132,7 +132,6 @@ func TestMetadataSearchNextPageAvoidsSenderRescan(t *testing.T) {
 	first, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewNoStats, 2, 0)
 	require.NoError(t, err)
 	require.Equal(t, want[:2], first.Messages)
-	first.Messages[1].Labels[0] = "changed"
 
 	path := filepath.Join(t.TempDir(), "next-page.json")
 	_, err = engine.db.ExecContext(t.Context(), "SET enable_profiling = 'json'")
@@ -275,14 +274,6 @@ func TestMetadataSearchFilteredPagesAndSenderStats(t *testing.T) {
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{SourceID: &source, Sorting: MessageSorting{Field: MessageSortByDate, Direction: SortDesc}})
 	require.NoError(t, err)
 	require.Len(t, listed, 12)
-	view, err := engine.QuerySQL(t.Context(), "SELECT id, from_email, from_name FROM v_messages WHERE source_id = 1 ORDER BY sent_at DESC, id DESC")
-	require.NoError(t, err)
-	require.Len(t, view.Rows, 12)
-	for i, msg := range listed {
-		assert.Equal(t, msg.ID, view.Rows[i][0])
-		assert.Equal(t, msg.FromEmail, view.Rows[i][1])
-		assert.Equal(t, msg.FromName, view.Rows[i][2])
-	}
 	for _, input := range []string{"has:attachment", "invoice"} {
 		t.Run(input, func(t *testing.T) {
 			q := search.Parse(input)

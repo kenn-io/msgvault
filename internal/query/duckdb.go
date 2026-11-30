@@ -2810,18 +2810,31 @@ var RequiredParquetDirs = []string{
 
 // duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
 func duckDBSenderCTEs(scope string) string {
-	messageIDs := ""
+	recipientScope, directScope := "", ""
 	if scope != "" {
-		messageIDs = "SELECT id FROM " + scope
+		recipientScope = " AND mr.message_id IN (SELECT id FROM " + scope + ")"
+		directScope = " AND msg.id IN (SELECT id FROM " + scope + ")"
 	}
-	recipient, direct := sqlSenderRows("msg", "mr", "p", messageIDs, false)
-	if messageIDs == "" {
-		direct += " WHERE "
-	} else {
-		direct += " AND "
-	}
-	direct += "msg.id NOT IN (SELECT message_id FROM msg_sender)"
-	return "msg_sender AS (" + recipient + "), direct_sender AS (" + direct + ")"
+	return `msg_sender AS (
+			SELECT mr.message_id,
+				   FIRST(` + identityindex.SenderAddressExpr("mr", "p") + `) as from_email,
+				   FIRST(` + recipientNameExpr("mr", "p") + `) as from_name,
+				   FIRST(COALESCE(p.phone_number, '')) as from_phone
+			FROM mr
+			JOIN p ON p.id = mr.participant_id
+			WHERE mr.recipient_type = 'from'` + recipientScope + `
+			GROUP BY mr.message_id
+		),
+		direct_sender AS (
+			SELECT msg.id as message_id,
+				   COALESCE(p.email_address, '') as from_email,
+				   ` + directSenderNameExpr("p", "") + ` as from_name,
+				   COALESCE(p.phone_number, '') as from_phone
+			FROM msg
+			JOIN p ON p.id = msg.sender_id
+			WHERE msg.sender_id IS NOT NULL` + directScope + `
+			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
+		)`
 }
 
 // SearchFast searches message metadata in Parquet files (no body text).
@@ -3018,10 +3031,7 @@ func (e *DuckDBEngine) dropSearchCache() {
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
 func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold, cachedSender bool) (*SearchFastResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if cachedSender || limit <= 0 || offset < 0 || limit > (int(^uint(0)>>1)-offset)/2 {
+	if cachedSender || limit <= 0 {
 		return e.readSearchPageFromCache(ctx, limit, offset, includeStats, includeCold, cachedSender)
 	}
 	start := offset - e.searchCachePageOffset
@@ -3041,16 +3051,9 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 	}
 	if len(result.Messages) > limit {
 		// Some callers request an extra row and advance by one less than limit.
-		// Copy that overlapping row so callers can safely modify their result.
 		e.searchCachePage = append([]MessageSummary(nil), result.Messages[limit-1:]...)
 		e.searchCachePageOffset = offset + limit - 1
-		first := &e.searchCachePage[0]
-		first.Labels = append([]string(nil), first.Labels...)
-		if first.DeletedAt != nil {
-			deleted := *first.DeletedAt
-			first.DeletedAt = &deleted
-		}
-		result.Messages = result.Messages[:limit:limit]
+		result.Messages = result.Messages[:limit]
 	}
 	return result, nil
 }
