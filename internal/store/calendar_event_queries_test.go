@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +12,72 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type calendarQueryReader struct {
+	SQLReader
+	queries []string
+}
+
+func (r *calendarQueryReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.queries = append(r.queries, query)
+	return r.SQLReader.QueryContext(ctx, query, args...)
+}
+
+func (r *calendarQueryReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	r.queries = append(r.queries, query)
+	return r.SQLReader.QueryRowContext(ctx, query, args...)
+}
+
+func listCalendarOccurrencesWithQueryLog(t *testing.T, st *Store, from, to time.Time) (CalendarOccurrencePage, []string, error) {
+	t.Helper()
+	tx, err := st.db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	reader := &calendarQueryReader{SQLReader: tx.Tx}
+	ctx := WithReadSnapshotReaderContext(t.Context(), st.db.DB, reader)
+	page, err := st.ListCalendarOccurrencesContext(ctx, from, to)
+	return page, reader.queries, err
+}
+
+func TestCalendarEventRowsEmptyCalendarSkipsMessageQueries(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
+	require.NoError(t, err)
+	for i := range 3 {
+		key := fmt.Sprintf("unrelated-%d", i)
+		_, err = st.PersistMessage(&MessagePersistData{
+			Message:      &Message{SourceID: source.ID, SourceMessageID: key, MessageType: "email"},
+			Conversation: &ConversationPersistData{SourceConversationID: key, ConversationType: "email"},
+		})
+		require.NoError(t, err)
+	}
+
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	to := from.AddDate(0, 0, 1)
+	page, queries, err := listCalendarOccurrencesWithQueryLog(t, st, from, to)
+	require.NoError(t, err)
+	assert.Empty(t, page.Occurrences)
+	assert.Empty(t, page.Unexpandable)
+	assert.NotNil(t, page.Occurrences)
+	assert.NotNil(t, page.Unexpandable)
+	assert.NotContains(t, strings.ToLower(strings.Join(queries, "\n")), "messages")
+
+	_, eventID := calendarFixture(t, st, "calendar-event", calendarRaw)
+	page, _, err = listCalendarOccurrencesWithQueryLog(t, st, from, to)
+	require.NoError(t, err)
+	require.Len(t, page.Occurrences, 1)
+	assert.Equal(t, eventID, page.Occurrences[0].MessageID)
+
+	_, err = st.db.Exec(`DELETE FROM calendar_events WHERE message_id = ?`, eventID)
+	require.NoError(t, err)
+	page, queries, err = listCalendarOccurrencesWithQueryLog(t, st, from, to)
+	require.NoError(t, err)
+	assert.Empty(t, page.Occurrences)
+	assert.Empty(t, page.Unexpandable)
+	assert.NotNil(t, page.Occurrences)
+	assert.NotNil(t, page.Unexpandable)
+	assert.NotContains(t, strings.ToLower(strings.Join(queries, "\n")), "messages")
+}
 
 func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
 	t.Helper()
