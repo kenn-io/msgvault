@@ -194,7 +194,7 @@ func (d *loggedDB) ExecContext(
 	}
 	var res sql.Result
 	var err error
-	if tx != nil {
+	if tx != nil && tx.isolateJoinedStatements {
 		err = tx.inSavepoint(ctx, func() error {
 			res, err = executor.ExecContext(ctx, query, args...)
 			return err
@@ -253,9 +253,10 @@ type loggedTx struct {
 	attribution *attributionLockState
 	// isolateJoinedCalls runs each store call that joins this transaction in
 	// its own savepoint. PostgreSQL aborts the whole transaction on any failed
-	// statement, so without it one failed call would fail every later write of
-	// a WithSourceWriteTxContext batch; SQLite fails only the statement.
+	// statement, while SQLite needs to roll back earlier writes in a failed call.
 	isolateJoinedCalls bool
+	// PostgreSQL also needs to recover individual failed standalone statements.
+	isolateJoinedStatements bool
 	// accountCatalogChanged is set when this transaction wrote account
 	// attribution; Commit then bumps the catalog revision once.
 	accountCatalogChanged bool

@@ -39,3 +39,47 @@ func TestBatchExcludedMailCreatesNoAuthorOrConversation(t *testing.T) {
 	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversations WHERE source_conversation_id='excluded-thread'`).Scan(&count))
 	assert.Zero(t, count)
 }
+
+func TestBatchCommitsEarlierMessageWhenLabelRefreshStops(t *testing.T) {
+	env := acquisitionDurabilityEnv(t)
+	source := env.CreateSource(t)
+	env.SetOptions(t, func(o *Options) { o.RefreshLabels = true })
+	env.Syncer.pendingAcquisitions = map[string]struct{}{"first": {}, "later": {}}
+	labels, err := env.Store.EnsureLabelsBatch(t.Context(), source.ID, map[string]store.LabelInfo{
+		"INBOX": {Name: "Inbox", Type: labelTypeSystem},
+	})
+	require.NoError(t, err)
+	env.Mock.AddMessage("first", testMIME(), []string{"INBOX"})
+	env.Mock.AddMessage("later", testMIME(), []string{"NEW_LABEL"})
+	list := &gmail.MessageListResponse{Messages: []gmail.MessageID{{ID: "first", ThreadID: "first-thread"}, {ID: "later", ThreadID: "later-thread"}}}
+	syncID := startSyncRun(t, env, source.ID)
+	env.Syncer.acquisitionSyncID = syncID
+	_, err = env.Syncer.processBatch(t.Context(), syncID, source.ID, list, labels, &store.Checkpoint{}, &gmail.SyncSummary{})
+	require.ErrorContains(t, err, "NEW_LABEL")
+	ids, err := env.Store.MessageExistsBatch(source.ID, []string{"first", "later"})
+	require.NoError(t, err)
+	assert.Contains(t, ids, "first")
+	assert.NotContains(t, ids, "later")
+}
+
+func TestBatchKeepsNeighborsWhenMessageWriteFails(t *testing.T) {
+	env := acquisitionDurabilityEnv(t)
+	source := env.CreateSource(t)
+	env.Mock.AddMessage("first", testMIME(), []string{"INBOX"})
+	env.Mock.AddMessage("failed", testMIME(), []string{"INBOX"})
+	env.Mock.AddMessage("last", testMIME(), []string{"INBOX"})
+	list := &gmail.MessageListResponse{Messages: []gmail.MessageID{{ID: "first", ThreadID: "thread-1"}, {ID: "failed", ThreadID: "thread-2"}, {ID: "last", ThreadID: "thread-3"}}}
+	removeFault := acquisitionWriteFault(t, env, "messages", "INSERT", `NEW.source_message_id = 'failed'`)
+	defer removeFault()
+	syncID := startSyncRun(t, env, source.ID)
+	checkpoint := &store.Checkpoint{}
+	result, err := env.Syncer.processBatch(t.Context(), syncID, source.ID, list, nil, checkpoint, &gmail.SyncSummary{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), result.added)
+	assert.Equal(t, int64(1), checkpoint.ErrorsCount)
+	ids, err := env.Store.MessageExistsBatch(source.ID, []string{"first", "failed", "last"})
+	require.NoError(t, err)
+	assert.Contains(t, ids, "first")
+	assert.NotContains(t, ids, "failed")
+	assert.Contains(t, ids, "last")
+}

@@ -25,3 +25,48 @@ func TestFailedPageReportsOnlyCommittedMessages(t *testing.T) {
 	assert.Zero(t, sum.MessagesAdded)
 	assert.Zero(t, sum.MessagesProcessed)
 }
+
+func TestThreadDrainRollsBackResumePointWithFailedPage(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the second reply")
+	f := newFakeSlack(t)
+	f.users = []map[string]any{{"id": "UME", "name": "me", "profile": map[string]any{"email": "me@example.com"}}}
+	rootTS := ts(0)
+	f.convs = []*fakeConv{{ID: "C01", Name: "test", Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{
+		TS: rootTS, User: "UME", Text: "root", Replies: []fakeMsg{
+			{TS: ts(1), ThreadTS: rootTS, User: "UME", Text: "first"},
+			{TS: ts(2), ThreadTS: rootTS, User: "UME", Text: "second"},
+		},
+	}}}}
+	imp, opts := testImporter(t, f)
+	limited := opts
+	limited.Limit = 1
+	_, err := imp.Import(t.Context(), limited)
+	require.NoError(t, err)
+	src, err := imp.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
+	require.NoError(t, err)
+	before := requireResumeState(t, imp, src.ID).EnsureConv("C01")
+	require.Len(t, before.PendingThreads, 1)
+	pending := before.PendingThreads[0]
+
+	_, err = imp.store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_second_reply BEFORE INSERT ON message_raw
+		WHEN (SELECT source_message_id FROM messages WHERE id = NEW.message_id) = 'C01:`+ts(2)+`'
+		BEGIN SELECT RAISE(ABORT, 'failed second reply'); END`)
+	require.NoError(t, err)
+	sum, err := imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "failed second reply")
+	assert.Zero(t, sum.RepliesFetched)
+	state := requireResumeState(t, imp, src.ID).EnsureConv("C01")
+	require.Len(t, state.PendingThreads, 1)
+	assert.Equal(t, pending, state.PendingThreads[0])
+	ids, err := imp.store.MessageExistsBatch(src.ID, []string{"C01:" + ts(1), "C01:" + ts(2)})
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+
+	_, err = imp.store.DB().ExecContext(t.Context(), `DROP TRIGGER fail_second_reply`)
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	ids, err = imp.store.MessageExistsBatch(src.ID, []string{"C01:" + ts(1), "C01:" + ts(2)})
+	require.NoError(t, err)
+	assert.Len(t, ids, 2)
+}
