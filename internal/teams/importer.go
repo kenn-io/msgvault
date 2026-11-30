@@ -314,6 +314,11 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			if messageID != 0 {
 				persistedIDs = append(persistedIDs, messageID)
 			}
+			if ch.ChatType == "meeting" {
+				if err := imp.persistCall(ctx, sourceID, opts, ch, gm, messageID); err != nil {
+					return fmt.Errorf("archive chat %s call: %w", ch.ID, err)
+				}
+			}
 			if added {
 				if _, seen := preexisting[chatSourceMessageID(ch.ID, gm.ID)]; !seen {
 					sum.MessagesAdded++

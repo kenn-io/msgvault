@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-11-30"
 title: Meeting Transcripts
 description: Archive call recordings, AI meeting notes, and transcripts from Chatwoot, Omi, Twilio, Bland, Granola, Plaud, Pocket, Circleback, Notion, Muesli, and Twenty into your searchable local archive.
 ---
@@ -17,6 +17,7 @@ emails connect those meetings to the people you already have in msgvault.
 | [Twilio](#twilio) | Account auth token or API key | Recordings and transcripts Twilio still retains |
 | [Bland](#bland) | Org API key | Calls and the postcall data Bland still retains |
 | [Chatwoot](../guides/chatwoot.md) calls | Account API token | Calls in selected inboxes; recordings and transcripts refresh for seven days |
+| [Microsoft Teams](/docs/usage/teams/#teams-meeting-calls) meeting calls | Teams sync | Connected calls in meeting chats; no transcript or summary |
 | [Granola](#granola) | API key | Requires access to Granola's public API |
 | [Notion AI Meeting Notes](#notion-ai-meeting-notes) | Meeting PAT or integration, optional users integration | At most 50 attendee-visible meetings per discovery query |
 | [Plaud](#plaud) | Browser authorization to its hosted MCP server | Requires Cloud Sync and existing Plaud transcription |
