@@ -143,6 +143,54 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	assert.Equal(2, linkedParticipants)
 }
 
+// A meeting chat keeps its join link, which a calendar event carries too.
+func TestImportChatsKeepsTheMeetingJoinURL(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	const joinURL = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[
+				{"id":"19:meeting@thread.v2","chatType":"meeting","topic":"Review","onlineMeetingInfo":{"joinWebUrl":"` + joinURL + `"}},
+				{"id":"19:group@thread.v2","chatType":"group","topic":"Team"}
+			]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"), strings.Contains(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(err)
+
+	joinURLOf := func(chatID string) string {
+		var conversationID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT id FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&conversationID))
+		metadata, err := st.GetConversationMetadataContext(t.Context(), conversationID)
+		require.NoError(err)
+		var decoded struct {
+			JoinURL string `json:"join_url"`
+		}
+		if metadata.Valid {
+			require.NoError(json.Unmarshal([]byte(metadata.String), &decoded))
+		}
+		return decoded.JoinURL
+	}
+	assert.Equal(joinURL, joinURLOf("19:meeting@thread.v2"))
+	assert.Empty(joinURLOf("19:group@thread.v2"))
+}
+
 func fakeChannelGraph(t *testing.T) *httptest.Server {
 	t.Helper()
 
