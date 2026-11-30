@@ -269,8 +269,15 @@ func (ts *testSync) calendarIDs(email string) []string {
 // on lists the occurrences on one January 2027 day.
 func (ts *testSync) on(day int) []string {
 	ts.t.Helper()
+	return ts.between(day, day+1)
+}
+
+// between lists January occurrences from the start of day from to the start of
+// day to.
+func (ts *testSync) between(from, to int) []string {
+	ts.t.Helper()
 	page, err := ts.st.ListCalendarOccurrencesContext(ts.t.Context(),
-		time.Date(2027, 1, day, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, day+1, 0, 0, 0, 0, time.UTC))
+		time.Date(2027, 1, from, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, to, 0, 0, 0, 0, time.UTC))
 	require.NoError(ts.t, err)
 	var out []string
 	for _, o := range page.Occurrences {
@@ -347,7 +354,9 @@ func TestSyncStopsGeneratingADeletedSeries(t *testing.T) {
 			_, err = ts.run("me@example.com")
 			requirements.NoError(err)
 			assertions.Empty(ts.on(26), "a deleted series generates nothing")
-			assertions.Equal([]string{"01-19 16:00 Standup (moved) deleted=true"}, ts.on(19), "the archive keeps the edit")
+			// The moved edit brings its deleted parent into the window, which must
+			// still generate nothing on the following Monday.
+			assertions.Equal([]string{"01-19 16:00 Standup (moved) deleted=true"}, ts.between(19, 27), "the archive keeps only the edit")
 
 			deleteIt(ts.state, false)
 			_, err = ts.run("me@example.com")
