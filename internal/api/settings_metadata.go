@@ -247,7 +247,7 @@ var settingsMetadata = map[string]settingMetadata{
 	"people.enrichment.batch_size":     {"Enrichment batch size", "People handled per run.", ""},
 	"people.enrichment.lease_duration": {"Enrichment lease", "How long one run holds a batch before another run may take it.", ""},
 
-	"deletion.remote_enabled": {"Allow deletion from the source server", "Let msgvault delete-staged on this host move or delete staged messages in Gmail or Microsoft. A CLI on another machine uses its own config.", ""},
+	"deletion.remote_enabled": {"Allow deletion from the source server", "Let msgvault delete-staged on this host move or delete staged messages on the mail server. A CLI on another machine uses its own config.", ""},
 
 	"integrations.tasks.enabled":              {"Task integration", "Send tasks to the configured task service.", ""},
 	"integrations.tasks.endpoint":             {"Task endpoint", "Where the task service listens.", ""},
