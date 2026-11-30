@@ -2,9 +2,10 @@ package sync
 
 import (
 	"context"
-	"fmt"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // ingestFetchedBatch runs ingest, the persistence loop of one fetched Gmail
@@ -20,8 +21,8 @@ import (
 //
 // The transaction must not wait on the network or take the exclusive
 // identity lock. IMAP validation and remote image archiving do network work
-// per message, so those syncs keep one transaction per write. Relay authors need the exclusive identity lock, so batches containing them
-// also use the existing per-message path.
+// per message, so those syncs keep one transaction per write. Relay authors
+// and conversations are prepared before the transaction opens.
 func (s *Syncer) ingestFetchedBatch(
 	ctx context.Context, sourceID int64, ids []string, raws []gmail.RawMessageBatchResult,
 	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) bool, ingest func(context.Context) error,
@@ -30,18 +31,18 @@ func (s *Syncer) ingestFetchedBatch(
 		return ingest(ctx)
 	}
 	defer clear(s.prepared)
-	fallback, err := s.prepareBatch(ctx, sourceID, ids, raws, threadIDs, eligible)
-	if err != nil {
-		return err
-	}
-	if fallback {
+	if err := s.prepareBatch(ctx, sourceID, ids, raws, threadIDs, eligible); err != nil {
+		clear(s.prepared)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return ingest(ctx)
 	}
 	// A message's committed writes survive an error that stops the sync, as
 	// they did when each message committed on its own: commit the work done
 	// before the error, then report it.
 	var stopErr error
-	err = s.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+	err := s.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		s.batchCtx = ctx
 		defer func() { s.batchCtx = nil }()
 		stopErr = ingest(ctx)
@@ -53,12 +54,12 @@ func (s *Syncer) ingestFetchedBatch(
 	return stopErr
 }
 
-// prepareBatch parses messages before the transaction and reports whether a
-// relay author needs the per-message path. Parse errors remain for ingest.
+// prepareBatch parses eligible messages and resolves relay authors and
+// conversations before the transaction. Parse errors remain for ingest.
 func (s *Syncer) prepareBatch(
 	ctx context.Context, sourceID int64, ids []string, raws []gmail.RawMessageBatchResult,
 	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) bool,
-) (bool, error) {
+) error {
 	if s.prepared == nil {
 		s.prepared = make(map[*gmail.RawMessage]*messageData)
 	}
@@ -72,14 +73,17 @@ func (s *Syncer) prepareBatch(
 			continue
 		}
 		s.prepared[raw] = data
-		if data.relayType != "" {
-			return true, nil
-		}
 	}
+	var authors []store.ParticipantIdentifier
+	var relayed []*messageData
 	for i := range raws {
 		data := s.prepared[raws[i].Message]
 		if data == nil {
 			continue
+		}
+		if data.relayType != "" {
+			authors = append(authors, store.ParticipantIdentifier{Type: data.relayType, Value: data.relayValue, DisplayName: strings.TrimSpace(data.from[0].Name)})
+			relayed = append(relayed, data)
 		}
 		var err error
 		if data.conversationType == conversationTypeChat {
@@ -88,10 +92,18 @@ func (s *Syncer) prepareBatch(
 			_, err = s.store.EnsureConversation(ctx, sourceID, data.threadID, data.conversationTitle)
 		}
 		if err != nil {
-			return false, fmt.Errorf("prepare conversation: %w", err)
+			return err
 		}
 	}
-	return false, nil
+	authorIDs, err := s.store.EnsureParticipantsByIdentifierContext(ctx, authors)
+	if err != nil {
+		return err
+	}
+	for i, id := range authorIDs {
+		relayed[i].message.SenderID.Int64 = id
+		relayed[i].message.SenderID.Valid = true
+	}
+	return nil
 }
 
 // writeContext is the context for bookkeeping writes that have no request

@@ -1961,7 +1961,7 @@ func (s *Syncer) resolvePreparedMessage(ctx context.Context, data *messageData) 
 	if err != nil {
 		return nil, fmt.Errorf("ensure participants: %w", err)
 	}
-	if data.relayType != "" {
+	if data.relayType != "" && !data.message.SenderID.Valid {
 		id, err := s.store.EnsureParticipantByIdentifierContext(ctx, data.relayType, data.relayValue, strings.TrimSpace(data.from[0].Name))
 		if err != nil {
 			return nil, fmt.Errorf("ensure relay author: %w", err)
