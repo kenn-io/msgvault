@@ -11,9 +11,11 @@ import (
 
 // FullObservationWhere admits exact full-room support or independent evidence.
 // Legacy chat observations with no support edges cannot borrow another room.
+// A Discord data package's rooms follow overrides only, but its observations
+// still come from those rooms, so they need the same room support.
 // The alias is a trusted SQL identifier, never caller-provided data.
 func FullObservationWhere(alias string) string {
-	return `(` + alias + `.source IN ('user','carddav_import','vcard_import') OR NOT EXISTS (SELECT 1 FROM sources observation_source WHERE observation_source.id=` + alias + `.source_id AND observation_source.source_type IN ('beeper','slack','slackdump','discord','teams')) OR EXISTS (SELECT 1 FROM participant_contact_observation_conversations observation_room JOIN conversations observation_conversation ON observation_conversation.id=observation_room.conversation_id WHERE observation_room.observation_id=` + alias + `.id AND observation_conversation.source_id=` + alias + `.source_id AND ` + FullConversationWhere("observation_conversation") + `))`
+	return `(` + alias + `.source IN ('user','carddav_import','vcard_import') OR NOT EXISTS (SELECT 1 FROM sources observation_source WHERE observation_source.id=` + alias + `.source_id AND observation_source.source_type IN ('beeper','slack','slackdump','discord','discord_package','teams')) OR EXISTS (SELECT 1 FROM participant_contact_observation_conversations observation_room JOIN conversations observation_conversation ON observation_conversation.id=observation_room.conversation_id WHERE observation_room.observation_id=` + alias + `.id AND observation_conversation.source_id=` + alias + `.source_id AND ` + FullConversationWhere("observation_conversation") + `))`
 }
 
 func fullObservationTx(ctx context.Context, tx *loggedTx, id int64) (bool, error) {
