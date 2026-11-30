@@ -1,0 +1,41 @@
+package sync
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func TestBatchRelayedSenderNameUpdates(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSource(t)
+	seedMessages(env, 3, 1001, "unnamed", "named", "other")
+	env.Mock.MessagePages = [][]string{{"unnamed", "named", "other"}}
+	env.Mock.Messages["unnamed"].Raw = []byte("From: notifications@github.com\r\nX-GitHub-Sender: example-user\r\nTo: test@example.com\r\nSubject: first\r\n\r\nHi")
+	env.Mock.Messages["named"].Raw = []byte("From: Example Author <notifications@github.com>\r\nX-GitHub-Sender: example-user\r\nTo: test@example.com\r\nSubject: second\r\n\r\nHi")
+	runFullSync(t, env)
+	var name string
+	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), `SELECT p.display_name FROM messages m JOIN participants p ON p.id=m.sender_id WHERE m.source_message_id='named'`).Scan(&name))
+	assert.Equal(t, "Example Author", name)
+}
+
+func TestBatchExcludedMailCreatesNoAuthorOrConversation(t *testing.T) {
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	env.SetOptions(t, func(o *Options) { o.GmailSkipSpamTrash = true })
+	env.Mock.AddMessage("excluded", []byte("From: Example Author <notifications@github.com>\r\nX-GitHub-Sender: excluded-user\r\nTo: test@example.com\r\nSubject: spam\r\n\r\nHi"), []string{"SPAM"})
+	env.Mock.AddMessage("kept", testMIME(), []string{"INBOX"})
+	list := &gmail.MessageListResponse{Messages: []gmail.MessageID{{ID: "excluded", ThreadID: "excluded-thread"}, {ID: "kept", ThreadID: "kept-thread"}}}
+	syncID := startSyncRun(t, env, source.ID)
+	result, err := env.Syncer.processBatch(t.Context(), syncID, source.ID, list, nil, &store.Checkpoint{}, &gmail.SyncSummary{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), result.added)
+	var count int
+	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_identifiers WHERE identifier_type='github' AND identifier_value='excluded-user'`).Scan(&count))
+	assert.Zero(t, count)
+	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversations WHERE source_conversation_id='excluded-thread'`).Scan(&count))
+	assert.Zero(t, count)
+}

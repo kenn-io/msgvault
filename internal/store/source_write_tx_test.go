@@ -82,3 +82,23 @@ func TestSavepointRollsBackOneBatchItem(t *testing.T) {
 		require.ErrorIs(t, err, sql.ErrNoRows)
 	}
 }
+
+func TestSourceWriteTxRollsBackFailedJoinedCall(t *testing.T) {
+	t.Parallel()
+	st, sourceID, messageID := sourceWriteTxFixture(t)
+	first, err := st.EnsureParticipant("first@example.com", "First", "example.com")
+	require.NoError(t, err)
+	second, err := st.EnsureParticipant("second@example.com", "Second", "example.com")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipientsContext(t.Context(), messageID, "to", []int64{first}, nil))
+	err = st.WithSourceWriteTxContext(t.Context(), sourceID, func(ctx context.Context) error {
+		err := st.ReplaceMessageRecipientsContext(ctx, messageID, "to", []int64{second, 999999999}, nil)
+		require.Error(t, err)
+		return nil
+	})
+	require.NoError(t, err)
+	var got int64
+	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT participant_id FROM message_recipients WHERE message_id = ? AND recipient_type = ?`), messageID, "to").Scan(&got)
+	require.NoError(t, err)
+	assert.Equal(t, first, got)
+}

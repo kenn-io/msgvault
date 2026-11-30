@@ -3662,6 +3662,12 @@ func TestTombstonePlaceholderRetriesIncompletePersistence(t *testing.T) {
 		`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), rootID).Scan(&rows))
 	require.Zero(rows, "a failed page must roll back every write of the page")
 
+	// A row left by an older interrupted import still needs its raw snapshot.
+	var sourceID, conversationID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id, id FROM conversations WHERE source_conversation_id = ?`), "C80").Scan(&sourceID, &conversationID))
+	_, err = st.UpsertMessage(&store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: rootID, MessageType: messageType})
+	require.NoError(err)
+
 	// Once the store heals, the held cursor re-serves the tombstone. A row
 	// without the completion marker must be processed rather than mistaken
 	// for a previously archived original.

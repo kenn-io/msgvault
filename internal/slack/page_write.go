@@ -21,19 +21,39 @@ import (
 // msgs are the messages write may persist; a caller that skips some of the
 // page, such as archived thread parents, leaves them out so their files are
 // not fetched.
-func (imp *Importer) writePage(ctx context.Context, cc *convScope, msgs []Message, write func(context.Context) error) error {
+func (imp *Importer) writePage(ctx context.Context, cc *convScope, msgs []Message, sum *ImportSummary, write func(context.Context) error) error {
 	defer func() { clear(imp.fetched) }()
 	if err := imp.preparePage(ctx, cc, msgs); err != nil {
 		return err
 	}
-	return imp.store.WithSourceWriteTxContext(ctx, cc.sourceID, write)
+	saved := *sum
+	var newIDs []string
+	for i := range msgs {
+		id := sourceMessageID(cc.channelID, msgs[i].TS)
+		if _, ok := sum.processedMessageIDs[id]; !ok {
+			newIDs = append(newIDs, id)
+		}
+	}
+	if err := imp.store.WithSourceWriteTxContext(ctx, cc.sourceID, write); err != nil {
+		for _, id := range newIDs {
+			delete(sum.processedMessageIDs, id)
+		}
+		saved.processedMessageIDs = sum.processedMessageIDs
+		*sum = saved
+		return err
+	}
+	return nil
 }
 
 // processPage persists a fetched page's messages in one transaction.
 func (imp *Importer) processPage(ctx context.Context, cc *convScope, msgs []Message, sum *ImportSummary) error {
-	return imp.writePage(ctx, cc, msgs, func(ctx context.Context) error {
+	existing, err := imp.preloadPageExisting(ctx, cc, msgs)
+	if err != nil {
+		return err
+	}
+	return imp.writePage(ctx, cc, msgs, sum, func(ctx context.Context) error {
 		for i := range msgs {
-			if err := imp.processMessage(ctx, cc, &msgs[i], sum); err != nil {
+			if err := imp.processMessageWithExisting(ctx, cc, &msgs[i], existing, sum); err != nil {
 				return err
 			}
 		}

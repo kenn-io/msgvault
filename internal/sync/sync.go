@@ -100,8 +100,6 @@ type Syncer struct {
 	batchCtx context.Context
 	// prepared holds messages prepareBatch parsed for ingestMessage.
 	prepared map[*gmail.RawMessage]*messageData
-	// relayAuthors caches relay author participants by identifier for the sync.
-	relayAuthors map[string]int64
 
 	client             gmail.API
 	store              *store.Store
@@ -1037,7 +1035,11 @@ func (s *Syncer) processBatchWithArchivedRows(
 			return nil, fmt.Errorf("fetch messages: %w", err)
 		}
 
-		err = s.ingestFetchedBatch(ctx, sourceID, fetchIDs, rawMessages, threadIDs, func(ctx context.Context) error {
+		err = s.ingestFetchedBatch(ctx, sourceID, fetchIDs, rawMessages, threadIDs, func(id string, raw *gmail.RawMessage) bool {
+			_, exists := existingMap[id]
+			_, archived := refreshArchived[id]
+			return !exists && (archived || !s.opts.GmailSkipSpamTrash || !hasGmailSpamOrTrash(raw.LabelIDs))
+		}, func(ctx context.Context) error {
 			for i, fetch := range rawMessages {
 				sourceMessageID := fetchIDs[i]
 				existing, alreadyExists := existingMap[sourceMessageID]
@@ -1960,7 +1962,7 @@ func (s *Syncer) resolvePreparedMessage(ctx context.Context, data *messageData) 
 		return nil, fmt.Errorf("ensure participants: %w", err)
 	}
 	if data.relayType != "" {
-		id, err := s.ensureRelayAuthor(ctx, data)
+		id, err := s.store.EnsureParticipantByIdentifierContext(ctx, data.relayType, data.relayValue, strings.TrimSpace(data.from[0].Name))
 		if err != nil {
 			return nil, fmt.Errorf("ensure relay author: %w", err)
 		}

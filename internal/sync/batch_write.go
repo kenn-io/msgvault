@@ -3,7 +3,6 @@ package sync
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"go.kenn.io/msgvault/internal/gmail"
 )
@@ -21,25 +20,28 @@ import (
 //
 // The transaction must not wait on the network or take the exclusive
 // identity lock. IMAP validation and remote image archiving do network work
-// per message, so those syncs keep one transaction per write. Relay authors
-// are participants created under the exclusive lock; prepareBatch creates
-// them first.
+// per message, so those syncs keep one transaction per write. Relay authors need the exclusive identity lock, so batches containing them
+// also use the existing per-message path.
 func (s *Syncer) ingestFetchedBatch(
 	ctx context.Context, sourceID int64, ids []string, raws []gmail.RawMessageBatchResult,
-	threadIDs map[string]string, ingest func(context.Context) error,
+	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) bool, ingest func(context.Context) error,
 ) error {
 	if (s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) || s.opts.RemoteImages != nil {
 		return ingest(ctx)
 	}
 	defer clear(s.prepared)
-	if err := s.prepareBatch(ctx, sourceID, ids, raws, threadIDs); err != nil {
+	fallback, err := s.prepareBatch(ctx, sourceID, ids, raws, threadIDs, eligible)
+	if err != nil {
 		return err
+	}
+	if fallback {
+		return ingest(ctx)
 	}
 	// A message's committed writes survive an error that stops the sync, as
 	// they did when each message committed on its own: commit the work done
 	// before the error, then report it.
 	var stopErr error
-	err := s.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+	err = s.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		s.batchCtx = ctx
 		defer func() { s.batchCtx = nil }()
 		stopErr = ingest(ctx)
@@ -51,19 +53,18 @@ func (s *Syncer) ingestFetchedBatch(
 	return stopErr
 }
 
-// prepareBatch parses the batch's messages for ingestMessage and creates
-// their relay authors before the write transaction opens. A message that
-// fails to parse is left for ingestMessage, which reports the error.
+// prepareBatch parses messages before the transaction and reports whether a
+// relay author needs the per-message path. Parse errors remain for ingest.
 func (s *Syncer) prepareBatch(
 	ctx context.Context, sourceID int64, ids []string, raws []gmail.RawMessageBatchResult,
-	threadIDs map[string]string,
-) error {
+	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) bool,
+) (bool, error) {
 	if s.prepared == nil {
 		s.prepared = make(map[*gmail.RawMessage]*messageData)
 	}
 	for i := range raws {
 		raw := raws[i].Message
-		if raws[i].Err != nil || raw == nil || i >= len(ids) {
+		if raws[i].Err != nil || raw == nil || raw.Raw == nil || i >= len(ids) || !eligible(ids[i], raw) {
 			continue
 		}
 		data, err := s.prepareMessage(sourceID, raw, threadIDs[ids[i]], false)
@@ -71,32 +72,26 @@ func (s *Syncer) prepareBatch(
 			continue
 		}
 		s.prepared[raw] = data
-		if data.relayType == "" {
+		if data.relayType != "" {
+			return true, nil
+		}
+	}
+	for i := range raws {
+		data := s.prepared[raws[i].Message]
+		if data == nil {
 			continue
 		}
-		if _, err := s.ensureRelayAuthor(ctx, data); err != nil {
-			return fmt.Errorf("ensure relay author: %w", err)
+		var err error
+		if data.conversationType == conversationTypeChat {
+			_, err = s.store.EnsureConversationWithTypeContext(ctx, sourceID, data.threadID, data.conversationType, data.conversationTitle)
+		} else {
+			_, err = s.store.EnsureConversation(ctx, sourceID, data.threadID, data.conversationTitle)
+		}
+		if err != nil {
+			return false, fmt.Errorf("prepare conversation: %w", err)
 		}
 	}
-	return nil
-}
-
-// ensureRelayAuthor returns the participant of a relayed message's author,
-// creating it once per sync.
-func (s *Syncer) ensureRelayAuthor(ctx context.Context, data *messageData) (int64, error) {
-	key := data.relayType + "\x00" + data.relayValue
-	if id, ok := s.relayAuthors[key]; ok {
-		return id, nil
-	}
-	id, err := s.store.EnsureParticipantByIdentifierContext(ctx, data.relayType, data.relayValue, strings.TrimSpace(data.from[0].Name))
-	if err != nil {
-		return 0, err
-	}
-	if s.relayAuthors == nil {
-		s.relayAuthors = make(map[string]int64)
-	}
-	s.relayAuthors[key] = id
-	return id, nil
+	return false, nil
 }
 
 // writeContext is the context for bookkeeping writes that have no request
