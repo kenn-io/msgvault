@@ -25,7 +25,7 @@ import (
 // and conversations are prepared before the transaction opens.
 func (s *Syncer) ingestFetchedBatch(
 	ctx context.Context, sourceID int64, ids []string, raws []gmail.RawMessageBatchResult,
-	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) bool, ingest func(context.Context) error,
+	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) (bool, error), ingest func(context.Context) error,
 ) error {
 	if (s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) || s.opts.RemoteImages != nil {
 		return ingest(ctx)
@@ -58,14 +58,21 @@ func (s *Syncer) ingestFetchedBatch(
 // conversations before the transaction. Parse errors remain for ingest.
 func (s *Syncer) prepareBatch(
 	ctx context.Context, sourceID int64, ids []string, raws []gmail.RawMessageBatchResult,
-	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) bool,
+	threadIDs map[string]string, eligible func(string, *gmail.RawMessage) (bool, error),
 ) error {
 	if s.prepared == nil {
 		s.prepared = make(map[*gmail.RawMessage]*messageData)
 	}
 	for i := range raws {
 		raw := raws[i].Message
-		if raws[i].Err != nil || raw == nil || raw.Raw == nil || i >= len(ids) || !eligible(ids[i], raw) {
+		if raw == nil || i >= len(ids) {
+			continue
+		}
+		prepare, err := eligible(ids[i], raw)
+		if err != nil {
+			return err
+		}
+		if !prepare || raw.Raw == nil {
 			continue
 		}
 		data, err := s.prepareMessage(sourceID, raw, threadIDs[ids[i]], false)

@@ -1035,10 +1035,18 @@ func (s *Syncer) processBatchWithArchivedRows(
 			return nil, fmt.Errorf("fetch messages: %w", err)
 		}
 
-		err = s.ingestFetchedBatch(ctx, sourceID, fetchIDs, rawMessages, threadIDs, func(id string, raw *gmail.RawMessage) bool {
+		err = s.ingestFetchedBatch(ctx, sourceID, fetchIDs, rawMessages, threadIDs, func(id string, raw *gmail.RawMessage) (bool, error) {
 			_, exists := existingMap[id]
 			_, archived := refreshArchived[id]
-			return !exists && (archived || !s.opts.GmailSkipSpamTrash || !hasGmailSpamOrTrash(raw.LabelIDs))
+			if !exists && !archived && s.opts.GmailSkipSpamTrash && hasGmailSpamOrTrash(raw.LabelIDs) {
+				return false, nil
+			}
+			// A failed label refresh stops ingestion before this message, so
+			// preparation must not create its conversation or later ones.
+			if err := s.validateRefreshLabelCatalog(raw.LabelIDs, labelMap); err != nil {
+				return false, err
+			}
+			return !exists, nil
 		}, func(ctx context.Context) error {
 			for i, fetch := range rawMessages {
 				sourceMessageID := fetchIDs[i]
