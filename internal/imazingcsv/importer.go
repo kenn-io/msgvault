@@ -539,41 +539,51 @@ func reconcileDuplicateOccurrences(
 	// share a candidate in CSV order; different evidence competing for the same
 	// occurrence stays unresolved. Each claim can leave a wildcard row with one
 	// match too.
+	// XOR retains the sole candidate's index as claimed matches are removed.
+	matchCounts := make([]int, len(plans))
+	matchIndexes := make([]int, len(plans))
+	for rowIndex := range plans {
+		if rowAssigned[rowIndex] {
+			continue
+		}
+		for index := range occurrenceNumbers {
+			if occurrenceRow[index] < 0 && currentEvidenceMatchesArchived(currentFingerprints[rowIndex], fingerprints[index]) {
+				matchCounts[rowIndex]++
+				matchIndexes[rowIndex] ^= index
+			}
+		}
+	}
 	for {
 		soleRows := make(map[int]int)
 		for rowIndex := range plans {
-			if rowAssigned[rowIndex] {
+			if rowAssigned[rowIndex] || matchCounts[rowIndex] != 1 {
 				continue
 			}
-			match, matches := -1, 0
-			for index := range occurrenceNumbers {
-				if occurrenceRow[index] >= 0 || !currentEvidenceMatchesArchived(
-					currentFingerprints[rowIndex], fingerprints[index],
-				) {
-					continue
+			match := matchIndexes[rowIndex]
+			if previous, contested := soleRows[match]; contested {
+				if previous >= 0 && currentFingerprints[rowIndex] != currentFingerprints[previous] {
+					soleRows[match] = -1
 				}
-				match, matches = index, matches+1
-			}
-			if matches == 1 {
-				if previous, contested := soleRows[match]; contested {
-					if previous >= 0 && currentFingerprints[rowIndex] != currentFingerprints[previous] {
-						soleRows[match] = -1
-					}
-				} else {
-					soleRows[match] = rowIndex
-				}
+			} else {
+				soleRows[match] = rowIndex
 			}
 		}
-		assigned := false
+		claimedIndex := -1
 		for index := range occurrenceNumbers {
 			if row, ok := soleRows[index]; ok && row >= 0 {
 				occurrenceRow[index], rowAssigned[row] = row, true
-				assigned = true
+				claimedIndex = index
 				break
 			}
 		}
-		if !assigned {
+		if claimedIndex < 0 {
 			break
+		}
+		for rowIndex := range plans {
+			if !rowAssigned[rowIndex] && currentEvidenceMatchesArchived(currentFingerprints[rowIndex], fingerprints[claimedIndex]) {
+				matchCounts[rowIndex]--
+				matchIndexes[rowIndex] ^= claimedIndex
+			}
 		}
 	}
 	// A one-row group has no competing occurrence whose identity could be
