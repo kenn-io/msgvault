@@ -34,7 +34,7 @@ func TestSourceWriteTxRollsBackFailedJoinedCall(t *testing.T) {
 	second, err := st.EnsureParticipant("second@example.com", "Second", "example.com")
 	require.NoError(t, err)
 	require.NoError(t, st.ReplaceMessageRecipientsContext(t.Context(), messageID, "to", []int64{first}, nil))
-	err = st.WithSourceWriteTxContext(t.Context(), sourceID, func(ctx context.Context) error {
+	err = st.WithSourceIdentityWriteTxContext(t.Context(), sourceID, func(ctx context.Context) error {
 		err := st.ReplaceMessageRecipientsContext(ctx, messageID, "to", []int64{second, 999999999}, nil)
 		require.Error(t, err)
 		return st.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: "kept", Valid: true}, sql.NullString{})

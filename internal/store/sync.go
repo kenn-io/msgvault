@@ -232,6 +232,8 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 
 // WithSourceIdentityWriteTxContext also permits participant identity changes
 // within the source transaction, acquiring the identity lock before the source.
+// Each store call that joins it runs in its own savepoint, so a call that
+// fails, such as a merge refused for conflicting persons, rolls back alone.
 func (s *Store) WithSourceIdentityWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
 	return s.withSourceWriteTxContext(ctx, sourceID, true, fn)
 }
@@ -285,7 +287,7 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 			tx.attribution = &attributionLockState{exclusive: exclusiveIdentity, sources: make(map[int64]struct{}, 1)}
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
-		tx.isolateJoinedCalls = true
+		tx.isolateJoinedCalls = exclusiveIdentity
 		return nil
 	}, func(tx *loggedTx) error {
 		if err := fn(withWritableSnapshot(ctx, s.db.DB, tx)); err != nil {
