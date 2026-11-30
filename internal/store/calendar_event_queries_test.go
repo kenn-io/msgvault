@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,30 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCalendarEventRowsEmptyTablePlan(t *testing.T) {
+	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "calendar.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchema())
+	seedLiveMessages(t, st, 2000)
+	_, err = st.db.ExecContext(t.Context(), "ANALYZE")
+	require.NoError(t, err)
+
+	predicate := `e.kind = 'single' AND ((e.start_at < ? AND e.end_at >= ?) OR (e.status <> 'cancelled' AND (e.start_at IS NULL OR e.end_at IS NULL)))`
+	queries := map[string]string{
+		"probe":  `SELECT COUNT(*) FROM (SELECT e.message_id ` + calendarEventFrom + "(" + predicate + ") LIMIT ?) AS candidates",
+		"select": calendarEventSelect + "(" + predicate + ") ORDER BY e.message_id LIMIT ?",
+	}
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			plan := explainPlan(t, st, query, "2027-01-02", "2027-01-01", 100)
+			for _, line := range strings.Split(plan, "\n") {
+				assert.False(t, strings.HasPrefix(strings.TrimSpace(line), "SCAN m"), "calendar query scans messages: %s", plan)
+			}
+		})
+	}
+}
 
 func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
 	t.Helper()

@@ -37,8 +37,9 @@ var calendarEventSelect = `SELECT e.message_id, m.source_id, COALESCE(m.subject,
  e.event_time_zone, e.calendar_time_zone, e.recurrence_json
  ` + calendarEventFrom
 
-var calendarEventFrom = `FROM calendar_events e JOIN messages m ON m.id = e.message_id
- WHERE m.deleted_at IS NULL
+// CROSS JOIN pins calendar_events first on SQLite; PostgreSQL treats it as an ordinary join.
+var calendarEventFrom = `FROM calendar_events e CROSS JOIN messages m
+ WHERE m.id = e.message_id AND m.deleted_at IS NULL
  AND ` + calendarEventVisibility("e", "m") + `
  AND `
 
