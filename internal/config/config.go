@@ -644,6 +644,7 @@ type Config struct {
 	FacebookMessages   []FacebookCommentsSource  `toml:"facebook_messages"`
 	InstagramMessages  []InstagramCommentsSource `toml:"instagram_messages"`
 	Matrix             MatrixConfig              `toml:"matrix"`
+	Telegram           TelegramConfig            `toml:"telegram"`
 	Slack              SlackConfig               `toml:"slack"`
 	Inline             InlineConfig              `toml:"inline"`
 	Feeds              FeedsConfig               `toml:"feeds"`
@@ -1894,6 +1895,12 @@ type MatrixConfig struct {
 	MediaScope           string                        `toml:"media_scope"`
 	MediaMaxParticipants int                           `toml:"media_max_participants"`
 	AccountsConfig       map[string]MediaAccountConfig `toml:"accounts_config"`
+}
+
+type TelegramConfig struct {
+	Chats        []string `toml:"chats"`
+	ExcludeChats []string `toml:"exclude_chats"`
+	Channels     bool     `toml:"channels"`
 }
 
 // SlackConfig configures Slack workspace archive sources ([slack] table).

@@ -464,7 +464,8 @@ import (
 // 5.49.0 adds Gmail and whole-chat Beeper archive actions and incoming sender restrictions.
 // 5.50.0 adds scoped-agent calendar event reads.
 // 5.51.0 rejects CardDAV mutations during archive upgrade with carddav_paused_for_upgrade.
-const APISchemaVersion = "5.51.0"
+// 5.52.0 admits Telegram account, chat listing, and sync commands through the generic CLI runner.
+const APISchemaVersion = "5.52.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

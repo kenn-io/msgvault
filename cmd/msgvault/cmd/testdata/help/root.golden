@@ -115,6 +115,7 @@ Add and sync sources:
   sync-slack               Sync Slack conversations (channels, group DMs, DMs)
   sync-synctech-sms        Run one configured synctech-sms source now
   sync-teams               Sync Microsoft Teams chats and channels
+  sync-telegram            Sync text messages from Telegram accounts added with add-telegram
   sync-twenty              Sync Twenty Call Recorder meetings
   sync-twilio              Sync Twilio calls and recordings
   update-account           Update account settings

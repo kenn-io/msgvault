@@ -1852,6 +1852,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"show-deletion",
 		"sync-beeper",
 		"sync-matrix",
+		"sync-telegram",
 		"sync-calendar",
 		"sync-circleback",
 		"sync-chatwoot",

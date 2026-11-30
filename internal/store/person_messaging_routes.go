@@ -309,6 +309,7 @@ type archivedMessagingRoute struct {
 // still need roster/self proof to verify.
 var nativeRouteNetworks = map[string]string{
 	"telegram":          "telegram",
+	"telegram_sync":     "telegram",
 	"whatsapp":          "whatsapp",
 	sourceTypeSlack:     sourceTypeSlack,
 	sourceTypeSlackdump: sourceTypeSlack,
