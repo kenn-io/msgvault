@@ -303,7 +303,7 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 				fmt.Errorf("file %s is %d bytes (cap %d)", f.ID, f.Size, maxBytes))
 			continue
 		}
-		got := imp.fetchFile(ctx, f, sourceAttID, fetchRef, maxBytes, opts.AttachmentsDir)
+		got := imp.fetchFile(ctx, f, fileOccurrence{messageTS: m.TS, index: i}, fetchRef, maxBytes, opts.AttachmentsDir)
 		derr := got.err
 		if errors.Is(derr, ErrAssetTooLarge) {
 			pendingRow.Size = attachmentpolicy.OversizeMarkerSize(maxBytes, int64(pendingRow.Size))
@@ -435,6 +435,11 @@ func decideFileFetch(f *File, previous store.AttachmentRef, opts ImportOptions) 
 	return ref, fileFetch, ""
 }
 
+type fileOccurrence struct {
+	messageTS string
+	index     int
+}
+
 // fetchedFile is one file download and its content-addressed store result.
 type fetchedFile struct {
 	storagePath string
@@ -445,10 +450,9 @@ type fetchedFile struct {
 }
 
 // fetchFile downloads f and stores it in content-addressed storage, or
-// returns the result preparePage already produced for it. The result stays
-// for the rest of the page, since several messages can share one file.
-func (imp *Importer) fetchFile(ctx context.Context, f *File, sourceAttID, fetchRef string, maxBytes int64, dir string) fetchedFile {
-	if got, ok := imp.fetched[sourceAttID]; ok {
+// returns the result preparePage produced for this occurrence.
+func (imp *Importer) fetchFile(ctx context.Context, f *File, occurrence fileOccurrence, fetchRef string, maxBytes int64, dir string) fetchedFile {
+	if got, ok := imp.fetched[occurrence]; ok {
 		return got
 	}
 	data, err := imp.client.DownloadFile(ctx, fetchRef, maxBytes)
@@ -485,8 +489,9 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 	}
 	_, maxBytes := mediaLimits(opts)
 	if imp.fetched == nil {
-		imp.fetched = make(map[string]fetchedFile)
+		imp.fetched = make(map[fileOccurrence]fetchedFile)
 	}
+	successes := make(map[string]fetchedFile)
 	for i := range msgs {
 		m := &msgs[i]
 		if len(m.Files) == 0 || m.Type != "message" || m.TS == "" {
@@ -505,13 +510,19 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 			if decision != fileFetch {
 				continue
 			}
-			if _, done := imp.fetched[sourceAttID]; done {
+			occurrence := fileOccurrence{messageTS: m.TS, index: j}
+			if got, ok := successes[sourceAttID]; ok {
+				imp.fetched[occurrence] = got
 				continue
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			imp.fetched[sourceAttID] = imp.fetchFile(ctx, f, sourceAttID, fetchRef, maxBytes, opts.AttachmentsDir)
+			got := imp.fetchFile(ctx, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
+			imp.fetched[occurrence] = got
+			if got.err == nil && got.storeErr == nil && got.storagePath != "" {
+				successes[sourceAttID] = got
+			}
 		}
 	}
 	return nil

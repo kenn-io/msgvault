@@ -126,8 +126,8 @@ type Importer struct {
 	// opts.UserID after a credential replacement.
 	ownerID string
 	// fetched holds files preparePage downloaded and stored before the page's
-	// write transaction, keyed by source attachment ID; persistFiles takes them.
-	fetched map[string]fetchedFile
+	// write transaction, keyed by message and file position; persistFiles takes them.
+	fetched map[fileOccurrence]fetchedFile
 }
 
 // NewImporter creates an Importer backed by the given store and Slack client.

@@ -176,6 +176,7 @@ type recordingTransport struct {
 	// redirect reaches the body instead of looping.
 	redirectOnce bool
 	status       int
+	statusByPath map[string]int
 }
 
 func (rt *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -197,6 +198,9 @@ func (rt *recordingTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		}, nil
 	}
 	status := rt.status
+	if pathStatus, ok := rt.statusByPath[req.URL.Path]; ok {
+		status = pathStatus
+	}
 	if status == 0 {
 		status = http.StatusOK
 	}
@@ -1055,5 +1059,47 @@ func TestPageDownloadsSharedFileOnce(t *testing.T) {
 		refs, err := st.MessageSlackAttachments(messageID)
 		require.NoError(err)
 		assert.NotEmpty(refs["slack:F_SHARED"].ContentHash, "message %d records the shared file as downloaded", i)
+	}
+}
+
+func TestPageRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	firstPath := "/files-pri/T01-F_SHARED/unavailable.pdf"
+	secondPath := "/files-pri/T01-F_SHARED/available.pdf"
+	file := func(path string) map[string]any {
+		return map[string]any{"id": "F_SHARED", "name": "plan.pdf", "mimetype": "application/pdf", "size": 5,
+			"url_private": "https://files.slack.com" + path, "permalink": "https://testers.slack.com/files/F_SHARED"}
+	}
+	// History pages serve newest first.
+	f.conv("C01").Msgs[7].Files = []map[string]any{file(firstPath)}
+	f.conv("C01").Msgs[6].Files = []map[string]any{file(secondPath)}
+	f.conv("C01").Msgs[5].Files = []map[string]any{file(secondPath)}
+	srv := f.serve()
+	client := NewClient(srv.URL, "xoxp-test")
+	client.disableRateLimits()
+	rt := &recordingTransport{body: "pdf05", statusByPath: map[string]int{firstPath: http.StatusNotFound}}
+	client.mediaTransport = rt
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, client, "T01")
+	imp.checkpointMinInterval = 0
+	_, err := imp.Import(t.Context(), ImportOptions{TeamID: "T01", UserID: "UME", AttachmentsDir: t.TempDir(), MaxMediaBytes: 1 << 20})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://files.slack.com" + firstPath, "https://files.slack.com" + secondPath}, rt.requests)
+	for _, tc := range []struct {
+		message int
+		stored  bool
+	}{{7, false}, {6, true}, {5, true}} {
+		var messageID int64
+		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), "C01:"+ts(tc.message)).Scan(&messageID)
+		require.NoError(t, err)
+		refs, err := st.MessageSlackAttachments(messageID)
+		require.NoError(t, err)
+		if tc.stored {
+			assert.NotEmpty(t, refs["slack:F_SHARED"].ContentHash)
+		} else {
+			assert.Equal(t, "link", refs["slack:F_SHARED"].MediaType)
+			assert.Empty(t, refs["slack:F_SHARED"].ContentHash)
+		}
 	}
 }
