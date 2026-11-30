@@ -39,6 +39,31 @@ func TestPageUsesMergedParticipantForCachedSlackIDs(t *testing.T) {
 	assert.Equal(t, 2, sum.MessagesAdded)
 }
 
+func TestFailedPageDoesNotMergeArchivedSender(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	msg := Message{Type: "message", TS: "100.000001", User: "UA", Text: "hello", Raw: []byte(`{"type":"message"}`)}
+	imp := NewImporter(st, nil, "T01")
+	require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg}, &ImportSummary{}))
+	var before int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&before))
+	imp = NewImporter(st, nil, "T01")
+	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "user@example.com"}}
+	bad := Message{Type: "message", TS: "101.000001"}
+	require.Error(t, imp.processPage(t.Context(), cc, []Message{msg, bad}, &ImportSummary{}))
+	var after int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
+	assert.Equal(t, before, after)
+	bad.Raw = []byte(`{"type":"message"}`)
+	require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg, bad}, &ImportSummary{}))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
+	assert.NotEqual(t, before, after)
+}
+
 func TestFailedPageReportsOnlyCommittedMessages(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the second message")
 	st := testutil.NewTestStore(t)

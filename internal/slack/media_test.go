@@ -1025,6 +1025,25 @@ func TestMediaPolicyFailsClosedOnUnreadableMembership(t *testing.T) {
 	assert.Len(transport.requests, 1)
 }
 
+func TestPageDoesNotDownloadArchivedTombstoneFiles(t *testing.T) {
+	f, rootTS, _ := tombstoneWorkspace(t)
+	imp, opts := testImporter(t, f)
+	transport := &recordingTransport{body: "pdf bytes"}
+	imp.client.mediaTransport = transport
+	opts.NoMedia = false
+	opts.AttachmentsDir = t.TempDir()
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	f.mu.Lock()
+	f.conv("C80").tombstone(rootTS)
+	f.conv("C80").findRoot(rootTS).Files = []map[string]any{{"id": "F01", "name": "a.pdf", "mimetype": "application/pdf", "size": 9, "url_private": "https://files.slack.com/files-pri/T01-F01/a.pdf"}}
+	f.mu.Unlock()
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Empty(t, transport.requests)
+}
+
 func TestPageRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
 	t.Parallel()
 	f := testWorkspace(t)

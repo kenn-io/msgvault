@@ -447,7 +447,7 @@ type fetchedFile struct {
 }
 
 // fetchFile downloads f and stores it in content-addressed storage, or
-// returns the result preparePage produced for this occurrence.
+// returns the prefetched result for this occurrence.
 func (imp *Importer) fetchFile(ctx context.Context, f *File, occurrence fileOccurrence, fetchRef string, maxBytes int64, dir string) fetchedFile {
 	if got, ok := imp.fetched[occurrence]; ok {
 		return got
@@ -478,6 +478,13 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 	for i := range msgs {
 		m := &msgs[i]
 		if len(m.Files) == 0 || m.Type != "message" || m.TS == "" {
+			continue
+		}
+		archived, err := imp.archivedTombstone(ctx, cc, m)
+		if err != nil {
+			return err
+		}
+		if archived || len(m.Raw) == 0 {
 			continue
 		}
 		var existing map[string]store.AttachmentRef

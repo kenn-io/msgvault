@@ -227,6 +227,16 @@ func (s *Store) withSyncSourceWriteContext(
 // exclusive identity lock, such as creating a participant, fails inside it;
 // make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
+	return s.withSourceWriteTxContext(ctx, sourceID, false, fn)
+}
+
+// WithSourceIdentityWriteTxContext also permits participant identity changes
+// within the source transaction, acquiring the identity lock before the source.
+func (s *Store) WithSourceIdentityWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
+	return s.withSourceWriteTxContext(ctx, sourceID, true, fn)
+}
+
+func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, exclusiveIdentity bool, fn func(context.Context) error) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
@@ -251,8 +261,14 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 			}
 		}
 		tx.conversationPolicyShared = true
-		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
-			return err
+		if exclusiveIdentity {
+			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+				return err
+			}
+		} else {
+			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
@@ -266,7 +282,7 @@ func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn
 			}
 		}
 		if tx.attribution == nil {
-			tx.attribution = &attributionLockState{sources: make(map[int64]struct{}, 1)}
+			tx.attribution = &attributionLockState{exclusive: exclusiveIdentity, sources: make(map[int64]struct{}, 1)}
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
 		tx.isolateJoinedCalls = true

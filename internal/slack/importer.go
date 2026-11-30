@@ -125,7 +125,7 @@ type Importer struct {
 	// ownerID is the source owner's Slack user ID, which may differ from
 	// opts.UserID after a credential replacement.
 	ownerID string
-	// fetched holds files preparePage downloaded and stored before the page's
+	// fetched holds files downloaded and stored before the page's
 	// write transaction, keyed by message and file position; persistFiles takes them.
 	fetched map[fileOccurrence]fetchedFile
 }
@@ -1316,6 +1316,17 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	return imp.processMessageWithExisting(ctx, cc, m, nil, sum)
 }
 
+func (imp *Importer) archivedTombstone(ctx context.Context, cc *convScope, m *Message) (bool, error) {
+	if m.Subtype != "tombstone" {
+		return false, nil
+	}
+	ids, err := imp.store.MessageExistsWithRawBatchContext(ctx, cc.sourceID, []string{sourceMessageID(cc.channelID, m.TS)})
+	if err != nil {
+		return false, fmt.Errorf("tombstone existence check: %w", err)
+	}
+	return len(ids) > 0, nil
+}
+
 func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
@@ -1334,11 +1345,11 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		// an interrupted attempt and must be retried. The probe cannot swallow
 		// its error toward "missing" — that direction overwrites — so store
 		// failure aborts like every other store op.
-		ids, err := imp.store.MessageExistsWithRawBatchContext(ctx, cc.sourceID, []string{sourceMessageID(cc.channelID, m.TS)})
+		archived, err := imp.archivedTombstone(ctx, cc, m)
 		if err != nil {
-			return fmt.Errorf("tombstone existence check: %w", err)
+			return err
 		}
-		if len(ids) > 0 {
+		if archived {
 			if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS)); err != nil {
 				return fmt.Errorf("mark Slack message deleted: %w", err)
 			}
