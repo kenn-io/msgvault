@@ -448,6 +448,10 @@ func TestConversationPolicyIdentityDiscoveryRequiresFullEmailSupport(t *testing.
 		assertions.Equal(page.Observations, batch)
 		var identifiers []string
 		for _, observation := range page.Observations {
+			if observation.Withheld {
+				identifiers = append(identifiers, observation.RecipientType+":withheld")
+				continue
+			}
 			identifiers = append(identifiers, observation.RecipientType+":"+observation.Identifier)
 		}
 		return identifiers
@@ -456,7 +460,7 @@ func TestConversationPolicyIdentityDiscoveryRequiresFullEmailSupport(t *testing.
 	// Only the Cold room supports the sender's email.
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "full", conversationpolicy.Cold))
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "cold", conversationpolicy.Full))
-	assertions.Equal([]string{"to:peer@example.test"}, discovered(),
+	assertions.Equal([]string{"from:withheld", "to:peer@example.test"}, discovered(),
 		"an exact envelope address stays; the sender's Cold-only email does not")
 
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source, "full", conversationpolicy.Full))

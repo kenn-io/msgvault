@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -22,6 +23,9 @@ type IdentityObservation struct {
 	HasSentFolder bool
 	HasSentLabel  bool
 	ObservedAt    time.Time
+	// Withheld marks a row whose only address lacks Full support. It names
+	// no candidate, but it still counts as one of the message's senders.
+	Withheld bool
 }
 
 // IdentityDiscoveryPage is one keyset-bounded page of source messages and
@@ -217,6 +221,7 @@ func (s *Store) scanIdentityObservationsContext(
 	// support as any other use of a participant's email.
 	identifier := `COALESCE(NULLIF(mr.email_address, ''), CASE WHEN ` +
 		FullParticipantValueWhere("p.id", "'email'", "p.email_address") + ` THEN p.email_address END)`
+	address := `COALESCE(NULLIF(mr.email_address, ''), p.email_address)`
 	observations := make([]IdentityObservation, 0)
 	err := queryInChunksContext(ctx, s.db, messageIDs, []any{sourceID}, `
 		SELECT m.id,
@@ -245,19 +250,21 @@ func (s *Store) scanIdentityObservationsContext(
 		WHERE m.source_id = ?
 		  AND m.id IN (%s)
 		  AND mr.recipient_type IN ('from', 'to', 'cc', 'bcc')
-		  AND `+identifier+` IS NOT NULL
+		  AND `+address+` IS NOT NULL
 		ORDER BY m.id, mr.id
 	`, func(rows *loggedRows) error {
 		var observation IdentityObservation
+		var identifier sql.NullString
 		if err := rows.Scan(
 			&observation.MessageID,
-			&observation.Identifier,
+			&identifier,
 			&observation.RecipientType,
 			&observation.HasSentFolder,
 			&observation.HasSentLabel,
 		); err != nil {
 			return fmt.Errorf("scan identity observation: %w", err)
 		}
+		observation.Identifier, observation.Withheld = identifier.String, !identifier.Valid
 		message := messageByID[observation.MessageID]
 		observation.IsFromMe = message.isFromMe
 		observation.ObservedAt = message.observedAt
