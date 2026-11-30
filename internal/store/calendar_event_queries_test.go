@@ -15,6 +15,7 @@ import (
 
 type calendarQueryReader struct {
 	SQLReader
+
 	queries []string
 }
 
