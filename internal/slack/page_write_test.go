@@ -15,19 +15,24 @@ func TestPageUsesMergedParticipantForCachedSlackIDs(t *testing.T) {
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
 	require.NoError(t, err)
 	imp := NewImporter(st, nil, "T01")
-	old, err := imp.res.resolveID(t.Context(), "UA")
+	imp.res.users["UC"] = User{ID: "UC", Profile: UserProfile{Email: "old@example.com"}}
+	old, err := imp.res.resolveID(t.Context(), "UC")
 	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), old, participantIdentifierType, imp.res.identifierValue("UA")))
+	fallback, err := imp.res.resolveID(t.Context(), "UA")
+	require.NoError(t, err)
+	require.Equal(t, old, fallback)
 	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), old, participantIdentifierType, imp.res.identifierValue("UB")))
 	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "user@example.com"}}
 	merged, err := imp.res.resolveID(t.Context(), "UB")
 	require.NoError(t, err)
 	require.NotEqual(t, old, merged)
-	got, err := imp.res.resolveID(t.Context(), "UA")
-	require.NoError(t, err)
-	assert.Equal(t, merged, got)
 	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
 	sum := &ImportSummary{}
-	for i, user := range []string{"UA", "UB"} {
+	for i, user := range []string{"UA", "UC"} {
+		got, err := imp.res.resolveID(t.Context(), user)
+		require.NoError(t, err)
+		assert.Equal(t, merged, got)
 		msg := Message{Type: "message", TS: []string{"100.000001", "101.000001"}[i], User: user, Text: "hello", Raw: []byte(`{"type":"message"}`)}
 		require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg}, sum))
 	}
