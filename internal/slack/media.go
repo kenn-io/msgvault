@@ -422,10 +422,7 @@ func decideFileFetch(f *File, previous store.AttachmentRef, opts ImportOptions) 
 		return ref, filePending, ""
 	}
 	policy, maxBytes := mediaLimits(opts)
-	size := int(f.Size)
-	if previous.Size > size {
-		size = previous.Size
-	}
+	size := max(int(f.Size), previous.Size)
 	if reason := policy.Evaluate(opts.MediaConversation, int64(size)); reason != "" {
 		return ref, filePolicy, reason
 	}
