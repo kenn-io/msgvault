@@ -37,9 +37,8 @@ var calendarEventSelect = `SELECT e.message_id, m.source_id, COALESCE(m.subject,
  e.event_time_zone, e.calendar_time_zone, e.recurrence_json
  ` + calendarEventFrom
 
-// CROSS JOIN pins calendar_events first on SQLite; PostgreSQL treats it as an ordinary join.
-var calendarEventFrom = `FROM calendar_events e CROSS JOIN messages m
- WHERE m.id = e.message_id AND m.deleted_at IS NULL
+var calendarEventFrom = `FROM calendar_events e JOIN messages m ON m.id = e.message_id
+ WHERE m.deleted_at IS NULL
  AND ` + calendarEventVisibility("e", "m") + `
  AND `
 
@@ -180,6 +179,14 @@ func loadCalendarAttendees(ctx context.Context, r SQLReader, events []CalendarEv
 }
 
 func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect, from, to time.Time) ([]CalendarEventRow, error) {
+	// Avoid scanning messages when SQLite has statistics but no calendar events.
+	var hasEvents bool
+	if err := r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM calendar_events)`).Scan(&hasEvents); err != nil {
+		return nil, fmt.Errorf("check for calendar events: %w", err)
+	}
+	if !hasEvents {
+		return nil, nil
+	}
 	lower, upper := from.UTC().Add(-calendarCandidateMargin), to.UTC().Add(calendarCandidateMargin)
 	// RDATE can precede DTSTART by any amount. Retain those masters for exact
 	// expansion rather than treating their stored start as the earliest instance.
