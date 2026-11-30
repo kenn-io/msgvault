@@ -88,6 +88,11 @@ func (s *Store) splitPersonMergeOnce(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
+		// Moving participants rebuilds their message context; take this lock
+		// before message and person rows, as recipient replacement does.
+		if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
+			return err
+		}
 		replayed, found, err := s.personSplitByIdempotencyKeyTx(
 			ctx, tx, request.IdempotencyKey, requestHash,
 		)
@@ -326,6 +331,11 @@ func (s *Store) splitPersonMergeOnce(
 				return fmt.Errorf("%w: ancestor absorbed UID alias is not owned by source",
 					ErrPersonSplitParticipants)
 			}
+		}
+		// A split moves participants and contact points between the two
+		// people, so either side's participants can gain or lose support.
+		if err := s.invalidateSplitPersonsParticipantContextTx(ctx, tx, request.SourcePersonID, newPersonID); err != nil {
+			return err
 		}
 		var ownershipQuery strings.Builder
 		ownershipQuery.WriteString(`UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`)
@@ -2473,4 +2483,25 @@ func (s *Store) recomputePersonSplitActivityTx(
 		}
 	}
 	return nil
+}
+
+func (s *Store) invalidateSplitPersonsParticipantContextTx(ctx context.Context, tx *loggedTx, sourceID, newID int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT participant_id FROM person_participants
+		WHERE person_id IN (?, ?) ORDER BY participant_id`, sourceID, newID)
+	if err != nil {
+		return fmt.Errorf("list split participants: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan split participant: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("read split participants: %w", err)
+	}
+	return s.invalidatePersonLinkedParticipantContextTx(ctx, tx, ids)
 }

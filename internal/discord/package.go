@@ -71,9 +71,19 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			retErr = st.CompleteSyncContext(cleanup, syncID, "")
 		}
 	}()
-	sender, err := st.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, reader.owner, reader.username)
-	if err != nil {
-		return summary, err
+	// Resolve each participant against the room that names it, as a live
+	// import does, so the room's tier decides whether the name and Discord ID
+	// count as evidence for people features.
+	resolve := func(conversationID int64, id, name string) (int64, error) {
+		resolved, err := st.ResolveConversationParticipantContext(ctx, conversationID, store.ConversationParticipantIdentity{
+			IdentifierType: discordUserIdentifier, IdentifierValue: id, DisplayName: name,
+		})
+		if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
+			// Keep the archival identity even when the room admits no shared
+			// profile writes.
+			return st.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, id, "")
+		}
+		return resolved.ParticipantID, err
 	}
 	for _, folder := range reader.channels {
 		channelID := strings.TrimPrefix(folder, "c")
@@ -96,10 +106,14 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 		if err != nil {
 			return summary, err
 		}
+		sender, err := resolve(conversationID, reader.owner, reader.username)
+		if err != nil {
+			return summary, err
+		}
 		var to []int64
 		if kind == "direct_chat" {
 			if peerID := packageDirectCounterpart(metadata["recipients"], reader.owner); peerID != "" {
-				peer, err := st.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, peerID, "")
+				peer, err := resolve(conversationID, peerID, "")
 				if err != nil {
 					return summary, err
 				}
