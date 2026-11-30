@@ -222,8 +222,10 @@ func TestConversationPolicyRecipientAdditionInvalidatesSharedContext(t *testing.
 				requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(
 					`SELECT embedding_revision FROM messages WHERE id=?`), targetMessageID).Scan(&beforeRevision))
 
-				participantIDs := []int64{participantID}
-				displayNames := []string{"Synthetic Shared Recipient"}
+				// Put the checked recipient last, so invalidating only the
+				// first recipients or the first chunk cannot pass.
+				var participantIDs []int64
+				var displayNames []string
 				for i := 1; i < recipientCount; i++ {
 					fillerID, err := s.EnsureParticipantByIdentifier(
 						"beeper", "synthetic:shared-recipient-"+strconv.Itoa(i), "Synthetic Filler")
@@ -231,6 +233,8 @@ func TestConversationPolicyRecipientAdditionInvalidatesSharedContext(t *testing.
 					participantIDs = append(participantIDs, fillerID)
 					displayNames = append(displayNames, "Synthetic Filler")
 				}
+				participantIDs = append(participantIDs, participantID)
+				displayNames = append(displayNames, "Synthetic Shared Recipient")
 				requirements.NoError(s.ReplaceMessageRecipients(
 					supportMessageID, recipientType, participantIDs, displayNames))
 
