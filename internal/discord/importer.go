@@ -285,9 +285,17 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	// Resolve the floor before staging: the archived catalog has to record the
 	// membership this run's media policy is about to be evaluated against, so
 	// purge and retry selection later reach the same verdict sync did.
+	settings, err := imp.store.ConversationPolicySettingsContext(ctx)
+	if err != nil {
+		return summary, fmt.Errorf("read Discord conversation policy: %w", err)
+	}
 	floor := guildFloor{}
-	if media != nil || opts.MediaPolicy.MaxParticipants > 0 {
-		floor = imp.guildParticipantFloor(ctx, opts, summary)
+	if media != nil || opts.MediaPolicy.MaxParticipants > 0 || settings.MaxParticipants[sourceTypeDiscord] > 0 {
+		floorOpts := opts
+		if floorOpts.MediaPolicy.MaxParticipants == 0 {
+			floorOpts.MediaPolicy.MaxParticipants = settings.MaxParticipants[sourceTypeDiscord]
+		}
+		floor = imp.guildParticipantFloor(ctx, floorOpts, summary)
 		// The floor is guild-wide, so its outcome lands on every conversation of
 		// the guild before staging rewrites this run's containers: purge and
 		// backfill then see the same resolved (or unresolved) membership.
@@ -297,6 +305,13 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	}
 	staged, err := imp.stageCatalogContainers(ctx, source.ID, containers, state, floor)
 	if err != nil {
+		return summary, err
+	}
+	conversationIDs, err := imp.store.ListConversationIDsContext(ctx, source.ID)
+	if err != nil {
+		return summary, err
+	}
+	if _, err := imp.store.RefreshConversationPolicy(ctx, conversationIDs, time.Now()); err != nil {
 		return summary, err
 	}
 	state.ThreadCatalog = catalog.ThreadCatalog
@@ -326,6 +341,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	}
 
 	if err := imp.resolveDeferredReplies(ctx, source.ID); err != nil {
+		return summary, err
+	}
+	if _, err := imp.store.RefreshConversationPolicy(ctx, conversationIDs, time.Now()); err != nil {
 		return summary, err
 	}
 	if err := imp.store.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
@@ -466,6 +484,20 @@ func (imp *Importer) stageCatalogContainers(ctx context.Context,
 	existingMetadata, err := imp.store.ConversationMetadataBatchContext(ctx, sourceID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("stage Discord catalog metadata: %w", err)
+	}
+	// A new room gets its first policy tier under the exclusive policy lock,
+	// which the source transaction's shared lock would block. Create new
+	// rooms first; the transaction then updates every room under the shared
+	// lock.
+	for _, container := range containers {
+		if _, exists := existingMetadata[container.Channel.ID]; exists {
+			continue
+		}
+		if _, err := imp.store.EnsureConversationWithTypeContext(ctx,
+			sourceID, container.Channel.ID, discordConversationType, container.Channel.Name,
+		); err != nil {
+			return nil, fmt.Errorf("stage Discord container %s: create conversation: %w", container.Channel.ID, err)
+		}
 	}
 	if err := imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		for i, container := range containers {
@@ -1841,6 +1873,10 @@ func (imp *Importer) persistPage(
 			}
 		}
 	}
+	// Tiers refresh once after the whole walk and deferred reply repair. A
+	// refresh per page rescanned the room's stored history every 100
+	// messages under the exclusive policy lock. If the import stops early,
+	// the activity hints these writes left are drained by the next refresh.
 	return nil
 }
 

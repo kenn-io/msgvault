@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 )
 
 // skipUnlessPostgresInternal skips the calling internal (package store) test
@@ -346,34 +347,32 @@ func TestMergeSourcesDoesNotDeadlockWithSerializedSourceRemoval(t *testing.T) {
 		removeDone <- err
 	}()
 
-	// BeginExclusive takes the identity-revision row lock before it requests an
-	// EXCLUSIVE lock on sources. In the broken order, the merge already owns a
-	// source row lock and then waits for that revision row; observing the
-	// waiting table lock lets this test release the merge at exactly that edge.
+	// Policy W now precedes both identity and table locks. Observe removal
+	// waiting at that real advisory fence while merge owns it, then let merge
+	// finish; neither operation may retain lower-order locks across that wait.
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	removeFinished := false
 	var removeErr error
-	waitingForSources := false
-	for !removeFinished && !waitingForSources {
+	waitingForPolicy := false
+	for !removeFinished && !waitingForPolicy {
 		select {
 		case removeErr = <-removeDone:
 			removeFinished = true
 		case <-ticker.C:
 			var waiting bool
 			err := st.DB().QueryRowContext(ctx, `SELECT EXISTS (
-				SELECT 1 FROM pg_locks l
-				JOIN pg_class c ON c.oid = l.relation
-				JOIN pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = current_schema() AND c.relname = 'sources'
-				  AND l.mode = 'ExclusiveLock' AND NOT l.granted
+				SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND pid<>pg_backend_pid()
+                AND wait_event_type='Lock' AND query LIKE '%msgvault.conversation_policy%'
+                AND query LIKE '%pg_advisory_xact_lock%'
 			)`).Scan(&waiting)
-			require.NoError(err, "observe serialized removal's source-table lock")
-			waitingForSources = waiting
+			require.NoError(err, "observe serialized removal's policy lock")
+			waitingForPolicy = waiting
 		case <-deadline.C:
-			require.FailNow("serialized removal neither completed nor exposed its waiting sources lock")
+			require.FailNow("serialized removal neither completed nor exposed its waiting policy lock")
 		}
 	}
 	release()
@@ -552,26 +551,6 @@ func TestRepackMetadataMaintenanceLiftsStatementTimeout(t *testing.T) {
 	assert.True(deleted)
 }
 
-// TestConversationPolicyMaintenanceLock checks the real maintenance transaction,
-// including this table's indirect cascade through conversations.
-func TestConversationPolicyMaintenanceLock(t *testing.T) {
-	requirements := require.New(t)
-	skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t)
-	conn, err := st.DB().Conn(t.Context())
-	requirements.NoError(err)
-	defer func() { _ = conn.Close() }()
-	requirements.NoError(st.dialect.BeginExclusive(t.Context(), conn))
-	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK") }()
-	var locked bool
-	requirements.NoError(conn.QueryRowContext(t.Context(), `
- SELECT EXISTS (SELECT 1 FROM pg_locks
- WHERE pid=pg_backend_pid() AND relation='conversation_policy'::regclass
- AND mode='ExclusiveLock' AND granted)
- `).Scan(&locked))
-	assert.True(t, locked, "account removal must fence conversation policy writers")
-}
-
 // TestSourceWriteTxDoesNotDeadlockWithSerializedSourceRemoval holds a source
 // removal between its two lock steps: BeginExclusive takes the identity row,
 // then locks sync_runs and the other cascade tables. A page transaction that
@@ -627,4 +606,61 @@ func TestSourceWriteTxDoesNotDeadlockWithSerializedSourceRemoval(t *testing.T) {
 	_, err = removal.ExecContext(ctx, "COMMIT")
 	require.NoError(err)
 	require.NoError(<-pageDone)
+}
+
+// TestSourceWriteTxRepliesBesidePolicyRefresh runs a Discord-style page that
+// writes a message, then links a reply, while a policy refresh starts in
+// between. The page must hold the shared policy fence from its start: taking
+// it only at the reply would wait on the refresh while the refresh waits on
+// the page's identity row.
+func TestSourceWriteTxRepliesBesidePolicyRefresh(t *testing.T) {
+	require := require.New(t)
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSource("discord", "900000000000000011")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "900000000000000012", "channel", "general")
+	require.NoError(err)
+	_, err = st.UpsertMessageContext(ctx, &Message{
+		SourceID: source.ID, ConversationID: conversationID,
+		SourceMessageID: "900000000000000013", MessageType: "discord",
+	})
+	require.NoError(err)
+
+	written := make(chan struct{})
+	proceed := make(chan struct{})
+	pageDone := make(chan error, 1)
+	go func() {
+		pageDone <- st.WithSourceWriteTxContext(ctx, source.ID, func(ctx context.Context) error {
+			if _, err := st.UpsertMessageContext(ctx, &Message{
+				SourceID: source.ID, ConversationID: conversationID,
+				SourceMessageID: "900000000000000014", MessageType: "discord",
+			}); err != nil {
+				return err
+			}
+			close(written)
+			<-proceed
+			return st.SetReplyToContext(ctx, source.ID, "900000000000000014", "900000000000000013")
+		})
+	}()
+	<-written
+	refreshDone := make(chan error, 1)
+	go func() {
+		refreshDone <- st.SetConversationPolicyOverride(ctx, source.ID, "900000000000000012", conversationpolicy.Full)
+	}()
+	require.Eventually(func() bool {
+		var waiting bool
+		err := st.DB().QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond, "the refresh must wait on the page")
+	close(proceed)
+	require.NoError(<-pageDone)
+	require.NoError(<-refreshDone)
+	var parent sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT reply_to_message_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
+		source.ID, "900000000000000014").Scan(&parent))
+	assert.True(t, parent.Valid, "the reply links to its parent")
 }

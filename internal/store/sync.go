@@ -187,23 +187,6 @@ func (s *Store) withSyncMessageWriteContext(
 	})
 }
 
-func (s *Store) withSyncConversationWriteContext(
-	ctx context.Context,
-	conversationID int64,
-	write func(querier) error,
-) error {
-	if s.syncGeneration == nil {
-		return write(boundQuerier{ctx: ctx, q: s.db})
-	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
-			return err
-		}
-		return write(q)
-	})
-}
-
 func (s *Store) withSyncSourceWriteContext(
 	ctx context.Context,
 	sourceID int64,
@@ -238,19 +221,36 @@ func (s *Store) withSyncSourceWriteContext(
 // that transaction instead of opening their own, so their writes commit or
 // roll back together and pass the sync-generation fence once.
 //
-// The transaction holds the shared identity lock, the sync maintenance gate,
-// the source row, and the sync fence until fn returns, so fn must not wait on
-// the network. A write that needs the exclusive identity lock, such as
-// creating a participant, fails inside it; make those writes first.
+// The transaction holds the shared conversation policy fence, the shared
+// identity lock, the sync maintenance gate, the source row, and the sync fence
+// until fn returns, so fn must not wait on the network. A write that needs the
+// exclusive identity lock, such as creating a participant, fails inside it;
+// make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyShared)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
-		// Take the identity row first, as BeginExclusive and attribution
-		// writes do, then the gate, the source row, and the fence. Taking the
-		// gate first deadlocks with a source removal that holds the identity
-		// row and waits to lock sync_runs.
+		// Take the policy fence first, as a policy refresh does, then the
+		// identity row, as BeginExclusive and attribution writes do, then the
+		// gate, the source row, and the sync fence. A reply or activity write
+		// inside the page reuses the policy fence; taking it there, after these
+		// locks, deadlocks with a refresh waiting on the identity row. Taking
+		// the gate before the identity row deadlocks with a source removal
+		// that holds the identity row and waits to lock sync_runs.
+		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+				return err
+			}
+		}
+		tx.conversationPolicyShared = true
 		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -2190,14 +2190,61 @@ func (s *Store) UpdateSourceSyncConfig(ctx context.Context, sourceID int64, conf
 // those rows return to pending in the same transaction and re-derive after it.
 func (s *Store) UpdateSourceIdentifier(ctx context.Context, sourceID int64, identifier string) error {
 	var pending []int64
+	var renamed bool
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		pending = nil
-		return s.updateSourceIdentifierTx(ctx, tx, sourceID, identifier, &pending)
+		renamed = false
+		// Config overrides match rooms by identifier, so a rename re-evaluates
+		// the source's rooms after commit.
+		var oldIdentifier string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(identifier, '') FROM sources WHERE id = ?`, sourceID).Scan(&oldIdentifier); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read source %d identifier: %w", sourceID, err)
+		}
+		if err := s.updateSourceIdentifierTx(ctx, tx, sourceID, identifier, &pending); err != nil {
+			return err
+		}
+		renamed = oldIdentifier != identifier
+		return nil
 	})
 	if err != nil {
 		return err
 	}
 	s.deriveAccountAttributionAfterCommit(ctx, sourceID, pending)
+	if renamed {
+		return s.refreshSourceConversationPolicies(ctx, sourceID)
+	}
+	return nil
+}
+
+// refreshSourceConversationPolicies re-evaluates a source's managed rooms
+// after its identifier changes. Config overrides match by identifier, so a
+// room may gain or lose an override. The refresh takes the policy fence in its
+// own transaction; the periodic check repairs a refresh that never ran.
+func (s *Store) refreshSourceConversationPolicies(ctx context.Context, sourceID int64) error {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c
+		JOIN conversation_policy p ON p.conversation_id = c.id
+		WHERE c.source_id = ? ORDER BY c.id`), sourceID)
+	if err != nil {
+		return fmt.Errorf("list managed conversations for renamed source: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("list managed conversations for renamed source: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := s.RefreshConversationPolicy(ctx, ids, time.Now()); err != nil {
+		return fmt.Errorf("refresh conversation policy after source rename: %w", err)
+	}
 	return nil
 }
 

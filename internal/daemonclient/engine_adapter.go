@@ -99,6 +99,9 @@ func (e *Engine) SearchSemanticMessages(
 	}
 
 	parsedQuery := search.Parse(transportQuery)
+	if parsedQuery.IncludeCold {
+		return nil, errors.New("use Fast or Deep search with include:cold")
+	}
 	parseErr := parsedQuery.Err()
 	queryMessageTypes := parsedQuery.MessageTypes
 	if parseErr != nil {
