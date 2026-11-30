@@ -1835,6 +1835,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-whatsapp",
 		"list-deletions",
 		"list-folders",
+		"list-telegram-chats",
 		"logs",
 		"pack-attachments",
 		"purge-excluded-media",
