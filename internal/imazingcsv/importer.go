@@ -553,8 +553,9 @@ func reconcileDuplicateOccurrences(
 			}
 		}
 	}
+	soleRows := make(map[int]int)
 	for {
-		soleRows := make(map[int]int)
+		clear(soleRows)
 		for rowIndex := range plans {
 			if rowAssigned[rowIndex] || matchCounts[rowIndex] != 1 {
 				continue
