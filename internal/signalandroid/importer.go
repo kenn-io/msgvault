@@ -759,10 +759,10 @@ func (r *run) writeMessage(
 	}
 	to, err := r.toRecipients(ctx, members, senderID)
 	if err != nil {
-		// Recipients are written only once, so archiving now would lose them.
+		// Group recipients are written only once, so archiving now would lose them.
 		return 0, err
 	}
-	if len(to.ParticipantIDs) > 0 && archivedID == 0 {
+	if len(to.ParticipantIDs) > 0 && (archivedID == 0 || conversation.ConversationType == "direct_chat") {
 		data.Recipients = append(data.Recipients, to)
 	}
 	parentID, err := r.quotedMessageID(ctx, p.chatID, conversation.ConversationType == "direct_chat", m)

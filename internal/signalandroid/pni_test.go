@@ -99,12 +99,21 @@ func TestImportDirectAuthorWithoutACI(t *testing.T) {
 					replyTo: tc.chatID + ":peer:1700000390000",
 				},
 			}, before)
-			// A later ACI must preserve the direct reply's archived parent ID.
-			changeFixture(t, dir, `UPDATE recipient SET aci = '0f0f0f0f-0000-4000-8000-000000000006' WHERE _id = 7`)
+			// A later ACI must preserve the direct reply's archived parent ID and backfill recipients.
+			const danaACI = "0f0f0f0f-0000-4000-8000-000000000006"
+			changeFixture(t, dir, `UPDATE recipient SET aci = '`+danaACI+`' WHERE _id = 7`)
 			summary = runImport(t, st, dir, attachments)
 			assert.Zero(summary.MessagesAdded)
 			assert.Equal(int64(2), summary.MessagesUpdated)
 			assert.Equal(before, importedMessages(t, st))
+			danaPID, _, err := st.ParticipantByIdentifierContext(t.Context(), ACIIdentifierType, danaACI)
+			require.NoError(t, err)
+			require.NotZero(t, danaPID)
+			assert.Equal(1, countRows(t, st, `
+				SELECT COUNT(*) FROM message_recipients mr
+				JOIN messages m ON m.id = mr.message_id
+				WHERE m.source_message_id = ? AND mr.recipient_type = 'to' AND mr.participant_id = ?`,
+				tc.chatID+":self:1700000400000", danaPID))
 		})
 	}
 }
