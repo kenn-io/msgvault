@@ -37,7 +37,7 @@ func newAcquisitionArchive(t *testing.T, sqliteOnly bool) *acquisitionArchive {
 		st = testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	} else {
 		st = testutil.NewTestStore(t)
-		setMatrixTestDatabaseURL(t, st, cfg)
+		setTestDatabaseURL(t, st, cfg)
 	}
 	source, err := st.GetOrCreateSource("gmail", "source@example.com")
 	require.NoError(t, err)

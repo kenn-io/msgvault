@@ -26,7 +26,7 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-func setMatrixTestDatabaseURL(t *testing.T, s *store.Store, cfg *config.Config) {
+func setTestDatabaseURL(t *testing.T, s *store.Store, cfg *config.Config) {
 	t.Helper()
 	req := require.New(t)
 	if s.IsPostgreSQL() {
@@ -84,7 +84,7 @@ func TestAddMatrixBackupSetup(t *testing.T) {
 			var source *store.Source
 			if mode == "skip" || mode == "secret storage" {
 				s = testutil.NewTestStore(t)
-				setMatrixTestDatabaseURL(t, s, cfg)
+				setTestDatabaseURL(t, s, cfg)
 				var err error
 				source, err = s.GetOrCreateSource(sourceTypeMatrix, "@archive:example.org")
 				req.NoError(err)
