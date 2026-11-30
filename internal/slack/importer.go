@@ -539,10 +539,16 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
 			return nil, err
 		}
+		if cc.channelUnreadable {
+			return cc, nil
+		}
 	}
 	if cs.Done && cs.ThreadsPending && !opts.NoThreads {
 		if err := imp.threadCatchUp(ctx, cc, state, sum); err != nil {
 			return nil, err
+		}
+		if cc.channelUnreadable {
+			return cc, nil
 		}
 	}
 
@@ -553,6 +559,9 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	if len(cs.PendingThreads) == 0 || opts.NoThreads {
 		if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 			return nil, err
+		}
+		if cc.channelUnreadable {
+			return cc, nil
 		}
 	}
 	// Second chance for catch-up debt: the run that COMPLETES the initial
@@ -764,13 +773,14 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 					cs.RecordPendingThread(m.TS, m.ReplyCount)
 				}
 			}
-			if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
-				return err
-			}
-			if cc.channelUnreadable {
-				return nil // resumable; this page's threads were never fetched
-			}
 		}
+		// Advance page consumption BEFORE draining its threads so cancellation
+		// mid-drain persists the next page cursor (or completed window) with
+		// the remaining thread debt instead of replaying this page on resume.
+		prevDone, prevCursor := cs.Done, cs.Cursor
+		prevBackfillLatest := cs.BackfillLatest
+		prevSweptThrough := cs.SweptThrough
+		prevThreadsPending := cs.ThreadsPending
 		if page.NextCursor == "" {
 			cs.Done = true
 			cs.BackfillCursor = ""
@@ -793,9 +803,27 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 				cs.AuditedThrough = cs.BackfillLatest
 			}
 			cs.BackfillLatest = ""
+		} else {
+			cs.BackfillCursor = page.NextCursor
+		}
+		if !cc.opts.NoThreads {
+			if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
+				return err
+			}
+			if cc.channelUnreadable {
+				// drainPendingThreads dropped PendingThreads and cleared
+				// BackfillCursor and AuditedThrough. Restore window state so
+				// this walk does not certify coverage for unfetched threads.
+				cs.Done, cs.Cursor = prevDone, prevCursor
+				cs.BackfillLatest = prevBackfillLatest
+				cs.SweptThrough = prevSweptThrough
+				cs.ThreadsPending = prevThreadsPending
+				return nil // resumable; this page's threads were never fetched
+			}
+		}
+		if page.NextCursor == "" {
 			return nil
 		}
-		cs.BackfillCursor = page.NextCursor
 		if len(cs.PendingThreads) > 0 {
 			// The drain was clipped by the budget or a fetch failure: hold
 			// further paging (one-page invariant). The debt and the advanced
@@ -851,10 +879,16 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 				// page cursor is already past their roots and the audit pin
 				// claims they were fetched, so clear both: the walk restarts
 				// within its window, and the next audit fetches every thread.
+				// If the walk already finished (Done with no open window),
+				// flag catch-up debt so dropped threads are recovered once
+				// access returns even when search sweeps are enabled.
 				imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusSkipped, "slack_channel_gone", err)
 				cs.PendingThreads = nil
 				cs.BackfillCursor, cs.CatchUpCursor = "", ""
 				cs.AuditedThrough = ""
+				if cs.Done && cs.BackfillLatest == "" {
+					cs.ThreadsPending = true
+				}
 				cs.LastSkippedAt = tsFormat(imp.now())
 				cc.channelUnreadable = true
 				return nil
@@ -1053,12 +1087,12 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 			}
 			cs.RecordPendingThread(m.TS, m.ReplyCount)
 		}
-		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
-			return err
-		}
-		if cc.channelUnreadable {
-			return nil // resumable; this page's threads were never fetched
-		}
+		// Advance page consumption BEFORE draining its threads so cancellation
+		// mid-drain persists CatchUpCursor (or walk completion) alongside the
+		// remaining thread debt instead of replaying this page on resume.
+		prevCatchUpLatest := cs.CatchUpLatest
+		prevThreadsPending := cs.ThreadsPending
+		prevAuditPending := cs.AuditPending
 		if page.NextCursor == "" {
 			// The WALK is complete: every root it owed is now recorded as
 			// durable PendingThreads debt, which the drain-first step pays
@@ -1076,9 +1110,24 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 				cs.AuditedThrough = auditPin
 			}
 			cs.AuditPending = false
+		} else {
+			cs.CatchUpCursor = page.NextCursor
+		}
+		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
+			return err
+		}
+		if cc.channelUnreadable {
+			// drainPendingThreads dropped PendingThreads and cleared
+			// CatchUpCursor and AuditedThrough. Restore walk state so the
+			// catch-up retries once access returns.
+			cs.CatchUpLatest = prevCatchUpLatest
+			cs.ThreadsPending = prevThreadsPending
+			cs.AuditPending = prevAuditPending
+			return nil // resumable; this page's threads were never fetched
+		}
+		if page.NextCursor == "" {
 			return nil
 		}
-		cs.CatchUpCursor = page.NextCursor
 		if len(cs.PendingThreads) > 0 {
 			return nil // one-page invariant: pay before paging further
 		}
