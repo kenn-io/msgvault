@@ -124,6 +124,16 @@ func TestCalendarEventRowsHardSeriesCap(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
 	requirements.ErrorIs(err, ErrQueryTooBroad)
+	// A series deleted at the source places its archived exception without
+	// counting toward the cap.
+	_, err = st.db.Exec(`UPDATE messages SET deleted_from_source_at = ? WHERE id = 100000`, from)
+	requirements.NoError(err)
+	page, err = st.ListCalendarOccurrencesContext(t.Context(), from, from.Add(time.Hour))
+	requirements.NoError(err)
+	exception = slices.IndexFunc(page.Occurrences, func(o CalendarOccurrence) bool { return o.MessageID == 200000 })
+	requirements.GreaterOrEqual(exception, 0)
+	assertions.Equal("confirmed", page.Occurrences[exception].Status)
+	assertions.Equal(moved, page.Occurrences[exception].Start.UTC())
 }
 
 func TestCalendarEventRowsBudgetRejectsBeforeDecoding(t *testing.T) {
