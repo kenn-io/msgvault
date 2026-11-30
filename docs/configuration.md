@@ -1645,6 +1645,28 @@ max_media_mb = 250                # per-file download cap (MiB)
 | `max_media_mb` | `250` | Per-file download cap in MiB |
 | `accounts_config` | — | Per-user-ID `media` and `max_media_mb` overrides |
 
+### `[telegram]`
+
+Not in the latest release yet. Choose the chats that
+[`sync-telegram`](/docs/usage/telegram/) downloads. This block applies to every
+account added with `msgvault add-telegram`; never put credentials in
+`config.toml`.
+
+```toml
+[telegram]
+chats = []          # chat keys to sync (empty = all)
+exclude_chats = []  # chat keys to skip; wins over chats
+channels = false    # also sync broadcast channels
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
+| `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
+| `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
+
+`msgvault list-telegram-chats` shows the keys.
+
 ### `[beeper]`
 
 Archive chats from a locally running [Beeper Desktop](/docs/usage/beeper/).
