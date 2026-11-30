@@ -703,3 +703,183 @@ func TestConversationRosterRepairMarkerCommitsWithRefreshRequest(t *testing.T) {
 	require.NoError(t, f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, true))
 	assert.Contains(t, marker(), "roster_repair_pending")
 }
+
+// Batched activity refresh on a source without confirmed identities or self
+// participants must isolate rooms from each other (including cross-room
+// replies) and clear last_activity_at when own activity is withdrawn.
+func TestRefreshConversationPolicyBatchedActivityNoIdentities(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("discord", "guild-noid")
+	requirements.NoError(err)
+	roomOwn, err := s.EnsureConversationWithType(src.ID, "own", "channel", "Own")
+	requirements.NoError(err)
+	roomReply, err := s.EnsureConversationWithType(src.ID, "reply", "channel", "Reply")
+	requirements.NoError(err)
+	roomQuiet, err := s.EnsureConversationWithType(src.ID, "quiet", "channel", "Quiet")
+	requirements.NoError(err)
+
+	ownAt := activityNow.Add(-2 * time.Hour)
+	replyAt := activityNow.Add(-time.Hour)
+	ownMsg, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomOwn, SourceMessageID: "own-1", MessageType: "discord", SentAt: sql.NullTime{Time: ownAt, Valid: true}, IsFromMe: true})
+	requirements.NoError(err)
+	oldParent, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomReply, SourceMessageID: "old-parent", MessageType: "discord", SentAt: sql.NullTime{Time: activityNow.AddDate(-2, 0, 0), Valid: true}, IsFromMe: true})
+	requirements.NoError(err)
+	replyChild, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomReply, SourceMessageID: "reply-child", MessageType: "discord", SentAt: sql.NullTime{Time: replyAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), replyChild, oldParent))
+	crossRoomChild, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomQuiet, SourceMessageID: "cross-child", MessageType: "discord", SentAt: sql.NullTime{Time: replyAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), crossRoomChild, ownMsg))
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{roomOwn, roomReply, roomQuiet, roomOwn}, activityNow)
+	requirements.NoError(err)
+
+	byRoom := func() map[int64]store.ConversationPolicy {
+		t.Helper()
+		rows, err := s.ListConversationPolicies(t.Context())
+		requirements.NoError(err)
+		out := make(map[int64]store.ConversationPolicy, len(rows))
+		for _, row := range rows {
+			out[row.ConversationID] = row
+		}
+		return out
+	}
+
+	got := byRoom()
+	assertions.Equal(conversationpolicy.Full, got[roomOwn].EffectiveTier)
+	assertions.True(ownAt.Equal(got[roomOwn].LastActivity))
+	assertions.Equal(conversationpolicy.Full, got[roomReply].EffectiveTier)
+	assertions.True(replyAt.Equal(got[roomReply].LastActivity))
+	assertions.Equal(conversationpolicy.Cold, got[roomQuiet].EffectiveTier)
+	assertions.True(got[roomQuiet].LastActivity.IsZero())
+
+	// Withdrawing the own signal must clear last_activity_at and demote the room.
+	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomOwn, SourceMessageID: "own-1", MessageType: "discord", SentAt: sql.NullTime{Time: ownAt, Valid: true}, IsFromMe: false})
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{roomOwn, roomReply, roomQuiet}, activityNow)
+	requirements.NoError(err)
+
+	got = byRoom()
+	assertions.Equal(conversationpolicy.Cold, got[roomOwn].EffectiveTier)
+	assertions.True(got[roomOwn].LastActivity.IsZero())
+	assertions.Equal(conversationpolicy.Full, got[roomReply].EffectiveTier)
+	assertions.True(replyAt.Equal(got[roomReply].LastActivity))
+}
+
+// Batched activity refresh with a confirmed identity must evaluate both
+// from-envelope matches and sender-owner fallbacks while letting a non-matching
+// from envelope override sender_id.
+func TestRefreshConversationPolicyBatchedActivityConfirmedIdentityAndEnvelope(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("discord", "guild-id")
+	requirements.NoError(err)
+	selfP, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	otherP, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.AddAccountIdentity(src.ID, "self@example.test", "manual"))
+
+	roomEnv, err := s.EnsureConversationWithType(src.ID, "env", "channel", "Envelope")
+	requirements.NoError(err)
+	roomSender, err := s.EnsureConversationWithType(src.ID, "sender", "channel", "Sender")
+	requirements.NoError(err)
+	roomBlocked, err := s.EnsureConversationWithType(src.ID, "blocked", "channel", "Blocked")
+	requirements.NoError(err)
+
+	envAt := activityNow.Add(-3 * time.Hour)
+	senderAt := activityNow.Add(-2 * time.Hour)
+	blockedAt := activityNow.Add(-time.Hour)
+
+	envMsg, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomEnv, SourceMessageID: "env-1", MessageType: "discord", SenderID: sql.NullInt64{Int64: otherP, Valid: true}, SentAt: sql.NullTime{Time: envAt, Valid: true}})
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address) VALUES (?, ?, 'from', 'SELF@example.test')`), envMsg, otherP)
+	requirements.NoError(err)
+
+	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomSender, SourceMessageID: "sender-1", MessageType: "discord", SenderID: sql.NullInt64{Int64: selfP, Valid: true}, SentAt: sql.NullTime{Time: senderAt, Valid: true}})
+	requirements.NoError(err)
+
+	blockedMsg, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomBlocked, SourceMessageID: "blocked-1", MessageType: "discord", SenderID: sql.NullInt64{Int64: selfP, Valid: true}, SentAt: sql.NullTime{Time: blockedAt, Valid: true}})
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address) VALUES (?, ?, 'from', 'other@example.test')`), blockedMsg, otherP)
+	requirements.NoError(err)
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{roomEnv, roomSender, roomBlocked}, activityNow)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Full, got[roomEnv].EffectiveTier)
+	assertions.True(envAt.Equal(got[roomEnv].LastActivity))
+	assertions.Equal(conversationpolicy.Full, got[roomSender].EffectiveTier)
+	assertions.True(senderAt.Equal(got[roomSender].LastActivity))
+	assertions.Equal(conversationpolicy.Cold, got[roomBlocked].EffectiveTier)
+	assertions.True(got[roomBlocked].LastActivity.IsZero())
+}
+
+// Per-room Beeper self proofs must keep rooms with distinct self participant
+// sets in separate activity groups during a batched refresh.
+func TestRefreshConversationPolicyBatchedBeeperDistinctSelfProofs(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct-beeper")
+	requirements.NoError(err)
+	partA, err := s.EnsureParticipant("alpha@example.test", "Alpha", "example.test")
+	requirements.NoError(err)
+	partB, err := s.EnsureParticipant("beta@example.test", "Beta", "example.test")
+	requirements.NoError(err)
+
+	roomA, err := s.EnsureConversationWithType(src.ID, "room-a", "group_chat", "Room A")
+	requirements.NoError(err)
+	roomB, err := s.EnsureConversationWithType(src.ID, "room-b", "group_chat", "Room B")
+	requirements.NoError(err)
+
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), roomA, store.MessagingRouteEvidence{
+		ChatID: "room-a", AccountID: "acct-beeper", Network: "slack", ProviderType: "group",
+		ObservedAt: activityNow.Add(-time.Hour), SelfParticipantIDs: []int64{partA},
+	}))
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), roomB, store.MessagingRouteEvidence{
+		ChatID: "room-b", AccountID: "acct-beeper", Network: "slack", ProviderType: "group",
+		ObservedAt: activityNow.Add(-time.Hour), SelfParticipantIDs: []int64{partB},
+	}))
+
+	mentionAt := activityNow.Add(-time.Hour)
+	msgA, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomA, SourceMessageID: "a-1", MessageType: "beeper", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgA, "mention", []int64{partB}, nil))
+
+	msgB, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: roomB, SourceMessageID: "b-1", MessageType: "beeper", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgB, "mention", []int64{partB}, nil))
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{roomA, roomB}, activityNow)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Cold, got[roomA].EffectiveTier)
+	assertions.True(got[roomA].LastActivity.IsZero())
+	assertions.Equal(conversationpolicy.Full, got[roomB].EffectiveTier)
+	assertions.True(mentionAt.Equal(got[roomB].LastActivity))
+}
