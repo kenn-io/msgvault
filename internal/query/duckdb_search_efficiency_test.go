@@ -146,3 +146,58 @@ func TestMetadataSearchColdDirectSender(t *testing.T) {
 		assert.Equal(t, "Cold Sender", got.Messages[len(got.Messages)-1].FromName)
 	}
 }
+
+func TestMetadataSearchFilteredPagesAndSenderStats(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("first@example.com")
+	otherSource := b.AddSource("second@example.com")
+	first := b.AddParticipant("first@example.com", "example.com", "First")
+	second := b.AddParticipant("second@example.com", "example.com", "Second")
+	label := b.AddLabel("Work")
+	for i := range 18 {
+		messageSource := source
+		if i >= 12 {
+			messageSource = otherSource
+		}
+		id := b.AddMessage(MessageOpt{SourceID: messageSource, Subject: "invoice", SizeEstimate: 100})
+		b.AddFrom(id, second, "Second")
+		b.AddFrom(id, first, "Zeta")
+		b.AddFrom(id, first, "First")
+		b.AddMessageLabel(id, label)
+		b.AddAttachment(id, 200, "invoice.pdf")
+	}
+	engine := b.BuildEngine()
+	filter := MessageFilter{SourceID: &source}
+	listed, err := engine.ListMessages(t.Context(), MessageFilter{SourceID: &source, Sorting: MessageSorting{Field: MessageSortByDate, Direction: SortDesc}})
+	require.NoError(t, err)
+	require.Len(t, listed, 12)
+	view, err := engine.QuerySQL(t.Context(), "SELECT id, from_email, from_name FROM v_messages WHERE source_id = 1 ORDER BY sent_at DESC, id DESC")
+	require.NoError(t, err)
+	require.Len(t, view.Rows, 12)
+	for i, msg := range listed {
+		assert.Equal(t, msg.ID, view.Rows[i][0])
+		assert.Equal(t, msg.FromEmail, view.Rows[i][1])
+		assert.Equal(t, msg.FromName, view.Rows[i][2])
+	}
+	for _, input := range []string{"has:attachment", "invoice"} {
+		t.Run(input, func(t *testing.T) {
+			q := search.Parse(input)
+			page, err := engine.SearchFast(t.Context(), q, filter, 3, 5)
+			require.NoError(t, err)
+			require.Len(t, page, 3)
+			for i, msg := range page {
+				assert.Equal(t, listed[i+5].ID, msg.ID)
+				assert.Equal(t, listed[i+5].FromEmail, msg.FromEmail)
+				assert.Equal(t, listed[i+5].FromName, msg.FromName)
+				assert.Equal(t, listed[i+5].FromPhone, msg.FromPhone)
+			}
+			result, err := engine.SearchFastWithStats(t.Context(), q, input, filter, ViewSenders, 3, 5)
+			require.NoError(t, err)
+			assert.Equal(t, page, result.Messages)
+			assert.Equal(t, int64(12), result.TotalCount)
+			require.NotNil(t, result.Stats)
+			assert.Equal(t, &TotalStats{MessageCount: 12, ActiveMessageCount: 12, TotalSize: 1200, AttachmentCount: 12, AttachmentSize: 2400, LabelCount: 1, AccountCount: 1}, result.Stats)
+		})
+	}
+}

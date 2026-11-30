@@ -2808,31 +2808,12 @@ var RequiredParquetDirs = []string{
 
 // duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
 func duckDBSenderCTEs(scope string) string {
-	mrScope, msgScope := "", ""
+	messageIDs := ""
 	if scope != "" {
-		mrScope = " AND mr.message_id IN (SELECT id FROM " + scope + ")"
-		msgScope = " AND msg.id IN (SELECT id FROM " + scope + ")"
+		messageIDs = "SELECT id FROM " + scope
 	}
-	return `msg_sender AS (
-			SELECT mr.message_id,
-				   FIRST(` + identityindex.SenderAddressExpr("mr", "p") + `) as from_email,
-				   FIRST(` + recipientNameExpr("mr", "p") + `) as from_name,
-				   FIRST(COALESCE(p.phone_number, '')) as from_phone
-			FROM mr
-			JOIN p ON p.id = mr.participant_id
-			WHERE mr.recipient_type = 'from'` + mrScope + `
-			GROUP BY mr.message_id
-		),
-		direct_sender AS (
-			SELECT msg.id as message_id,
-				   COALESCE(p.email_address, '') as from_email,
-				   ` + directSenderNameExpr("p", "") + ` as from_name,
-				   COALESCE(p.phone_number, '') as from_phone
-			FROM msg
-			JOIN p ON p.id = msg.sender_id
-			WHERE msg.sender_id IS NOT NULL` + msgScope + `
-			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
-		)`
+	recipient, direct := sqlSenderRows("msg", "mr", "p", messageIDs, false, true)
+	return "msg_sender AS (" + recipient + "), direct_sender AS (" + direct + ")"
 }
 
 // SearchFast searches message metadata in Parquet files (no body text).
