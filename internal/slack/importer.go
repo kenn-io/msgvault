@@ -322,6 +322,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	if err != nil {
 		return sum, fmt.Errorf("enumerate slack conversations: %w", err)
 	}
+	imp.fileRefs.retainConversations(src.ID, listed)
 	for _, id := range opts.ChannelIDs {
 		if !listed[id] {
 			// The credential user no longer sees this conversation: it was
@@ -1417,7 +1418,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	}
 
 	if !cc.filesHandledExternally {
-		if err := imp.persistFiles(ctx, cc.syncID, cc.sourceID, messageID, m, cc.opts, sum); err != nil {
+		if err := imp.persistFiles(ctx, cc.syncID, cc.sourceID, messageID, cc.channelID, m, cc.opts, sum); err != nil {
 			return err
 		}
 	}
@@ -1720,7 +1721,8 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (_ *
 		itemOpts.MediaConversation = attachmentpolicy.Conversation{
 			Type: item.ConversationType, ParticipantCount: item.ParticipantCount,
 		}
-		if err = imp.persistFiles(ctx, syncID, src.ID, item.MessageID, &m, itemOpts, sum); err != nil {
+		channel, _, _ := strings.Cut(item.SourceMessageID, ":")
+		if err = imp.persistFiles(ctx, syncID, src.ID, item.MessageID, channel, &m, itemOpts, sum); err != nil {
 			return sum, err
 		}
 		sum.MessagesProcessed++

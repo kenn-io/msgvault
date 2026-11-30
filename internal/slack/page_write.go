@@ -21,7 +21,7 @@ import (
 // not fetched.
 func (imp *Importer) writePage(ctx context.Context, cc *convScope, msgs []Message, existing map[string]int64, sum *ImportSummary, write func(context.Context) error) error {
 	defer func() { clear(imp.fetched) }()
-	imp.fileRefs.retainPage(cc.sourceID, cc.opts.AttachmentsDir, msgs)
+	imp.fileRefs.retainPage(cc.sourceID, cc.channelID, cc.opts.AttachmentsDir, msgs)
 	if !cc.filesHandledExternally {
 		if err := imp.fetchPageFiles(ctx, cc, msgs, existing); err != nil {
 			return fmt.Errorf("fetch page files: %w", err)
@@ -38,7 +38,7 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, msgs []Messag
 	for i := range msgs {
 		for j := range msgs[i].Files {
 			f := &msgs[i].Files[j]
-			imp.fileRefs.remove(fileRefKeyFor(cc.sourceID, cc.opts.AttachmentsDir, f))
+			imp.fileRefs.remove(fileRefKeyFor(cc.sourceID, cc.channelID, cc.opts.AttachmentsDir, f))
 		}
 	}
 	return nil

@@ -183,7 +183,7 @@ func (c *Client) DownloadFile(ctx context.Context, rawURL string, maxBytes int64
 // STORE failures are fatal and hold the cursor — a row write that fails
 // leaves downloaded bytes orphaned in CAS with no marker, invisible to
 // backfill forever, so the run must stop rather than advance past it.
-func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, messageID int64, m *Message, opts ImportOptions, sum *ImportSummary) error {
+func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, messageID int64, channel string, m *Message, opts ImportOptions, sum *ImportSummary) error {
 	existing, err := imp.store.MessageSlackAttachmentsContext(ctx, messageID)
 	if err != nil {
 		return fmt.Errorf("read attachment rows: %w", err)
@@ -303,7 +303,7 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, sourceID, message
 				fmt.Errorf("file %s is %d bytes (cap %d)", f.ID, f.Size, maxBytes))
 			continue
 		}
-		got := imp.fetchFile(ctx, sourceID, f, fileOccurrence{messageTS: m.TS, index: i}, fetchRef, maxBytes, opts.AttachmentsDir)
+		got := imp.fetchFile(ctx, sourceID, channel, f, fileOccurrence{messageTS: m.TS, index: i}, fetchRef, maxBytes, opts.AttachmentsDir)
 		derr := got.err
 		if errors.Is(derr, ErrAssetTooLarge) {
 			pendingRow.Size = attachmentpolicy.OversizeMarkerSize(maxBytes, int64(pendingRow.Size))
@@ -448,11 +448,11 @@ type fetchedFile struct {
 
 // fetchFile downloads f and stores it in content-addressed storage, or
 // returns the prefetched result for this occurrence.
-func (imp *Importer) fetchFile(ctx context.Context, sourceID int64, f *File, occurrence fileOccurrence, fetchRef string, maxBytes int64, dir string) fetchedFile {
+func (imp *Importer) fetchFile(ctx context.Context, sourceID int64, channel string, f *File, occurrence fileOccurrence, fetchRef string, maxBytes int64, dir string) fetchedFile {
 	if got, ok := imp.fetched[occurrence]; ok {
 		return got
 	}
-	key := fileRefKeyFor(sourceID, dir, f)
+	key := fileRefKeyFor(sourceID, channel, dir, f)
 	if got, ok := imp.fileRefs.get(key); ok && int64(got.size) <= maxBytes {
 		return got
 	}
@@ -513,7 +513,7 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 				continue
 			}
 			occurrence := fileOccurrence{messageTS: m.TS, index: j}
-			imp.fetched[occurrence] = imp.fetchFile(ctx, cc.sourceID, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
+			imp.fetched[occurrence] = imp.fetchFile(ctx, cc.sourceID, cc.channelID, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
 			if imp.fetched[occurrence].err != nil && ctx.Err() != nil {
 				return ctx.Err()
 			}

@@ -1195,6 +1195,52 @@ func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
 	assert.Empty(t, cache.refs)
 }
 
+func TestInterruptedPageSurvivesOtherConversation(t *testing.T) {
+	f := testWorkspace(t)
+	f.pageSize = 20
+	target := f.conv("C01")
+	for i, id := range []string{"first", "second", "third", "fourth"} {
+		target.Msgs[7-i].Files = []map[string]any{{"id": id, "name": id, "size": 5, "url_private": "https://files.slack.com/files-pri/" + id}}
+	}
+	f.convs = []*fakeConv{target, {ID: "C02", Name: "empty", Kind: "public", Members: []string{"UME"}}}
+	imp, opts := testImporter(t, f)
+	opts.NoMedia, opts.NoThreads = false, true
+	opts.AttachmentsDir = t.TempDir()
+	cache := &FileRefCache{}
+	var calls []string
+	for range 3 {
+		opts.ChannelIDs = []string{"C01"}
+		ctx, cancel := context.WithCancel(t.Context())
+		rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+		imp.client.mediaTransport = rt
+		run := NewImporter(imp.store, imp.client, "T01").WithFileRefCache(cache)
+		run.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
+		_, err := run.Import(ctx, opts)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		calls = append(calls, rt.recording.requests...)
+		source, err := imp.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
+		require.NoError(t, err)
+		ids, err := imp.store.MessageExistsBatch(source.ID, []string{"C01:" + ts(7), "C01:" + ts(6), "C01:" + ts(5), "C01:" + ts(4)})
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+		opts.ChannelIDs = []string{"C02"}
+		run = NewImporter(imp.store, imp.client, "T01").WithFileRefCache(cache)
+		run.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
+		_, err = run.Import(t.Context(), opts)
+		require.NoError(t, err)
+	}
+	opts.ChannelIDs = []string{"C01"}
+	rt := &recordingTransport{body: "bytes"}
+	imp.client.mediaTransport = rt
+	run := NewImporter(imp.store, imp.client, "T01").WithFileRefCache(cache)
+	run.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
+	_, err := run.Import(t.Context(), opts)
+	require.NoError(t, err)
+	calls = append(calls, rt.requests...)
+	assert.Equal(t, []string{"https://files.slack.com/files-pri/first", "https://files.slack.com/files-pri/second", "https://files.slack.com/files-pri/second", "https://files.slack.com/files-pri/third", "https://files.slack.com/files-pri/third", "https://files.slack.com/files-pri/fourth", "https://files.slack.com/files-pri/fourth"}, calls)
+}
+
 func TestInterruptedMediaPageWithoutCacheDownloadsAgain(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("slack", "T01:UME")
@@ -1235,7 +1281,7 @@ func TestInterruptedMediaPageRedownloadsMissingCachedFile(t *testing.T) {
 	defer cancel()
 	client.mediaTransport = &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
 	require.ErrorIs(t, NewImporter(st, client, "T01").WithFileRefCache(cache).processPage(ctx, cc, msgs, &ImportSummary{}), context.Canceled)
-	ref, ok := cache.get(fileRefKeyFor(source.ID, dir, &msgs[0].Files[0]))
+	ref, ok := cache.get(fileRefKeyFor(source.ID, "C01", dir, &msgs[0].Files[0]))
 	require.True(t, ok)
 	path, err := export.StoragePath(dir, ref.contentHash)
 	require.NoError(t, err)
@@ -1262,30 +1308,30 @@ func TestFileRefCacheRevalidatesReferences(t *testing.T) {
 	imp := NewImporter(nil, client, "T01").WithFileRefCache(cache)
 	f := &File{ID: "F01", Size: 5, URLPrivate: "https://files.slack.com/files-pri/first"}
 	occurrence := fileOccurrence{messageTS: "100.000001"}
-	first := imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	first := imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 10, dir)
 	require.NoError(t, first.err)
 	require.NoError(t, first.storeErr)
 	require.NotEmpty(t, first.contentHash)
-	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 10, dir)
 	assert.Len(t, rt.requests, 1)
-	tooLarge := imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 2, dir)
+	tooLarge := imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 2, dir)
 	require.ErrorIs(t, tooLarge.err, ErrAssetTooLarge)
 	assert.Len(t, rt.requests, 2)
 	f.URLPrivate = "https://files.slack.com/files-pri/changed"
-	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 10, dir)
 	assert.Len(t, rt.requests, 3)
 	f.Size = 6
-	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 10, dir)
 	assert.Len(t, rt.requests, 4)
 	path, err := export.StoragePath(dir, first.contentHash)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(path))
-	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 10, dir)
 	assert.Len(t, rt.requests, 5)
-	_, ok := cache.get(fileRefKeyFor(1, dir, f))
+	_, ok := cache.get(fileRefKeyFor(1, "C01", dir, f))
 	assert.True(t, ok)
-	imp.fetchFile(t.Context(), 2, f, occurrence, f.URLPrivate, 10, dir)
-	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, t.TempDir())
+	imp.fetchFile(t.Context(), 2, "C01", f, occurrence, f.URLPrivate, 10, dir)
+	imp.fetchFile(t.Context(), 1, "C01", f, occurrence, f.URLPrivate, 10, t.TempDir())
 	assert.Len(t, rt.requests, 7)
 }
 
@@ -1294,16 +1340,26 @@ func TestFileRefCachePrunesOtherPagesAndRemovedSources(t *testing.T) {
 	dir := t.TempDir()
 	first := File{ID: "first", URLPrivate: "https://files.slack.com/files-pri/first"}
 	second := File{ID: "second", URLPrivate: "https://files.slack.com/files-pri/second"}
-	firstKey := fileRefKeyFor(1, dir, &first)
-	secondKey := fileRefKeyFor(1, dir, &second)
-	otherKey := fileRefKeyFor(2, dir, &first)
+	firstKey := fileRefKeyFor(1, "C01", dir, &first)
+	secondKey := fileRefKeyFor(1, "C01", dir, &second)
+	otherChannelKey := fileRefKeyFor(1, "C02", dir, &first)
+	otherKey := fileRefKeyFor(2, "C01", dir, &first)
 	cache.put(firstKey, fetchedFile{})
 	cache.put(secondKey, fetchedFile{})
+	cache.put(otherChannelKey, fetchedFile{})
 	cache.put(otherKey, fetchedFile{})
-	cache.retainPage(1, dir, []Message{{Files: []File{second}}})
+	cache.retainPage(1, "C01", dir, []Message{{Files: []File{second}}})
 	assert.NotContains(t, cache.refs, firstKey)
 	assert.Contains(t, cache.refs, secondKey)
+	assert.Contains(t, cache.refs, otherChannelKey)
 	assert.Contains(t, cache.refs, otherKey)
+	cache.retainPage(1, "C02", dir, nil)
+	assert.Contains(t, cache.refs, secondKey)
+	assert.NotContains(t, cache.refs, otherChannelKey)
+	cache.put(otherChannelKey, fetchedFile{})
+	cache.retainConversations(1, map[string]bool{"C01": true})
+	assert.Contains(t, cache.refs, secondKey)
+	assert.NotContains(t, cache.refs, otherChannelKey)
 	cache.RetainSources([]int64{1})
 	assert.Contains(t, cache.refs, secondKey)
 	assert.NotContains(t, cache.refs, otherKey)
@@ -1327,7 +1383,7 @@ func TestFileRefCacheDoesNotRetainFailedDownloads(t *testing.T) {
 			client.mediaTransport = tc.rt
 			imp := NewImporter(nil, client, "T01").WithFileRefCache(cache)
 			f := &File{ID: "F01", URLPrivate: "https://files.slack.com/files-pri/first"}
-			got := imp.fetchFile(t.Context(), 1, f, fileOccurrence{}, f.URLPrivate, tc.max, t.TempDir())
+			got := imp.fetchFile(t.Context(), 1, "C01", f, fileOccurrence{}, f.URLPrivate, tc.max, t.TempDir())
 			require.Error(t, got.err)
 			assert.Empty(t, cache.refs)
 		})
