@@ -60,6 +60,59 @@ func TestMetadataSearchCountProfile(t *testing.T) {
 	}
 }
 
+func TestMetadataSearchPageSenderProfile(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	ordinary := b.AddParticipant("ordinary@example.com", "example.com", "Ordinary Sender")
+	needle := b.AddParticipant("needle@example.com", "example.com", "Needle Sender")
+	var matchingID int64
+	for i := range 20 {
+		sender := ordinary
+		if i == 0 {
+			sender = needle
+		}
+		id := b.AddMessage(MessageOpt{HasAttachments: true, SenderID: &sender})
+		b.AddFrom(id, sender, "")
+		if i == 0 {
+			matchingID = id
+		}
+	}
+	engine := b.BuildEngine()
+	for _, input := range []string{"has:attachment", "needle"} {
+		t.Run(input, func(t *testing.T) {
+			var messages []MessageSummary
+			profile, err := profileQuery(t, engine, func() error {
+				var err error
+				messages, err = engine.SearchFast(t.Context(), search.Parse(input), MessageFilter{}, 2, 0)
+				return err
+			})
+			require.NoError(t, err)
+			var senderGroups []int64
+			var visit func(domainPopulationProfile)
+			visit = func(p domainPopulationProfile) {
+				if strings.Contains(p.Type, "GROUP_BY") && strings.Contains(fmt.Sprint(p.ExtraInfo["Aggregates"]), `"first"`) {
+					senderGroups = append(senderGroups, p.IntermediateRows)
+				}
+				for _, child := range p.Children {
+					visit(child)
+				}
+			}
+			visit(profile)
+			if input == "needle" {
+				assert.Contains(t, fmt.Sprintf("%+v", profile), "message_recipients")
+				require.Len(t, messages, 1)
+				assert.Equal(t, matchingID, messages[0].ID)
+				assert.Equal(t, "needle@example.com", messages[0].FromEmail)
+			} else {
+				// Sender aggregation should see only the selected page.
+				assert.Equal(t, []int64{2}, senderGroups)
+				assert.Len(t, messages, 2)
+			}
+		})
+	}
+}
+
 func TestMetadataSearchNextPageAvoidsSenderRescan(t *testing.T) {
 	t.Parallel()
 	b := NewTestDataBuilder(t)
