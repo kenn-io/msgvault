@@ -33,3 +33,54 @@ func TestMetadataSearchDuckDBLazyStats(t *testing.T) {
 	assert.Empty(countOnly.Messages)
 	assert.Equal(with.TotalCount, countOnly.TotalCount)
 }
+
+func TestMetadataSearchPageSenders(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	email := b.AddParticipant("sender@example.com", "example.com", "Email Sender")
+	phone := b.AddPhoneParticipant("+12025550123", "Phone Sender")
+	first := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
+	second := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
+	b.AddFrom(second, email, "Header Sender")
+	engine := b.BuildEngine()
+
+	for _, input := range []string{"has:attachment", "invoice", "Phone", "has:attachment | Phone"} {
+		t.Run(input, func(t *testing.T) {
+			q := search.ParseOR(input)
+			all, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 100, 0)
+			require.NoError(t, err)
+			require.NotEmpty(t, all)
+			count, err := engine.SearchFastCount(t.Context(), q, MessageFilter{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(len(all)), count)
+			for i, want := range all {
+				for _, view := range []ViewType{ViewNoStats, ViewSenders} {
+					got, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, view, 1, i)
+					require.NoError(t, err)
+					assert.Equal(t, count, got.TotalCount)
+					require.Equal(t, []MessageSummary{want}, got.Messages)
+					if view == ViewSenders {
+						require.NotNil(t, got.Stats)
+						assert.Equal(t, count, got.Stats.MessageCount)
+					} else {
+						assert.Nil(t, got.Stats)
+					}
+				}
+			}
+			countOnly, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, ViewNoStats, 0, 0)
+			require.NoError(t, err)
+			assert.Empty(t, countOnly.Messages)
+			assert.Equal(t, count, countOnly.TotalCount)
+			if input == "has:attachment" {
+				require.Len(t, all, 2)
+				assert.Equal(t, second, all[0].ID)
+				assert.Equal(t, "sender@example.com", all[0].FromEmail)
+				assert.Equal(t, "Header Sender", all[0].FromName)
+				assert.Equal(t, first, all[1].ID)
+				assert.Equal(t, "+12025550123", all[1].FromPhone)
+				assert.Equal(t, "Phone Sender", all[1].FromName)
+			}
+		})
+	}
+}
