@@ -3646,23 +3646,15 @@ func TestTombstonePlaceholderRetriesIncompletePersistence(t *testing.T) {
 	imp, opts := testImporter(t, f)
 	st := imp.store
 
-	// Break the final auxiliary snapshot write. The message row and body have
-	// already been upserted, but the tombstone is not complete and must remain
-	// eligible for retry.
+	// Break the final auxiliary snapshot write so the tombstone needs a retry.
 	err := dropReactionsTable(t.Context(), st.DB())
 	require.NoError(err)
 	_, err = imp.Import(t.Context(), opts)
 	require.Error(err, "the auxiliary store failure must abort the run")
 
-	// The page's writes share one transaction, so the failed snapshot leaves
-	// no row behind, and in particular no raw JSON completion marker.
 	rootID := "C80:" + rootTS
-	var rows int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), rootID).Scan(&rows))
-	require.Zero(rows, "a failed page must roll back every write of the page")
-
-	// A row left by an older interrupted import still needs its raw snapshot.
+	// An older interrupted import could leave a row without raw JSON. This
+	// fixture has no body, a weaker state than that older write path produced.
 	var sourceID, conversationID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_id, id FROM conversations WHERE source_conversation_id = ?`), "C80").Scan(&sourceID, &conversationID))
 	_, err = st.UpsertMessage(&store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: rootID, MessageType: messageType})

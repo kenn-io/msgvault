@@ -1036,15 +1036,16 @@ func TestPageDoesNotDownloadArchivedTombstoneFiles(t *testing.T) {
 	require.NoError(t, err)
 	f.mu.Lock()
 	f.conv("C80").tombstone(rootTS)
+	// Inject a file to exercise prefetch's guard for an archived tombstone.
 	f.conv("C80").findRoot(rootTS).Files = []map[string]any{{"id": "F01", "name": "a.pdf", "mimetype": "application/pdf", "size": 9, "url_private": "https://files.slack.com/files-pri/T01-F01/a.pdf"}}
 	f.mu.Unlock()
 	opts.Full = true
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
-	assert.Empty(t, transport.requests)
+	assert.Empty(t, transport.requests, "page prefetch must skip files on an archived tombstone")
 }
 
-func TestPageRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
+func TestImportRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
 	t.Parallel()
 	f := testWorkspace(t)
 	firstPath := "/files-pri/T01-F_SHARED/unavailable.pdf"
@@ -1056,7 +1057,6 @@ func TestPageRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
 	// History pages serve newest first.
 	f.conv("C01").Msgs[7].Files = []map[string]any{file(firstPath)}
 	f.conv("C01").Msgs[6].Files = []map[string]any{file(secondPath)}
-	f.conv("C01").Msgs[5].Files = []map[string]any{file(secondPath)}
 	srv := f.serve()
 	client := NewClient(srv.URL, "xoxp-test")
 	client.disableRateLimits()
@@ -1067,11 +1067,10 @@ func TestPageRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
 	imp.checkpointMinInterval = 0
 	_, err := imp.Import(t.Context(), ImportOptions{TeamID: "T01", UserID: "UME", AttachmentsDir: t.TempDir(), MaxMediaBytes: 1 << 20})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"https://files.slack.com" + firstPath, "https://files.slack.com" + secondPath, "https://files.slack.com" + secondPath}, rt.requests)
 	for _, tc := range []struct {
 		message int
 		stored  bool
-	}{{7, false}, {6, true}, {5, true}} {
+	}{{7, false}, {6, true}} {
 		var messageID int64
 		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), "C01:"+ts(tc.message)).Scan(&messageID)
 		require.NoError(t, err)

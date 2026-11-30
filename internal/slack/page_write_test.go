@@ -35,11 +35,14 @@ func TestPageUsesMergedParticipantForCachedSlackIDs(t *testing.T) {
 		assert.Equal(t, merged, got)
 		msg := Message{Type: "message", TS: []string{"100.000001", "101.000001"}[i], User: user, Text: "hello", Raw: []byte(`{"type":"message"}`)}
 		require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg}, sum))
+		var sender int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:"+msg.TS).Scan(&sender))
+		assert.Equal(t, merged, sender)
 	}
 	assert.Equal(t, 2, sum.MessagesAdded)
 }
 
-func TestFailedPageDoesNotMergeArchivedSender(t *testing.T) {
+func TestFailedPageRollsBackMessagesAndIdentity(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("slack", "T01:UME")
 	require.NoError(t, err)
@@ -53,35 +56,22 @@ func TestFailedPageDoesNotMergeArchivedSender(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&before))
 	imp = NewImporter(st, nil, "T01")
 	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "user@example.com"}}
-	bad := Message{Type: "message", TS: "101.000001"}
-	require.Error(t, imp.processPage(t.Context(), cc, []Message{msg, bad}, &ImportSummary{}))
+	added := Message{Type: "message", TS: "101.000001", Raw: []byte(`{"type":"message"}`)}
+	bad := Message{Type: "message", TS: "102.000001"}
+	sum := &ImportSummary{}
+	require.Error(t, imp.processPage(t.Context(), cc, []Message{msg, added, bad}, sum))
+	assert.Zero(t, sum.MessagesAdded)
+	assert.Zero(t, sum.MessagesProcessed)
+	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:101.000001", "C01:102.000001"})
+	require.NoError(t, err)
+	assert.Empty(t, ids)
 	var after int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
 	assert.Equal(t, before, after)
 	bad.Raw = []byte(`{"type":"message"}`)
-	require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg, bad}, &ImportSummary{}))
+	require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg, added, bad}, &ImportSummary{}))
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&after))
 	assert.NotEqual(t, before, after)
-}
-
-func TestFailedPageReportsOnlyCommittedMessages(t *testing.T) {
-	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the second message")
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("slack", "T01:UME")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
-	require.NoError(t, err)
-	imp := NewImporter(st, nil, "T01")
-	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
-	sum := &ImportSummary{}
-	msgs := []Message{{Type: "message", TS: "100.000001", Text: "one", Raw: []byte(`{"type":"message","ts":"100.000001"}`)}, {Type: "message", TS: "101.000001", Text: "two", Raw: []byte(`{"type":"message","ts":"101.000001"}`)}}
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_second_message BEFORE INSERT ON message_raw
-		WHEN (SELECT source_message_id FROM messages WHERE id = NEW.message_id) = 'C01:101.000001'
-		BEGIN SELECT RAISE(ABORT, 'failed second message'); END`)
-	require.NoError(t, err)
-	require.ErrorContains(t, imp.processPage(t.Context(), cc, msgs, sum), "failed second message")
-	assert.Zero(t, sum.MessagesAdded)
-	assert.Zero(t, sum.MessagesProcessed)
 }
 
 func TestThreadDrainRollsBackResumePointWithFailedPage(t *testing.T) {
