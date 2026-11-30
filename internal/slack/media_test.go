@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1040,48 +1041,48 @@ func TestMediaPolicyFailsClosedOnUnreadableMembership(t *testing.T) {
 	assert.Len(transport.requests, 1)
 }
 
-func TestInterruptedMediaPageCommitsPrefixAndRetriesTail(t *testing.T) {
+func TestInterruptedMediaPageRemainsAtomicAndRetriesTail(t *testing.T) {
 	f := testWorkspace(t)
+	f.convs = []*fakeConv{f.conv("C01")}
 	for _, i := range []int{7, 6} {
 		id := []string{"first", "second"}[7-i]
 		f.conv("C01").Msgs[i].Files = []map[string]any{{"id": id, "name": id + ".pdf", "mimetype": "application/pdf", "size": 5, "url_private": "https://files.slack.com/files-pri/" + id}}
 	}
 	imp, opts := testImporter(t, f)
+	cache := &FileRefCache{}
+	imp.WithFileRefCache(cache)
 	opts.NoMedia, opts.NoThreads = false, true
 	opts.AttachmentsDir = t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
 	imp.client.mediaTransport = rt
+	imp.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
+	sum, err := imp.Import(ctx, opts)
+	require.ErrorIs(t, err, context.Canceled)
 	source, err := imp.store.GetOrCreateSource("slack", "T01:UME")
 	require.NoError(t, err)
-	conv, err := imp.store.EnsureConversation(t.Context(), source.ID, "C01", "test")
-	require.NoError(t, err)
-	state := NewSyncState()
-	cs := state.EnsureConv("C01")
-	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", cs: cs, opts: opts}
-	imp.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
-	sum := &ImportSummary{}
-	err = imp.walkWindow(ctx, cc, state, sum)
-	require.ErrorIs(t, err, context.Canceled)
+	cs := requireResumeState(t, imp, source.ID).EnsureConv("C01")
 	assert.Empty(t, cs.BackfillCursor)
 	assert.Empty(t, cs.Cursor)
 	assert.False(t, cs.Done)
 	ids, err := imp.store.MessageExistsBatch(source.ID, []string{"C01:" + ts(7), "C01:" + ts(6)})
 	require.NoError(t, err)
-	assert.Contains(t, ids, "C01:"+ts(7))
+	assert.NotContains(t, ids, "C01:"+ts(7))
 	assert.NotContains(t, ids, "C01:"+ts(6))
-	assert.Equal(t, 1, sum.MessagesAdded)
+	assert.Zero(t, sum.MessagesAdded)
 	retry := &recordingTransport{body: "bytes"}
-	imp = NewImporter(imp.store, imp.client, "T01")
+	imp = NewImporter(imp.store, imp.client, "T01").WithFileRefCache(cache)
 	imp.client.mediaTransport = retry
 	imp.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
-	require.NoError(t, imp.walkWindow(t.Context(), cc, state, &ImportSummary{}))
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
 	assert.NotContains(t, retry.requests, "https://files.slack.com/files-pri/first")
 	assert.Contains(t, retry.requests, "https://files.slack.com/files-pri/second")
+	assert.Empty(t, cache.refs)
 }
 
-func TestInterruptedMediaPageRollsBackFailingPrefix(t *testing.T) {
+func TestInterruptedMediaPageRollsBackFailingMessage(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("slack", "T01:UME")
 	require.NoError(t, err)
@@ -1093,6 +1094,8 @@ func TestInterruptedMediaPageRollsBackFailingPrefix(t *testing.T) {
 	client := NewClient("", "xoxp-test")
 	client.mediaTransport = rt
 	imp := NewImporter(st, client, "T01")
+	cache := &FileRefCache{}
+	imp.WithFileRefCache(cache)
 	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{AttachmentsDir: t.TempDir()}}
 	file := func(id string) []File {
 		return []File{{ID: id, Name: id, Size: 5, URLPrivate: "https://files.slack.com/files-pri/" + id}}
@@ -1101,11 +1104,234 @@ func TestInterruptedMediaPageRollsBackFailingPrefix(t *testing.T) {
 	sum := &ImportSummary{}
 	err = imp.processPage(ctx, cc, msgs, sum)
 	require.ErrorIs(t, err, context.Canceled)
-	require.ErrorContains(t, err, "no raw JSON archive")
 	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:100.000001", "C01:101.000001", "C01:102.000001"})
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 	assert.Zero(t, sum.MessagesAdded)
+	assert.Len(t, cache.refs, 1)
+	client.mediaTransport = &recordingTransport{body: "bytes"}
+	err = imp.processPage(t.Context(), cc, msgs, sum)
+	require.ErrorContains(t, err, "no raw JSON archive")
+	assert.Len(t, cache.refs, 2, "a failed page retains completed downloads")
+}
+
+func TestInterruptedThreadMediaKeepsResumePoint(t *testing.T) {
+	f := newFakeSlack(t)
+	f.users = []map[string]any{{"id": "UME", "name": "me", "profile": map[string]any{"email": "me@example.com"}}}
+	root := ts(0)
+	file := func(id string) []map[string]any {
+		return []map[string]any{{"id": id, "name": id, "size": 5, "url_private": "https://files.slack.com/files-pri/" + id}}
+	}
+	f.convs = []*fakeConv{{ID: "C01", Name: "test", Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{
+		TS: root, User: "UME", Text: "root", Replies: []fakeMsg{
+			{TS: ts(1), ThreadTS: root, User: "UME", Text: "first", Files: file("first")},
+			{TS: ts(2), ThreadTS: root, User: "UME", Text: "second", Files: file("second")},
+		},
+	}}}}
+	imp, opts := testImporter(t, f)
+	limited := opts
+	limited.Limit = 1
+	_, err := imp.Import(t.Context(), limited)
+	require.NoError(t, err)
+	source, err := imp.store.GetOrCreateSource(sourceTypeSlack, "T01:UME")
+	require.NoError(t, err)
+	before := requireResumeState(t, imp, source.ID).EnsureConv("C01")
+	require.Len(t, before.PendingThreads, 1)
+	pending := before.PendingThreads[0]
+	opts.NoMedia = false
+	opts.AttachmentsDir = t.TempDir()
+	cache := &FileRefCache{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	imp.client.mediaTransport = &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+	_, err = NewImporter(imp.store, imp.client, "T01").WithFileRefCache(cache).Import(ctx, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	after := requireResumeState(t, imp, source.ID).EnsureConv("C01")
+	require.Len(t, after.PendingThreads, 1)
+	assert.Equal(t, pending, after.PendingThreads[0])
+	ids, err := imp.store.MessageExistsBatch(source.ID, []string{"C01:" + ts(1), "C01:" + ts(2)})
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+	rt := &recordingTransport{body: "bytes"}
+	imp.client.mediaTransport = rt
+	_, err = NewImporter(imp.store, imp.client, "T01").WithFileRefCache(cache).Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.NotContains(t, rt.requests, "https://files.slack.com/files-pri/first")
+	assert.Contains(t, rt.requests, "https://files.slack.com/files-pri/second")
+}
+
+func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{AttachmentsDir: t.TempDir()}}
+	var msgs []Message
+	for i, id := range []string{"first", "second", "third", "fourth"} {
+		msgs = append(msgs, Message{Type: "message", TS: []string{"100.000001", "101.000001", "102.000001", "103.000001"}[i], Raw: []byte(`{"type":"message"}`), Files: []File{{ID: id, Name: id, Size: 5, URLPrivate: "https://files.slack.com/files-pri/" + id}}})
+	}
+	cache := &FileRefCache{}
+	client := NewClient("", "xoxp-test")
+	var calls []string
+	for range len(msgs) - 1 {
+		ctx, cancel := context.WithCancel(t.Context())
+		rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+		client.mediaTransport = rt
+		imp := NewImporter(st, client, "T01").WithFileRefCache(cache)
+		err := imp.processPage(ctx, cc, msgs, &ImportSummary{})
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		calls = append(calls, rt.recording.requests...)
+		ids, err := st.MessageExistsBatch(source.ID, []string{"C01:100.000001", "C01:101.000001", "C01:102.000001", "C01:103.000001"})
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+	}
+	rt := &recordingTransport{body: "bytes"}
+	client.mediaTransport = rt
+	require.NoError(t, NewImporter(st, client, "T01").WithFileRefCache(cache).processPage(t.Context(), cc, msgs, &ImportSummary{}))
+	calls = append(calls, rt.requests...)
+	assert.Equal(t, []string{"https://files.slack.com/files-pri/first", "https://files.slack.com/files-pri/second", "https://files.slack.com/files-pri/second", "https://files.slack.com/files-pri/third", "https://files.slack.com/files-pri/third", "https://files.slack.com/files-pri/fourth", "https://files.slack.com/files-pri/fourth"}, calls)
+	assert.Empty(t, cache.refs)
+}
+
+func TestInterruptedMediaPageWithoutCacheDownloadsAgain(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{AttachmentsDir: t.TempDir()}}
+	msgs := []Message{
+		{Type: "message", TS: "100.000001", Raw: []byte(`{"type":"message"}`), Files: []File{{ID: "first", Size: 5, URLPrivate: "https://files.slack.com/files-pri/first"}}},
+		{Type: "message", TS: "101.000001", Raw: []byte(`{"type":"message"}`), Files: []File{{ID: "second", Size: 5, URLPrivate: "https://files.slack.com/files-pri/second"}}},
+	}
+	client := NewClient("", "xoxp-test")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client.mediaTransport = &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+	require.ErrorIs(t, NewImporter(st, client, "T01").processPage(ctx, cc, msgs, &ImportSummary{}), context.Canceled)
+	rt := &recordingTransport{body: "bytes"}
+	client.mediaTransport = rt
+	require.NoError(t, NewImporter(st, client, "T01").processPage(t.Context(), cc, msgs, &ImportSummary{}))
+	assert.Contains(t, rt.requests, "https://files.slack.com/files-pri/first")
+}
+
+func TestInterruptedMediaPageRedownloadsMissingCachedFile(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{AttachmentsDir: dir}}
+	msgs := []Message{
+		{Type: "message", TS: "100.000001", Raw: []byte(`{"type":"message"}`), Files: []File{{ID: "first", Size: 5, URLPrivate: "https://files.slack.com/files-pri/first"}}},
+		{Type: "message", TS: "101.000001", Raw: []byte(`{"type":"message"}`), Files: []File{{ID: "second", Size: 5, URLPrivate: "https://files.slack.com/files-pri/second"}}},
+	}
+	client := NewClient("", "xoxp-test")
+	cache := &FileRefCache{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client.mediaTransport = &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+	require.ErrorIs(t, NewImporter(st, client, "T01").WithFileRefCache(cache).processPage(ctx, cc, msgs, &ImportSummary{}), context.Canceled)
+	ref, ok := cache.get(fileRefKeyFor(source.ID, dir, &msgs[0].Files[0]))
+	require.True(t, ok)
+	path, err := export.StoragePath(dir, ref.contentHash)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	rt := &recordingTransport{body: "bytes"}
+	client.mediaTransport = rt
+	require.NoError(t, NewImporter(st, client, "T01").WithFileRefCache(cache).processPage(t.Context(), cc, msgs, &ImportSummary{}))
+	assert.Contains(t, rt.requests, "https://files.slack.com/files-pri/first")
+	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:100.000001"})
+	require.NoError(t, err)
+	require.Contains(t, ids, "C01:100.000001")
+	refs, err := st.MessageSlackAttachments(ids["C01:100.000001"])
+	require.NoError(t, err)
+	assert.NotEmpty(t, refs["slack:first"].ContentHash)
+	assert.FileExists(t, path)
+}
+
+func TestFileRefCacheRevalidatesReferences(t *testing.T) {
+	dir := t.TempDir()
+	cache := &FileRefCache{}
+	rt := &recordingTransport{body: "bytes"}
+	client := NewClient("", "xoxp-test")
+	client.mediaTransport = rt
+	imp := NewImporter(nil, client, "T01").WithFileRefCache(cache)
+	f := &File{ID: "F01", Size: 5, URLPrivate: "https://files.slack.com/files-pri/first"}
+	occurrence := fileOccurrence{messageTS: "100.000001"}
+	first := imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	require.NoError(t, first.err)
+	require.NoError(t, first.storeErr)
+	require.NotEmpty(t, first.contentHash)
+	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	assert.Len(t, rt.requests, 1)
+	tooLarge := imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 2, dir)
+	require.ErrorIs(t, tooLarge.err, ErrAssetTooLarge)
+	assert.Len(t, rt.requests, 2)
+	f.URLPrivate = "https://files.slack.com/files-pri/changed"
+	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	assert.Len(t, rt.requests, 3)
+	f.Size = 6
+	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	assert.Len(t, rt.requests, 4)
+	path, err := export.StoragePath(dir, first.contentHash)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, dir)
+	assert.Len(t, rt.requests, 5)
+	_, ok := cache.get(fileRefKeyFor(1, dir, f))
+	assert.True(t, ok)
+	imp.fetchFile(t.Context(), 2, f, occurrence, f.URLPrivate, 10, dir)
+	imp.fetchFile(t.Context(), 1, f, occurrence, f.URLPrivate, 10, t.TempDir())
+	assert.Len(t, rt.requests, 7)
+}
+
+func TestFileRefCachePrunesOtherPagesAndRemovedSources(t *testing.T) {
+	cache := &FileRefCache{}
+	dir := t.TempDir()
+	first := File{ID: "first", URLPrivate: "https://files.slack.com/files-pri/first"}
+	second := File{ID: "second", URLPrivate: "https://files.slack.com/files-pri/second"}
+	firstKey := fileRefKeyFor(1, dir, &first)
+	secondKey := fileRefKeyFor(1, dir, &second)
+	otherKey := fileRefKeyFor(2, dir, &first)
+	cache.put(firstKey, fetchedFile{})
+	cache.put(secondKey, fetchedFile{})
+	cache.put(otherKey, fetchedFile{})
+	cache.retainPage(1, dir, []Message{{Files: []File{second}}})
+	assert.NotContains(t, cache.refs, firstKey)
+	assert.Contains(t, cache.refs, secondKey)
+	assert.Contains(t, cache.refs, otherKey)
+	cache.RetainSources([]int64{1})
+	assert.Contains(t, cache.refs, secondKey)
+	assert.NotContains(t, cache.refs, otherKey)
+	cache.RetainSources(nil)
+	assert.Empty(t, cache.refs)
+}
+
+func TestFileRefCacheDoesNotRetainFailedDownloads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rt   *recordingTransport
+		max  int64
+	}{
+		{"not found", &recordingTransport{status: http.StatusNotFound}, 10},
+		{"oversize", &recordingTransport{body: "bytes"}, 2},
+		{"canceled", &recordingTransport{err: context.Canceled}, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := &FileRefCache{}
+			client := NewClient("", "xoxp-test")
+			client.mediaTransport = tc.rt
+			imp := NewImporter(nil, client, "T01").WithFileRefCache(cache)
+			f := &File{ID: "F01", URLPrivate: "https://files.slack.com/files-pri/first"}
+			got := imp.fetchFile(t.Context(), 1, f, fileOccurrence{}, f.URLPrivate, tc.max, t.TempDir())
+			require.Error(t, got.err)
+			assert.Empty(t, cache.refs)
+		})
+	}
 }
 
 func TestPageDoesNotDownloadArchivedTombstoneFiles(t *testing.T) {

@@ -3,6 +3,9 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -16,6 +19,61 @@ import (
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+type scheduledSlackMediaTransport struct {
+	cancel context.CancelFunc
+	files  []string
+}
+
+func (tr *scheduledSlackMediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := `{"ok":true}`
+	if req.URL.Host == "files.slack.com" {
+		tr.files = append(tr.files, req.URL.Path)
+		if tr.cancel != nil && len(tr.files) == 2 {
+			tr.cancel()
+			return nil, context.Canceled
+		}
+		body = "bytes"
+	} else {
+		switch req.URL.Path {
+		case "/api/users.list":
+			body = `{"ok":true,"members":[{"id":"UME","name":"me","profile":{"email":"me@example.com"}}]}`
+		case "/api/conversations.list":
+			body = `{"ok":true,"channels":[{"id":"C01","name":"test","is_channel":true,"is_member":true}]}`
+		case "/api/conversations.members":
+			body = `{"ok":true,"members":["UME"]}`
+		case "/api/conversations.history":
+			body = `{"ok":true,"messages":[{"type":"message","ts":"101.000001","user":"UME","files":[{"id":"first","name":"first","size":5,"url_private":"https://files.slack.com/files-pri/first"}]},{"type":"message","ts":"100.000001","user":"UME","files":[{"id":"second","name":"second","size":5,"url_private":"https://files.slack.com/files-pri/second"}]}]}`
+		}
+	}
+	headers := make(http.Header)
+	headers.Set("X-Oauth-Scopes", "channels:read,channels:history,users:read,users:read.email,files:read")
+	return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body)), Request: req}, nil
+}
+
+func TestScheduledSlackSyncRetainsCompletedDownloads(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource(sourceTypeSlack, "T01:UME")
+	require.NoError(t, err)
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	require.NoError(t, slack.SaveToken(cfg.TokensDir(), "T01", "example", "UME", "xoxp-test"))
+	oldTransport, oldCache, oldRotation := http.DefaultTransport, scheduledSlackFileRefs, scheduledSlackRotation
+	t.Cleanup(func() {
+		http.DefaultTransport, scheduledSlackFileRefs, scheduledSlackRotation = oldTransport, oldCache, oldRotation
+	})
+	scheduledSlackFileRefs, scheduledSlackRotation = &slack.FileRefCache{}, &slackWorkspaceRotation{}
+	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	defer cancel()
+	tr := &scheduledSlackMediaTransport{cancel: cancel}
+	http.DefaultTransport = tr
+	err = runConfiguredSlackSync(ctx, st)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"/files-pri/first", "/files-pri/second"}, tr.files)
+	tr.files, tr.cancel = nil, nil
+	err = runConfiguredSlackSync(testInvocationContext(t.Context(), cfg, invocationOptions{}), st)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/files-pri/second"}, tr.files)
+}
 
 func TestSplitSlackIdentifier(t *testing.T) {
 	tests := []struct {

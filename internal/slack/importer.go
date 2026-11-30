@@ -127,12 +127,19 @@ type Importer struct {
 	ownerID string
 	// fetched holds files downloaded and stored before the page's
 	// write transaction, keyed by message and file position; persistFiles takes them.
-	fetched map[fileOccurrence]fetchedFile
+	fetched  map[fileOccurrence]fetchedFile
+	fileRefs *FileRefCache
 }
 
 // NewImporter creates an Importer backed by the given store and Slack client.
 func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
 	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval}
+}
+
+// WithFileRefCache retains completed downloads across scheduled import runs.
+func (imp *Importer) WithFileRefCache(cache *FileRefCache) *Importer {
+	imp.fileRefs = cache
+	return imp
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -934,7 +941,7 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			}
 			msgs = append(msgs, page.Messages[i])
 		}
-		err = imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context, msgs []Message) error {
+		err = imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context) error {
 			for i := range msgs {
 				m := &msgs[i]
 				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
@@ -1410,7 +1417,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	}
 
 	if !cc.filesHandledExternally {
-		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, cc.opts, sum); err != nil {
+		if err := imp.persistFiles(ctx, cc.syncID, cc.sourceID, messageID, m, cc.opts, sum); err != nil {
 			return err
 		}
 	}
@@ -1713,7 +1720,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (_ *
 		itemOpts.MediaConversation = attachmentpolicy.Conversation{
 			Type: item.ConversationType, ParticipantCount: item.ParticipantCount,
 		}
-		if err = imp.persistFiles(ctx, syncID, item.MessageID, &m, itemOpts, sum); err != nil {
+		if err = imp.persistFiles(ctx, syncID, src.ID, item.MessageID, &m, itemOpts, sum); err != nil {
 			return sum, err
 		}
 		sum.MessagesProcessed++

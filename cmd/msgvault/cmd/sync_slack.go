@@ -24,6 +24,7 @@ var (
 	syncSlackNoThreads   bool
 	syncSlackNoMedia     bool
 	syncSlackMaintenance bool
+	errNoSlackWorkspaces = errors.New("no Slack workspaces registered (run 'add-slack' first)")
 )
 
 func newSyncSlackCmd() *cobra.Command {
@@ -197,7 +198,7 @@ func resolveSlackSyncSources(ctx context.Context, s *store.Store, flagTeam strin
 	}
 	if flagTeam == "" {
 		if len(sources) == 0 {
-			return nil, errors.New("no Slack workspaces registered (run 'add-slack' first)")
+			return nil, errNoSlackWorkspaces
 		}
 		active := activeSyncSources(sources)
 		if len(active) == 0 {
@@ -270,8 +271,16 @@ func runConfiguredSlackSync(ctx context.Context, s *store.Store) error {
 	}
 	sources, err := resolveSlackSyncSources(ctx, s, "")
 	if err != nil {
+		if errors.Is(err, errNoSlackWorkspaces) || errors.Is(err, store.ErrSourceRetired) {
+			scheduledSlackFileRefs.RetainSources(nil)
+		}
 		return err
 	}
+	ids := make([]int64, 0, len(sources))
+	for _, src := range sources {
+		ids = append(ids, src.ID)
+	}
+	scheduledSlackFileRefs.RetainSources(ids)
 	return runScheduledSlackAttempts(ctx, sources, scheduledSlackRotation,
 		func(src *store.Source) (bool, error) {
 			teamID, userID, ok := splitSlackIdentifier(src.Identifier)
@@ -282,7 +291,7 @@ func runConfiguredSlackSync(ctx context.Context, s *store.Store) error {
 			if terr != nil {
 				return false, fmt.Errorf("slack %s: %w", teamID, terr)
 			}
-			imp := slack.NewImporter(s, client, teamID)
+			imp := slack.NewImporter(s, client, teamID).WithFileRefCache(scheduledSlackFileRefs)
 			if _, serr := imp.Import(ctx, slackImportOptions(teamID, userID, cfg)); serr != nil {
 				return true, fmt.Errorf("slack %s: %w", teamID, serr)
 			}
@@ -297,6 +306,8 @@ func runConfiguredSlackSync(ctx context.Context, s *store.Store) error {
 // scheduledSlackRotation remembers where a preempted scheduled sync stopped,
 // so one long-running workspace cannot starve workspaces later in store order.
 var scheduledSlackRotation = &slackWorkspaceRotation{}
+
+var scheduledSlackFileRefs = &slack.FileRefCache{}
 
 type slackWorkspaceRotation struct {
 	mu   sync.Mutex
