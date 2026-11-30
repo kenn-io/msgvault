@@ -678,6 +678,48 @@ func TestConversationPolicyRefreshDueAppliesOverridesOutsideAutomaticSources(t *
 	assertions.False(due(activityNow.Add(2 * time.Second)))
 }
 
+func TestConversationPolicyRefreshDueWithoutAutomaticSources(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	source, err := s.GetOrCreateSource("gmail", "mail-only@example.test")
+	requirements.NoError(err)
+	_, err = s.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
+	requirements.NoError(err)
+	settings := conversationpolicy.DefaultSettings()
+	_, err = s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
+	requirements.NoError(err)
+
+	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow.Add(time.Minute))
+	requirements.NoError(err)
+	assertions.False(due, "an unchanged mail-only archive with no policy rows needs no refresh")
+
+	withOverride := settings
+	withOverride.Overrides = []conversationpolicy.Override{{
+		SourceType: "gmail", SourceIdentifier: "mail-only@example.test",
+		ConversationID: "thread-1", Tier: conversationpolicy.Cold,
+	}}
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), withOverride, activityNow.Add(time.Minute))
+	requirements.NoError(err)
+	assertions.True(due, "adding a config override on a mail-only archive requires a refresh")
+
+	_, err = s.ConfigureConversationPolicy(t.Context(), withOverride, activityNow.Add(time.Minute))
+	requirements.NoError(err)
+	_, err = s.ExpireConversationPolicy(t.Context(), activityNow.Add(time.Minute))
+	requirements.NoError(err)
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), withOverride, activityNow.Add(2*time.Minute))
+	requirements.NoError(err)
+	assertions.False(due, "an applied override with no automatic chat sources needs no refresh")
+
+	_, err = s.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='not-a-timestamp' WHERE key='conversation_policy_activity_expiry_checked_at'`)
+	requirements.NoError(err)
+	_, err = s.ConversationPolicyRefreshDue(t.Context(), withOverride, activityNow.Add(3*time.Minute))
+	assertions.ErrorContains(err, "parse conversation activity expiry checkpoint")
+}
+
 // A roster repair marker and the room's refresh request commit together. If
 // the request cannot be saved, the marker stays as it was, so the provider's
 // retry repeats the change instead of finding it already done.
