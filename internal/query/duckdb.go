@@ -2887,17 +2887,15 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id`
 	criteria := strings.Join(conditions, " AND ")
-	var query string
+	matchingSenders, matchingJoins := "", ""
 	if q.HasTextTerms() {
-		query = fmt.Sprintf(`WITH %s, %s, %s %s FROM msg %s
-			WHERE %s ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?`,
-			e.parquetCTEsWithCold(q.IncludeCold), labels, duckDBSenderCTEs(""), projection, joins, criteria)
-	} else {
-		query = fmt.Sprintf(`WITH %s, page AS (
-			SELECT msg.* FROM msg WHERE %s ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?
-		), %s, %s %s FROM page msg %s ORDER BY msg.sent_at DESC, msg.id DESC`,
-			e.parquetCTEsWithCold(q.IncludeCold), criteria, labels, duckDBSenderCTEs("page"), projection, joins)
+		matchingSenders = "WITH " + duckDBSenderCTEs("")
+		matchingJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
 	}
+	query := fmt.Sprintf(`WITH %s, page AS (
+		%s SELECT msg.* FROM msg %s WHERE %s ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?
+	), %s, %s %s FROM page msg %s ORDER BY msg.sent_at DESC, msg.id DESC`,
+		e.parquetCTEsWithCold(q.IncludeCold), matchingSenders, matchingJoins, criteria, labels, duckDBSenderCTEs("page"), projection, joins)
 
 	args = append(args, limit, offset)
 

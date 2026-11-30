@@ -90,6 +90,40 @@ func TestMetadataSearchPageSenderProfile(t *testing.T) {
 	assert.Len(t, messages, 2)
 }
 
+func TestMetadataSearchTextPageSenderProfile(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	sender := b.AddParticipant("needle@example.com", "example.com", "Needle Sender")
+	other := b.AddParticipant("needle-two@example.com", "example.com", "Needle Two")
+	var ids []int64
+	for i := range 6 {
+		current, name := sender, "Needle Sender"
+		if i == 5 {
+			current, name = other, "Needle Two"
+		}
+		id := b.AddMessage(MessageOpt{Subject: "ordinary", SenderID: &current})
+		b.AddFrom(id, current, name)
+		ids = append(ids, id)
+	}
+	engine := b.BuildEngine()
+	var messages []MessageSummary
+	profile, err := profileQuery(t, engine, func() error {
+		var err error
+		messages, err = engine.SearchFast(t.Context(), search.Parse("needle"), MessageFilter{}, 2, 0)
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, messages, 2)
+	assert.Equal(t, ids[5], messages[0].ID)
+	assert.Equal(t, ids[4], messages[1].ID)
+	assert.Equal(t, "needle-two@example.com", messages[0].FromEmail)
+	assert.Equal(t, "Needle Two", messages[0].FromName)
+	assert.Equal(t, "needle@example.com", messages[1].FromEmail)
+	assert.Equal(t, "Needle Sender", messages[1].FromName)
+	assert.ElementsMatch(t, []int64{6, 2}, searchSenderGroupRows(profile))
+}
+
 func searchSenderGroupRows(profile domainPopulationProfile) []int64 {
 	var senderGroups []int64
 	var visit func(domainPopulationProfile)
