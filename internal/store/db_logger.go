@@ -285,6 +285,9 @@ func (t *loggedTx) inSavepoint(ctx context.Context, fn func() error) error {
 	}
 	if err := fn(); err != nil {
 		if _, rbErr := t.Tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO SAVEPOINT msgvault_call`); rbErr != nil {
+			if errors.Is(rbErr, sql.ErrTxDone) && t.ctx.Err() != nil {
+				return err
+			}
 			return errors.Join(err, fmt.Errorf("roll back call savepoint: %w", rbErr))
 		}
 		_, _ = t.Tx.ExecContext(context.WithoutCancel(ctx), `RELEASE SAVEPOINT msgvault_call`)
