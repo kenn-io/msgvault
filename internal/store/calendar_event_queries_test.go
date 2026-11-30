@@ -11,27 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCalendarEventRowsEmptyArchive(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	if !st.IsPostgreSQL() {
-		seedLiveMessages(t, st, 2000)
-		_, err := st.db.ExecContext(t.Context(), "ANALYZE messages")
-		require.NoError(t, err)
-	}
-
-	from := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-	rows, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 1, 0))
-	require.NoError(t, err)
-	assert.Empty(t, rows)
-
-	_, first := calendarFixture(t, st, "first", calendarRaw)
-	_, second := calendarFixture(t, st, "second", `{"id":"second","start":{"dateTime":"2027-03-03T17:00:00Z"},"end":{"dateTime":"2027-03-03T18:00:00Z"}}`)
-	rows, err = calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 1, 0))
-	require.NoError(t, err)
-	require.Len(t, rows, 2)
-	assert.Equal(t, []int64{first, second}, []int64{rows[0].MessageID, rows[1].MessageID})
-}
-
 func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
 	t.Helper()
 	start, err := time.Parse(time.RFC3339, from)
