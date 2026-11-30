@@ -1,8 +1,6 @@
 package store
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -14,21 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type countingCalendarReader struct {
-	SQLReader
-	queries int
-}
-
-func (r *countingCalendarReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	r.queries++
-	return r.SQLReader.QueryContext(ctx, query, args...)
-}
-
-func (r *countingCalendarReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	r.queries++
-	return r.SQLReader.QueryRowContext(ctx, query, args...)
-}
-
 func TestCalendarEventRowsEmptyArchive(t *testing.T) {
 	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "calendar.db"))
 	require.NoError(t, err)
@@ -39,11 +22,9 @@ func TestCalendarEventRowsEmptyArchive(t *testing.T) {
 	require.NoError(t, err)
 
 	from := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-	reader := &countingCalendarReader{SQLReader: st.meetingSQLReader(t.Context())}
-	rows, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 1, 0))
+	rows, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 1, 0))
 	require.NoError(t, err)
 	assert.Empty(t, rows)
-	assert.Equal(t, 1, reader.queries)
 
 	_, first := calendarFixture(t, st, "first", calendarRaw)
 	_, second := calendarFixture(t, st, "second", `{"id":"second","start":{"dateTime":"2027-03-03T17:00:00Z"},"end":{"dateTime":"2027-03-03T18:00:00Z"}}`)

@@ -179,7 +179,7 @@ func loadCalendarAttendees(ctx context.Context, r SQLReader, events []CalendarEv
 }
 
 func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect, from, to time.Time) ([]CalendarEventRow, error) {
-	// Avoid scanning messages when SQLite has statistics but no calendar events.
+	// Empty calendars need no window queries.
 	var hasEvents bool
 	if err := r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM calendar_events)`).Scan(&hasEvents); err != nil {
 		return nil, fmt.Errorf("check for calendar events: %w", err)
