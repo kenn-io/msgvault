@@ -102,11 +102,13 @@ type DuckDBEngine struct {
 
 	// Search result cache: keeps the materialized temp table alive across
 	// pagination calls for the same search query, avoiding repeated Parquet scans.
-	searchCacheMu    sync.Mutex  // protects cache fields from concurrent goroutines
-	searchCacheKey   string      // deterministic key from conditions+args
-	searchCacheTable string      // temp table name (e.g. "_search_matches_42")
-	searchCacheCount int64       // cached COUNT(*) from materialization
-	searchCacheStats *TotalStats // cached stats from Phase 4
+	searchCacheMu         sync.Mutex       // protects cache fields from concurrent goroutines
+	searchCacheKey        string           // deterministic key from conditions+args
+	searchCacheTable      string           // temp table name (e.g. "_search_matches_42")
+	searchCacheCount      int64            // cached COUNT(*) from materialization
+	searchCacheStats      *TotalStats      // cached stats from Phase 4
+	searchCachePage       []MessageSummary // one prefetched page and its overlapping row
+	searchCachePageOffset int
 
 	// exploreFastPathDisabled forces Explore and SearchFiles onto the
 	// single-pass legacy listing queries. Test hook only: the fast-path
@@ -3010,12 +3012,50 @@ func (e *DuckDBEngine) dropSearchCache() {
 	e.searchCacheKey = ""
 	e.searchCacheTable = ""
 	e.searchCacheCount = 0
-	e.searchCacheStats = nil
+	e.searchCacheStats, e.searchCachePage = nil, nil
 }
 
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
 func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold, cachedSender bool) (*SearchFastResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cachedSender || limit <= 0 || offset < 0 || limit > (int(^uint(0)>>1)-offset)/2 {
+		return e.readSearchPageFromCache(ctx, limit, offset, includeStats, includeCold, cachedSender)
+	}
+	start := offset - e.searchCachePageOffset
+	if e.searchCachePage != nil && start >= 0 && start <= len(e.searchCachePage) && limit <= len(e.searchCachePage)-start {
+		result := &SearchFastResult{Messages: e.searchCachePage[start : start+limit], TotalCount: e.searchCacheCount}
+		if includeStats && e.searchCacheStats != nil {
+			stats := *e.searchCacheStats
+			result.Stats = &stats
+		}
+		e.searchCachePage = nil
+		return result, nil
+	}
+	e.searchCachePage = nil
+	result, err := e.readSearchPageFromCache(ctx, 2*limit, offset, includeStats, includeCold, cachedSender)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Messages) > limit {
+		// Some callers request an extra row and advance by one less than limit.
+		// Copy that overlapping row so callers can safely modify their result.
+		e.searchCachePage = append([]MessageSummary(nil), result.Messages[limit-1:]...)
+		e.searchCachePageOffset = offset + limit - 1
+		first := &e.searchCachePage[0]
+		first.Labels = append([]string(nil), first.Labels...)
+		if first.DeletedAt != nil {
+			deleted := *first.DeletedAt
+			first.DeletedAt = &deleted
+		}
+		result.Messages = result.Messages[:limit:limit]
+	}
+	return result, nil
+}
+
+func (e *DuckDBEngine) readSearchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold, cachedSender bool) (*SearchFastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -3193,7 +3233,7 @@ func (e *DuckDBEngine) computeSearchStats(ctx context.Context) *TotalStats {
 // It denormalizes matching messages into a temp table using one
 // Parquet scan, then reuses the in-memory temp table for count, pagination, and stats
 // — avoiding repeated scans for matching messages. Labels and sender fields
-// not needed for text matching are loaded for the returned page.
+// not needed for text matching are loaded for the returned and next pages.
 //
 // The temp table is cached internally: if the same search conditions+args are
 // requested again (e.g. pagination), the Parquet scan is skipped and the page

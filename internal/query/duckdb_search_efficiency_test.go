@@ -60,6 +60,41 @@ func TestMetadataSearchCountProfile(t *testing.T) {
 	}
 }
 
+func TestMetadataSearchNextPageAvoidsSenderRescan(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
+	label := b.AddLabel("inbox")
+	for range 4 {
+		id := b.AddMessage(MessageOpt{HasAttachments: true, SenderID: &sender})
+		b.AddFrom(id, sender, "Sender")
+		b.AddMessageLabel(id, label)
+	}
+	engine := b.BuildEngine()
+	q := search.Parse("has:attachment")
+	want, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, want, 4)
+	first, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewNoStats, 2, 0)
+	require.NoError(t, err)
+	require.Equal(t, want[:2], first.Messages)
+	first.Messages[1].Labels[0] = "changed"
+
+	path := filepath.Join(t.TempDir(), "next-page.json")
+	_, err = engine.db.ExecContext(t.Context(), "SET enable_profiling = 'json'")
+	require.NoError(t, err)
+	_, err = engine.db.ExecContext(t.Context(), "SET profiling_output = '"+escapePath(path)+"'")
+	require.NoError(t, err)
+	second, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewNoStats, 2, 1)
+	require.NoError(t, err)
+	assert.Equal(t, want[1:3], second.Messages)
+	_, err = os.Stat(path)
+	assert.ErrorIs(t, err, os.ErrNotExist, "the next page should be served without another query")
+	_, err = engine.db.ExecContext(t.Context(), "PRAGMA disable_profiling")
+	require.NoError(t, err)
+}
+
 func TestMetadataSearchPageSenders(t *testing.T) {
 	t.Parallel()
 	b := NewTestDataBuilder(t)
