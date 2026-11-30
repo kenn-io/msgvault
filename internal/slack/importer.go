@@ -934,7 +934,7 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			}
 			msgs = append(msgs, page.Messages[i])
 		}
-		err = imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context) error {
+		err = imp.writePage(ctx, cc, msgs, existing, sum, func(ctx context.Context, msgs []Message) error {
 			for i := range msgs {
 				m := &msgs[i]
 				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {

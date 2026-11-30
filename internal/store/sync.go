@@ -267,6 +267,9 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 				return err
 			}
+			if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
+				return err
+			}
 		} else {
 			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 				return err

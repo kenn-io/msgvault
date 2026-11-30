@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -177,6 +178,20 @@ type recordingTransport struct {
 	redirectOnce bool
 	status       int
 	statusByPath map[string]int
+}
+
+type cancelSecondMediaTransport struct {
+	recording recordingTransport
+	cancel    context.CancelFunc
+}
+
+func (rt *cancelSecondMediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(rt.recording.requests) == 1 {
+		rt.recording.requests = append(rt.recording.requests, req.URL.String())
+		rt.cancel()
+		return nil, context.Canceled
+	}
+	return rt.recording.RoundTrip(req)
 }
 
 func (rt *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -1023,6 +1038,74 @@ func TestMediaPolicyFailsClosedOnUnreadableMembership(t *testing.T) {
 	assert.Empty(reason)
 	assert.NotEmpty(contentHash, "a readable roster releases the deferred download")
 	assert.Len(transport.requests, 1)
+}
+
+func TestInterruptedMediaPageCommitsPrefixAndRetriesTail(t *testing.T) {
+	f := testWorkspace(t)
+	for _, i := range []int{7, 6} {
+		id := []string{"first", "second"}[7-i]
+		f.conv("C01").Msgs[i].Files = []map[string]any{{"id": id, "name": id + ".pdf", "mimetype": "application/pdf", "size": 5, "url_private": "https://files.slack.com/files-pri/" + id}}
+	}
+	imp, opts := testImporter(t, f)
+	opts.NoMedia, opts.NoThreads = false, true
+	opts.AttachmentsDir = t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+	imp.client.mediaTransport = rt
+	source, err := imp.store.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := imp.store.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	state := NewSyncState()
+	cs := state.EnsureConv("C01")
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", cs: cs, opts: opts}
+	imp.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
+	sum := &ImportSummary{}
+	err = imp.walkWindow(ctx, cc, state, sum)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, cs.BackfillCursor)
+	assert.Empty(t, cs.Cursor)
+	assert.False(t, cs.Done)
+	ids, err := imp.store.MessageExistsBatch(source.ID, []string{"C01:" + ts(7), "C01:" + ts(6)})
+	require.NoError(t, err)
+	assert.Contains(t, ids, "C01:"+ts(7))
+	assert.NotContains(t, ids, "C01:"+ts(6))
+	assert.Equal(t, 1, sum.MessagesAdded)
+	retry := &recordingTransport{body: "bytes"}
+	imp = NewImporter(imp.store, imp.client, "T01")
+	imp.client.mediaTransport = retry
+	imp.now = func() time.Time { return tsBase.Add(24 * time.Hour) }
+	require.NoError(t, imp.walkWindow(t.Context(), cc, state, &ImportSummary{}))
+	assert.NotContains(t, retry.requests, "https://files.slack.com/files-pri/first")
+	assert.Contains(t, retry.requests, "https://files.slack.com/files-pri/second")
+}
+
+func TestInterruptedMediaPageRollsBackFailingPrefix(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+	client := NewClient("", "xoxp-test")
+	client.mediaTransport = rt
+	imp := NewImporter(st, client, "T01")
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{AttachmentsDir: t.TempDir()}}
+	file := func(id string) []File {
+		return []File{{ID: id, Name: id, Size: 5, URLPrivate: "https://files.slack.com/files-pri/" + id}}
+	}
+	msgs := []Message{{Type: "message", TS: "100.000001", Raw: []byte(`{"type":"message"}`), Files: file("first")}, {Type: "message", TS: "101.000001"}, {Type: "message", TS: "102.000001", Raw: []byte(`{"type":"message"}`), Files: file("second")}}
+	sum := &ImportSummary{}
+	err = imp.processPage(ctx, cc, msgs, sum)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "no raw JSON archive")
+	ids, err := st.MessageExistsBatch(source.ID, []string{"C01:100.000001", "C01:101.000001", "C01:102.000001"})
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+	assert.Zero(t, sum.MessagesAdded)
 }
 
 func TestPageDoesNotDownloadArchivedTombstoneFiles(t *testing.T) {

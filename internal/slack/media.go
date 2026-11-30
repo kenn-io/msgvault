@@ -466,23 +466,26 @@ func (imp *Importer) fetchFile(ctx context.Context, f *File, occurrence fileOccu
 // checks persistFiles makes before its download, in the same order, so it
 // fetches no file that persistFiles would not; a file it misses is fetched
 // by persistFiles as before.
-func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []Message, messageIDs map[string]int64) error {
+func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []Message, messageIDs map[string]int64) (int, error) {
 	opts := cc.opts
 	if opts.NoMedia || opts.AttachmentsDir == "" {
-		return nil
+		return 0, ctx.Err()
 	}
 	_, maxBytes := mediaLimits(opts)
 	if imp.fetched == nil {
 		imp.fetched = make(map[fileOccurrence]fetchedFile)
 	}
 	for i := range msgs {
+		if err := ctx.Err(); err != nil {
+			return i, err
+		}
 		m := &msgs[i]
 		if len(m.Files) == 0 || m.Type != "message" || m.TS == "" {
 			continue
 		}
 		archived, err := imp.archivedTombstone(ctx, cc, m)
 		if err != nil {
-			return err
+			return i, err
 		}
 		if archived || len(m.Raw) == 0 {
 			continue
@@ -491,7 +494,7 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 		if id, ok := messageIDs[sourceMessageID(cc.channelID, m.TS)]; ok {
 			var err error
 			if existing, err = imp.store.MessageSlackAttachmentsContext(ctx, id); err != nil {
-				return fmt.Errorf("read attachment rows: %w", err)
+				return i, fmt.Errorf("read attachment rows: %w", err)
 			}
 		}
 		for j := range m.Files {
@@ -503,7 +506,10 @@ func (imp *Importer) fetchPageFiles(ctx context.Context, cc *convScope, msgs []M
 			}
 			occurrence := fileOccurrence{messageTS: m.TS, index: j}
 			imp.fetched[occurrence] = imp.fetchFile(ctx, f, occurrence, fetchRef, maxBytes, opts.AttachmentsDir)
+			if imp.fetched[occurrence].err != nil && ctx.Err() != nil {
+				return i, ctx.Err()
+			}
 		}
 	}
-	return nil
+	return len(msgs), nil
 }

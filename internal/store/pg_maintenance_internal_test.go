@@ -37,6 +37,49 @@ func newPGStoreInternal(t *testing.T) *Store {
 	return pgTestStore(t)
 }
 
+func TestSourceIdentityWriteWaitsForDirectoryBeforeSourceLock(t *testing.T) {
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	source, err := st.GetOrCreateSource("slack", "workspace@example.com")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	blocker, err := st.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, st.lockParticipantDirectoryMutationTxContext(ctx, blocker))
+	var pid int
+	require.NoError(t, blocker.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
+	done := make(chan error, 1)
+	go func() {
+		done <- st.WithSourceIdentityWriteTxContext(ctx, source.ID, func(ctx context.Context) error {
+			_, err := st.EnsureParticipantContext(ctx, "sender@example.com", "Sender", "example.com")
+			return err
+		})
+	}()
+	joined := false
+	defer func() {
+		_ = blocker.Rollback()
+		cancel()
+		if !joined {
+			<-done
+		}
+	}()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return st.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND ? = ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked) == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond, "source transaction must wait for the directory lock")
+	probe, err := st.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = probe.Rollback() }()
+	_, err = probe.ExecContext(ctx, `SELECT id FROM sources WHERE id = ? FOR UPDATE NOWAIT`, source.ID)
+	require.NoError(t, err, "the waiting transaction must not hold the source lock")
+	require.NoError(t, probe.Rollback())
+	require.NoError(t, blocker.Rollback())
+	err = <-done
+	joined = true
+	require.NoError(t, err)
+}
+
 func replaceTestStoreDB(t *testing.T, st *Store, db *sql.DB) {
 	t.Helper()
 	old := st.db.DB
