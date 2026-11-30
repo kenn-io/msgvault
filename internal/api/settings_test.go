@@ -70,7 +70,8 @@ func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
 	assertions.NotNil(byKey["server.trusted_proxies"].Value.Strings)
 	assertions.NotContains(byKey, "unsupported.private_value")
 	for _, setting := range body.Settings {
-		wantRestartRequired := !strings.HasPrefix(setting.Key, "web.") && setting.Key != "carddav.password"
+		wantRestartRequired := !strings.HasPrefix(setting.Key, "web.") && setting.Key != "carddav.password" &&
+			setting.Key != "deletion.remote_enabled"
 		assertions.Equal(wantRestartRequired, setting.RestartRequired, setting.Key)
 		wantReadOnly := strings.HasPrefix(setting.Key, "server.bind_addr") ||
 			setting.Key == "server.api_port" ||
@@ -1211,6 +1212,28 @@ func TestPatchSettingsKataConfig(t *testing.T) {
 	}
 }
 
+func TestPatchSettingsGrantsRemoteDeletionConsentWithoutRestart(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	srv, path := newSettingsTestServer(t, "")
+
+	resp := patchSettings(t, srv, `{"updates":[{"key":"deletion.remote_enabled","value":{"boolean":true}}]}`)
+	require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+	cfg, err := config.Load(path, "")
+	require.NoError(err)
+	assert.True(cfg.Deletion.RemoteEnabled)
+	var body SettingsResponse
+	require.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
+	assert.False(body.PendingRestart, "the CLI reads deletion consent on each command")
+	setting, ok := settingsByKey(body.Settings)["deletion.remote_enabled"]
+	require.True(ok)
+	require.NotNil(setting.Value)
+	require.NotNil(setting.Value.Boolean)
+	assert.True(*setting.Value.Boolean)
+	assert.Equal(settingsGroupDeletion, setting.Group)
+}
+
 func TestPrivateNetworkSettings(t *testing.T) {
 	for _, replacement := range []bool{false, true} {
 		t.Run(strconv.FormatBool(replacement), func(t *testing.T) {
@@ -1577,7 +1600,7 @@ func TestSettingsOpenAPIContract(t *testing.T) {
 	setting := doc.Components.Schemas.Map()["Setting"]
 	requirements.NotNil(setting)
 	assertions.ElementsMatch([]any{
-		"browser", "server", "archive", "search", "sources", "attachments", "enrichment", "integrations",
+		"browser", "server", "archive", "search", "sources", "attachments", "enrichment", "deletion", "integrations",
 		"sync", "logging", "activity", "backup",
 	}, setting.Properties["group"].Enum)
 	for _, group := range settingsGroups {

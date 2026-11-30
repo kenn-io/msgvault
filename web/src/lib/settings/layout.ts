@@ -74,7 +74,7 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
       ],
     },
   ],
-  advanced: [{ title: 'Archive', rows: ['activity.timezone', 'activity.schedule'] }, { title: 'Appearance', rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
+  advanced: [{ title: 'Archive', rows: ['activity.timezone', 'activity.schedule'] }, { title: 'Deletion', rows: ['deletion.remote_enabled'] }, { title: 'Appearance',rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
 };
 
 /** Labels that say what a setting does in words a user knows. Other labels come from the daemon. */
