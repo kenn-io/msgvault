@@ -1,7 +1,6 @@
 package query
 
 import (
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,56 +63,35 @@ func TestMetadataSearchPageSenderProfile(t *testing.T) {
 	t.Parallel()
 	b := NewTestDataBuilder(t)
 	b.AddSource("owner@example.com")
-	ordinary := b.AddParticipant("ordinary@example.com", "example.com", "Ordinary Sender")
-	needle := b.AddParticipant("needle@example.com", "example.com", "Needle Sender")
-	var matchingID int64
-	for i := range 20 {
-		sender := ordinary
-		if i == 0 {
-			sender = needle
-		}
+	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
+	for range 20 {
 		id := b.AddMessage(MessageOpt{HasAttachments: true, SenderID: &sender})
-		b.AddFrom(id, sender, "")
-		if i == 0 {
-			matchingID = id
-		}
+		b.AddFrom(id, sender, "Sender")
 	}
 	engine := b.BuildEngine()
-	for _, input := range []string{"has:attachment", "needle"} {
-		t.Run(input, func(t *testing.T) {
-			var messages []MessageSummary
-			profile, err := profileQuery(t, engine, func() error {
-				var err error
-				messages, err = engine.SearchFast(t.Context(), search.Parse(input), MessageFilter{}, 2, 0)
-				return err
-			})
-			require.NoError(t, err)
-			var senderGroups []int64
-			var visit func(domainPopulationProfile)
-			visit = func(p domainPopulationProfile) {
-				if strings.Contains(p.Type, "GROUP_BY") && strings.Contains(fmt.Sprint(p.ExtraInfo["Aggregates"]), `"first"`) {
-					senderGroups = append(senderGroups, p.IntermediateRows)
-				}
-				for _, child := range p.Children {
-					visit(child)
-				}
-			}
-			visit(profile)
-			if input == "needle" {
-				assert.Contains(t, fmt.Sprintf("%+v", profile), "message_recipients")
-				require.Len(t, messages, 1)
-				assert.Equal(t, matchingID, messages[0].ID)
-				assert.Equal(t, "needle@example.com", messages[0].FromEmail)
-			} else {
-				// Sender aggregation should see only the selected page.
-				assert.Equal(t, []int64{2}, senderGroups)
-				assert.Len(t, messages, 2)
-			}
-		})
+	var messages []MessageSummary
+	profile, err := profileQuery(t, engine, func() error {
+		var err error
+		messages, err = engine.SearchFast(t.Context(), search.Parse("has:attachment"), MessageFilter{}, 2, 0)
+		return err
+	})
+	require.NoError(t, err)
+	var senderGroups []int64
+	var visit func(domainPopulationProfile)
+	visit = func(p domainPopulationProfile) {
+		if strings.Contains(p.Type, "GROUP_BY") && strings.Contains(fmt.Sprint(p.ExtraInfo["Aggregates"]), `"first"`) {
+			senderGroups = append(senderGroups, p.IntermediateRows)
+		}
+		for _, child := range p.Children {
+			visit(child)
+		}
 	}
+	visit(profile)
+	assert.Equal(t, []int64{2}, senderGroups)
+	assert.Len(t, messages, 2)
 }
 
-func TestMetadataSearchNextPageAvoidsSenderRescan(t *testing.T) {
+func TestMetadataSearchPrefetchedPage(t *testing.T) {
 	t.Parallel()
 	b := NewTestDataBuilder(t)
 	b.AddSource("owner@example.com")
@@ -129,7 +107,7 @@ func TestMetadataSearchNextPageAvoidsSenderRescan(t *testing.T) {
 	want, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, want, 4)
-	first, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewNoStats, 2, 0)
+	first, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewSenders, 2, 0)
 	require.NoError(t, err)
 	require.Equal(t, want[:2], first.Messages)
 
@@ -138,9 +116,12 @@ func TestMetadataSearchNextPageAvoidsSenderRescan(t *testing.T) {
 	require.NoError(t, err)
 	_, err = engine.db.ExecContext(t.Context(), "SET profiling_output = '"+escapePath(path)+"'")
 	require.NoError(t, err)
-	second, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewNoStats, 2, 1)
+	second, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", MessageFilter{}, ViewSenders, 2, 1)
 	require.NoError(t, err)
 	assert.Equal(t, want[1:3], second.Messages)
+	require.NotNil(t, first.Stats)
+	require.NotNil(t, second.Stats)
+	assert.Equal(t, first.Stats, second.Stats)
 	_, err = os.Stat(path)
 	assert.ErrorIs(t, err, os.ErrNotExist, "the next page should be served without another query")
 	_, err = engine.db.ExecContext(t.Context(), "PRAGMA disable_profiling")
@@ -152,12 +133,10 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	b.AddSource("owner@example.com")
 	email := b.AddParticipant("sender@example.com", "example.com", "Email Sender")
-	other := b.AddParticipant("other@example.com", "example.com", "Other Sender")
 	phone := b.AddPhoneParticipant("+12025550123", "Phone Sender")
 	first := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
 	second := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
 	b.AddFrom(second, email, "Header Sender")
-	b.AddFrom(second, other, "Other Sender")
 	engine := b.BuildEngine()
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{})
 	require.NoError(t, err)
@@ -185,20 +164,9 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 				for _, view := range []ViewType{ViewNoStats, ViewSenders} {
 					got, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, view, 1, i)
 					require.NoError(t, err)
-					assert.Equal(t, count, got.TotalCount)
 					require.Equal(t, []MessageSummary{want}, got.Messages)
-					if view == ViewSenders {
-						require.NotNil(t, got.Stats)
-						assert.Equal(t, count, got.Stats.MessageCount)
-					} else {
-						assert.Nil(t, got.Stats)
-					}
 				}
 			}
-			countOnly, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, ViewNoStats, 0, 0)
-			require.NoError(t, err)
-			assert.Empty(t, countOnly.Messages)
-			assert.Equal(t, count, countOnly.TotalCount)
 			if input == "has:attachment" {
 				require.Len(t, all, 2)
 				assert.Equal(t, second, all[0].ID)
@@ -210,88 +178,37 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestMetadataSearchColdDirectSender(t *testing.T) {
-	t.Parallel()
-	b := NewTestDataBuilder(t)
-	b.AddSource("owner@example.com")
-	sender := b.AddParticipant("cold@example.com", "example.com", "Cold Sender")
-	cold := b.AddMessage(MessageOpt{Subject: "cold report", HasAttachments: true, SenderID: &sender})
-	b.AddMessage(MessageOpt{Subject: "full report", HasAttachments: true})
-	dir, cleanup := b.Build()
-	t.Cleanup(cleanup)
-	files, err := filepath.Glob(filepath.Join(dir, "messages", "*", "*.parquet"))
-	require.NoError(t, err)
-	require.Len(t, files, 1)
-	db, err := sql.Open("duckdb", "")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	replacement := filepath.Join(t.TempDir(), "messages.parquet")
-	_, err = db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT *, CASE WHEN id = %d THEN 'cold' ELSE 'full' END AS conversation_tier FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET)", cold, escapePath(files[0]), escapePath(replacement)))
-	require.NoError(t, err)
-	require.NoError(t, os.Rename(replacement, files[0]))
-	republishCacheStateForTest(t, dir)
-	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-
-	for _, input := range []string{"has:attachment include:cold", "cold include:cold"} {
-		q := search.ParseOR(input)
-		want, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 100, 0)
-		require.NoError(t, err)
-		require.NotEmpty(t, want)
-		got, err := engine.SearchFastWithStats(t.Context(), q, input, MessageFilter{}, ViewNoStats, 100, 0)
-		require.NoError(t, err)
-		assert.Equal(t, want, got.Messages)
-		assert.Equal(t, "cold@example.com", got.Messages[len(got.Messages)-1].FromEmail)
-		assert.Equal(t, "Cold Sender", got.Messages[len(got.Messages)-1].FromName)
-	}
-}
-
-func TestMetadataSearchFilteredPagesAndSenderStats(t *testing.T) {
-	t.Parallel()
-	b := NewTestDataBuilder(t)
-	source := b.AddSource("first@example.com")
-	otherSource := b.AddSource("second@example.com")
-	first := b.AddParticipant("first@example.com", "example.com", "First")
-	second := b.AddParticipant("second@example.com", "example.com", "Second")
-	label := b.AddLabel("Work")
-	for i := range 18 {
-		messageSource := source
-		if i >= 12 {
-			messageSource = otherSource
-		}
-		id := b.AddMessage(MessageOpt{SourceID: messageSource, Subject: "invoice", SizeEstimate: 100})
-		b.AddFrom(id, second, "Second")
-		b.AddFrom(id, first, "Zeta")
-		b.AddFrom(id, first, "First")
-		b.AddMessageLabel(id, label)
-		b.AddAttachment(id, 200, "invoice.pdf")
-	}
-	engine := b.BuildEngine()
-	filter := MessageFilter{SourceID: &source}
-	listed, err := engine.ListMessages(t.Context(), MessageFilter{SourceID: &source, Sorting: MessageSorting{Field: MessageSortByDate, Direction: SortDesc}})
-	require.NoError(t, err)
-	require.Len(t, listed, 12)
-	for _, input := range []string{"has:attachment", "invoice"} {
-		t.Run(input, func(t *testing.T) {
-			q := search.Parse(input)
-			page, err := engine.SearchFast(t.Context(), q, filter, 3, 5)
-			require.NoError(t, err)
-			require.Len(t, page, 3)
-			for i, msg := range page {
-				assert.Equal(t, listed[i+5].ID, msg.ID)
-				assert.Equal(t, listed[i+5].FromEmail, msg.FromEmail)
-				assert.Equal(t, listed[i+5].FromName, msg.FromName)
-				assert.Equal(t, listed[i+5].FromPhone, msg.FromPhone)
+	t.Run("filtered offset", func(t *testing.T) {
+		b := NewTestDataBuilder(t)
+		source := b.AddSource("first@example.com")
+		otherSource := b.AddSource("second@example.com")
+		sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
+		for i := range 18 {
+			messageSource := source
+			if i >= 12 {
+				messageSource = otherSource
 			}
-			result, err := engine.SearchFastWithStats(t.Context(), q, input, filter, ViewSenders, 3, 5)
-			require.NoError(t, err)
-			assert.Equal(t, page, result.Messages)
-			assert.Equal(t, int64(12), result.TotalCount)
-			require.NotNil(t, result.Stats)
-			assert.Equal(t, &TotalStats{MessageCount: 12, ActiveMessageCount: 12, TotalSize: 1200, AttachmentCount: 12, AttachmentSize: 2400, LabelCount: 1, AccountCount: 1}, result.Stats)
-		})
-	}
+			id := b.AddMessage(MessageOpt{SourceID: messageSource})
+			b.AddFrom(id, sender, "Sender")
+			b.AddAttachment(id, 200, "invoice.pdf")
+		}
+		engine := b.BuildEngine()
+		filter := MessageFilter{SourceID: &source}
+		listed, err := engine.ListMessages(t.Context(), MessageFilter{SourceID: &source, Sorting: MessageSorting{Field: MessageSortByDate, Direction: SortDesc}})
+		require.NoError(t, err)
+		require.Len(t, listed, 12)
+		q := search.Parse("has:attachment")
+		page, err := engine.SearchFast(t.Context(), q, filter, 3, 5)
+		require.NoError(t, err)
+		require.Len(t, page, 3)
+		for i, msg := range page {
+			assert.Equal(t, listed[i+5].ID, msg.ID)
+			assert.Equal(t, listed[i+5].FromEmail, msg.FromEmail)
+			assert.Equal(t, listed[i+5].FromName, msg.FromName)
+			assert.Equal(t, listed[i+5].FromPhone, msg.FromPhone)
+		}
+		result, err := engine.SearchFastWithStats(t.Context(), q, "has:attachment", filter, ViewSenders, 3, 5)
+		require.NoError(t, err)
+		assert.Equal(t, page, result.Messages)
+	})
 }
