@@ -180,7 +180,7 @@ func TestCacheNeedsBuild_ClockMovesBackDuringInterruptedEdit(t *testing.T) {
 
 func TestCacheNeedsBuild_InterruptedBookkeepingDoesNotRebuild(t *testing.T) {
 	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
-	yieldedSync(`UPDATE messages SET embed_gen = 42, metadata = '{}' WHERE source_message_id = 'm1'`)
+	yieldedSync(`UPDATE messages SET embed_gen = 42 WHERE source_message_id = 'm1'`)
 	yieldedSync(`INSERT INTO message_bodies (message_id, body_text) SELECT id, 'Changed body' FROM messages WHERE source_message_id = 'm1'`)
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
@@ -207,4 +207,77 @@ func TestCacheNeedsBuild_IdleInterruptionAfterBuildSecond(t *testing.T) {
 	cacheExportNow = time.Now
 	yieldedSync("")
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+}
+
+func TestCacheNeedsBuildForServing_InterruptedSentStateChange(t *testing.T) {
+	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
+	yieldedSync(`UPDATE messages SET is_sent = 0 WHERE source_message_id = 'm1'`)
+	stale, err := cacheNeedsBuildForServing(t.Context(), dbPath, analyticsDir)
+	require.NoError(t, err)
+	assert.True(t, stale.FullRebuild, "%+v", stale)
+	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
+	require.NoError(t, err)
+	duckdb, err := sql.Open("duckdb", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, duckdb.Close()) })
+	var unsent int
+	require.NoError(t, duckdb.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?, hive_partitioning=true) WHERE unsent`,
+		filepath.Join(analyticsDir, "relationship_activity", "**", "*.parquet")).Scan(&unsent))
+	assert.Equal(t, 1, unsent)
+}
+
+func TestCacheNeedsBuild_InterruptedUnchangedUpdates(t *testing.T) {
+	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	runID, err := st.StartSync(source.ID, "incremental")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(jobctx.ErrYieldedToWaiter)
+	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{MessagesUpdated: 1}))
+	stale := cacheNeedsBuild(dbPath, analyticsDir)
+	assert.False(t, stale.NeedsBuild, "%+v", stale)
+	result, err := buildCacheAuto(t.Context(), dbPath, analyticsDir)
+	require.NoError(t, err)
+	assert.True(t, result.Skipped)
+}
+
+func TestBuildCache_InterruptedUnchangedUpdatesBeforeSnapshot(t *testing.T) {
+	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread-2", "Thread 2")
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversation, SourceMessageID: "m2", MessageType: store.MessageTypeEmail,
+		SentAt: sql.NullTime{Time: time.Date(2026, 8, 3, 10, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(t, err)
+	stale := cacheNeedsBuild(dbPath, analyticsDir)
+	require.True(t, stale.NeedsBuild)
+	require.False(t, stale.FullRebuild)
+	runID, err := st.StartSync(source.ID, "incremental")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(jobctx.ErrYieldedToWaiter)
+	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{MessagesUpdated: 1}))
+	result, err := buildCacheLocked(t.Context(), dbPath, analyticsDir, stale.FullRebuild, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), result.StagedCount, "only the new message is exported")
+}
+
+func TestBuildCache_InterruptedUnchangedUpdatesAllowRelatedRefresh(t *testing.T) {
+	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	label, err := st.EnsureLabel(t.Context(), source.ID, "starred", "Starred", "system")
+	require.NoError(t, err)
+	var messageID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'm1'`).Scan(&messageID))
+	require.NoError(t, st.LinkMessageLabel(t.Context(), messageID, label))
+	stale := cacheNeedsBuild(dbPath, analyticsDir)
+	require.True(t, stale.HasRelatedRowDrift)
+	require.False(t, stale.FullRebuild)
+	runID, err := st.StartSync(source.ID, "incremental")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(jobctx.ErrYieldedToWaiter)
+	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{MessagesUpdated: 1}))
+	result, err := refreshDerivedDatasetsOnly(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	assert.True(t, result.IdentityOnly)
 }

@@ -90,8 +90,5 @@ func TestBuildCache_RefreshesInlineBackfillSize(t *testing.T) {
 	must.NoError(err)
 	checks.Equal(int64(1), stats.MessageCount, "cached size filters must use actual backfilled bytes")
 	checks.Equal(wantSize, stats.TotalSize)
-	state, err := query.ReadCacheSyncState(analyticsDir)
-	must.NoError(err)
-	checks.Equal(int64(1), state.LastCacheUpdateCount)
 	checks.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the refreshed cache must converge")
 }

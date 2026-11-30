@@ -4295,7 +4295,7 @@ func TestCacheNeedsBuild_AccountIdentityDriftIsNotIdentityDriftOnly(t *testing.T
 		"conversation participant drift alone must take the derived-only refresh path")
 }
 
-func TestCacheNeedsBuild_LabelOnlySyncRequiresFullRebuild(t *testing.T) {
+func TestCacheNeedsBuild_UpdateCountAloneDoesNotRebuild(t *testing.T) {
 	require := require.New(t)
 	tmpDir := setupTestSQLiteEmpty(t)
 
@@ -4340,12 +4340,10 @@ func TestCacheNeedsBuild_LabelOnlySyncRequiresFullRebuild(t *testing.T) {
 	require.NoError(err, "insert sync_run")
 
 	got := cacheNeedsBuild(dbPath, analyticsDir)
-	require.True(got.NeedsBuild, "cacheNeedsBuild() NeedsBuild = false, want true")
-	require.True(got.FullRebuild, "cacheNeedsBuild() FullRebuild = false, want true")
-	require.Contains(got.Reason, "updated", "cacheNeedsBuild() reason")
+	require.False(got.NeedsBuild, "a count alone does not change cached messages: %+v", got)
 }
 
-func TestCacheNeedsBuild_CalendarUpdateRebuildsModalityNeutralCache(t *testing.T) {
+func TestCacheNeedsBuild_CalendarUpdateCountAloneDoesNotRebuild(t *testing.T) {
 	require := require.New(t)
 	tmpDir := setupTestSQLiteEmpty(t)
 	dbPath := filepath.Join(tmpDir, "test.db")
@@ -4379,9 +4377,7 @@ func TestCacheNeedsBuild_CalendarUpdateRebuildsModalityNeutralCache(t *testing.T
 	require.NoError(err)
 
 	got := cacheNeedsBuild(dbPath, analyticsDir)
-	require.True(got.NeedsBuild, "calendar update must invalidate the modality-neutral cache: %+v", got)
-	require.True(got.FullRebuild)
-	require.Contains(got.Reason, "updated")
+	require.False(got.NeedsBuild, "a count alone does not change cached messages: %+v", got)
 }
 
 func TestCacheNeedsBuild_UpdatedSyncCompletionOrderAndFailure(t *testing.T) {
@@ -4451,25 +4447,24 @@ func TestCacheNeedsBuild_UpdatedSyncCompletionOrderAndFailure(t *testing.T) {
 			require.NoError(err)
 
 			got := cacheNeedsBuild(dbPath, analyticsDir)
-			require.True(got.NeedsBuild, "updated terminal run must invalidate cache: %+v", got)
-			require.True(got.FullRebuild, "updated terminal run requires full rebuild: %+v", got)
+			require.False(got.FullRebuild, "a count alone does not change cached messages: %+v", got)
 		})
 	}
 }
 
-func TestCacheNeedsBuild_UpdateCounterDecreaseRequiresRebuild(t *testing.T) {
+func TestCacheNeedsBuild_IgnoresUpdateCounterChanges(t *testing.T) {
 	require := require.New(t)
 	tmpDir := setupTestSQLiteEmpty(t)
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 	require.NoError(os.MkdirAll(analyticsDir, 0755))
 	state := syncState{
-		LastSyncAt:           time.Now(),
-		SchemaVersion:        cacheSchemaVersion,
-		LastCacheUpdateCount: 2,
+		LastSyncAt:    time.Now(),
+		SchemaVersion: cacheSchemaVersion,
 	}
 	data, err := json.Marshal(state)
 	require.NoError(err)
+	data = []byte(strings.TrimSuffix(string(data), "}") + `,"last_cache_update_count":2}`)
 	require.NoError(os.WriteFile(filepath.Join(analyticsDir, "_last_sync.json"), data, 0644))
 	createFakeParquet(t, analyticsDir)
 
@@ -4497,8 +4492,7 @@ func TestCacheNeedsBuild_UpdateCounterDecreaseRequiresRebuild(t *testing.T) {
 	require.NoError(err)
 
 	got := cacheNeedsBuild(dbPath, analyticsDir)
-	require.True(got.NeedsBuild, "mutation watermark decrease must invalidate cache: %+v", got)
-	require.True(got.FullRebuild, "mutation watermark decrease requires full rebuild: %+v", got)
+	require.False(got.FullRebuild, "a count alone does not change cached messages: %+v", got)
 }
 
 func TestCacheNeedsBuild_IgnoresAlreadyProcessedUpdatedSyncRun(t *testing.T) {
@@ -4514,7 +4508,6 @@ func TestCacheNeedsBuild_IgnoresAlreadyProcessedUpdatedSyncRun(t *testing.T) {
 		LastMessageID:                       5,
 		LastSyncAt:                          stateTime,
 		LastCompletedSyncRunID:              7,
-		LastCacheUpdateCount:                2,
 		SchemaVersion:                       cacheSchemaVersion,
 		ConversationParticipantsFingerprint: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		ConversationTypesFingerprint:        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

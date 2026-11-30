@@ -272,7 +272,6 @@ type syncState = query.CacheSyncState
 
 type cacheSyncCounters struct {
 	additions int64
-	updates   int64
 }
 
 type sqlRowQuerier interface {
@@ -308,16 +307,14 @@ func readCacheSyncCountersWithRow(queryRow func(string, ...any) *sql.Row) (cache
 	var counters cacheSyncCounters
 	err := queryRow(`
 		SELECT
-			COALESCE(SUM(COALESCE(sr.messages_added, 0)), 0),
-			COALESCE(SUM(COALESCE(sr.messages_updated, 0)), 0)
+			COALESCE(SUM(COALESCE(sr.messages_added, 0)), 0)
 		FROM sync_runs sr
 		JOIN sources src ON src.id = sr.source_id
 		WHERE sr.status IN ('completed', 'failed', 'cancelled', 'paused')
 		  AND sr.completed_at IS NOT NULL
-		  AND sr.sync_type <> '`+store.SyncTypeNotStarted+`'
+		  AND sr.sync_type <> '` + store.SyncTypeNotStarted + `'
 	`).Scan(
 		&counters.additions,
-		&counters.updates,
 	)
 	return counters, err
 }
@@ -1271,7 +1268,6 @@ func buildCacheLockedAttempt(
 	var coveredCount int64
 	coveredCounted := false
 	if !fullRebuild && hasPreviousState && hasSyncRunsTable > 0 {
-		updatesChanged := syncCounters.updates != previousState.LastCacheUpdateCount
 		additionsRegressed := syncCounters.additions < previousState.LastCacheAdditionCount
 		populationChanged := false
 		if syncCounters.additions != previousState.LastCacheAdditionCount {
@@ -1282,7 +1278,7 @@ func buildCacheLockedAttempt(
 			coveredCounted = true
 			populationChanged = coveredCount != previousState.ArchivedMessageCount
 		}
-		if updatesChanged || additionsRegressed || populationChanged {
+		if additionsRegressed || populationChanged {
 			fmt.Println("Existing cached messages changed. Forcing full rebuild...")
 			fullRebuild = true
 			lastMessageID = 0
@@ -1686,7 +1682,6 @@ func buildCacheLockedAttempt(
 				"sync counters changed during cache export; published read snapshot",
 				"full_rebuild_required", partialSnapshot,
 				"additions", fmt.Sprintf("%d→%d", syncCounters.additions, currentCounters.additions),
-				"updates", fmt.Sprintf("%d→%d", syncCounters.updates, currentCounters.updates),
 				"elapsed", time.Since(exportStarted).Round(time.Second))
 		}
 	}
@@ -1701,7 +1696,6 @@ func buildCacheLockedAttempt(
 		SchemaVersion:                       cacheSchemaVersion,
 		LastCompletedSyncRunID:              lastCompletedSyncRunID,
 		LastCacheAdditionCount:              syncCounters.additions,
-		LastCacheUpdateCount:                syncCounters.updates,
 		LastRelatedChangeSeq:                relatedChangeSeq,
 		IdentityRevision:                    identityRevision,
 		DerivedDataRevision:                 derivedDataRevision,

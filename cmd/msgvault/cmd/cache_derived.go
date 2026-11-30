@@ -190,8 +190,7 @@ func refreshDerivedDatasetsOnly(
 		if err != nil {
 			return nil, fmt.Errorf("read related-refresh sync counters: %w", err)
 		}
-		if counters.updates != state.LastCacheUpdateCount ||
-			counters.additions < state.LastCacheAdditionCount {
+		if counters.additions < state.LastCacheAdditionCount {
 			return nil, fmt.Errorf("%w: sync counters require a full repair",
 				ErrDerivedRefreshRequiresFullBuild)
 		}

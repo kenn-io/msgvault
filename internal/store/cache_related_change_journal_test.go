@@ -216,14 +216,16 @@ func TestCacheMessageFactsJournalColumns(t *testing.T) {
 		{"source_id", other.ID, true}, {"source_message_id", "new-id", true},
 		{"rfc822_message_id", "<new@example.com>", true}, {"conversation_id", conversation, true},
 		{"subject", "changed subject", true}, {"snippet", "changed snippet", true},
-		{"sent_at", "2020-01-01 00:00:00", true}, {"size_estimate", 42, true},
+		{"sent_at", "2020-01-01 00:00:00", true}, {"received_at", "2020-01-02 00:00:00", true},
+		{"internal_date", "2020-01-03 00:00:00", true}, {"size_estimate", 42, true},
 		{"has_attachments", 1, true}, {"attachment_count", 2, true},
 		{"hidden_text_present", 1, true}, {"deleted_at", "2020-01-01 00:00:00", true},
 		{"deleted_from_source_at", "2020-01-01 00:00:00", true}, {"sender_id", sender, true},
-		{"message_type", "teams", true}, {"list_id", "list.example", true},
+		{"message_type", "teams", true}, {"list_id", "list.example", true}, {"is_sent", 0, true},
 		{"is_from_me", 1, true}, {"source_is_from_me", 1, true},
 		{"account_address", "account@example.com", true}, {"account_path", "Inbox", true},
-		{"embed_gen", 42, false}, {"metadata", "{}", false}, {"indexing_version", 42, false},
+		{"metadata", `{"imap_content_origin":"sent"}`, true}, {"embed_gen", 42, false},
+		{"last_modified", "2000-01-01 00:00:00", false}, {"indexing_version", 42, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.column, func(t *testing.T) {
