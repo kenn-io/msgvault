@@ -142,6 +142,14 @@ func (r *participantResolver) recordRich(ctx context.Context, userID string, pid
 				return 0, err
 			}
 			pid = prev
+		} else {
+			for _, cache := range []map[string]int64{r.rich, r.fallback} {
+				for key, cached := range cache {
+					if cached == prev {
+						cache[key] = pid
+					}
+				}
+			}
 		}
 	}
 	if err := r.store.SetParticipantIdentifierContext(ctx, pid, participantIdentifierType, value); err != nil {

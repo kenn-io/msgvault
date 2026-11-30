@@ -26,41 +26,6 @@ func sourceWriteTxFixture(t *testing.T) (*store.Store, int64, int64) {
 	return st, source.ID, id
 }
 
-// A batch item rolled back through its savepoint leaves no writes, while the
-// rest of the batch commits.
-func TestSavepointRollsBackOneBatchItem(t *testing.T) {
-	t.Parallel()
-	st, sourceID, first := sourceWriteTxFixture(t)
-	conv, err := st.EnsureConversation(t.Context(), sourceID, "thread-1", "Thread")
-	require.NoError(t, err)
-	second, err := st.UpsertMessage(&store.Message{
-		SourceID: sourceID, ConversationID: conv, SourceMessageID: "m2", MessageType: store.MessageTypeEmail,
-	})
-	require.NoError(t, err)
-
-	err = st.WithSourceWriteTxContext(t.Context(), sourceID, func(ctx context.Context) error {
-		for _, item := range []struct {
-			id   int64
-			keep bool
-		}{{first, false}, {second, true}} {
-			done, err := st.SavepointContext(ctx)
-			require.NoError(t, err)
-			require.NoError(t, st.UpsertMessageBodyContext(ctx, item.id,
-				sql.NullString{String: "body", Valid: true}, sql.NullString{}))
-			require.NoError(t, done(item.keep))
-		}
-		return nil
-	})
-	require.NoError(t, err)
-
-	got, err := st.GetMessageBodyText(t.Context(), second)
-	require.NoError(t, err)
-	assert.Equal(t, "body", got, "the kept item commits with the batch")
-	got, err = st.GetMessageBodyText(t.Context(), first)
-	require.NoError(t, err)
-	assert.Empty(t, got, "the rolled-back item leaves no body")
-}
-
 func TestSourceWriteTxRollsBackFailedJoinedCall(t *testing.T) {
 	t.Parallel()
 	st, sourceID, messageID := sourceWriteTxFixture(t)

@@ -8,6 +8,32 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func TestPageUsesMergedParticipantForCachedSlackIDs(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	imp := NewImporter(st, nil, "T01")
+	old, err := imp.res.resolveID(t.Context(), "UA")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), old, participantIdentifierType, imp.res.identifierValue("UB")))
+	imp.res.users["UB"] = User{ID: "UB", Profile: UserProfile{Email: "user@example.com"}}
+	merged, err := imp.res.resolveID(t.Context(), "UB")
+	require.NoError(t, err)
+	require.NotEqual(t, old, merged)
+	got, err := imp.res.resolveID(t.Context(), "UA")
+	require.NoError(t, err)
+	assert.Equal(t, merged, got)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{NoMedia: true}}
+	sum := &ImportSummary{}
+	for i, user := range []string{"UA", "UB"} {
+		msg := Message{Type: "message", TS: []string{"100.000001", "101.000001"}[i], User: user, Text: "hello", Raw: []byte(`{"type":"message"}`)}
+		require.NoError(t, imp.processPage(t.Context(), cc, []Message{msg}, sum))
+	}
+	assert.Equal(t, 2, sum.MessagesAdded)
+}
+
 func TestFailedPageReportsOnlyCommittedMessages(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the second message")
 	st := testutil.NewTestStore(t)
