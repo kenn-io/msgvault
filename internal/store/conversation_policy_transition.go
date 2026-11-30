@@ -389,14 +389,18 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 			filter = " WHERE c.id IN (" + marks + ")"
 			args = bindIDs
 		} else {
-			// The periodic expiry pass needs only automatic chat-policy rooms
-			// and explicitly managed exceptions. Email threads do not carry
-			// policy state and must not pay the correlated membership count.
+			// Select managed room IDs before joining their details. Combining
+			// source types and saved tiers in one OR makes PostgreSQL visit
+			// every email thread, even when none has policy state.
 			// Keep prior cold exceptions discoverable after config removal.
 			var filterBuilder strings.Builder
-			filterBuilder.WriteString(` WHERE (src.source_type IN ('beeper','slack','slackdump','discord','teams') OR COALESCE(p.override_tier,'')<>'' OR p.effective_tier='cold'`)
+			filterBuilder.WriteString(` WHERE c.id IN (
+				SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
+				WHERE owner.source_type IN ('beeper','slack','slackdump','discord','teams')
+				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier='cold'`)
 			for _, override := range settings.Overrides {
-				filterBuilder.WriteString(` OR (src.source_type=? AND src.identifier=? AND c.source_conversation_id=?)`)
+				filterBuilder.WriteString(` UNION SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
+					WHERE owner.source_type=? AND owner.identifier=? AND managed.source_conversation_id=?`)
 				args = append(args, override.SourceType, override.SourceIdentifier, override.ConversationID)
 			}
 			filterBuilder.WriteByte(')')
