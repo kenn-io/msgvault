@@ -2,7 +2,6 @@ package query
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,13 +122,7 @@ func TestMetadataSearchColdDirectSender(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), fmt.Sprintf("COPY (SELECT *, CASE WHEN id = %d THEN 'cold' ELSE 'full' END AS conversation_tier FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET)", cold, escapePath(files[0]), escapePath(replacement)))
 	require.NoError(t, err)
 	require.NoError(t, os.Rename(replacement, files[0]))
-	state, err := ReadCacheSyncState(dir)
-	require.NoError(t, err)
-	state.DatasetFingerprint, err = CacheDatasetFingerprint(dir)
-	require.NoError(t, err)
-	data, err := json.Marshal(state)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0o600))
+	republishCacheStateForTest(t, dir)
 	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })

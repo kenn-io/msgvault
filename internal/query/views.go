@@ -840,19 +840,16 @@ GROUP BY c.id, c.source_conversation_id, c.title, c.conversation_type
 `
 
 // sqlSenderRows supplies the sender projections used by views and searches.
-func sqlSenderRows(messages, recipients, participants, messageIDs string, includeDomain, excludeRecipients bool) (string, string) {
+func sqlSenderRows(messages, recipients, participants, messageIDs string, includeDomain bool) (string, string) {
 	recipientScope, messageScope := "", ""
 	if messageIDs != "" {
 		recipientScope = " AND mr.message_id IN (" + messageIDs + ")"
-		messageScope = " AND msg.id IN (" + messageIDs + ")"
+		messageScope = "msg.id IN (" + messageIDs + ")"
 	}
 	recipientDomain, directDomain := "", ""
 	if includeDomain {
 		recipientDomain = ", FIRST(" + identityindex.SenderDomainExpr("mr", "p") + ") AS from_domain"
 		directDomain = ", COALESCE(p.domain, '') AS from_domain"
-	}
-	if excludeRecipients {
-		messageScope += " AND msg.id NOT IN (SELECT message_id FROM msg_sender)"
 	}
 	recipient := fmt.Sprintf(`SELECT mr.message_id,
 		FIRST(%s) AS from_email, FIRST(%s) AS from_name%s,
@@ -861,16 +858,26 @@ func sqlSenderRows(messages, recipients, participants, messageIDs string, includ
 		WHERE mr.recipient_type = 'from'%s GROUP BY mr.message_id`,
 		identityindex.SenderAddressExpr("mr", "p"), recipientNameExpr("mr", "p"),
 		recipientDomain, recipients, participants, recipientScope)
-	direct := fmt.Sprintf(`SELECT msg.id AS message_id,
-		COALESCE(p.email_address, '') AS from_email, %s AS from_name,
-		COALESCE(p.phone_number, '') AS from_phone%s
-		FROM %s msg JOIN %s p ON p.id = msg.sender_id
-		WHERE msg.sender_id IS NOT NULL%s`, directSenderNameExpr("p", ""), directDomain, messages, participants, messageScope)
+	direct := sqlDirectSenderRows(messages, participants, messageScope, directDomain)
+
 	return recipient, direct
 }
 
+// sqlDirectSenderRows resolves senders stored directly on messages.
+func sqlDirectSenderRows(messages, participants, condition, domain string) string {
+	where := ""
+	if condition != "" {
+		where = " WHERE " + condition
+	}
+	return fmt.Sprintf(`SELECT msg.id AS message_id,
+		COALESCE(p.email_address, '') AS from_email, %s AS from_name,
+		COALESCE(p.phone_number, '') AS from_phone%s
+		FROM %s msg JOIN %s p ON p.id = msg.sender_id%s`,
+		directSenderNameExpr("p", ""), domain, messages, participants, where)
+}
+
 func sqlSenderJoins(messageIDs string) string {
-	recipient, direct := sqlSenderRows("messages", "message_recipients", "participants", messageIDs, true, false)
+	recipient, direct := sqlSenderRows("messages", "message_recipients", "participants", messageIDs, true)
 	return "LEFT JOIN (" + recipient + ") ms ON ms.message_id = m.id LEFT JOIN (" + direct + ") ds ON ds.message_id = m.id AND ms.message_id IS NULL"
 }
 

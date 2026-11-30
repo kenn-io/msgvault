@@ -2812,7 +2812,13 @@ func duckDBSenderCTEs(scope string) string {
 	if scope != "" {
 		messageIDs = "SELECT id FROM " + scope
 	}
-	recipient, direct := sqlSenderRows("msg", "mr", "p", messageIDs, false, true)
+	recipient, direct := sqlSenderRows("msg", "mr", "p", messageIDs, false)
+	if messageIDs == "" {
+		direct += " WHERE "
+	} else {
+		direct += " AND "
+	}
+	direct += "msg.id NOT IN (SELECT message_id FROM msg_sender)"
 	return "msg_sender AS (" + recipient + "), direct_sender AS (" + direct + ")"
 }
 
@@ -2837,26 +2843,11 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		limit = 100
 	}
 
-	pageCTE, from, where, pagination := "", "msg", strings.Join(conditions, " AND "), "LIMIT ? OFFSET ?"
-	senderScope := ""
-	if !q.HasTextTerms() {
-		senderScope = "page"
-		pageCTE = "page AS (SELECT msg.* FROM msg WHERE " + where + " ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?),"
-		from, where, pagination = "page msg", "1=1", ""
-	}
-
-	// Query with JOINs to reconstruct denormalized view
-	query := fmt.Sprintf(`
-		WITH %s,
-		%s
-		msg_labels AS (
-			SELECT ml.message_id, LIST(lbl.name ORDER BY lbl.name) as labels
-			FROM ml
-			JOIN lbl ON lbl.id = ml.label_id
-			GROUP BY ml.message_id
-		),
-		%s
-		SELECT
+	labels := `msg_labels AS (
+		SELECT ml.message_id, LIST(lbl.name ORDER BY lbl.name) AS labels
+		FROM ml JOIN lbl ON lbl.id = ml.label_id GROUP BY ml.message_id
+	)`
+	projection := `SELECT
 			COALESCE(msg.id, 0) as id,
 			CAST(msg.source_id AS BIGINT) as source_id,
 			COALESCE(msg.source_message_id, '') as source_message_id,
@@ -2875,17 +2866,25 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
-			COALESCE(c.title, '') as conv_title
-		FROM %s
+			COALESCE(c.title, '') as conv_title`
+	joins := `
 		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN att ON att.message_id = msg.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = msg.id
-		LEFT JOIN conv c ON c.id = msg.conversation_id
-		WHERE %s
-		ORDER BY msg.sent_at DESC, msg.id DESC
-		%s
-	`, e.parquetCTEsWithCold(q.IncludeCold), pageCTE, duckDBSenderCTEs(senderScope), from, where, pagination)
+		LEFT JOIN conv c ON c.id = msg.conversation_id`
+	criteria := strings.Join(conditions, " AND ")
+	var query string
+	if q.HasTextTerms() {
+		query = fmt.Sprintf(`WITH %s, %s, %s %s FROM msg %s
+			WHERE %s ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?`,
+			e.parquetCTEsWithCold(q.IncludeCold), labels, duckDBSenderCTEs(""), projection, joins, criteria)
+	} else {
+		query = fmt.Sprintf(`WITH %s, page AS (
+			SELECT msg.* FROM msg WHERE %s ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?
+		), %s, %s %s FROM page msg %s ORDER BY msg.sent_at DESC, msg.id DESC`,
+			e.parquetCTEsWithCold(q.IncludeCold), criteria, labels, duckDBSenderCTEs("page"), projection, joins)
+	}
 
 	args = append(args, limit, offset)
 
