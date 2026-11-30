@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,13 +12,12 @@ import (
 )
 
 func TestCalendarEventRowsEmptyArchive(t *testing.T) {
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "calendar.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
-	seedLiveMessages(t, st, 2000)
-	_, err = st.db.ExecContext(t.Context(), "ANALYZE messages")
-	require.NoError(t, err)
+	st := newRFC822IDBackfillBackendStore(t)
+	if !st.IsPostgreSQL() {
+		seedLiveMessages(t, st, 2000)
+		_, err := st.db.ExecContext(t.Context(), "ANALYZE messages")
+		require.NoError(t, err)
+	}
 
 	from := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	rows, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 1, 0))
