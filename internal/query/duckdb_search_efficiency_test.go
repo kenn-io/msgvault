@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,6 +37,27 @@ func TestMetadataSearchDuckDBLazyStats(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(countOnly.Messages)
 	assert.Equal(with.TotalCount, countOnly.TotalCount)
+}
+
+func TestMetadataSearchCountProfile(t *testing.T) {
+	t.Parallel()
+	engine := newParquetEngine(t)
+	for _, tc := range []struct {
+		input           string
+		readsRecipients bool
+	}{
+		{"has:attachment", false},
+		{"invoice", true},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			profile, err := profileQuery(t, engine, func() error {
+				_, err := engine.SearchFastCount(t.Context(), search.Parse(tc.input), MessageFilter{})
+				return err
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.readsRecipients, strings.Contains(fmt.Sprintf("%+v", profile), "message_recipients"))
+		})
+	}
 }
 
 func TestMetadataSearchPageSenders(t *testing.T) {
