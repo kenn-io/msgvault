@@ -611,6 +611,23 @@ func (s *Store) SetConversationMemberCountContext(ctx context.Context, conversat
 	})
 }
 
+// SetConversationJoinURLContext records the online meeting link of a chat as
+// the join_url key of the conversation's metadata. A calendar event carries the
+// same link, so a call in the chat can be matched to its event.
+func (s *Store) SetConversationJoinURLContext(ctx context.Context, conversationID int64, joinURL string) error {
+	encoded, err := json.Marshal(joinURL)
+	if err != nil {
+		return fmt.Errorf("encode conversation join url: %w", err)
+	}
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		if existing, ok := metadata["join_url"]; ok && sameJSONValue(existing, encoded) {
+			return false, nil
+		}
+		metadata["join_url"] = encoded
+		return true, nil
+	})
+}
+
 // MarkConversationMemberCountUnknown records that a provider could not read a
 // conversation's roster, so later policy evaluation can tell an unresolved
 // roster from a conversation with no members. A count the provider did read
