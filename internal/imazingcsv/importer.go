@@ -539,8 +539,8 @@ func reconcileDuplicateOccurrences(
 	// share a candidate in CSV order; different evidence competing for the same
 	// occurrence stays unresolved. Each claim can leave a wildcard row with one
 	// match too.
-	// XOR retains the sole candidate's index as claimed matches are removed.
 	matchCounts := make([]int, len(plans))
+	// The XOR of matching indexes is the sole candidate only when the count is one.
 	matchIndexes := make([]int, len(plans))
 	for rowIndex := range plans {
 		if rowAssigned[rowIndex] {

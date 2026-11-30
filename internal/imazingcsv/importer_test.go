@@ -668,6 +668,27 @@ func TestImporterWildcardDuplicatePreservesForcedMatch(t *testing.T) {
 	assert.Equal(1, messageLabelCount(t, st, wildcardID, labelID))
 }
 
+func BenchmarkReconcileDuplicateOccurrencesOmittedStatus(b *testing.B) {
+	const base = "duplicate-group"
+	const count = 1000
+	plans := make([]*plannedMessage, count)
+	existing := make(map[string]store.MessageMetadataRecord, count)
+	for i := range plans {
+		delivered := fmt.Sprintf("delivery-%04d", i)
+		plans[i] = &plannedMessage{row: Row{DeliveredDate: delivered, Text: "ping"}}
+		existing[duplicateOccurrenceID(base, i)] = store.MessageMetadataRecord{
+			Metadata: sql.NullString{Valid: true, String: fmt.Sprintf(`{"status":"Delivered","delivered_date":%q,"text":"ping"}`, delivered)},
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		reconcileDuplicateOccurrences(base, plans, existing)
+	}
+	for i, plan := range plans {
+		require.Equal(b, duplicateOccurrenceID(base, i), plan.sourceMessageID)
+	}
+}
+
 func TestImporterManyDuplicatesOmitStatus(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	var rows [][]string
