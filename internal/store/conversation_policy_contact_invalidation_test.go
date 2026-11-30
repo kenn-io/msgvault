@@ -421,3 +421,72 @@ func TestCardDAVParticipantBindingRefreshesParticipantContext(t *testing.T) {
 	assertions.False(generation.Valid, "context that used the withdrawn email must be rebuilt")
 	assertions.Greater(afterUndo, afterBind)
 }
+
+// Splitting a merge can move a saved contact back to the restored person and
+// away from a chat participant that stays on the source person.
+func TestPersonSplitRefreshesRemainingParticipantContext(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	s, account, book := newCardDAVResourceStore(t)
+	ctx := t.Context()
+	const email = "split-contact@example.test"
+
+	// The card arrives before the participant, so its person has no members.
+	applyParticipantBindingCards(t, s, account, book,
+		remoteResource(book.CanonicalURL+"split.vcf", "split-contact", "Split Contact", email, "one"))
+	resource, err := s.GetCardDAVResourceContext(ctx, book.ID, book.CanonicalURL+"split.vcf")
+	requirements.NoError(err)
+	requirements.NotNil(resource.PersonID)
+	contact, err := s.GetPersonContext(ctx, *resource.PersonID)
+	requirements.NoError(err)
+	requirements.Empty(contact.ParticipantIDs)
+
+	source, err := s.GetOrCreateSource("beeper", "split-context")
+	requirements.NoError(err)
+	room, err := s.EnsureConversation(ctx, source.ID, "full-room", "Full room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "full-room", conversationpolicy.Full))
+	participantID, err := s.EnsureParticipantContext(ctx, email, "", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(ctx, room, participantID, "member"))
+	local, _, err := s.CreatePersonFromParticipantContext(ctx, participantID)
+	requirements.NoError(err)
+	messageID, err := s.UpsertMessageContext(ctx, &store.Message{
+		SourceID: source.ID, ConversationID: room,
+		SourceMessageID: "split-context", MessageType: "beeper",
+	})
+	requirements.NoError(err)
+
+	eligible := func() bool {
+		var value bool
+		requirements.NoError(s.DB().QueryRowContext(ctx, s.Rebind(`SELECT `+
+			store.FullParticipantValueWhere("p.id", "'email'", "p.email_address")+
+			` FROM participants p WHERE p.id=?`), participantID).Scan(&value))
+		return value
+	}
+	merged, err := s.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: local.ID, AbsorbedID: contact.ID,
+		ExpectedSurvivorRevision: local.Revision, ExpectedAbsorbedRevision: contact.Revision,
+		IdempotencyKey: "split-context-merge", Actor: "test",
+	})
+	requirements.NoError(err)
+	requirements.True(eligible(), "the merged contact supports the participant's email")
+	requirements.NoError(s.SetEmbedGen(ctx, []int64{messageID}, 73))
+	var before int64
+	requirements.NoError(s.DB().QueryRowContext(ctx, s.Rebind(
+		`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&before))
+
+	_, err = s.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+		ExpectedSourceRevision: merged.Person.Revision,
+		IdempotencyKey:         "split-context-split", Actor: "test",
+	})
+	requirements.NoError(err)
+	assertions.False(eligible(), "the split moves the contact away from the participant")
+	var generation sql.NullInt64
+	var after int64
+	requirements.NoError(s.DB().QueryRowContext(ctx, s.Rebind(
+		`SELECT embed_gen,embedding_revision FROM messages WHERE id=?`), messageID).Scan(&generation, &after))
+	assertions.False(generation.Valid, "context built with the withdrawn email must be rebuilt")
+	assertions.Greater(after, before)
+}

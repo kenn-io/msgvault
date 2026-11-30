@@ -369,7 +369,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	changed, err := s.linkPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -408,6 +408,11 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 	}
 	err = writeTx(ctx, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		// Binding rebuilds message context, so take this lock before message
+		// and person rows, as recipient replacement does.
+		if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
 			return err
 		}
 		if guard != nil {
@@ -545,7 +550,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				if err != nil {
 					return err
 				}
-				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+				changed, err = s.linkPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
 			}
 			if err != nil {
 				return err

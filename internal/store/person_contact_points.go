@@ -301,6 +301,12 @@ func (s *Store) invalidatePersonLinkedParticipantContextTx(
 	if len(participantIDs) == 0 {
 		return nil
 	}
+	// Explicit link, split and binding transactions take this lock right
+	// after the identity lock; taking it again here is free and keeps the
+	// CardDAV cleanup paths serialized with recipient replacement as well.
+	if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
+		return err
+	}
 	return s.invalidateContextualParticipantMessagesTx(ctx, tx, participantIDs)
 }
 

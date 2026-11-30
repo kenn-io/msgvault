@@ -52,6 +52,11 @@ func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, 
 			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 				return err
 			}
+			// Binding changes rebuild message context; take this lock before
+			// message and person rows, as recipient replacement does.
+			if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
+				return err
+			}
 		}
 		plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, options.Undo, false)
 		if err != nil {
@@ -255,7 +260,7 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		return err
 	}
 	for _, binding := range plan.add {
-		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
+		if _, err := s.linkPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
 			return err
 		}
 		changed[binding.personID] = struct{}{}
