@@ -485,6 +485,20 @@ func (imp *Importer) stageCatalogContainers(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("stage Discord catalog metadata: %w", err)
 	}
+	// A new room gets its first policy tier under the exclusive policy lock,
+	// which the source transaction's shared lock would block. Create new
+	// rooms first; the transaction then updates every room under the shared
+	// lock.
+	for _, container := range containers {
+		if _, exists := existingMetadata[container.Channel.ID]; exists {
+			continue
+		}
+		if _, err := imp.store.EnsureConversationWithTypeContext(ctx,
+			sourceID, container.Channel.ID, discordConversationType, container.Channel.Name,
+		); err != nil {
+			return nil, fmt.Errorf("stage Discord container %s: create conversation: %w", container.Channel.ID, err)
+		}
+	}
 	if err := imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		for i, container := range containers {
 			conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx,

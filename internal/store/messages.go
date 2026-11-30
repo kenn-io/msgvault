@@ -4848,6 +4848,11 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 	if id, ok, err := s.ensureClassifiedConversationContext(ctx, sourceID, providerID, conversationType, title, legacy); err != nil || ok {
 		return id, err
 	}
+	// Classifying a new room takes the exclusive policy lock. A transaction
+	// that already holds the shared lock would wait on itself.
+	if tx := writableSnapshot(ctx, s.db.DB); tx != nil && tx.conversationPolicyShared {
+		return 0, errors.New("create a new conversation before its source write transaction")
+	}
 	var id int64
 	err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
 		var err error
