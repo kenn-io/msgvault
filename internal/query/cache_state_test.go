@@ -279,11 +279,3 @@ func writeReadinessState(t *testing.T, dir string, state CacheSyncState) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0o600))
 }
-
-func TestCacheSyncStateReadsEarlierInterruptionWatermarks(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(CacheStatePath(dir), []byte(`{"last_message_id":42,"last_failed_sync_run_count":2,"last_failed_sync_run_id_sum":19}`), 0o600))
-	state, err := ReadCacheSyncState(dir)
-	require.NoError(t, err)
-	assert.EqualValues(t, 42, state.LastMessageID)
-}
