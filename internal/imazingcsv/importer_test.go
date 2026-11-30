@@ -714,6 +714,7 @@ func TestReconcileDuplicateOccurrencesSuccessiveWildcardClaims(t *testing.T) {
 	})
 }
 
+// BenchmarkReconcileDuplicateOccurrencesOmittedStatus measures matching without a timing threshold.
 func BenchmarkReconcileDuplicateOccurrencesOmittedStatus(b *testing.B) {
 	const base = "duplicate-group"
 	const count = 1000
