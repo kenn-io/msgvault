@@ -1052,7 +1052,7 @@ func TestImportRetriesSharedFileAfterFailedOccurrence(t *testing.T) {
 	secondPath := "/files-pri/T01-F_SHARED/available.pdf"
 	file := func(path string) map[string]any {
 		return map[string]any{"id": "F_SHARED", "name": "plan.pdf", "mimetype": "application/pdf", "size": 5,
-			"url_private": "https://files.slack.com" + path, "permalink": "https://testers.slack.com/files/F_SHARED"}
+			"url_private": "https://files.slack.com" + path, "permalink": "https://workspace.example/files/F_SHARED"}
 	}
 	// History pages serve newest first.
 	f.conv("C01").Msgs[7].Files = []map[string]any{file(firstPath)}
