@@ -13,15 +13,17 @@ import (
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
-type hiddenTextCountingDriver struct{ count *atomic.Int64 }
+type hiddenTextCountingConnector struct {
+	driver.Connector
+	count *atomic.Int64
+}
 
-func (d hiddenTextCountingDriver) Open(name string) (driver.Conn, error) {
-	inner := &sqlite3.SQLiteDriver{ConnectHook: sqliteutil.RegisterFunctions}
-	conn, err := inner.Open(name)
+func (c hiddenTextCountingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &hiddenTextCountingConn{SQLiteConn: conn.(*sqlite3.SQLiteConn), count: d.count}, nil
+	return &hiddenTextCountingConn{SQLiteConn: conn.(*sqlite3.SQLiteConn), count: c.count}, nil
 }
 
 type hiddenTextCountingConn struct {
@@ -41,9 +43,8 @@ func TestHiddenTextBackfillBatchesBodyReads(t *testing.T) {
  INSERT INTO message_bodies(message_id,body_html) SELECT id,CASE WHEN id=101 THEN '<div hidden>hidden</div>' ELSE '<p>visible</p>' END FROM messages WHERE id>=2`)
 	require.NoError(t, err)
 	var count atomic.Int64
-	sql.Register(t.Name(), hiddenTextCountingDriver{count: &count})
-	db, err := sql.Open(t.Name(), st.dbPath+testSQLiteParams)
-	require.NoError(t, err)
+	connector := &rfc822IDBackfillSQLiteConnector{driver: &sqlite3.SQLiteDriver{ConnectHook: sqliteutil.RegisterFunctions}, dsn: st.dbPath + testSQLiteParams}
+	db := sql.OpenDB(hiddenTextCountingConnector{Connector: connector, count: &count})
 	original := st.db
 	st.db = newLoggedDB(db, st.dialect.Rebind)
 	t.Cleanup(func() { require.NoError(t, db.Close()); st.db = original })
