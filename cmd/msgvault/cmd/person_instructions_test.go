@@ -89,7 +89,12 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 	t.Cleanup(httpSrv.Close)
 	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: httpSrv.URL, AllowInsecure: true}})
 	personID := strconv.FormatInt(person.ID, 10)
+	point, err := st.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressEmail, OriginalValue: "alice.work@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser}})
+	require.NoError(err)
+	until := time.Now().UTC().AddDate(0, 0, 2).Format(time.DateOnly)
+
 	for _, args := range [][]string{
+		{"add", personID, "--kind", "timing", "--text", "avoid calls", "--until", ""},
 		{"add", personID, "--kind", "fax", "--text", "avoid calls"},
 		{"add", personID, "--kind", "timing", "--text", "avoid calls", "--until", time.Now().UTC().AddDate(0, 0, 185).Format(time.DateOnly)},
 	} {
@@ -97,7 +102,7 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 		require.Error(err)
 	}
 	assert.Positive(requests.Load())
-	output, err := runInstructionCommand(ctx, t, "add", personID, "--kind", "address_as", "--text", "call me iPhone", "--value", "Vee")
+	output, err := runInstructionCommand(ctx, t, "add", personID, "--kind", "address_as", "--text", "call me iPhone", "--value", "Vee", "--contact-point", strconv.FormatInt(point.Envelope.ID, 10), "--until", until)
 	require.NoError(err)
 	assert.Contains(output, "address_as")
 	assert.Contains(output, "active")
@@ -105,6 +110,11 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 	rows, err := st.ListPersonInstructionsContext(t.Context(), person.ID, store.PersonInstructionFilter{})
 	require.NoError(err)
 	require.Len(rows, 1)
+	require.NotNil(rows[0].ContactPointID)
+	assert.Equal(point.Envelope.ID, *rows[0].ContactPointID)
+	require.NotNil(rows[0].ValidUntil)
+	assert.Equal(until+"T00:00:00Z", rows[0].ValidUntil.Format(time.RFC3339))
+
 	output, err = runInstructionCommand(ctx, t, "list", personID)
 	require.NoError(err)
 	assert.Contains(output, "ID")

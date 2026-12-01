@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 func newInstructionAPIFixture(t *testing.T) (*Server, *store.Store, *store.Person) {
@@ -71,6 +72,14 @@ func TestPersonInstructionsHTTPOwnerRoundTrip(t *testing.T) {
 	var rejectedResult store.PersonInstructionDecisionResult
 	require.NoError(json.Unmarshal(rejected.Body.Bytes(), &rejectedResult))
 	assert.Equal(personfacts.InstructionStatusRejected, rejectedResult.Instruction.Status)
+	// Person-scoped topic instructions have required but empty scope and value fields.
+	topic := doRequest(t, srv.Router(), http.MethodPost, path, []byte(`{"kind":"topic","text":"Avoid work discussions"}`), nil)
+	require.Equal(http.StatusCreated, topic.Code, topic.Body.String())
+	var clientRow generated.PersonInstruction
+	require.NoError(json.Unmarshal(topic.Body.Bytes(), &clientRow))
+	assert.Empty(clientRow.ScopeKey)
+	assert.Empty(clientRow.ValueText)
+	require.NoError(clientRow.Validate())
 
 }
 func TestPersonInstructionsHTTPMapsErrors(t *testing.T) {
