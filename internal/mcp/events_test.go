@@ -236,7 +236,7 @@ func TestEventsLegacyDoNotReachBackend(t *testing.T) {
 
 func TestDelegatedHTTPEventsDoNotReachBackend(t *testing.T) {
 	backend := &eventTestBackend{}
-	h, closeHandler := NewHTTPHandler(ServeOptions{Events: backend, DelegatedOnly: true}, HTTPOptions{})
+	h, closeHandler := NewHTTPHandler(ServeOptions{Events: backend, DelegatedOnly: true}, HTTPOptions{APIKey: "fixture-key", AllowWrites: true})
 	defer closeHandler()
 	body := `{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(body))
@@ -244,11 +244,12 @@ func TestDelegatedHTTPEventsDoNotReachBackend(t *testing.T) {
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	r.Header.Set("Mcp-Protocol-Version", modernProtocolVersion)
 	r.Header.Set("Mcp-Method", "events/list")
+	r.Header.Set("Authorization", "Bearer fixture-key")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	assert.Contains(t, w.Body.String(), `"code":-32601`)
 	assert.Zero(t, backend.calls)
-	httpDiscovery := rawModernCall(t, ServeOptions{Events: &eventTestBackend{}, DelegatedOnly: true}, HTTPOptions{APIKey: "fixture-key"}, "server/discover", nil)
+	httpDiscovery := rawModernCall(t, ServeOptions{Events: &eventTestBackend{}, DelegatedOnly: true}, HTTPOptions{APIKey: "fixture-key", AllowWrites: true}, "server/discover", nil)
 	require.Nil(t, httpDiscovery.Error)
 	httpCaps, ok := httpDiscovery.Result["capabilities"].(map[string]any)
 	require.True(t, ok)
