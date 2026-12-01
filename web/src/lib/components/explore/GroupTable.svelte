@@ -403,8 +403,8 @@
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-page-error" role="alert">
           <span>{pageError}</span>
           {#if errorAction}
-              <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
-            {:else if hasMore}
+            <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
+          {:else if hasMore}
             <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
           {:else}
             <Button size="sm" surface="outline" label="Reload view" onclick={() => onRetry?.()} />
