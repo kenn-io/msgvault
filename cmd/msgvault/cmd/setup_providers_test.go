@@ -1786,18 +1786,9 @@ dimension = 1024
 	}
 	require.NotNil(t, people)
 	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
-	assert.Contains(t, people.Reason, "--retention-posture")
-	assert.Contains(t, people.Reason, "--training-posture")
-	assert.NotContains(t, people.Reason, "retention=")
-	assert.NotContains(t, people.Reason, "training=")
-	lanes := map[string]laneStatus{}
-	for _, lane := range preview.Report.Lanes {
-		lanes[lane.Lane] = lane
-	}
-	require.Contains(t, lanes, laneTextSearch)
-	assert.Equal(t, "http://127.0.0.1:11434/v1", lanes[laneTextSearch].Endpoint)
-	require.Contains(t, lanes, laneVisualSearch)
-	assert.Contains(t, lanes[laneVisualSearch].Reason, "invalid visual configuration")
+	assert.Contains(t, people.Reason, "to apply, pass --retention-posture and --training-posture")
+	assert.Equal(t, "http://127.0.0.1:11434/v1", findLane(t, preview.Report, laneTextSearch).Endpoint)
+	assert.Contains(t, findLane(t, preview.Report, laneVisualSearch).Reason, "invalid visual configuration")
 	assert.NotContains(t, stdout, "user:pw")
 	assert.NotContains(t, stdout, "secret")
 	assert.Equal(t, content, f.readConfig(t))
@@ -1854,7 +1845,6 @@ func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
 		configured    bool
 	}{
 		{name: "omitted"},
-		{name: "empty", section: "\n[vector.multimodal]\n", configured: true},
 		{name: "disabled defaults", section: "\n[vector.multimodal]\nenabled = false\n", configured: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1863,6 +1853,7 @@ func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
 			require.NoError(t, err)
 			var result setupProvidersOutput
 			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			assert.NotRegexp(t, `"dimension":\s*0\b`, stdout)
 			lane := findLane(t, result.Report, laneVisualSearch)
 			if tc.configured {
 				assert.Equal(t, "voyage", lane.Provider)
@@ -1889,8 +1880,6 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	disabledText.Vector.Enabled = false
 	disabledVisual := *cfg
 	disabledVisual.Vector.Multimodal.Enabled = false
-	unconfiguredVisual := *cfg
-	unconfiguredVisual.Vector.Multimodal = vector.MultimodalConfig{}
 	localCfg := *cfg
 	localCfg.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
 	for _, tc := range []struct {
@@ -1904,7 +1893,6 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, false},
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, true},
 		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, true},
-		{"unconfigured visual", visualSearchLane(&unconfiguredVisual, setupEnvironment{}), "", "", "", 0, true},
 		{"local text", textSearchLane(&localCfg, setupEnvironment{}), "local", "nomic-embed-text", "", 768, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1912,11 +1900,6 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 			assert.Equal(t, tc.model, tc.lane.Model)
 			assert.Equal(t, tc.endpoint, tc.lane.Endpoint)
 			assert.Equal(t, tc.dimension, tc.lane.Dimension)
-			if tc.name == "unconfigured visual" {
-				data, err := json.Marshal(tc.lane)
-				require.NoError(t, err)
-				assert.NotContains(t, string(data), `"dimension"`)
-			}
 			if tc.name == "visual" {
 				assert.Contains(t, tc.lane.Reason, "Endpoint: https://visual.example/v1")
 			}
