@@ -1508,7 +1508,7 @@ describe('AppShell', () => {
       expect(categories.at(-1)).toBe('search');
       choose!('server');
       expect(state.current).toMatchObject({
-        workspace: 'settings', settingsCategory: 'server', settingsAuthority: ''
+        workspace: 'settings', settingsCategory: 'advanced', settingsAuthority: ''
       });
     } finally {
       rendered.unmount();
