@@ -173,15 +173,6 @@ func (s *Syncer) initAcquisitionReplay(ctx context.Context, sourceID, syncID int
 		return err
 	}
 	s.setAcquisitionReplay(syncID, ids)
-	return s.initUnresolvedAcquisitions(ctx, sourceID)
-}
-
-func (s *Syncer) initUnresolvedAcquisitions(ctx context.Context, sourceID int64) error {
-	ids, err := s.store.UnresolvedSyncItemIDs(ctx, sourceID)
-	if err != nil {
-		return err
-	}
-	s.unresolvedAcquisitions = ids
 	return nil
 }
 
@@ -194,9 +185,7 @@ func (s *Syncer) setAcquisitionReplay(syncID int64, ids []string) {
 }
 
 func (s *Syncer) acquisitionResolution(messageID string) *store.SyncRunItem {
-	_, pending := s.pendingAcquisitions[messageID]
-	_, unresolved := s.unresolvedAcquisitions[messageID]
-	if !pending && !unresolved {
+	if _, pending := s.pendingAcquisitions[messageID]; !pending {
 		return nil
 	}
 	return &store.SyncRunItem{
@@ -224,7 +213,6 @@ func (s *Syncer) settleAcquisition(messageID string) error {
 			return fmt.Errorf("resolve acquisition %q: %w", messageID, err)
 		}
 		delete(s.pendingAcquisitions, messageID)
-		delete(s.unresolvedAcquisitions, messageID)
 		delete(s.pendingAttachmentRepairs, messageID)
 	}
 	return nil
@@ -302,7 +290,7 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		sourceMessageID = "(unknown)"
 	}
 	errMsg := syncItemErrorMessage(err, kind)
-	err = s.store.RecordSyncRunItem(store.SyncRunItem{
+	return s.store.RecordSyncRunItem(store.SyncRunItem{
 		SyncRunID:       syncID,
 		SourceMessageID: sourceMessageID,
 		Phase:           phase,
@@ -310,10 +298,6 @@ func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kin
 		ErrorKind:       kind,
 		ErrorMessage:    errMsg,
 	})
-	if err == nil && s.unresolvedAcquisitions != nil && (phase == syncItemPhaseFetch || phase == syncItemPhaseIngest) && (status == store.SyncRunItemStatusError || status == store.SyncRunItemStatusSkipped) {
-		s.unresolvedAcquisitions[sourceMessageID] = struct{}{}
-	}
-	return err
 }
 
 func (s *Syncer) recordSyncItem(syncID int64, sourceMessageID, phase, status, kind string, err error) {

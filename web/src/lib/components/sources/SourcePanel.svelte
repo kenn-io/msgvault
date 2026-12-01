@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Disclosure, Button, Chip } from '@kenn-io/kit-ui';
+  import Pager from '../common/Pager.svelte';
   import { onMount, onDestroy, untrack, type Snippet } from 'svelte';
   import { getSettings, listUnresolvedSyncItems } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -38,12 +39,9 @@
   let cursors = $state<number[]>([]);
   let retryCursors: number[] | undefined;
   let itemController: AbortController | undefined;
+  const itemKey = $derived([source.id, ...[source.latest_sync, source.active_sync].flatMap(run => [run?.id, run?.status, run?.errors_count, run?.skipped_count])].join(':'));
   $effect(() => {
-    const id = source.id;
-    const runID = source.latest_sync?.id;
-    const status = source.latest_sync?.status;
-    const active = source.active_sync;
-    void id; void runID; void status; void active;
+    void itemKey;
     untrack(() => void loadItems());
   });
   async function loadItems(target = cursors): Promise<void> {
@@ -55,6 +53,10 @@
       const { data } = await listUnresolvedSyncItems({ sourceId: source.id }, before ? { before_id: before } : undefined, { ...client, signal: current.signal });
       if (current.signal.aborted) return;
       if (!data) throw new Error("Can't load failed items.");
+      if (target.length && data.items.length === 0) {
+        await loadItems([]);
+        return;
+      }
       unresolved = data;
       cursors = target;
       retryCursors = undefined;
@@ -81,7 +83,6 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
-  const otherErrors = $derived(latest?.item_errors?.filter(item => item.phase !== 'fetch' && item.phase !== 'ingest') ?? []);
   const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
@@ -162,15 +163,14 @@
         {#if itemError}<p class="failure" role="alert">{itemError}</p><Button size="sm" label="Retry" onclick={() => void loadItems(retryCursors)} />{/if}
         {#if !unresolved && itemLoading}<span class="muted">Loading…</span>
         {:else if unresolved?.total != null}
-          {@const count = unresolved.total + otherErrors.length}
+          {@const count = unresolved.total}
           {#if count > 0}
             <Disclosure variant="plain" class="item-errors">
               {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} failed{/snippet}
               <ul>
-                {#each otherErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
                 {#each unresolved.items as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
               </ul>
-              {#if cursors.length || unresolved.next_before_id}<div class="page-controls"><Button size="sm" label="Previous" disabled={cursors.length === 0 || itemLoading} onclick={previousPage} /><Button size="sm" label="Next" disabled={!unresolved.next_before_id || itemLoading} onclick={nextPage} /></div>{/if}
+              <Pager offset={cursors.length * 100} count={unresolved.items.length} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
           {/if}
         {:else if latest?.item_errors?.length}
@@ -194,12 +194,6 @@
     padding-left: var(--space-4);
     color: var(--text-danger);
     font-size: var(--font-size-xs);
-  }
-
-  .page-controls {
-    display: flex;
-    gap: var(--control-gap);
-    margin-top: var(--space-2);
   }
 
   .panel {

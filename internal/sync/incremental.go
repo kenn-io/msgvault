@@ -68,10 +68,6 @@ func (s *Syncer) incrementalWithRecovery(
 	if err != nil {
 		return nil, fmt.Errorf("find pending acquisition replays: %w", err)
 	}
-	unresolvedIDs, err := s.store.UnresolvedSyncItemIDs(ctx, source.ID)
-	if err != nil {
-		return nil, fmt.Errorf("find unresolved acquisitions: %w", err)
-	}
 
 	var predecessorID int64
 	var acquisition *recoveryCounts
@@ -103,7 +99,6 @@ func (s *Syncer) incrementalWithRecovery(
 	summary.SyncRunID = syncID
 
 	s.setAcquisitionReplay(syncID, pendingReplayIDs)
-	s.unresolvedAcquisitions = unresolvedIDs
 
 	// Defer failure handling — recover from panics and return as error
 	defer func() {

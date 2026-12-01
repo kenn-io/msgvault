@@ -230,7 +230,7 @@ The database rejects a `stored` row without `content_hash` and a
 
 **sync_runs / sync_run_items / sync_checkpoints / source_import_items** -- Sync and import state for resumability and diagnostics.
 
-For mail sources, the latest fetch or ingest outcome for each `source_message_id` remains unresolved while its status is `error` or `skipped`. A later `resolved` outcome clears it.
+For mail sources, the latest fetch or ingest outcome for each `source_message_id` remains unresolved while its status is `error` or `skipped`. A later `resolved` outcome clears it. Gmail messages that are gone or excluded by the user are omitted. Gmail replay uses the latest completed incremental run as its boundary.
 
 
 | Table | Purpose |
