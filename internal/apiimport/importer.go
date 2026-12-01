@@ -145,7 +145,15 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 			retErr = errors.Join(retErr, fmt.Errorf("release %s source: %w", i.kind, err))
 		}
 	}()
+	dirty := false
 	if item.Unchanged != nil {
+		latest, err := i.store.GetLatestSyncContext(ctx, source.ID, 0)
+		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+			return result, fmt.Errorf("lookup latest %s sync: %w", i.kind, err)
+		}
+		dirty = err == nil && latest.Status != store.SyncStatusCompleted
+	}
+	if item.Unchanged != nil && !dirty {
 		messageID, ok, err := item.Unchanged(ctx, i.store, source.ID)
 		if err != nil {
 			return result, err
@@ -198,6 +206,11 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 			i.refreshCache(context.WithoutCancel(ctx), label, source.ID, item.SourceMessageID)
 		}
 		return result, writeErr
+	}
+	if dirty {
+		if err := st.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
+			return result, fmt.Errorf("repair %s conversation stats: %w", i.kind, err)
+		}
 	}
 
 	if i.beforeCheckpoint != nil {

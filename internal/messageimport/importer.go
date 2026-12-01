@@ -53,7 +53,6 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var priorID int64
 	snapshot, err := BuildSnapshot(normalized)
 	if err != nil {
 		return Result{}, err
@@ -70,17 +69,15 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		},
 		SourceMessageID: snapshot.SourceMessageID,
 		Unchanged: func(ctx context.Context, st *store.Store, sourceID int64) (int64, bool, error) {
-			id, unchanged, err := checkUnchanged(ctx, st, sourceID, snapshot)
-			priorID = id
-			if err == nil && unchanged {
-				if err := st.RecomputeConversationStatsContext(ctx, sourceID); err != nil {
-					return id, true, fmt.Errorf("recompute source conversation stats: %w", err)
-				}
+			existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{snapshot.SourceMessageID})
+			if err != nil {
+				return 0, false, fmt.Errorf("lookup existing message: %w", err)
 			}
-			return id, unchanged, err
+			prior, ok := existing[snapshot.SourceMessageID]
+			return prior.ID, ok && storedMatches(ctx, st, prior, snapshot), nil
 		},
 		Write: func(ctx context.Context, st *store.Store, sourceID int64) (apiimport.Write, error) {
-			return persistChanged(ctx, st, sourceID, snapshot, priorID)
+			return persist(ctx, st, sourceID, snapshot)
 		},
 	})
 }
@@ -90,32 +87,18 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 // a replacement moved it, of the conversation it left. An unchanged retry
 // still refreshes them, which repairs a write interrupted before its stats.
 func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (apiimport.Write, error) {
-	priorID, unchanged, err := checkUnchanged(ctx, st, sourceID, snapshot)
-	if unchanged {
-		return apiimport.Write{MessageID: priorID}, recomputeStats(ctx, st, priorID, 0)
-	}
-	if err != nil {
-		return apiimport.Write{}, err
-	}
-	return persistChanged(ctx, st, sourceID, snapshot, priorID)
-}
-
-func checkUnchanged(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (int64, bool, error) {
 	existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{snapshot.SourceMessageID})
 	if err != nil {
-		return 0, false, fmt.Errorf("lookup existing message: %w", err)
+		return apiimport.Write{}, fmt.Errorf("lookup existing message: %w", err)
 	}
 	prior, existed := existing[snapshot.SourceMessageID]
 	if existed && storedMatches(ctx, st, prior, snapshot) {
-		return prior.ID, true, nil
+		write := apiimport.Write{MessageID: prior.ID}
+		return write, recomputeStats(ctx, st, prior.ID, 0)
 	}
-	return prior.ID, false, nil
-}
-
-func persistChanged(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot, priorID int64) (apiimport.Write, error) {
 	var priorConversationID int64
-	if priorID != 0 {
-		ref, err := st.MessageConversation(ctx, priorID)
+	if existed {
+		ref, err := st.MessageConversation(ctx, prior.ID)
 		if err != nil {
 			return apiimport.Write{}, fmt.Errorf("lookup existing message conversation: %w", err)
 		}
@@ -174,7 +157,7 @@ func persistChanged(ctx context.Context, st *store.Store, sourceID int64, snapsh
 	if err != nil {
 		return apiimport.Write{}, fmt.Errorf("persist message: %w", err)
 	}
-	write := apiimport.Write{MessageID: messageID, Created: priorID == 0, Changed: true}
+	write := apiimport.Write{MessageID: messageID, Created: !existed, Changed: true}
 	// The write has committed. Only this call knows the conversation a
 	// replacement left, so a canceled request must not skip its refresh.
 	return write, recomputeStats(context.WithoutCancel(ctx), st, messageID, priorConversationID)

@@ -57,6 +57,36 @@ func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestImporterChecksUnchangedAfterInterruptedSyncIsRepaired(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, "test import", Hooks{})
+	source, err := st.GetOrCreateSourceContext(t.Context(), "test_import", "local")
+	require.NoError(t, err)
+	syncID, err := st.StartSyncContext(t.Context(), source.ID, "test_import")
+	require.NoError(t, err)
+	require.NoError(t, st.FailSyncContext(t.Context(), syncID, "interrupted"))
+	checks, writes := 0, 0
+	item := Item{
+		Source: Source{Type: "test_import", Identifier: "local"},
+		Unchanged: func(context.Context, *store.Store, int64) (int64, bool, error) {
+			checks++
+			return 42, true, nil
+		},
+		Write: func(context.Context, *store.Store, int64) (Write, error) {
+			writes++
+			return Write{MessageID: 42}, nil
+		},
+	}
+	_, err = importer.Import(t.Context(), item)
+	require.NoError(t, err)
+	assert.Zero(t, checks)
+	assert.Equal(t, 1, writes)
+	_, err = importer.Import(t.Context(), item)
+	require.NoError(t, err)
+	assert.Equal(t, 1, checks)
+	assert.Equal(t, 1, writes)
+}
+
 func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
