@@ -13,52 +13,64 @@ import (
 )
 
 func TestOwnerInstructionNestedSplitOrders(t *testing.T) {
-	for _, detached := range []bool{false, true} {
-		for _, reverse := range []bool{false, true} {
-			t.Run(fmt.Sprintf("detached=%v/reverse=%v", detached, reverse), func(t *testing.T) {
-				st := testutil.NewTestStore(t)
-				people := []*store.Person{mustPromotedPerson(t.Context(), t, st, "first@example.com", "First"), mustPromotedPerson(t.Context(), t, st, "second@example.com", "Second"), mustPromotedPerson(t.Context(), t, st, "third@example.com", "Third")}
-				if detached {
-					for _, p := range people {
-						_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), p.ID)
-						require.NoError(t, err)
-						p.ParticipantIDs = nil
+	for _, confirmed := range []bool{false, true} {
+		for _, detached := range []bool{false, true} {
+			for _, reverse := range []bool{false, true} {
+				t.Run(fmt.Sprintf("confirmed=%v/detached=%v/reverse=%v", confirmed, detached, reverse), func(t *testing.T) {
+					st := testutil.NewTestStore(t)
+					people := []*store.Person{mustPromotedPerson(t.Context(), t, st, "first@example.com", "First"), mustPromotedPerson(t.Context(), t, st, "second@example.com", "Second"), mustPromotedPerson(t.Context(), t, st, "third@example.com", "Third")}
+					if detached {
+						for _, p := range people {
+							_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), p.ID)
+							require.NoError(t, err)
+							p.ParticipantIDs = nil
+						}
 					}
-				}
-				rows := make([]*store.PersonInstruction, 3)
-				for i, word := range []string{"Vee", "VEE", "vee"} {
-					until := time.Now().UTC().Add(time.Duration(i+1) * 24 * time.Hour).Truncate(time.Microsecond)
-					row, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: people[i].ID, Kind: personfacts.InstructionKindAddressAs, ValueText: word, Text: "Call me " + word, ValidUntil: &until, Actor: "owner"})
+					rows := make([]*store.PersonInstruction, 3)
+					for i, word := range []string{"Vee", "VEE", "vee"} {
+						until := time.Now().UTC().Add(time.Duration(i+1) * 24 * time.Hour).Truncate(time.Microsecond)
+						row, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: people[i].ID, Kind: personfacts.InstructionKindAddressAs, ValueText: word, Text: "Call me " + word, ValidUntil: &until, Actor: "owner"})
+						require.NoError(t, err)
+						rows[i] = row
+					}
+					first, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[1].ID)
 					require.NoError(t, err)
-					rows[i] = row
-				}
-				first, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[1].ID)
-				require.NoError(t, err)
-				second, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[2].ID)
-				require.NoError(t, err)
-				order := []int{0, 1}
-				if reverse {
-					order = []int{1, 0}
-				}
-				merges := []*store.PersonMergeResult{first, second}
-				for _, index := range order {
-					current, err := st.GetPerson(people[0].ID)
+
+					if confirmed {
+						current := testInstruction(t, st, rows[0].ID)
+						_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: current.ID, ExpectedRevision: current.Revision, Action: personfacts.InstructionActionConfirm, Actor: "owner"})
+						require.NoError(t, err)
+					}
+					second, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[2].ID)
 					require.NoError(t, err)
-					split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: current.ID, MergeID: merges[index].Merge.ID, ParticipantIDs: people[index+1].ParticipantIDs, ExpectedSourceRevision: current.Revision, IdempotencyKey: fmt.Sprintf("split-%d", index), Actor: "owner"})
-					require.NoError(t, err)
-					// Earlier-first bound splits retain main's non-exact lineage classification.
-					assert.Equal(t, detached || reverse || index == 0, split.ExactReversal)
-				}
-				if !detached && !reverse {
-					return
-				}
-				for _, before := range rows {
-					after := testInstruction(t, st, before.ID)
-					assert.Equal(t, before.Text, after.Text)
-					require.NotNil(t, after.ValidUntil)
-					assert.True(t, before.ValidUntil.Equal(*after.ValidUntil))
-				}
-			})
+					order := []int{0, 1}
+					if reverse {
+						order = []int{1, 0}
+					}
+					merges := []*store.PersonMergeResult{first, second}
+					for _, index := range order {
+						current, err := st.GetPerson(people[0].ID)
+						require.NoError(t, err)
+						split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: current.ID, MergeID: merges[index].Merge.ID, ParticipantIDs: people[index+1].ParticipantIDs, ExpectedSourceRevision: current.Revision, IdempotencyKey: fmt.Sprintf("split-%d", index), Actor: "owner"})
+						require.NoError(t, err)
+						// Earlier-first bound splits retain main's non-exact lineage classification.
+						assert.Equal(t, detached || reverse || index == 0, split.ExactReversal)
+					}
+					if !detached && !reverse {
+						return
+					}
+					for _, before := range rows {
+						after := testInstruction(t, st, before.ID)
+						want := before
+						if confirmed && before.ID == rows[0].ID {
+							want = rows[1]
+						}
+						assert.Equal(t, want.Text, after.Text)
+						require.NotNil(t, after.ValidUntil)
+						assert.True(t, want.ValidUntil.Equal(*after.ValidUntil))
+					}
+				})
+			}
 		}
 	}
 }

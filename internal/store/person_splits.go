@@ -1153,6 +1153,11 @@ func (s *Store) effectivePersonInstructionRestoreBaselineTx(
 		}
 		before := personSplitSnapshotColumnsByName(original.Columns)
 		after := personSplitSnapshotColumnsByName(post.Columns)
+		// An intervening owner decision owns the whole wording and validity,
+		// including values the owner confirmed without changing them.
+		if personSplitInstructionLifecycleChanged(personSplitSnapshotColumnsByName(baseline.Columns), after) {
+			continue
+		}
 		for i := range baseline.Columns {
 			column := &baseline.Columns[i]
 			if !personMergeInstructionBaselineColumn(column.Name) {

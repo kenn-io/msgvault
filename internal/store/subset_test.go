@@ -6347,7 +6347,7 @@ func TestSubsetPreservesInstructionHistoryAndMissingScope(t *testing.T) {
 	assert.Equal(split.SourcePerson.ID, copied.PersonID)
 	assert.Nil(copied.ContactPointID, "the contact belongs to a person omitted from the subset")
 	assert.True(copied.ScopeMissing)
-	assert.Equal(personfacts.NormalizeInstructionText(editedText), copied.Text)
+	assert.Equal(editedText, copied.Text)
 
 	var copiedScope personInstructionScopeIdentity
 	require.NoError(json.Unmarshal([]byte(copied.ScopeKey), &copiedScope))

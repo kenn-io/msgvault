@@ -91,7 +91,7 @@ func newPersonInstructionsCommand() *cobra.Command {
 			}
 			body.ContactPointID = &contact
 		}
-		if until != "" {
+		if cmd.Flags().Changed("until") {
 			date, err := time.Parse(time.DateOnly, until)
 			if err != nil {
 				return usageErr(cmd, fmt.Errorf("until must be YYYY-MM-DD: %w", err))
