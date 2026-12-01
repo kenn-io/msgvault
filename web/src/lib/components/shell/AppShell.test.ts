@@ -3190,7 +3190,7 @@ function settingsWithLeaveGuard(client: ReturnType<typeof createAPIClient>) {
   return createRawSnippet<Parameters<NonNullable<ComponentProps<typeof AppShell>['settings']>>>((...args) => {
     const registerLeave = getContext('msgvault:hold-settings-leave');
     return { render: () => '<div></div>', setup: element => {
-      const component = mount(SettingsWorkspace, { target: element, props: { client, operationsController: args[8](), category: 'server' },
+      const component = mount(SettingsWorkspace, { target: element, props: { client, operationsController: args[8](), category: 'advanced' },
         context: new Map([['msgvault:hold-settings-leave', registerLeave]]) });
       return () => { void unmount(component); };
     } };
