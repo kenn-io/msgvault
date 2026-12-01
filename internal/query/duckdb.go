@@ -2106,28 +2106,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 			ORDER BY %s
 			LIMIT ? OFFSET ?
 		),
-		msg_sender AS (
-			SELECT mr.message_id,
-				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
-				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
-				   FIRST(COALESCE(p.phone_number, '')) as from_phone
-			FROM mr
-			JOIN p ON p.id = mr.participant_id
-			WHERE mr.recipient_type = 'from'
-			  AND mr.message_id IN (SELECT id FROM filtered_msgs)
-			GROUP BY mr.message_id
-		),
-		direct_sender AS (
-			SELECT msg.id as message_id,
-				   COALESCE(p.email_address, '') as from_email,
-				   `+directSenderNameExpr("p", "")+` as from_name,
-				   COALESCE(p.phone_number, '') as from_phone
-			FROM msg
-			JOIN filtered_msgs fm ON fm.id = msg.id
-			JOIN p ON p.id = msg.sender_id
-			WHERE msg.sender_id IS NOT NULL
-			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
-		)
+		%s
 		SELECT
 			msg.id,
 			CAST(msg.source_id AS BIGINT) as source_id,
@@ -2153,7 +2132,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		ORDER BY %s
-	`, e.parquetCTEs(), where, orderBy, orderBy)
+	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), orderBy)
 
 	args = append(args, limit, filter.Pagination.Offset)
 
@@ -2827,6 +2806,35 @@ var RequiredParquetDirs = []string{
 	identityindex.DatasetMeetingGroups,
 }
 
+// duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
+func duckDBSenderCTEs(scope string) string {
+	recipientScope, directScope := "", ""
+	if scope != "" {
+		recipientScope = " AND mr.message_id IN (SELECT id FROM " + scope + ")"
+		directScope = " AND msg.id IN (SELECT id FROM " + scope + ")"
+	}
+	return `msg_sender AS (
+			SELECT mr.message_id,
+				   FIRST(` + identityindex.SenderAddressExpr("mr", "p") + `) as from_email,
+				   FIRST(` + recipientNameExpr("mr", "p") + `) as from_name,
+				   FIRST(COALESCE(p.phone_number, '')) as from_phone
+			FROM mr
+			JOIN p ON p.id = mr.participant_id
+			WHERE mr.recipient_type = 'from'` + recipientScope + `
+			GROUP BY mr.message_id
+		),
+		direct_sender AS (
+			SELECT msg.id as message_id,
+				   COALESCE(p.email_address, '') as from_email,
+				   ` + directSenderNameExpr("p", "") + ` as from_name,
+				   COALESCE(p.phone_number, '') as from_phone
+			FROM msg
+			JOIN p ON p.id = msg.sender_id
+			WHERE msg.sender_id IS NOT NULL` + directScope + `
+			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
+		)`
+}
+
 // SearchFast searches message metadata in Parquet files (no body text).
 // This is much faster than FTS search for large archives.
 // Searches subject, snippet, and sender/recipient metadata (case-insensitive).
@@ -3052,7 +3060,7 @@ func (e *DuckDBEngine) dropSearchCache() {
 
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
-func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats bool) (*SearchFastResult, error) {
+func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool) (*SearchFastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -3077,7 +3085,8 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 			JOIN lbl ON lbl.id = ml.label_id
 			WHERE ml.message_id IN (SELECT id FROM page)
 			GROUP BY ml.message_id
-		)
+		),
+		%s
 		SELECT
 			sm.id,
 			CAST(sm.source_id AS BIGINT) as source_id,
@@ -3086,9 +3095,9 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 			COALESCE(c.source_conversation_id, '') as source_conversation_id,
 			sm.subject,
 			sm.snippet,
-			sm.from_email,
-			sm.from_name,
-			COALESCE(sm.from_phone, '') as from_phone,
+			COALESCE(ms.from_email, ds.from_email, ''),
+			COALESCE(ms.from_name, ds.from_name, ''),
+			COALESCE(ms.from_phone, ds.from_phone, ''),
 			sm.sent_at,
 			sm.size_estimate,
 			sm.has_attachments,
@@ -3100,11 +3109,13 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 			COALESCE(c.title, '') as conv_title
 		FROM %s sm
 		JOIN page p ON p.id = sm.id
+		LEFT JOIN msg_sender ms ON ms.message_id = sm.id
+		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
 		LEFT JOIN att ON att.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
 		ORDER BY sm.sent_at DESC, sm.id DESC
-	`, e.parquetCTEs(), e.searchCacheTable, e.searchCacheTable)
+	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, duckDBSenderCTEs("page"), e.searchCacheTable)
 
 	rows, err := e.db.QueryContext(ctx, pageQuery, limit, offset)
 	if err != nil {
@@ -3221,10 +3232,10 @@ func (e *DuckDBEngine) computeSearchStats(ctx context.Context) *TotalStats {
 }
 
 // SearchFastWithStats performs a single-scan fast search with temp table materialization.
-// It denormalizes matching messages (with sender info) into a temp table using one
+// It denormalizes matching messages into a temp table using one
 // Parquet scan, then reuses the in-memory temp table for count, pagination, and stats
-// — eliminating all subsequent msg Parquet reads. Only small page-scoped lookups
-// into label/attachment Parquet tables remain.
+// — avoiding repeated scans for matching messages. Labels and sender fields
+// are loaded for the returned page.
 //
 // The temp table is cached internally: if the same search conditions+args are
 // requested again (e.g. pagination), the Parquet scan is skipped and the page
@@ -3281,7 +3292,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return e.searchPageFromCache(ctx, limit, offset, includeStats)
+		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
 	}
 
 	// Cache miss — drop old cache and materialize fresh.
@@ -3291,41 +3302,23 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	seq := e.tempTableSeq.Add(1)
 	tempTable := fmt.Sprintf("_search_matches_%d", seq)
 
+	senderCTEs, senderJoins := "", ""
+	if q.HasTextTerms() {
+		senderCTEs = "," + duckDBSenderCTEs("")
+		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
+	}
+
 	// Phase 1: Materialize matching messages into temp table (single Parquet scan).
-	// Stores all columns needed by later phases so they never re-read msg Parquet.
-	// The msg_sender CTE is required because buildSearchConditions references ms.from_email.
+	// Text searches join sender fields only to evaluate their conditions.
 	materializeQuery := fmt.Sprintf(`
 		CREATE TEMP TABLE %s AS
-		WITH %s,
-		msg_sender AS (
-			SELECT mr.message_id,
-				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
-				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
-				   FIRST(COALESCE(p.phone_number, '')) as from_phone
-			FROM mr
-			JOIN p ON p.id = mr.participant_id
-			WHERE mr.recipient_type = 'from'
-			GROUP BY mr.message_id
-		),
-		direct_sender AS (
-			SELECT msg.id as message_id,
-				   COALESCE(p.email_address, '') as from_email,
-				   `+directSenderNameExpr("p", "")+` as from_name,
-				   COALESCE(p.phone_number, '') as from_phone
-			FROM msg
-			JOIN p ON p.id = msg.sender_id
-			WHERE msg.sender_id IS NOT NULL
-			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
-		)
+		WITH %s%s
 		SELECT
 			msg.id,
 			COALESCE(msg.source_message_id, '') as source_message_id,
 			COALESCE(msg.conversation_id, 0) as conversation_id,
 			COALESCE(msg.subject, '') as subject,
 			COALESCE(msg.snippet, '') as snippet,
-			COALESCE(ms.from_email, ds.from_email, '') as from_email,
-			COALESCE(ms.from_name, ds.from_name, '') as from_name,
-			COALESCE(ms.from_phone, ds.from_phone, '') as from_phone,
 			msg.sent_at,
 			COALESCE(CAST(msg.size_estimate AS BIGINT), 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
@@ -3334,10 +3327,9 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 			CAST(msg.source_id AS BIGINT) as source_id,
 			COALESCE(msg.message_type, '') as message_type
 		FROM msg
-		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
-		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
+		%s
 		WHERE %s
-	`, tempTable, e.parquetCTEsWithCold(q.IncludeCold), strings.Join(conditions, " AND "))
+	`, tempTable, e.parquetCTEsWithCold(q.IncludeCold), senderCTEs, senderJoins, strings.Join(conditions, " AND "))
 
 	if _, err := e.db.ExecContext(ctx, materializeQuery, args...); err != nil {
 		return nil, fmt.Errorf("materialize search matches: %w", err)
@@ -3374,7 +3366,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	e.searchCacheKey = cacheKey
 
 	// Phase 3: Paginated results from cached temp table.
-	return e.searchPageFromCache(ctx, limit, offset, includeStats)
+	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
 }
 
 // buildSearchConditions builds WHERE conditions for search queries.
