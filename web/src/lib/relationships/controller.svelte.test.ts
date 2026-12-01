@@ -1498,3 +1498,31 @@ it('keeps the chosen People order on later pages', async () => {
   expect(controller.listRows.map((row) => 'id' in row ? row.id : null)).toEqual([1, 2]);
   controller.destroy();
 });
+
+
+it.each([
+  { target: 'cluster:1', path: '/api/v1/participants/1', detail: person(1) },
+  { target: 'domain:example.com', path: '/api/v1/domains/example.com', detail: domainSummary('example.com') },
+])('refreshes the open $target and list after a cache build', async ({ target, path, detail }) => {
+  let built = false;
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const requestPath = pathOf(request);
+    if (requestPath === '/api/v1/cli/build-cache') { built = true; return new Response('{"type":"complete"}\n'); }
+    if (requestPath === '/api/v1/relationships') return built ? Response.json({ rows: [relationshipRow(1, 'Person 1'), relationshipRow(2, 'Person 2')] }) : Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 });
+    if (requestPath === path) return built ? Response.json(detail) : Response.json({ error: 'analytical_cache_unavailable', message: 'The committed analytical cache is unavailable' }, { status: 503 });
+    return Response.json({ rows: [] });
+  });
+  const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
+  try {
+    await controller.openTarget(target, {});
+    await controller.loadList({});
+    fetchFn.mockClear();
+    await controller.buildPeopleList();
+    expect(controller.detail).toMatchObject(detail);
+    expect(controller.activityRevision).toBe(1);
+    expect(controller.listRows).toHaveLength(2);
+    expect(fetchFn.mock.calls.map(([input]) => pathOf(input as Request))).toContain(path);
+    expect(fetchFn.mock.calls.map(([input]) => pathOf(input as Request))).not.toContain('/api/v1/participants/2');
+  } finally { controller.destroy(); }
+});
