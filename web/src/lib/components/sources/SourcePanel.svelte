@@ -34,6 +34,7 @@
   let itemError = $state('');
   let itemLoading = $state(false);
   let cursors = $state<number[]>([]);
+  let retryCursors: number[] | undefined;
   let itemController: AbortController | undefined;
   $effect(() => {
     const id = source.id;
@@ -43,27 +44,31 @@
     void id; void runID; void status; void active;
     untrack(() => void loadItems());
   });
-  async function loadItems(): Promise<void> {
+  async function loadItems(target = cursors): Promise<void> {
     itemController?.abort();
     const current = itemController = new AbortController();
     itemLoading = true;
     try {
-      const before = cursors.at(-1);
+      const before = target.at(-1);
       const { data } = await listUnresolvedSyncItems({ sourceId: source.id }, before ? { before_id: before } : undefined, { ...client, signal: current.signal });
       if (current.signal.aborted) return;
       if (!data) throw new Error("Can't load failed items.");
       unresolved = data;
+      cursors = target;
+      retryCursors = undefined;
       itemError = '';
     } catch (cause) {
-      if (!current.signal.aborted) itemError = cause instanceof Error ? cause.message : "Can't load failed items.";
+      if (!current.signal.aborted) {
+        retryCursors = target;
+        itemError = cause instanceof Error ? cause.message : "Can't load failed items.";
+      }
     } finally { if (!current.signal.aborted) itemLoading = false; }
   }
   function nextPage(): void {
-    if (unresolved?.next_before_id) { cursors = [...cursors, unresolved.next_before_id]; void loadItems(); }
+    if (unresolved?.next_before_id) void loadItems([...cursors, unresolved.next_before_id]);
   }
   function previousPage(): void {
-    cursors = cursors.slice(0, -1);
-    void loadItems();
+    void loadItems(cursors.slice(0, -1));
   }
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const title = $derived(source.display_name || source.identifier);
@@ -144,7 +149,7 @@
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run)}</span></li>
           {/each}
         </ul>
-        {#if itemError}<p class="failure" role="alert">{itemError}</p><Button size="sm" label="Retry" onclick={() => void loadItems()} />{/if}
+        {#if itemError}<p class="failure" role="alert">{itemError}</p><Button size="sm" label="Retry" onclick={() => void loadItems(retryCursors)} />{/if}
         {#if !unresolved && itemLoading}<span class="muted">Loading…</span>
         {:else if unresolved?.total != null}
           {@const count = unresolved.total + otherErrors.length}

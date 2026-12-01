@@ -9713,6 +9713,8 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, err)
 	other, err := st.GetOrCreateSource("slack", "workspace")
 	require.NoError(t, err)
+	imap, err := st.GetOrCreateSource("imap", "imap@example.com")
+	require.NoError(t, err)
 	run, err := st.StartSync(mail.ID, "full")
 	require.NoError(t, err)
 	for i := range 101 {
@@ -9744,6 +9746,11 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&nonMail))
 	assert.Nil(t, nonMail.Total)
 	assert.Empty(t, nonMail.Items)
+	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", imap.ID))
+	require.Equal(t, http.StatusOK, w.Code)
+	var imapResult UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&imapResult))
+	assert.Nil(t, imapResult.Total)
 	assert.Equal(t, http.StatusBadRequest, get(path+"?before_id=no").Code)
 	assert.Equal(t, http.StatusNotFound, get("/api/v1/sources/999999/unresolved-items").Code)
 }

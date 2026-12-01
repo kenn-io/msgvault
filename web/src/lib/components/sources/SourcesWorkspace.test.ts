@@ -65,6 +65,26 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  it('keeps the previous page after a failed next request and retry', async () => {
+    let fail = true;
+    const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => {
+      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
+      const before = url.searchParams.get('before_id');
+      if (before && fail) { fail = false; return Response.json({ error: 'unavailable' }, { status: 500 }); }
+      const id = before ? 'second' : 'first';
+      return Response.json({ total: 200, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-19T10:00:00Z' }], next_before_id: before ? null : 100 });
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByText('200 items failed'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByRole('alert');
+    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findAllByText('second');
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await screen.findAllByText('first');
+  });
+
   it('pages through unresolved mail items', async () => {
     const latest = run('completed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_failed', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
     const fetchFn = api([source({ latest_sync: latest })], url => {
