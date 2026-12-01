@@ -191,28 +191,28 @@ func slackdumpDMPeer(members []string, meUserID string) string {
 
 func (e *slackdumpExport) messages(conversation Conversation) ([]Message, error) {
 	var messages []Message
-	err := e.walkMessages(conversation, func(message *Message) error {
+	_, err := e.walkMessages(conversation, func(message *Message) error {
 		messages = append(messages, *message)
 		return nil
 	})
 	return messages, err
 }
 
-func (e *slackdumpExport) walkMessages(conversation Conversation, visit func(*Message) error) error {
+func (e *slackdumpExport) walkMessages(conversation Conversation, visit func(*Message) error) (bool, error) {
 	directory := conversation.Name
 	if conversation.IsIM {
 		directory = conversation.ID
 	}
 	if directory == "" || !fs.ValidPath(directory) {
-		return fmt.Errorf("read Slackdump export %s: invalid conversation directory %q", e.name, directory)
+		return false, fmt.Errorf("read Slackdump export %s: invalid conversation directory %q", e.name, directory)
 	}
 
 	entries, err := fs.ReadDir(e.fsys, directory)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return false, nil
 		}
-		return e.pathError(directory, err)
+		return false, e.pathError(directory, err)
 	}
 	// Slackdump export (both Standard and Mattermost layouts) flattens roots
 	// and replies into date files. Timestamp-named per-thread files belong to
@@ -228,18 +228,18 @@ func (e *slackdumpExport) walkMessages(conversation Conversation, visit func(*Me
 	for _, filename := range dailyFiles {
 		var daily []Message
 		if _, err := e.readJSON(path.Join(directory, filename), &daily, true); err != nil {
-			return err
+			return true, err
 		}
 		sort.SliceStable(daily, func(i, j int) bool {
 			return tsLess(daily[i].TS, daily[j].TS)
 		})
 		for index := range daily {
 			if err := visit(&daily[index]); err != nil {
-				return err
+				return true, err
 			}
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (e *slackdumpExport) attachment(conversation Conversation, file File) ([]byte, bool, error) {

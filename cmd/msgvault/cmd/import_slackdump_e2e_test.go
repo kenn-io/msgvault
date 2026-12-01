@@ -37,6 +37,7 @@ func TestImportSlackdumpEndToEnd(t *testing.T) {
 	})
 	require.NoError(rootCmd.ExecuteContext(t.Context()))
 	assert.Contains(stdout.String(), "Import complete!")
+	assert.NotContains(stdout.String(), "No folder:")
 	assert.Contains(stdout.String(), "Messages:      6 processed, 6 added, 0 updated")
 	assert.Contains(stdout.String(), "Attachments:   2 stored, 1 missing, 0 skipped")
 
@@ -86,6 +87,22 @@ func TestImportSlackdumpEndToEnd(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(home, "attachments", filepath.FromSlash(storagePath)))
 	require.NoError(err)
 	assert.Equal([]byte("standard attachment bytes\n"), content)
+}
+
+func TestImportSlackdumpReportsMissingFolder(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveMessengerState(t))
+	resetImportSlackdumpFlagsAfterTest(t)
+	fixture := t.TempDir()
+	require.NoError(t, os.CopyFS(fixture, os.DirFS("../../../internal/slack/testdata/slackdump/standard")))
+	require.NoError(t, os.RemoveAll(filepath.Join(fixture, "general")))
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", t.TempDir(), "import-slackdump", "--me", "alice@example.com", fixture})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.Contains(t, stdout.String(), "Import complete!")
+	assert.Contains(t, stdout.String(), "No folder:     #general (empty, or missing from the export)")
 }
 
 func TestImportSlackdumpNoDefaultIdentity(t *testing.T) {

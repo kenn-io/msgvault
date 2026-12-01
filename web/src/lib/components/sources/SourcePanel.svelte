@@ -58,8 +58,10 @@
       if (!current.signal.aborted) error = cause instanceof Error ? cause.message : "Can't load attachment rules.";
     } finally { if (!current.signal.aborted) loading = false; }
   }
-  function runLine(run: { messages_processed: number; messages_added: number; errors_count: number }): string {
+  function runLine(run: { messages_processed: number; messages_added: number; skipped_count?: number; errors_count: number }): string {
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
+    const skipped = run.skipped_count ?? 0;
+    if (skipped > 0) parts.push(`${skipped.toLocaleString()} skipped`);
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }

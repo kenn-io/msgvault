@@ -214,7 +214,7 @@ describe('SourcesWorkspace', () => {
 
   it('shows authoritative schedule, fresh result, and bounded item error details', async () => {
     const latest = run('completed', 10, {
-      completed_at: '2026-07-19T11:30:00Z', errors_count: 1,
+      completed_at: '2026-07-19T11:30:00Z', errors_count: 1, skipped_count: 1,
       item_errors: [{
         source_message_id: 'm-1', phase: 'ingest', error_kind: 'mime_error',
         error_message: 'Malformed MIME header', created_at: '2026-07-19T11:30:00Z'
@@ -232,7 +232,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
-    expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
+    expect(screen.getByText('10 processed · 10 added · 1 skipped · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
     await fireEvent.click(screen.getByText('1 item failed'));

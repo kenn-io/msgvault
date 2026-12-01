@@ -28,6 +28,7 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.Equal(6, summary.MessagesProcessed)
 	assert.Equal(6, summary.MessagesAdded)
 	assert.Zero(summary.MessagesUpdated)
+	assert.Empty(summary.ConversationsWithoutFolder)
 
 	source, err := st.GetSourceByID(summary.SourceID)
 	require.NoError(err)
@@ -38,6 +39,9 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 		SELECT status FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`),
 		summary.SourceID).Scan(&syncStatus))
 	assert.Equal("completed", syncStatus)
+	var skipped int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT id FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1) AND status = ?`), summary.SourceID, store.SyncRunItemStatusSkipped).Scan(&skipped))
+	assert.Zero(skipped)
 
 	assertSlackdumpConversation(t, st, "C001", "#general", "channel")
 	assertSlackdumpConversation(t, st, "D001", "Bob Test", "direct_chat")
@@ -94,6 +98,43 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
 	assert.Equal(rootSourceID, results[0].SourceMessageID)
+}
+
+func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
+	t.Parallel()
+	for _, zipped := range []bool{false, true} {
+		name := "directory"
+		if zipped {
+			name = "zip"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := copySlackdumpFixture(t)
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "general")))
+			input := root
+			if zipped {
+				input = zipSlackdumpFixtureReverseOrder(t, root)
+			}
+			st := testutil.NewTestStore(t)
+			for attempt := 0; attempt < 2; attempt++ {
+				summary, err := ImportSlackdump(t.Context(), st, input, SlackdumpImportOptions{Me: "alice@example.com"})
+				require.NoError(t, err)
+				assert.Equal(t, 5, summary.ConversationsProcessed)
+				assert.Zero(t, summary.Errors)
+				assert.Equal(t, []string{"#general"}, summary.ConversationsWithoutFolder)
+				if attempt == 1 {
+					assert.Zero(t, summary.MessagesAdded)
+				}
+				var id int64
+				var status string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id, status FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), summary.SourceID).Scan(&id, &status))
+				assert.Equal(t, "completed", status)
+				items, err := st.ListSyncRunItems(id, store.SyncRunItemStatusSkipped, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, "C001", items[0].SourceMessageID)
+			}
+		})
+	}
 }
 
 func TestImportSlackdumpRequiresUniqueExportIdentity(t *testing.T) {
