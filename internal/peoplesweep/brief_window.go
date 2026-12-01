@@ -42,8 +42,10 @@ var briefLanes = []SourceClass{SourceConversationText}
 // saw: a message journaled after that sequence is not part of this window.
 type BriefArchive interface {
 	ContextArchive
-	// HydratePersonSweepMessagesForBrief has the same journal bound but admits
-	// native-owner messages retained by the brief's evidence state.
+	// HydratePersonSweepMessagesForBrief refuses a message the person's change
+	// journal first recorded after throughSequence, and admits native-owner
+	// messages retained by the brief's evidence state. Zero leaves the read
+	// unbounded.
 	HydratePersonSweepMessagesForBrief(
 		ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
 	) ([]EvidenceItem, error)

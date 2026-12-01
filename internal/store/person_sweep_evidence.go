@@ -633,6 +633,7 @@ func (s *Store) SearchPersonSweepMessages(ctx context.Context, request peopleswe
 			PersonID: request.PersonID, SourceClasses: request.SourceClasses,
 			SourceSince: request.SourceSince, SourceUntil: request.SourceUntil,
 			ThroughSequence: request.ThroughSequence, Limit: maxPersonSweepEvidenceRows,
+			IncludeNativeOwner: request.IncludeNativeOwner,
 		})
 		if err != nil {
 			return nil, err
