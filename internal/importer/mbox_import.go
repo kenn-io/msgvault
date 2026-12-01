@@ -81,8 +81,6 @@ type mboxCheckpoint struct {
 	File    string `json:"file"`
 	Offset  int64  `json:"offset"`
 	Seq     int64  `json:"seq,omitzero"`
-	Size    int64  `json:"size"`
-	MtimeNs int64  `json:"mtime_ns"`
 	Hash    string `json:"hash"`
 }
 
@@ -179,11 +177,12 @@ func ImportMbox(
 			}
 			var mcp mboxCheckpoint
 			decodeErr := json.Unmarshal([]byte(active.CursorBefore.String), &mcp)
-			if decodeErr == nil && mcp.File == cpFile && mcp.Hash != "" && mcp.Hash == fileHash && mcp.Offset > 0 {
+			if decodeErr == nil && mcp.File == cpFile && mcp.Hash == fileHash && mcp.Offset > 0 {
 				cp.MessagesProcessed, cp.MessagesAdded = active.MessagesProcessed, active.MessagesAdded
 				cp.MessagesUpdated, cp.ErrorsCount = active.MessagesUpdated, active.ErrorsCount
 				offset, seq = mcp.Offset, mcp.Seq
 				summary.WasResumed, summary.ResumedOffset = true, offset
+				log.Info("resuming mbox import", "file", absPath, "offset", offset, "processed", cp.MessagesProcessed)
 			} else {
 				log.Info("restarting mbox import from the beginning", "file", absPath)
 			}
@@ -507,9 +506,8 @@ func ImportMbox(
 
 		// Compute stable IDs:
 		// - rawHash: sha256(raw MIME), used for thread fallback and dedup
-		// - sourceMsgID: based on stable message-level identity (rawHash + seq)
-		//   so that re-importing the same mailbox after file changes (e.g. new
-		//   export with appended messages) deduplicates unchanged messages.
+		// - sourceMsgID: mbox-{rawHash}, or the key an older import stored for
+		//   the same bytes, so reordered or extended exports skip known mail.
 		msgSeq++
 		sum := sha256.Sum256(msg.Raw)
 		rawHash := hex.EncodeToString(sum[:])

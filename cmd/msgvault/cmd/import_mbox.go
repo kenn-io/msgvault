@@ -22,14 +22,6 @@ var (
 	noDefaultIdentityImportMbox  bool
 )
 
-type mboxCheckpoint struct {
-	File    string `json:"file"`
-	Offset  int64  `json:"offset"`
-	Seq     int64  `json:"seq,omitzero"`
-	Size    int64  `json:"size"`
-	MtimeNs int64  `json:"mtime_ns"`
-}
-
 var importMboxCmd = &cobra.Command{
 	Use:   "import-mbox <identifier> <export-file>",
 	Short: "Import an MBOX export into msgvault",
