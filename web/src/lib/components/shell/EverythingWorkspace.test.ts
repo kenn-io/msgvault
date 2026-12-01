@@ -3042,3 +3042,23 @@ it.each([
     await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: category }));
   } finally { view.unmount(); state.destroy(); }
 });
+
+
+it.each([
+  { view: 'grouped results', patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
+  { view: 'timeline', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
+])('offers search settings in $view', async ({ patch, path }) => {
+  window.history.replaceState(null, '', '/');
+  const client = createAPIClient(async input => {
+    if (new URL((input as Request).url).pathname === path) return Response.json({ error: 'vector_not_enabled', message: 'Terminal instructions' }, { status: 503 });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic', ...patch });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText('Search by meaning is off.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Search & AI' }));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'search' }));
+  } finally { view.unmount(); state.destroy(); }
+});

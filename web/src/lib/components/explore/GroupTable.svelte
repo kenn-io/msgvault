@@ -24,6 +24,7 @@
     totalCount = undefined,
     generation = 0,
     error = '',
+    errorAction = undefined,
     pageError = '',
     unavailable = undefined,
     drillable = true,
@@ -49,6 +50,7 @@
     totalCount?: number;
     generation?: number;
     error?: string;
+    errorAction?: { label: string; onclick: () => void };
     pageError?: string;
     unavailable?: ExploreCacheUnavailable;
     drillable?: boolean;
@@ -326,12 +328,16 @@
       {:else if error}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-request-error" role="alert">
         <span>{error}</span>
+        {#if errorAction}
+        <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
+        {:else}
         <Button
           label={restoring ? 'Retry restoration' : 'Retry request'}
           tone="info"
           surface="outline"
           onclick={() => onRetry?.()}
         />
+        {/if}
         </div></div></div>
       {:else if loading && rows.length === 0}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-state" role="status">Loading grouped results…</div></div></div>
