@@ -248,13 +248,17 @@ func ImportSlackdump(
 		}
 		summary.ConversationsProcessed++
 		if opts.Progress != nil {
-			opts.Progress(fmt.Sprintf(
+			line := fmt.Sprintf(
 				"conversation %d/%d (%s): %d messages",
 				index+1,
 				len(conversations),
 				conversationTitle(conversation, importer.res.displayName),
 				summary.MessagesProcessed-before,
-			))
+			)
+			if !folderExists {
+				line += " (no folder in export)"
+			}
+			opts.Progress(line)
 		}
 	}
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -121,8 +120,8 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:   %d stored, %d missing, %d skipped\n",
 		summary.AttachmentsDownloaded, summary.AttachmentsMissing, summary.AttachmentsSkipped)
-	if len(summary.ConversationsWithoutFolder) > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", strings.Join(summary.ConversationsWithoutFolder, ", "))
+	for _, title := range summary.ConversationsWithoutFolder {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", title)
 	}
 	if summary.Errors > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:        %d\n", summary.Errors)
