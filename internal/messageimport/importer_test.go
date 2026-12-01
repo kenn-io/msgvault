@@ -131,6 +131,8 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 
 	first, err := importer.Import(t.Context(), validRequest(t))
 	require.NoError(err)
+	var runsBefore int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
 
 	sentinel := time.Date(2000, time.January, 2, 3, 4, 5, 0, time.UTC)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
@@ -150,6 +152,9 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(StatusUpdated, retry.Status)
 	assert.Equal(first.MessageID, retry.MessageID)
+	var runsAfter int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
+	assert.Equal(runsBefore, runsAfter)
 
 	var watermarkAfter string
 	var count int
