@@ -960,6 +960,21 @@ func (s *Store) restorePersonSplitRowsTx(
 			}
 			continue
 		}
+		if row.tableName == "person_observation_clocks" {
+			present, err := s.personSplitObservationClockPresentTx(
+				ctx, tx, snapshotRow, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID,
+			)
+			if err != nil {
+				return nil, err
+			}
+			if present {
+				// Keep the current clock; later journals still describe their own deletion.
+				if err := markPersonSplitJournalRowTx(ctx, tx, mergeID, splitID, row); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		if row.action == personMergeActionDeduplicated {
 			var restore bool
 			snapshotRow, restore, err = s.preparePersonSplitDeduplicatedRowTx(
@@ -1098,6 +1113,9 @@ func (s *Store) restorePersonSplitRowsTx(
 	}
 	if selection.restoresAbsorbed {
 		if err := s.restoreObservationCopiesTx(ctx, tx, mergeID, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID, snapshot); err != nil {
+			return nil, err
+		}
+		if err := s.floorObservationClocksTx(ctx, tx, sourceID, newPersonID); err != nil {
 			return nil, err
 		}
 	}
@@ -1997,6 +2015,15 @@ func rebasePersonMergePostRowReferences(
 	}
 	if !changed {
 		return encoded, false, nil
+	}
+	if sequence, ok := currentByName["sequence"]; ok && spec.TableName == personObservationsTableName {
+		// A move renumbers the observation. Sequence is never an owner edit, so
+		// the baseline follows the row and a later split restores its old number.
+		for index := range post.Columns {
+			if post.Columns[index].Name == "sequence" {
+				post.Columns[index].Value = sequence
+			}
+		}
 	}
 	postByName := personSplitSnapshotColumnsByName(post.Columns)
 	keyColumns := make([]personMergeSnapshotColumn, 0, len(spec.keyColumns()))

@@ -654,6 +654,9 @@ type personMergeObservationSuppressionDecision struct {
 	baselineCleared       nullableTimestamp
 	baselinePrior         sql.NullString
 	hasBaseline           bool
+	// sharedClear marks an owner clear of the row that was active in the merged
+	// post-state, which cleared the key for both restored profiles.
+	sharedClear bool
 	// Decisions on other targets of the same key, split by lineage. Only set
 	// when the active row recorded earlier targets.
 	survivorDecisions observationSuppressionDecisions
@@ -813,12 +816,13 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 			}
 			decision.hasBaseline = true
 		}
+		if baseline, ok := baselineByID[row.id]; ok && row.cleared.Valid && clearedSinceActiveBaseline(currentRows[0], baseline) {
+			decision.sharedClear = true
+			postMergeClears[row.contentKey] = decision
+		}
 		previous, exists := decisions[row.contentKey]
 		if !exists || observationSuppressionDecisionAfter(decision, previous) {
 			decisions[row.contentKey] = decision
-		}
-		if baseline, ok := baselineByID[row.id]; ok && row.cleared.Valid && clearedSinceActiveBaseline(currentRows[0], baseline) {
-			postMergeClears[row.contentKey] = decision
 		}
 	}
 	result := make([]personMergeObservationSuppressionDecision, 0, len(decisions))
@@ -909,9 +913,15 @@ func (s *Store) restorePostMergeObservationSuppressionTx(ctx context.Context, tx
 	if decision.cleared.Valid {
 		clearedAt = decision.cleared.Time
 	}
+	// The live row owns the key, so a live decision or a proven shared clear
+	// replays onto it before any cleared history.
+	order := `rejected_at DESC,id DESC`
+	if !decision.cleared.Valid || decision.sharedClear {
+		order = `CASE WHEN cleared_at IS NULL THEN 0 ELSE 1 END,` + order
+	}
 	var restoredSuppressionID int64
 	err := tx.QueryRowContext(ctx, `SELECT id FROM person_observation_suppressions
-			WHERE person_id=? AND content_key=? ORDER BY rejected_at DESC,id DESC LIMIT 1`,
+			WHERE person_id=? AND content_key=? ORDER BY `+order+` LIMIT 1`,
 		newPersonID, decision.contentKey).Scan(&restoredSuppressionID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("find restored observation suppression: %w", err)
@@ -992,6 +1002,42 @@ func (s *Store) restoreSurvivorObservationSuppressionBaselineTx(
 	}
 	if changed != 1 {
 		return fmt.Errorf("%w: survivor observation suppression changed during split", ErrPersonSplitParticipants)
+	}
+	return nil
+}
+
+// personSplitObservationClockPresentTx reports whether the person a snapshot
+// clock maps to already counts. A newer merge can delete an older merge's
+// survivor clock while the source person's own clock continues its numbering.
+func (s *Store) personSplitObservationClockPresentTx(
+	ctx context.Context,
+	tx *loggedTx,
+	row personMergeSnapshotRow,
+	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
+) (bool, error) {
+	personID, present, err := s.personSplitResolvePersonReferenceTx(
+		ctx, tx, personSplitSnapshotRowInteger(row, personMergePersonIDColumn),
+		sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID,
+	)
+	if err != nil || !present {
+		return false, err
+	}
+	var exists bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_observation_clocks WHERE person_id=?)`, personID).Scan(&exists)
+	return exists, err
+}
+
+// floorObservationClocksTx raises each person's clock to the highest sequence
+// in use, creating a missing clock. Restored numbers can exceed a restored
+// clock; an existing clock never moves down.
+func (s *Store) floorObservationClocksTx(ctx context.Context, tx *loggedTx, personIDs ...int64) error {
+	for _, personID := range personIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO person_observation_clocks(person_id,last_sequence)
+			SELECT person_id,MAX(sequence) FROM person_observations WHERE person_id=? GROUP BY person_id
+			ON CONFLICT(person_id) DO UPDATE SET last_sequence=excluded.last_sequence
+			WHERE excluded.last_sequence>person_observation_clocks.last_sequence`, personID); err != nil {
+			return fmt.Errorf("floor observation clock: %w", err)
+		}
 	}
 	return nil
 }

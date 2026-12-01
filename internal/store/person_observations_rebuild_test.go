@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,9 +18,17 @@ func TestObservationSplitPreservesReaffirmedOwnerDecisions(t *testing.T) {
 			f, in, _ := observationBatchFixture(t, "I run")
 			survivor := observationOwnerRow(t, f.store, f.bobPersonID, "[PERSON] runs")
 			absorbed := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] runs")
+			if action == personobs.DecisionActionUnpin {
+				observationDecide(t, f.store, survivor, personobs.DecisionActionPin)
+				require.True(t, observationGet(t, f.store, survivor).Pinned)
+			}
 			observationDecide(t, f.store, absorbed, action)
 			merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
 			decided := observationDecideAsActor(t, f.store, survivor, action, "api")
+			if action == personobs.DecisionActionUnpin {
+				assert.False(t, decided.Pinned)
+				assert.False(t, observationGet(t, f.store, survivor).Pinned)
+			}
 			observationSplit(t, f.store, merge, f.aliceID)
 			got := observationGet(t, f.store, survivor)
 			assert.Equal(t, decided.OwnerState, got.OwnerState)
@@ -436,5 +445,126 @@ func TestObservationSplitPreservesDistinctForgottenTargets(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Both split orders use the owner Store routes; counter reads diagnose which
+// restored person would reuse an already occupied observation number.
+func TestObservationNestedSplitAllowsConsecutiveOwnerAdds(t *testing.T) {
+	for _, middleBefore := range []bool{false, true} {
+		for _, newestFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("middle-before=%t/newest-first=%t", middleBefore, newestFirst), func(t *testing.T) {
+				f, in, _ := observationBatchFixture(t, "I run")
+				third := mustPromotedPerson(t.Context(), t, f.store, "third@example.test", "Third")
+				for i, personID := range []int64{in.PersonID, f.bobPersonID, third.ID} {
+					if personID == f.bobPersonID && !middleBefore {
+						continue
+					}
+					_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: personID, Content: fmt.Sprintf("[PERSON] enjoys activity %d", i), Actor: "owner"})
+					require.NoError(t, err)
+				}
+				first := observationMergeUnique(t, f.store, f.bobPersonID, in.PersonID)
+				if !middleBefore {
+					_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: f.bobPersonID, Content: "[PERSON] enjoys activity 1", Actor: "owner"})
+					require.NoError(t, err)
+				}
+
+				second := observationMergeUnique(t, f.store, third.ID, f.bobPersonID)
+				splits := []struct{ mergeID, participantID int64 }{{first.Merge.ID, f.aliceID}, {second.Merge.ID, f.bobID}}
+				if newestFirst {
+					splits[0], splits[1] = splits[1], splits[0]
+				}
+				for _, selected := range splits {
+					// An older merge moves with its current owner when a newer merge is split.
+					var sourceID int64
+					require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT current_person_id FROM person_merges WHERE id=?`), selected.mergeID).Scan(&sourceID))
+					participants := []int64{selected.participantID}
+					if newestFirst && selected.mergeID == second.Merge.ID {
+						participants = append(participants, f.aliceID)
+					}
+					restored := observationSplitUnique(t, f.store, sourceID, selected.mergeID, participants...)
+					for _, personID := range []int64{sourceID, restored} {
+						var clock, maximum int64
+						require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COALESCE(MAX(last_sequence),0) FROM person_observation_clocks WHERE person_id=?`), personID).Scan(&clock))
+						require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COALESCE(MAX(sequence),0) FROM person_observations WHERE person_id=?`), personID).Scan(&maximum))
+						t.Logf("merge=%d person=%d clock=%d max=%d", selected.mergeID, personID, clock, maximum)
+						assert.GreaterOrEqual(t, clock, maximum)
+						for n := range 2 {
+							_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: personID, Content: fmt.Sprintf("[PERSON] starts activity after merge %d person %d add %d", selected.mergeID, personID, n), Actor: "owner"})
+							assert.NoError(t, err, "merge=%d person=%d consecutive add=%d", selected.mergeID, personID, n+1)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func observationMergeUnique(t *testing.T, st *store.Store, survivorID, absorbedID int64) *store.PersonMergeResult {
+	t.Helper()
+	survivor, err := st.GetPersonContext(t.Context(), survivorID)
+	require.NoError(t, err)
+	absorbed, err := st.GetPersonContext(t.Context(), absorbedID)
+	require.NoError(t, err)
+	result, err := st.MergePersonsContext(t.Context(), store.PersonMergeRequest{SurvivorID: survivorID, AbsorbedID: absorbedID, ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision, IdempotencyKey: fmt.Sprintf("hosted-merge-%d-%d", survivorID, absorbedID), Actor: "owner"})
+	require.NoError(t, err)
+	return result
+}
+
+func observationSplitUnique(t *testing.T, st *store.Store, sourceID, mergeID int64, participantIDs ...int64) int64 {
+	t.Helper()
+	source, err := st.GetPersonContext(t.Context(), sourceID)
+	require.NoError(t, err)
+	result, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: sourceID, ExpectedSourceRevision: source.Revision, MergeID: mergeID, ParticipantIDs: participantIDs, IdempotencyKey: fmt.Sprintf("hosted-split-%d", mergeID), Actor: "owner"})
+	require.NoError(t, err)
+	return result.NewPerson.ID
+}
+
+func TestObservationNestedSplitReplaysMixedSuppressionHistory(t *testing.T) {
+	for _, action := range []string{"no-change", "clear", "reject"} {
+		t.Run(action, func(t *testing.T) {
+			f, in, _ := observationBatchFixture(t, "I run")
+			third := mustPromotedPerson(t.Context(), t, f.store, "third@example.test", "Third")
+			const content = "[PERSON] runs"
+			key := personobs.ContentKey(personobs.LevelExplicit, "", content)
+			add := func(personID int64) int64 {
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: personID, Content: content, Actor: "owner"})
+				require.NoError(t, err)
+				return row.ID
+			}
+			reject := func(id int64, reason, actor string) {
+				row := observationGet(t, f.store, id)
+				_, err := f.store.DecidePersonObservation(t.Context(), personobs.Decision{ObservationID: id, Action: personobs.DecisionActionReject, Reason: reason, Actor: actor, ExpectedUpdatedAt: row.UpdatedAt})
+				require.NoError(t, err)
+			}
+			a := add(in.PersonID)
+			reject(a, "wrong", "old-wrong")
+			b := add(f.bobPersonID)
+			reject(b, "outdated", "new-outdated")
+			require.NoError(t, f.store.ClearObservationSuppression(t.Context(), f.bobPersonID, key, "owner"))
+			observationMergeUnique(t, f.store, f.bobPersonID, in.PersonID)
+			c := add(third.ID)
+			reject(c, "wrong", "third-wrong")
+			merged := observationMergeUnique(t, f.store, third.ID, f.bobPersonID)
+			if action == "clear" {
+				require.NoError(t, f.store.ClearObservationSuppression(t.Context(), third.ID, key, "owner"))
+			}
+			if action == "reject" {
+				reject(a, "wrong", "latest-owner")
+			}
+			restored := observationSplitUnique(t, f.store, third.ID, merged.Merge.ID, f.bobID, f.aliceID)
+			for _, personID := range []int64{third.ID, restored} {
+				blocks, err := f.store.ListObservationSuppressions(t.Context(), personID)
+				require.NoError(t, err)
+				if action == "clear" {
+					assert.Empty(t, blocks, "person=%d", personID)
+				} else {
+					require.Len(t, blocks, 1, "person=%d", personID)
+					if action == "reject" && personID == restored {
+						assert.Equal(t, "latest-owner", blocks[0].Actor)
+					}
+				}
+			}
+		})
 	}
 }
