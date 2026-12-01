@@ -28,6 +28,17 @@ type retainedObservationCitation struct {
 	Supported bool                      `json:"supported"`
 }
 
+// SQLite may reuse ledger IDs after merge; the source and quote must also match.
+type observationCitationKey struct {
+	EvidenceID, MessageID int64
+	QuoteStart, QuoteEnd  int
+	QuoteSHA256           string
+}
+
+func observationCitationID(c personobs.Citation) observationCitationKey {
+	return observationCitationKey{c.EvidenceID, c.Leaf.MessageID, c.QuoteStart, c.QuoteEnd, c.QuoteSHA256}
+}
+
 func decodeRetainedObservationCitations(raw string) (retainedObservationCitations, error) {
 	result := retainedObservationCitations{Version: 1}
 	if raw == "" {
@@ -87,12 +98,12 @@ func (s *Store) retainObservationCitationsTx(ctx context.Context, tx *loggedTx, 
 		}
 		citations = append(citations, items...)
 	}
-	seen := map[int64]bool{}
+	seen := map[observationCitationKey]bool{}
 	for _, item := range retained.Items {
-		seen[item.Citation.EvidenceID] = true
+		seen[observationCitationID(item.Citation)] = true
 	}
 	for _, c := range citations {
-		if seen[c.EvidenceID] {
+		if seen[observationCitationID(c)] {
 			continue
 		}
 		evidence, err := s.loadPersonFactEvidenceByIDTx(ctx, tx, row.PersonID, c.EvidenceID)
@@ -104,7 +115,7 @@ func (s *Store) retainObservationCitationsTx(ctx context.Context, tx *loggedTx, 
 			return err
 		}
 		retained.Items = append(retained.Items, retainedObservationCitation{c, evidence.Input, supported[c.EvidenceID]})
-		seen[c.EvidenceID] = true
+		seen[observationCitationID(c)] = true
 	}
 	if len(retained.Items) == 0 {
 		return nil
@@ -121,7 +132,7 @@ func (s *Store) observationDetailCitationsTx(ctx context.Context, tx *loggedTx, 
 	if err != nil {
 		return nil, err
 	}
-	seen := map[int64]bool{}
+	seen := map[observationCitationKey]bool{}
 	ids := make([]int64, 0, len(citations))
 	for _, c := range citations {
 		ids = append(ids, c.EvidenceID)
@@ -139,7 +150,7 @@ func (s *Store) observationDetailCitationsTx(ctx context.Context, tx *loggedTx, 
 		if err != nil {
 			return nil, err
 		}
-		seen[c.EvidenceID] = true
+		seen[observationCitationID(c)] = true
 	}
 	var raw string
 	if err := tx.QueryRowContext(ctx, `SELECT retained_citations FROM person_observations WHERE id=?`, row.ID).Scan(&raw); err != nil {
@@ -151,7 +162,7 @@ func (s *Store) observationDetailCitationsTx(ctx context.Context, tx *loggedTx, 
 	}
 	for _, item := range retained.Items {
 		c := item.Citation
-		if seen[c.EvidenceID] || !item.Supported || c.Exclusion != "" {
+		if seen[observationCitationID(c)] || !item.Supported || c.Exclusion != "" {
 			continue
 		}
 		c.Quote, err = s.currentObservationCitationQuoteTx(ctx, tx, row.PersonID, c, item.Evidence, item.Supported)
@@ -196,20 +207,22 @@ func (s *Store) currentObservationCitationQuoteTx(ctx context.Context, tx *logge
 
 // Summaries include retained evidence without opening message bodies in list
 // queries. Mention dates remain historical; supported counts respect liveness.
-func (s *Store) observationSummaryCitations(ctx context.Context, q contextRowsQuerier, id int64) ([]personobs.Citation, map[int64]bool, error) {
+func (s *Store) observationSummaryCitations(ctx context.Context, q contextRowsQuerier, id int64) ([]personobs.Citation, map[observationCitationKey]bool, error) {
 	citations, err := s.observationCitations(ctx, q, id)
 	if err != nil {
 		return nil, nil, err
 	}
 	ids := make([]int64, 0, len(citations))
-	seen := map[int64]bool{}
 	for _, c := range citations {
 		ids = append(ids, c.EvidenceID)
-		seen[c.EvidenceID] = true
 	}
-	supported, err := s.latestEvidenceSupportedTx(ctx, q, ids)
+	linked, err := s.latestEvidenceSupportedTx(ctx, q, ids)
 	if err != nil {
 		return nil, nil, err
+	}
+	supported := map[observationCitationKey]bool{}
+	for _, c := range citations {
+		supported[observationCitationID(c)] = linked[c.EvidenceID]
 	}
 	rows, err := q.QueryContext(ctx, `SELECT retained_citations FROM person_observations WHERE id=?`, id)
 	if err != nil {
@@ -222,10 +235,7 @@ func (s *Store) observationSummaryCitations(ctx context.Context, q contextRowsQu
 			return nil, nil, err
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, nil, err
 	}
 	retained, err := decodeRetainedObservationCitations(raw)
@@ -234,15 +244,14 @@ func (s *Store) observationSummaryCitations(ctx context.Context, q contextRowsQu
 	}
 	for _, item := range retained.Items {
 		c := item.Citation
-		if seen[c.EvidenceID] {
+		if _, exists := supported[observationCitationID(c)]; exists {
 			continue
 		}
-		seen[c.EvidenceID] = true
 		exclusion, found, err := s.observationMessageExclusion(ctx, q, c.Leaf.MessageID)
 		if err != nil {
 			return nil, nil, err
 		}
-		supported[c.EvidenceID] = item.Supported && found && exclusion == "" && c.Exclusion == ""
+		supported[observationCitationID(c)] = item.Supported && found && exclusion == "" && c.Exclusion == ""
 		citations = append(citations, c)
 	}
 	return citations, supported, nil
@@ -265,4 +274,11 @@ func observationCitationTimes(citations []personobs.Citation) (int, *time.Time, 
 		}
 	}
 	return len(mentions), first, last
+}
+
+func (s *Store) copyRetainedObservationCitationsTx(ctx context.Context, tx *loggedTx, fromID, toID int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET retained_citations=(SELECT retained_citations FROM person_observations WHERE id=?) WHERE id=?`, fromID, toID); err != nil {
+		return err
+	}
+	return s.recomputeObservationCitationSummaryTx(ctx, tx, toID)
 }

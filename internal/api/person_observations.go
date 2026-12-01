@@ -132,6 +132,11 @@ type DecidePersonObservationRequest struct {
 	EndAt             *time.Time               `json:"end_at,omitempty" nullable:"true"`
 	Reason            string                   `json:"reason,omitempty" enum:"wrong,not_useful,outdated,owner-rejected"`
 }
+type PersonObservationDecisionResult struct {
+	ID        int64                    `json:"id"`
+	UpdatedAt time.Time                `json:"updated_at"`
+	Action    personobs.DecisionAction `json:"action" enum:"confirm,unsure,clear,reject,pin,unpin,end,forget"`
+}
 type PersonObservationSuppression struct {
 	ID         int64     `json:"id"`
 	PersonID   int64     `json:"person_id"`
@@ -169,7 +174,7 @@ func (s *Server) registerPersonObservationRoutes(api huma.API) {
 	decide := rawAPIV1Operation("decidePersonObservation", http.MethodPost, "/observations/{id}/decisions", "Curate a person observation")
 	decide.Parameters = append(decide.Parameters, &huma.Param{Name: "id", In: "path", Required: true, Description: "Observation ID", Schema: &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}})
 	decide.RequestBody = jsonRequestBodyFor[DecidePersonObservationRequest](api)
-	decide.Responses = jsonResponsesFor[PersonObservation](api)
+	decide.Responses = jsonResponsesFor[PersonObservationDecisionResult](api)
 	addErrorResponses(api, decide.Responses, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
 	registerRawHumaRoute(api, decide, s.handleDecidePersonObservation)
 	suppressions := rawAPIV1Operation("listObservationSuppressions", http.MethodGet, "/people/{id}/observation-suppressions", "List active hash-only observation suppressions")
@@ -346,7 +351,7 @@ func (s *Server) handleDecidePersonObservation(w http.ResponseWriter, r *http.Re
 		s.writeObservationError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, personObservationDTO(row))
+	writeJSON(w, http.StatusOK, PersonObservationDecisionResult{ID: row.ID, UpdatedAt: row.UpdatedAt, Action: body.Action})
 }
 func (s *Server) handleListObservationSuppressions(w http.ResponseWriter, r *http.Request) {
 	observations, id, ok := s.personObservationRequest(w, r, true)

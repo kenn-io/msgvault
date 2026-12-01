@@ -13944,6 +13944,30 @@ components:
         - exclusion
         - leaf
       type: object
+    PersonObservationDecisionResult:
+      properties:
+        action:
+          enum:
+            - confirm
+            - unsure
+            - clear
+            - reject
+            - pin
+            - unpin
+            - end
+            - forget
+          type: string
+        id:
+          format: int64
+          type: integer
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - updated_at
+        - action
+      type: object
     PersonObservationDetail:
       properties:
         categories:
@@ -27329,7 +27353,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PersonObservation"
+                $ref: "#/components/schemas/PersonObservationDecisionResult"
           description: OK
         "404":
           content:

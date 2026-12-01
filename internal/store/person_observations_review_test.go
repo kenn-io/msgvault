@@ -3,6 +3,7 @@ package store_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -145,4 +146,122 @@ func TestObservationCollisionKeepsOriginalCitationOwnership(t *testing.T) {
 	restored := observationSplit(t, f.store, merge, f.aliceID)
 	check(alice, restored, "I run in the park")
 	check(bob, f.bobPersonID, "I run near the lake")
+}
+
+func TestObservationConvertedSummaryOrdersBeforePagination(t *testing.T) {
+	for _, derived := range []bool{false, true} {
+		t.Run(map[bool]string{false: "explicit", true: "derived-copy"}[derived], func(t *testing.T) {
+			f, in, generation := observationBatchFixture(t, "I run")
+			id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+			if derived {
+				id = observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", id)
+			}
+			observationDecide(t, f.store, id, personobs.DecisionActionPin)
+			merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+			page, err := f.store.ListPersonObservations(t.Context(), f.bobPersonID, personobs.Filter{})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			id = page.Items[0].ID
+			require.NotNil(t, page.Items[0].LastSeenAt)
+			other := observationOwnerRow(t, f.store, f.bobPersonID, "[PERSON] swims")
+			observationDecide(t, f.store, other, personobs.DecisionActionPin)
+			page, err = f.store.ListPersonObservations(t.Context(), f.bobPersonID, personobs.Filter{Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, id, page.Items[0].ID, "dated observation sorts before an undated row")
+			if !derived {
+				restored := observationSplit(t, f.store, merge, f.aliceID)
+				page, err = f.store.ListPersonObservations(t.Context(), restored, personobs.Filter{Limit: 1})
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1)
+				assert.Equal(t, id, page.Items[0].ID)
+			}
+		})
+	}
+}
+
+func TestObservationOwnerMutationSummariesMatchRead(t *testing.T) {
+	f, in, generation := observationBatchFixture(t, "I run")
+	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+	_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
+	require.NoError(t, err)
+	observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+	before := observationGet(t, f.store, id)
+	require.Positive(t, before.SupportedCount)
+	added, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: f.bobPersonID, Content: in.Proposals[0].Content})
+	require.NoError(t, err)
+	assert.Equal(t, before.MentionCount, added.MentionCount)
+	assert.Equal(t, before.SupportedCount, added.SupportedCount)
+	assert.Equal(t, before.FirstSeenAt, added.FirstSeenAt)
+	assert.Equal(t, before.LastSeenAt, added.LastSeenAt)
+}
+
+func TestObservationEndDoesNotExtendValidity(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default-now", true: "explicit-later"}[explicit], func(t *testing.T) {
+			f, in, _ := observationBatchFixture(t, "I run")
+			until := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+			row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] swims", ValidUntil: &until})
+			require.NoError(t, err)
+			decision := personobs.Decision{ObservationID: row.ID, Action: personobs.DecisionActionEnd, ExpectedUpdatedAt: row.UpdatedAt}
+			if explicit {
+				later := until.Add(24 * time.Hour)
+				decision.EndAt = &later
+			}
+			_, err = f.store.DecidePersonObservation(t.Context(), decision)
+			require.NoError(t, err)
+			assert.Equal(t, &until, observationGet(t, f.store, row.ID).ValidUntil)
+			asof := until.Add(12 * time.Hour)
+			page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{AsOf: &asof})
+			require.NoError(t, err)
+			assert.Empty(t, page.Items)
+		})
+	}
+}
+
+func TestObservationDecisionRejectsUnusedOptions(t *testing.T) {
+	for _, action := range []personobs.DecisionAction{personobs.DecisionActionPin, personobs.DecisionActionConfirm, personobs.DecisionActionForget} {
+		t.Run(string(action), func(t *testing.T) {
+			f, in, _ := observationBatchFixture(t, "I run")
+			id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
+			row := observationGet(t, f.store, id)
+			d := personobs.Decision{ObservationID: id, Action: action, ExpectedUpdatedAt: row.UpdatedAt, Reason: "wrong"}
+			if action == personobs.DecisionActionPin {
+				d.Reason = ""
+				at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+				d.EndAt = &at
+			}
+			_, err := f.store.DecidePersonObservation(t.Context(), d)
+			var invalid *personobs.ValidationError
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, row.Status, observationGet(t, f.store, id).Status)
+		})
+	}
+}
+
+func TestObservationRetainedCitationsSurviveEvidenceIDReuse(t *testing.T) {
+	f, in, generation := observationBatchFixture(t, "I run in the park")
+	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+	_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
+	require.NoError(t, err)
+	observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+	_, err = f.store.SetPersonTrackingContext(t.Context(), f.bobPersonID, true)
+	require.NoError(t, err)
+	bobView := f
+	bobView.aliceID, bobView.alicePersonID = f.bobID, f.bobPersonID
+	in.PersonID = f.bobPersonID
+	in.Generation.PersonID = f.bobPersonID
+	in.Proposals[0].PersonID = f.bobPersonID
+	in.Proposals[0].Support = []personobs.SupportInput{observationNewSupport(t, bobView, "reused-evidence", "I run near the lake")}
+	generation = insertPersonFactSchemaGeneration(t, f.store, f.bobPersonID, "post-merge-observation-generation")
+	result := applyObservationInput(t, f.store, in, generation)
+	require.Equal(t, id, result.Items[0].ObservationID)
+	detail := observationGet(t, f.store, id)
+	quotes := make([]string, 0, len(detail.Evidence))
+	for _, citation := range detail.Evidence {
+		quotes = append(quotes, citation.Quote)
+	}
+	assert.ElementsMatch(t, []string{"I run in the park", "I run near the lake"}, quotes)
+	assert.Equal(t, 2, detail.MentionCount)
+	assert.Equal(t, 2, detail.SupportedCount)
 }

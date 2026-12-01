@@ -88,9 +88,9 @@ func (s *Store) refreshObservationSupportForEvidenceTx(ctx context.Context, tx *
 }
 
 // observationMessageExclusion uses the stored leaf coordinate, never source_ref.
-// Missing messages retain their projection; their status event withdraws support.
+// Missing or non-live messages retain their projection; status events withdraw support.
 func (s *Store) observationMessageExclusion(ctx context.Context, q contextRowsQuerier, messageID int64) (personobs.ExclusionReason, bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT COALESCE(list_id,''),draft_authored FROM messages WHERE id=?`, messageID)
+	rows, err := q.QueryContext(ctx, `SELECT COALESCE(m.list_id,''),m.draft_authored FROM messages m WHERE m.id=? AND `+LiveMessagesWhere("m", true), messageID)
 	if err != nil {
 		return "", false, fmt.Errorf("read observation evidence exclusion: %w", err)
 	}

@@ -75,7 +75,7 @@ func TestPersonObservationsAddListDecide(t *testing.T) {
 	assert.Contains(output, "add-owner-observation")
 	output, err = runPersonObservationsCommand(ctx, t, "decide", ref, "reject", "--reason", "wrong", "--json")
 	require.NoError(err, output)
-	assert.Contains(output, `"rejected"`)
+	assert.Contains(output, `"action":"reject"`)
 	output, err = runPersonObservationsCommand(ctx, t, "suppressions", strconv.FormatInt(person.ID, 10), "--json")
 	require.NoError(err, output)
 	assert.Contains(output, row.ContentKey)
@@ -105,4 +105,40 @@ func TestPersonObservationsCommandRejectsInvalidReferences(t *testing.T) {
 			require.ErrorContains(err, tc.wantError)
 		})
 	}
+}
+
+func TestObservationCLIDateRejectsExplicitZeroComponents(t *testing.T) {
+	for _, raw := range []string{"2024-00", "2024-02-00", "2024-00-01"} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := observationCLIDate(newPersonObservationsCommand(), raw)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestPersonObservationDecisionJSONOmitsSensitiveContent(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	participant, err := st.EnsureParticipant("person@example.test", "person", "example.test")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipant(participant)
+	require.NoError(t, err)
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)})
+	server := httptest.NewServer(srv.Router())
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	output, err := runPersonObservationsCommand(ctx, t, "add", strconv.FormatInt(person.ID, 10), "[PERSON] has a mortgage", "--json")
+	require.NoError(t, err)
+	var row struct {
+		ID int64 `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(output), &row))
+	output, err = runPersonObservationsCommand(ctx, t, "decide", strconv.FormatInt(row.ID, 10), "pin", "--json")
+	require.NoError(t, err)
+	var result map[string]any
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	assert.Equal(t, float64(row.ID), result["id"])
+	assert.NotEmpty(t, result["updated_at"])
+	assert.NotContains(t, result, "content")
+	assert.NotContains(t, result, "content_key")
+	assert.NotContains(t, result, "categories")
 }

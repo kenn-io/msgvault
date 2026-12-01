@@ -2251,7 +2251,7 @@ type GetPersonObservationErrorResponseJSON = ErrorResponse
 
 type GetPersonObservationErrorResponseJSONDefault = ErrorResponse
 
-type DecidePersonObservationResponse = PersonObservation
+type DecidePersonObservationResponse = PersonObservationDecisionResult
 
 type DecidePersonObservationErrorResponse = ErrorResponse
 

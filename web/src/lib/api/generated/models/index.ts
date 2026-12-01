@@ -862,6 +862,8 @@ export * from "./personNamePatchRequest";
 export * from "./personNetwork";
 export * from "./personObservation";
 export * from "./personObservationCitation";
+export * from "./personObservationDecisionResult";
+export * from "./personObservationDecisionResultAction";
 export * from "./personObservationDetail";
 export * from "./personObservationEvent";
 export * from "./personObservationLeaf";

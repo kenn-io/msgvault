@@ -100,7 +100,7 @@ func (s *Store) AddOwnerObservation(ctx context.Context, in personobs.OwnerInput
 			if err := s.notifyObservationSupportChangedTx(ctx, tx, in.PersonID, []int64{id}, "owner-added"); err != nil {
 				return err
 			}
-			result, err = s.loadObservationTx(ctx, tx, id)
+			result, err = s.loadObservationDisplayTx(ctx, tx, id)
 			return err
 		})
 		return &result, err
@@ -114,8 +114,11 @@ func (s *Store) DecidePersonObservation(ctx context.Context, d personobs.Decisio
 	if !slices.Contains([]personobs.DecisionAction{personobs.DecisionActionConfirm, personobs.DecisionActionUnsure, personobs.DecisionActionClear, personobs.DecisionActionReject, personobs.DecisionActionPin, personobs.DecisionActionUnpin, personobs.DecisionActionEnd, personobs.DecisionActionForget}, d.Action) {
 		return personobs.Observation{}, &personobs.ValidationError{Field: "action", Reason: "action"}
 	}
-	if d.Reason != "" && !slices.Contains([]string{"wrong", "not_useful", "outdated", "owner-rejected"}, d.Reason) {
+	if d.Reason != "" && (d.Action != personobs.DecisionActionReject || !slices.Contains([]string{"wrong", "not_useful", "outdated", "owner-rejected"}, d.Reason)) {
 		return personobs.Observation{}, &personobs.ValidationError{Field: "reason", Reason: "reason"}
+	}
+	if d.EndAt != nil && d.Action != personobs.DecisionActionEnd {
+		return personobs.Observation{}, &personobs.ValidationError{Field: "end_at", Reason: "end-at"}
 	}
 	if strings.TrimSpace(d.Actor) == "" {
 		d.Actor = "owner"
@@ -215,13 +218,9 @@ func (s *Store) DecidePersonObservation(ctx context.Context, d personobs.Decisio
 				notify = true
 				event = ""
 			case personobs.DecisionActionEnd:
-				end := personFactPortableTimePointer(d.EndAt)
-				if end == nil {
-					now := time.Now().UTC()
-					end = &now
-				}
-				if current.ValidFrom != nil && end.Before(*current.ValidFrom) {
-					return &personobs.ValidationError{Field: "end_at", Reason: "validity-order"}
+				end, err := observationEndTime(current, d.EndAt)
+				if err != nil {
+					return err
 				}
 				if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET valid_until=? WHERE id=?`, end, current.ID); err != nil {
 					return err
@@ -280,4 +279,20 @@ func (s *Store) ClearObservationSuppression(ctx context.Context, personID int64,
 			return s.appendObservationEventTx(ctx, tx, personID, id, "suppression-lifted", actor, "owner-cleared", nil)
 		})
 	})
+}
+
+// Ending a statement only shortens validity; it cannot extend an earlier bound.
+func observationEndTime(current personobs.Observation, requested *time.Time) (*time.Time, error) {
+	end := personFactPortableTimePointer(requested)
+	if end == nil {
+		now := time.Now().UTC()
+		end = &now
+	}
+	if current.ValidUntil != nil && current.ValidUntil.Before(*end) {
+		end = current.ValidUntil
+	}
+	if current.ValidFrom != nil && end.Before(*current.ValidFrom) {
+		return nil, &personobs.ValidationError{Field: "end_at", Reason: "validity-order"}
+	}
+	return end, nil
 }

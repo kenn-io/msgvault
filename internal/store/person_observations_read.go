@@ -383,10 +383,21 @@ func (s *Store) hydrateObservationDisplaySummaries(ctx context.Context, q contex
 		items[i].MentionCount, items[i].FirstSeenAt, items[i].LastSeenAt = observationCitationTimes(citations)
 		items[i].SupportedCount = 0
 		for _, c := range citations {
-			if c.Exclusion == personobs.ExclusionReasonNone && supported[c.EvidenceID] {
+			if c.Exclusion == personobs.ExclusionReasonNone && supported[observationCitationID(c)] {
 				items[i].SupportedCount++
 			}
 		}
 	}
 	return nil
+}
+
+// loadObservationDisplayTx returns the owner-facing summary, not lifecycle support.
+func (s *Store) loadObservationDisplayTx(ctx context.Context, q contextRowsQuerier, id int64) (personobs.Observation, error) {
+	row, err := s.loadObservationTx(ctx, q, id)
+	if err != nil {
+		return row, err
+	}
+	items := []personobs.Observation{row}
+	err = s.hydrateObservationDisplaySummaries(ctx, q, items)
+	return items[0], err
 }

@@ -14158,6 +14158,28 @@ func (p PersonObservationCitation) Validate() error {
 	return errors
 }
 
+type PersonObservationDecisionResult struct {
+	Action    PersonObservationDecisionResultAction `json:"action" validate:"required"`
+	ID        int64                                 `json:"id"`
+	UpdatedAt time.Time                             `json:"updated_at" validate:"required"`
+}
+
+func (p PersonObservationDecisionResult) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(p.Action).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Action", err)
+		}
+	}
+	if err := typesValidator.Var(p.UpdatedAt, "required"); err != nil {
+		errors = errors.Append("UpdatedAt", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type PersonObservationDetail struct {
 	Categories         []string                    `json:"categories" validate:"required"`
 	ConfidenceBp       int64                       `json:"confidence_bp"`

@@ -89,23 +89,18 @@ func (s *Store) movePersonObservationsTx(ctx context.Context, tx *loggedTx, merg
 				}
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET origin='owner',generation_id=NULL,program_fingerprint='',directness='direct-other',support_flag='',mention_count=0,first_seen_at=NULL,last_seen_at=NULL WHERE id=?`, row.ID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM person_observation_evidence WHERE observation_id=?`, row.ID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET origin='owner',generation_id=NULL,program_fingerprint='',directness='direct-other',support_flag='' WHERE id=?`, row.ID); err != nil {
 				return err
 			}
 			if err := s.appendObservationEventTx(ctx, tx, absorbedID, row.ID, "merge-converted", "owner", "explicit", nil); err != nil {
 				return err
 			}
 		}
-		if row.Origin == personobs.OriginOwner {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM person_observation_evidence WHERE observation_id=?`, row.ID); err != nil {
-				return err
-			}
-			if err := s.recomputeObservationCitationSummaryTx(ctx, tx, row.ID); err != nil {
-				return err
-			}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM person_observation_evidence WHERE observation_id=?`, row.ID); err != nil {
+			return err
+		}
+		if err := s.recomputeObservationCitationSummaryTx(ctx, tx, row.ID); err != nil {
+			return err
 		}
 		if err := s.moveOwnerObservationTx(ctx, tx, mergeID, survivorID, row.ID); err != nil {
 			return err
@@ -225,7 +220,7 @@ func (s *Store) copyMergeProtectedObservationTx(ctx context.Context, tx *loggedT
 	if err != nil {
 		return fmt.Errorf("copy protected derived observation: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET retained_citations=(SELECT retained_citations FROM person_observations WHERE id=?) WHERE id=?`, row.ID, id); err != nil {
+	if err := s.copyRetainedObservationCitationsTx(ctx, tx, row.ID, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO person_observation_categories(observation_id,category,source) SELECT ?,category,'owner' FROM person_observation_categories WHERE observation_id=?`, id, row.ID); err != nil {

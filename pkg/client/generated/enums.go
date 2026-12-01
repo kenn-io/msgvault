@@ -2684,6 +2684,29 @@ func (p PersonMergeResultCacheState) Validate() error {
 	}
 }
 
+type PersonObservationDecisionResultAction string
+
+const (
+	PersonObservationDecisionResultActionClear   PersonObservationDecisionResultAction = "clear"
+	PersonObservationDecisionResultActionConfirm PersonObservationDecisionResultAction = "confirm"
+	PersonObservationDecisionResultActionEnd     PersonObservationDecisionResultAction = "end"
+	PersonObservationDecisionResultActionForget  PersonObservationDecisionResultAction = "forget"
+	PersonObservationDecisionResultActionPin     PersonObservationDecisionResultAction = "pin"
+	PersonObservationDecisionResultActionReject  PersonObservationDecisionResultAction = "reject"
+	PersonObservationDecisionResultActionUnpin   PersonObservationDecisionResultAction = "unpin"
+	PersonObservationDecisionResultActionUnsure  PersonObservationDecisionResultAction = "unsure"
+)
+
+// Validate checks if the PersonObservationDecisionResultAction value is valid
+func (p PersonObservationDecisionResultAction) Validate() error {
+	switch p {
+	case PersonObservationDecisionResultActionClear, PersonObservationDecisionResultActionConfirm, PersonObservationDecisionResultActionEnd, PersonObservationDecisionResultActionForget, PersonObservationDecisionResultActionPin, PersonObservationDecisionResultActionReject, PersonObservationDecisionResultActionUnpin, PersonObservationDecisionResultActionUnsure:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonObservationDecisionResultAction value, got: %v", p))
+	}
+}
+
 type PersonSplitResultCacheState string
 
 const (

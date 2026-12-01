@@ -48,8 +48,8 @@ func observationCLIDate(cmd *cobra.Command, raw string) (*generated.PartialDateV
 			return nil, usageErr(cmd, errors.New("--occurs-on must be YYYY, YYYY-MM or YYYY-MM-DD"))
 		}
 		n, err := strconv.ParseInt(p, 10, 64)
-		if err != nil {
-			return nil, usageErr(cmd, err)
+		if err != nil || n < 1 {
+			return nil, usageErr(cmd, errors.New("--occurs-on must be YYYY, YYYY-MM or YYYY-MM-DD with nonzero components"))
 		}
 		values = append(values, n)
 	}
@@ -317,8 +317,8 @@ func newPersonObservationsCommand() *cobra.Command {
 		return nil
 	}}
 	decide.Flags().StringVar(&expected, "expected-updated-at", "", "Require update time (RFC3339; default: current)")
-	decide.Flags().StringVar(&endAt, "end-at", "", "RFC3339 end; defaults to now for end")
-	decide.Flags().StringVar(&reason, "reason", "", "wrong, not_useful, outdated or owner-rejected")
+	decide.Flags().StringVar(&endAt, "end-at", "", "End only: RFC3339 time; defaults to now")
+	decide.Flags().StringVar(&reason, "reason", "", "Reject only: wrong, not_useful, outdated or owner-rejected")
 	suppressions := &cobra.Command{Use: "suppressions <person-id>", Short: "List blocks without saved text", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := positivePersonCLIArg(cmd, args[0], personValue)
 		if err != nil {

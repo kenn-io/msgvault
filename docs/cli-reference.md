@@ -4166,15 +4166,16 @@ All subcommands accept `--json`.
 
 List and show hide sensitive statements unless `--include-sensitive` is set.
 The human `decide` output prints only the observation reference and action;
-`decide --json` returns the updated observation record, including content when
-the statement is sensitive. Lists accept `--limit` (1–500, default 100) and
+`decide --json` returns only `id`, `updated_at`, and `action`. Use `show` to read
+the statement. Lists accept `--limit` (1–500, default 100) and
 `--offset` (default 0). Filter values accept comma-separated alternatives.
 `--as-of` is an RFC3339 timestamp.
 
 Add accepts `--kind` (default `state`), `--subject-ref`, `--stability`, repeatable
 `--category`, `--valid-from`, `--valid-until`, and `--occurs-on` (`YYYY`,
-`YYYY-MM`, or `YYYY-MM-DD`). Decisions accept `--reason` (`wrong`, `not_useful`,
-`outdated`), `--end-at`, and `--expected-updated-at`. Dates other than
+`YYYY-MM`, or `YYYY-MM-DD`). Decisions accept `--expected-updated-at`.
+`reject` accepts `--reason` (`wrong`, `not_useful`, `outdated`, `owner-rejected`);
+`end` accepts `--end-at` and preserves an earlier end. Dates other than
 `--occurs-on` use RFC3339. Owner decisions can target any saved row, including
 unsupported, superseded, and rejected rows; `confirm`, `unsure`, `clear`,
 `pin`, and `unpin` update owner state without restoring a non-active row.

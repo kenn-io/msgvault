@@ -392,6 +392,7 @@ import type {
   PersonMessagingRoutesPage,
   PersonNetwork,
   PersonObservation,
+  PersonObservationDecisionResult,
   PersonObservationDetail,
   PersonObservationsResponse,
   PersonProfileHistory,
@@ -2657,9 +2658,9 @@ export const getPersonObservation = (
 export const decidePersonObservation = (
   { id }: DecidePersonObservationPathParameters,
   decidePersonObservationRequest: DecidePersonObservationRequest,
-  options?: SecondParameter<typeof orvalFetch<PersonObservation>>,
+  options?: SecondParameter<typeof orvalFetch<PersonObservationDecisionResult>>,
 ) => {
-  return orvalFetch<PersonObservation>(
+  return orvalFetch<PersonObservationDecisionResult>(
     {
       url: `/api/v1/observations/${encodeURIComponent(String(id))}/decisions`,
       method: "POST",

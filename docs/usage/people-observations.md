@@ -44,8 +44,8 @@ The program also detects sensitive categories from a closed English lexicon.
 When `add` saves a sensitive statement, its human output explains how to view it.
 Lists and `show` hide sensitive statements by default. Add
 `--include-sensitive` to include them. The human `decide` output contains only
-the observation reference and action. `decide --json` returns the updated
-observation record, including its content when the statement is sensitive.
+the observation reference and action. `decide --json` returns the observation
+ID, revision (`updated_at`), and action. Use `show` to read its content.
 Every subcommand supports `--json`.
 List filters include `--level`, `--status`, `--kind`, `--as-of`, `--limit`
 and `--offset`. `--as-of` filters the statement's valid interval. The default
@@ -68,7 +68,7 @@ msgvault person observations decide observation:17 reject --reason wrong
 | `unsure` | Record uncertainty |
 | `clear` | Clear confirmation or uncertainty |
 | `pin`, `unpin` | Set or clear the pin |
-| `end` | End the valid interval and supersede the statement |
+| `end` | Shorten the valid interval and supersede the statement; keep an earlier end |
 | `reject` | Reject the statement and suppress the same content key |
 | `forget` | Delete the statement and its children; keep a hash-only suppression |
 
@@ -139,8 +139,8 @@ HTTP 401 `unauthorized`; remote-client credentials receive HTTP 403 `forbidden`.
 
 Responses return `Cache-Control: no-store`. Pass `include_sensitive=true` to
 list or retrieve sensitive statements; a hidden or missing individual
-statement returns 404. The owner-authenticated decision response includes the
-updated observation content even when it is sensitive. Decision bodies require
+statement returns 404. Decision responses contain only `id`, `updated_at`, and
+`action`; use the read routes for statement content. Decision bodies require
 `action` and `expected_updated_at`; a stale timestamp returns 409. Creation
 returns 201 and clearing a suppression returns 204. API schema 5.35.0 describes
 request and response fields.

@@ -63,7 +63,7 @@ func TestObservationOwnerCitationsSurviveMergeAndSplit(t *testing.T) {
 }
 
 func TestObservationRetainedCitationsRequireCurrentSource(t *testing.T) {
-	for _, change := range []string{"edit", "delete", "draft", "mailing-list"} {
+	for _, change := range []string{"edit", "delete", "soft-delete", "source-delete", "draft", "mailing-list"} {
 		t.Run(change, func(t *testing.T) {
 			f, in, generation := observationBatchFixture(t, "I run")
 			id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
@@ -87,6 +87,10 @@ func TestObservationRetainedCitationsRequireCurrentSource(t *testing.T) {
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I swim", ref.MessageID)
 			case "delete":
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
+			case "soft-delete":
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`), ref.MessageID)
+			case "source-delete":
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?`), ref.MessageID)
 			case "draft":
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
 			case "mailing-list":
