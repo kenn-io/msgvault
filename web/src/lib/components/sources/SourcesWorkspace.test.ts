@@ -144,6 +144,15 @@ describe('SourcesWorkspace', () => {
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
   });
 
+  it('shows separate failures with the same unknown identity', async () => {
+    const item = { source_message_id: '(unknown)', phase: 'fetch', error_kind: 'missing', error_message: 'Fetch failed', created_at: '2026-07-19T10:00:00Z' };
+    const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => url.pathname.endsWith('/unresolved-items') ? Response.json({ total: 2, items: [item, item], next_before_id: null }) : undefined);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByText('2 items failed'));
+    expect(screen.getAllByText('Fetch failed')).toHaveLength(2);
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,

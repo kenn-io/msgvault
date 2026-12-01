@@ -158,7 +158,7 @@
             <Disclosure variant="plain" class="item-errors">
               {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} failed{/snippet}
               <ul>
-                {#each unresolved.items as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
+                {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
               </ul>
               <Pager offset={cursors.length * 100} count={unresolved.items.length} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
