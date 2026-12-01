@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -129,10 +130,11 @@ type entry struct {
 type Registry struct {
 	mu      sync.Mutex
 	entries map[string]entry // keyed by grant ID
+	revoked map[string]struct{}
 }
 
 func NewRegistry() *Registry {
-	return &Registry{entries: make(map[string]entry)}
+	return &Registry{entries: make(map[string]entry), revoked: make(map[string]struct{})}
 }
 
 // Issue creates a grant; a zero expiry keeps it valid until revoked or restart.
@@ -223,6 +225,26 @@ func (r *Registry) Lookup(secret string) (Grant, bool) {
 	return Grant{}, false
 }
 
+// Owner identifies the catalog principal for a grant.
+func Owner(id string) string { return "grant:" + id }
+
+// OwnerID extracts a grant identifier from a catalog principal.
+func OwnerID(owner string) (string, bool) { return strings.CutPrefix(owner, "grant:") }
+
+// LookupID returns a live grant with the requested permission.
+func (r *Registry) LookupID(id string, permission Permission) (Grant, bool) {
+	if r == nil {
+		return Grant{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok || (!e.grant.ExpiresAt.IsZero() && !time.Now().Before(e.grant.ExpiresAt)) || !e.grant.HasPermission(permission) {
+		return Grant{}, false
+	}
+	return cloneGrant(e.grant), true
+}
+
 // List returns every grant, including expired ones so the owner can revoke them.
 func (r *Registry) List() []Grant {
 	r.mu.Lock()
@@ -234,10 +256,24 @@ func (r *Registry) List() []Grant {
 	return out
 }
 
+// WasRevoked reports a confirmed live-grant revocation in this registry's lifetime.
+func (r *Registry) WasRevoked(id string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.revoked[id]
+	return ok
+}
+
 func (r *Registry) Revoke(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.entries[id]
+	e, ok := r.entries[id]
+	if ok && (e.grant.ExpiresAt.IsZero() || time.Now().Before(e.grant.ExpiresAt)) {
+		r.revoked[id] = struct{}{}
+	}
 	delete(r.entries, id)
 	return ok
 }
@@ -246,4 +282,5 @@ func (r *Registry) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.entries = make(map[string]entry)
+	r.revoked = make(map[string]struct{})
 }

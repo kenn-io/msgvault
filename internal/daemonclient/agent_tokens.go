@@ -11,6 +11,12 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
+// AgentChangeFeedMinAPISchemaVersion admits delegated change feed reads.
+const AgentChangeFeedMinAPISchemaVersion = "5.35.0"
+
+// AgentEventsMinAPISchemaVersion admits delegated Events.
+const AgentEventsMinAPISchemaVersion = "5.36.0"
+
 // IssueAgentToken creates a restricted agent grant and returns its one-time secret.
 func (c *Client) IssueAgentToken(
 	ctx context.Context,
