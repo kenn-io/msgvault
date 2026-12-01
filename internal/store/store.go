@@ -2568,9 +2568,14 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		_, err := tx.ExecContext(ctx,
 			`DROP INDEX IF EXISTS idx_messages_embed_gen`)
+		if err != nil {
+			return err
+		}
+		// Replaced by the index ordered by run ID.
+		_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_sync_runs_completed`)
 		return err
 	}); err != nil {
-		return fmt.Errorf("drop idx_messages_embed_gen: %w", err)
+		return fmt.Errorf("drop obsolete indexes: %w", err)
 	}
 
 	// Load the optional FTS schema, if the dialect keeps one separate.

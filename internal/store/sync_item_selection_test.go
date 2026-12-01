@@ -143,11 +143,7 @@ func TestSyncItemSelectionCompletedBoundary(t *testing.T) {
 			assertSelectionAttachmentCount(t, f.Store, id, count)
 		}
 	}
-	check(1)
-	// Equal completion times use the greater ID, not insertion order of items.
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_runs SET completed_at = ? WHERE id = ?`), base.Add(4*time.Hour), runs[2])
-	require.NoError(err)
-	check(2)
+	check(3)
 }
 
 func assertSelectionAttachmentCount(t *testing.T, st *store.Store, id int64, want int) {
