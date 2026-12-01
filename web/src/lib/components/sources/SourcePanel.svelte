@@ -61,7 +61,7 @@
   function runLine(run: { messages_processed: number; messages_added: number; skipped_count?: number; errors_count: number }, sourceType: string): string {
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
     const skipped = run.skipped_count ?? 0;
-    if (skipped > 0) parts.push(sourceType === 'slackdump' ? `${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder` : `${skipped.toLocaleString()} skipped`);
+    if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
