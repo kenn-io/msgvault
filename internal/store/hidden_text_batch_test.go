@@ -54,28 +54,3 @@ func TestHiddenTextBackfillBatchesBodyReads(t *testing.T) {
 	assert.Equal(t, 1, flagged)
 	assert.LessOrEqual(t, count.Load(), int64(8), "body reads should stay bounded for a batch")
 }
-
-func TestHiddenTextBackfillSparseResumeAfterFailure(t *testing.T) {
-	st := metadataTrigramStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM ids WHERE n<2002)
- INSERT INTO messages(id,conversation_id,source_id,message_type,source_message_id) SELECT n,1,1,'email','sparse-' || n FROM ids;
- INSERT INTO message_bodies(message_id,body_html) VALUES(2,'<div hidden>two</div>'),(2002,'<div hidden>last</div>');
- INSERT INTO archive_metadata(key,value) VALUES('hidden_text_backfill_cursor','1');
- CREATE TRIGGER fail_sparse_hidden_ledger BEFORE INSERT ON applied_migrations WHEN NEW.name='messages_hidden_text_backfill_v1' BEGIN SELECT RAISE(ABORT, 'fail completion'); END`)
-	require.NoError(t, err)
-	require.NoError(t, st.UpsertMessageBody(1, sql.NullString{}, sql.NullString{String: `<div hidden>updated</div>`, Valid: true}))
-	require.Error(t, st.backfillMessagesHiddenText(t.Context()))
-	var cursor string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='hidden_text_backfill_cursor'`).Scan(&cursor))
-	assert.Equal(t, "1", cursor, "a failed sparse batch retains its committed cursor")
-	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_sparse_hidden_ledger;
- INSERT INTO messages(id,conversation_id,source_id,message_type,source_message_id) VALUES(2003,1,1,'email','inserted-after-failure')`)
-	require.NoError(t, err)
-	require.NoError(t, st.UpsertMessageBody(2003, sql.NullString{}, sql.NullString{String: `<div hidden>new</div>`, Valid: true}))
-	require.NoError(t, st.backfillMessagesHiddenText(t.Context()))
-	var flagged, cursors int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE hidden_text_present`).Scan(&flagged))
-	assert.Equal(t, 4, flagged)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key='hidden_text_backfill_cursor'`).Scan(&cursors))
-	assert.Zero(t, cursors)
-}

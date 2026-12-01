@@ -267,7 +267,7 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		ready := make(chan struct{})
-		h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentFull, srv, nil, afterArchiveUpgrade{ready: ready}, true)
+		h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
 		requirements.True(h.WaitStarted(t.Context()))
 		synctest.Wait()
 		select {

@@ -769,10 +769,10 @@ func TestHealthEndpoint(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code, "GET /health status")
 
-	var resp HealthResponse
+	var resp map[string]string
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
-	assert.Equal(t, "ok", resp.Status, "health status")
+	assert.Equal(t, "ok", resp["status"], "health status")
 	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
 }
 

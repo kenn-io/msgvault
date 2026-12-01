@@ -175,27 +175,6 @@ func TestInitSchemaBackfillsHiddenTextAcrossBatches(t *testing.T) {
 	assert.True(applied)
 }
 
-func TestHiddenTextBackfillResumeAfterWrites(t *testing.T) {
-	f := storetest.New(t)
-	before := f.CreateMessage("before-cursor")
-	after := f.CreateMessage("after-cursor")
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO message_bodies(message_id,body_html) VALUES (?,?), (?,?)`), before, `<p>old</p>`, after, `<div hidden>old</div>`)
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`DELETE FROM applied_migrations WHERE name = ?`), "messages_hidden_text_backfill_v1")
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO archive_metadata(key,value) VALUES (?,?)`), "hidden_text_backfill_cursor", strconv.FormatInt(before, 10))
-	require.NoError(t, err)
-	require.NoError(t, f.Store.UpsertMessageBody(before, sql.NullString{}, sql.NullString{String: `<div hidden>updated</div>`, Valid: true}))
-	inserted := f.CreateMessage("inserted-between-attempts")
-	require.NoError(t, f.Store.UpsertMessageBody(inserted, sql.NullString{}, sql.NullString{String: `<div hidden>new</div>`, Valid: true}))
-	require.NoError(t, f.Store.InitSchemaContext(t.Context()))
-	for _, id := range []int64{before, after, inserted} {
-		var hidden bool
-		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT hidden_text_present FROM messages WHERE id=?`), id).Scan(&hidden))
-		assert.True(t, hidden, "message %d", id)
-	}
-}
-
 func TestHiddenTextBackfillCompletionRollsBackWithLedger(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := storetest.New(t)

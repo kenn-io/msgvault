@@ -48,15 +48,6 @@ function isCacheUnavailable(value: unknown): value is ExploreCacheUnavailable {
     typeof candidate.recovery_action === 'string'
   );
 }
-
-function waitForUpgradeRetry(signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const onAbort = () => { clearTimeout(timer); reject(signal?.reason); };
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, 1000);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
 function normalize(data: ExploreResponse): ExploreResult {
   return {
     rows: data.rows,
@@ -183,7 +174,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
           return { status: 'unavailable', unavailable: error };
         }
         if (response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
-          await waitForUpgradeRetry(signal);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
           continue;
         }
         throw new ExploreAPIError(response.status, error);

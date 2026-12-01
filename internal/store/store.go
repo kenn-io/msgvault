@@ -1872,19 +1872,18 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// buildLargeIndexesConcurrently.
 	if !s.IsPostgreSQL() {
 		if err := runOrDefer(func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				for _, index := range []struct{ name, definition string }{
-					{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
-					{"idx_messages_account", messagesAccountIndexDefinition},
-					{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
-					{"idx_messages_email_linkage_pending", messagesEmailLinkagePendingIndexDefinition},
-				} {
-					if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+index.name+` `+index.definition); err != nil {
-						return fmt.Errorf("create message index %s: %w", index.name, err)
-					}
+			for _, index := range []struct{ name, definition string }{
+				{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
+				{"idx_messages_account", messagesAccountIndexDefinition},
+				{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
+				{"idx_messages_email_linkage_pending", messagesEmailLinkagePendingIndexDefinition},
+			} {
+				if _, err := s.db.ExecContext(ctx,
+					`CREATE INDEX IF NOT EXISTS `+index.name+` `+index.definition); err != nil {
+					return fmt.Errorf("create message index %s: %w", index.name, err)
 				}
-				return nil
-			})
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -2768,10 +2767,7 @@ func (s *Store) runOnceMigration(
 	if err := fn(ctx); err != nil {
 		return err
 	}
-	if err := s.markMigrationAppliedContext(ctx, s.db, name, version); err != nil {
-		return err
-	}
-	return nil
+	return s.markMigrationAppliedContext(ctx, s.db, name, version)
 }
 
 // contentChangedBackfillBatchSize is how many ROWS one backfill batch stamps —

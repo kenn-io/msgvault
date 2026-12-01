@@ -168,7 +168,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
   FROM entry_classified GROUP BY entry_key, entry_kind, anchor_id, conversation_id, source_id
  )`
 	countSQL := grouped + ` SELECT COUNT(*) FROM entry_keys`
-	keysSQL := grouped + ` SELECT entry_key, entry_kind, anchor_id, conversation_id, source_id, COUNT(*) OVER () FROM entry_keys
+	keysSQL := grouped + ` SELECT entry_key, entry_kind, anchor_id, conversation_id, COUNT(*) OVER () FROM entry_keys
  ORDER BY order_at DESC, source_id ASC, entry_key ASC LIMIT ? OFFSET ?`
 	keyArgs := append(append([]any{}, args...), limit, request.Page.Offset)
 	rows, err := e.queryContext(ctx, keysSQL, keyArgs...)
@@ -180,8 +180,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	for rows.Next() {
 		var key, kind string
 		var anchor, conversation sql.NullInt64
-		var sourceID int64
-		if err := rows.Scan(&key, &kind, &anchor, &conversation, &sourceID, &response.TotalCount); err != nil {
+		if err := rows.Scan(&key, &kind, &anchor, &conversation, &response.TotalCount); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -251,8 +250,7 @@ func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) s
  NULL, stats.message_count, stats.has_attachments,
  (SELECT COUNT(*) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
  (SELECT COALESCE(SUM(size), 0) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
- stats.deleted_from_source, ?, NULL,
- CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
+ stats.deleted_from_source, ?, NULL, CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  JOIN stats ON stats.entry_key = p.entry_key

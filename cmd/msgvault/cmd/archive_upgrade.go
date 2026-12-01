@@ -24,9 +24,6 @@ func (w afterArchiveUpgrade) BeginWorkContext(ctx context.Context) (func(), bool
 		return nil, false
 	case <-w.ready:
 	}
-	if w.work == nil {
-		return func() {}, true
-	}
 	return w.work.BeginWorkContext(ctx)
 }
 
@@ -34,11 +31,7 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer func() {
-			if release != nil {
-				release()
-			}
-		}()
+		defer release()
 		idleDone, ok := idle.BeginMaintenanceWorkContext(ctx)
 		if !ok {
 			return

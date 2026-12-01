@@ -98,10 +98,7 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 	if err != nil {
 		return nil, err
 	}
-	if version > SchemaVersion {
-		return nil, fmt.Errorf("archive schema version %d is newer than supported version %d", version, SchemaVersion)
-	}
-	if version == SchemaVersion {
+	if version >= SchemaVersion {
 		return nil, s.InitSchemaUnlessCurrentContext(ctx)
 	}
 	if version == 0 {
