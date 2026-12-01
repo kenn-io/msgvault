@@ -20,16 +20,20 @@
   let labels = $state(new Map<string, string>());
   let sensitiveOpen = $state(false);
   let namesError = $state<string | null>(null);
-  const namesAbort = new AbortController();
+  let namesAbort: AbortController | undefined;
   // Without the field names, a field reads as its description; the fields already listed stay while Retry asks again.
   function loadNames(): void {
+    namesAbort?.abort();
+    const abort = new AbortController();
+    namesAbort = abort;
     namesError = null;
-    void listAttributeDefinitions({ object_type: 'person' }, { ...client, signal: namesAbort.signal })
-      .then(({ data, response }) => { if (namesAbort.signal.aborted) return; if (data) labels = new Map((data.definitions ?? []).map(definition => [definition.slug, definition.label])); else namesError = `The server answered ${response.status}.`; })
-      .catch((cause: unknown) => { if (!namesAbort.signal.aborted) namesError = cause instanceof Error && cause.message ? cause.message : "Couldn't reach msgvault."; });
+    void listAttributeDefinitions({ object_type: 'person' }, { ...client, signal: abort.signal })
+      .then(({ data, response }) => { if (abort.signal.aborted) return; if (data) labels = new Map((data.definitions ?? []).map(definition => [definition.slug, definition.label])); else namesError = `The server answered ${response.status}.`; })
+      .catch((cause: unknown) => { if (!abort.signal.aborted) namesError = cause instanceof Error && cause.message ? cause.message : "Couldn't reach msgvault."; });
   }
+  export function refresh(): void { loadNames(); void loadCatalog(sensitiveOpen); }
   onMount(() => { void loadCatalog(false); loadNames(); });
-  onDestroy(() => { namesAbort.abort(); disposed = true; catalogAbort?.abort(); });
+  onDestroy(() => { namesAbort?.abort(); disposed = true; catalogAbort?.abort(); });
 
   async function loadCatalog(includeSensitive: boolean): Promise<boolean> {
     const request = ++catalogGeneration;

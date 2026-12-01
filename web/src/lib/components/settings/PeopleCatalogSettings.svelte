@@ -11,7 +11,7 @@
   import OrganizationsSettings from './OrganizationsSettings.svelte';
   import { valueTypeOptions } from '../../directory/field-options';
   import InlineNotice from '../common/InlineNotice.svelte';
-  let { client, onDirectoryChange, onOpenPerson }: { client: APIClient; onDirectoryChange?: () => void | Promise<void>; onOpenPerson?: (personID: number) => void } = $props();
+  let { client, onDirectoryChange, onOpenPerson, onFieldsChanged }: { client: APIClient; onDirectoryChange?: () => void | Promise<void>; onOpenPerson?: (personID: number) => void; onFieldsChanged?: () => void } = $props();
   const entities = new DirectoryEntityController(untrack(() => client), 0, { onDirectoryChange: () => onDirectoryChange?.() });
   const fields = new DirectoryProfileController(untrack(() => client), 0, { etags: {}, errors: {} });
   let query = $state('');
@@ -19,6 +19,7 @@
   let catalogError = $state(false);
   let targetsLoading = $state(false);
   let loading = $state(true);
+  let seenDefinitions = false;
   const catalogAbort = new AbortController();
   const fieldMetadata = (field: AttributeDefinition) => [valueTypeOptions.find(option => option.value === field.value_type)?.label ?? 'Other', field.cardinality === 'multi' ? 'several values' : 'one value', field.is_sensitive ? 'Sensitive' : '', field.is_active ? '' : 'Inactive'].filter(Boolean).join(' · ');
   const workMetadata = (target: TargetDescriptor) => ['Jobs', target.cardinality === 'multi' ? 'several values' : '', target.sensitive ? 'Sensitive' : ''].filter(Boolean).join(' · ');
@@ -49,6 +50,7 @@
   let pending = $state(false);
   let error = $state('');
   onMount(() => { void Promise.all([fields.reloadDefinitions(), loadTargets()]).finally(() => loading = false); void entities.refreshRelationshipTypes(); });
+  $effect(() => { void fields.definitions; if (seenDefinitions) untrack(() => onFieldsChanged?.()); else seenDefinitions = true; });
   onDestroy(() => { catalogAbort.abort(); fields.destroy(); entities.destroy(); });
   async function edit(field: AttributeDefinition): Promise<void> {
     if (pending) return;

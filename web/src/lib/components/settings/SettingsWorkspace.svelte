@@ -115,6 +115,7 @@
   let error = $state('');
   let buildError = $state('');
   let activeCategory = $state(untrack(() => category));
+  let peopleInference = $state<PeopleInferenceSettings>();
   let root = $state<HTMLElement>();
   let embeddingStatus = $state<EmbeddingStatus>();
   let localStatus = $state<LocalEmbeddingsStatus>();
@@ -705,8 +706,8 @@
                 </div>
               </div>
             </section>
-            <PeopleInferenceSettings {client} controller={inference} />
-            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} />
+            <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
+            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={() => peopleInference?.refreshFields()} />
           {/if}
 
           {#if layout.advanced.length > 0 || layout.config.length > 0}

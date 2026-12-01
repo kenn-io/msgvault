@@ -400,11 +400,12 @@ describe('Explore URL state', () => {
   });
 
   it.each([
+    ['browser', 'browser'],
     ['server', 'advanced'],
     ['archive', 'advanced'],
     ['enrichment', 'people_catalog'],
     ['people', 'people_catalog']
-  ])('opens an old Settings link for %s in %s', (category, expected) => {
+  ])('opens a Settings link for %s in %s', (category, expected) => {
     const details = encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: category }));
     expect(parseExploreURLState(`?workspace=settings&explore=${details}`).settingsCategory).toBe(expected);
   });

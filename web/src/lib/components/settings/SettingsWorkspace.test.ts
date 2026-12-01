@@ -499,6 +499,34 @@ describe('SettingsWorkspace', () => {
     await screen.findByRole('heading', { name: 'People', level: 2 });
   });
 
+  it('updates tracked field names after editing a field on People', async () => {
+    const definitions = [
+      { id: 41, slug: 'favorite_color', label: 'Favorite color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+      { id: 42, slug: 'favorite_plant', label: 'Favorite plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
+    ];
+    const { client, operationsController } = fixture(settingsDoc(), async request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/attribute-definitions')) return Response.json({ definitions });
+      if (path.endsWith('/attribute-definitions/41')) {
+        if (request.method === 'PATCH') Object.assign(definitions[0]!, await request.json());
+        return Response.json(definitions[0], { headers: { ETag: '"field-41"' } });
+      }
+      if (path.endsWith('/person-fact-targets')) return Response.json({ targets: definitions.map(field => ({
+        key: `field:${field.slug}`, kind: 'attribute', slug: field.slug, description: '', sensitive: false
+      })) });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'people_catalog' });
+    const tracked = await screen.findByRole('region', { name: 'Fields kept updated' });
+    await within(tracked).findByText('Favorite color');
+    await within(tracked).findByText('Favorite plant');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Favorite color' }));
+    await fireEvent.input(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Preferred color' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await within(tracked).findByText('Preferred color');
+    expect(within(tracked).getByText('Favorite plant')).toBeDefined();
+    expect(within(tracked).queryByText('Favorite color')).toBeNull();
+  });
+
   it('shows the plain-HTTP warning on Advanced only', async () => {
     const { client, operationsController, onStatusChange } = fixture();
     const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', plainHTTPWarning: true });

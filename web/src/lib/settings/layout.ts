@@ -1,6 +1,6 @@
 import { groupSettings, type SettingGroupState, type SettingState } from './catalog';
 
-/** Settings categories in navigation order. */
+/** Settings categories in navigation order; IDs are stable URL keys. */
 export const RAIL = [
   { id: 'overview', label: 'Overview' },
   { id: 'browser', label: 'Appearance' },
