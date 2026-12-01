@@ -1670,56 +1670,58 @@ func (s *Syncer) full(
 			firstPage = false
 		}
 
-		if len(listResp.Messages) == 0 && listResp.NextPageToken == "" {
-			break
+		if len(listResp.Messages) == 0 {
+			if listResp.NextPageToken == "" {
+				break
+			}
+			pageToken = listResp.NextPageToken
+			continue
 		}
 
-		if len(listResp.Messages) > 0 {
-			// Enforce limit by truncating before the expensive content download
-			if s.opts.Limit > 0 {
-				remaining := int64(s.opts.Limit) - state.checkpoint.MessagesProcessed
-				if remaining <= 0 {
-					break
-				}
-				if int64(len(listResp.Messages)) > remaining {
-					listResp.Messages = listResp.Messages[:int(remaining)]
-				}
+		// Enforce limit by truncating before the expensive content download
+		if s.opts.Limit > 0 {
+			remaining := int64(s.opts.Limit) - state.checkpoint.MessagesProcessed
+			if remaining <= 0 {
+				break
 			}
-
-			// Process batch
-			result, err := s.processBatch(ctx, state.syncID, source.ID, listResp, labelMap, state.checkpoint, summary)
-			if err != nil {
-				if checkpointErr := s.saveFullCheckpoint(ctx, state); checkpointErr != nil {
-					s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
-				}
-				s.failStoppedSync(state.syncID, err)
-				return nil, err
+			if int64(len(listResp.Messages)) > remaining {
+				listResp.Messages = listResp.Messages[:int(remaining)]
 			}
-
-			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
-				s.failStoppedSync(state.syncID, err)
-				return nil, err
-			}
-			if ack, ok := s.client.(messageAcknowledger); ok && len(result.acknowledged) > 0 {
-				ack.AcknowledgeMessages(ctx, result.acknowledged)
-			}
-
-			state.checkpoint.MessagesProcessed += result.processed
-			state.checkpoint.MessagesAdded += result.added
-			state.checkpoint.MessagesUpdated += result.updated
-
-			// Report current position date before progress (so UI shows consistent state)
-			if !result.oldestDate.IsZero() {
-				if p, ok := s.progress.(gmail.SyncProgressWithDate); ok {
-					p.OnLatestDate(result.oldestDate)
-				}
-			}
-
-			// Report progress
-			s.progress.OnProgress(state.checkpoint.MessagesProcessed, state.checkpoint.MessagesAdded, result.skipped)
 		}
+
+		// Process batch
+		result, err := s.processBatch(ctx, state.syncID, source.ID, listResp, labelMap, state.checkpoint, summary)
+		if err != nil {
+			if checkpointErr := s.saveFullCheckpoint(ctx, state); checkpointErr != nil {
+				s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
+			}
+			s.failStoppedSync(state.syncID, err)
+			return nil, err
+		}
+
+		discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
+			s.failStoppedSync(state.syncID, err)
+			return nil, err
+		}
+		if ack, ok := s.client.(messageAcknowledger); ok && len(result.acknowledged) > 0 {
+			ack.AcknowledgeMessages(ctx, result.acknowledged)
+		}
+
+		state.checkpoint.MessagesProcessed += result.processed
+		state.checkpoint.MessagesAdded += result.added
+		state.checkpoint.MessagesUpdated += result.updated
+
+		// Report current position date before progress (so UI shows consistent state)
+		if !result.oldestDate.IsZero() {
+			if p, ok := s.progress.(gmail.SyncProgressWithDate); ok {
+				p.OnLatestDate(result.oldestDate)
+			}
+		}
+
+		// Report progress
+		s.progress.OnProgress(state.checkpoint.MessagesProcessed, state.checkpoint.MessagesAdded, result.skipped)
 
 		// Save checkpoint. While relocation targets remain failed, the
 		// saved cursor stays empty. The resume query only picks up runs with
@@ -1880,9 +1882,6 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 			return present, nil
 		}
 		if seen.Repeated(next) {
-			if next == pageToken {
-				return nil, fmt.Errorf("list complete Gmail message snapshot: page token did not advance from %q", pageToken)
-			}
 			return nil, fmt.Errorf("list complete Gmail message snapshot: page token repeated %q", next)
 		}
 		pageToken = next
