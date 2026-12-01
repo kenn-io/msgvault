@@ -355,9 +355,12 @@ we talked" brief and how much text each generation uses. Briefs use your
 selected sweep provider and share its budgets. Your provider profile must allow
 sensitive content and include `conversation_text` in `allowed_sources`.
 
-Only supported chat and text-message sources supply brief evidence. Email,
-meeting transcripts, documents, and your own replies are excluded. For supported
-sources and enrollment steps, see the [brief guide](usage/people-briefs.md).
+Only supported chat and text-message sources supply brief evidence; email,
+meeting transcripts, and documents are excluded. Your own messages may be sent
+to the selected provider as bounded context to check for a specific earlier
+thank-you in a direct conversation with a complete provider roster. They do not
+become facts about the other person. See the [brief guide](usage/people-briefs.md)
+for supported sources and enrollment instructions.
 
 Brief generation is enabled here by default, though you still enroll each person
 individually. These settings apply globally without per-person overrides.
