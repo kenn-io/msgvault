@@ -29,7 +29,7 @@ func TestArchiveUpgradeFailureReleasesGateAndStaysPending(t *testing.T) {
 	assert.True(t, pending.Load())
 	select {
 	case <-ready:
-		t.Fatal("failed upgrade reported ready")
+		assert.Fail(t, "failed upgrade reported ready")
 	default:
 	}
 	writer, ok := gate.BeginRequestWorkContext(t.Context(), "writer")
@@ -50,7 +50,7 @@ func TestArchiveUpgradeSuccessMarksReady(t *testing.T) {
 	select {
 	case <-ready:
 	default:
-		t.Fatal("completed upgrade did not report ready")
+		assert.Fail(t, "completed upgrade did not report ready")
 	}
 	writer, ok := gate.BeginRequestWorkContext(t.Context(), "writer")
 	require.True(t, ok)
