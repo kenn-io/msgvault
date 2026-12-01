@@ -1746,6 +1746,7 @@ func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
 enabled = true
 [vector.embeddings]
 endpoint = "https://server.example/v1"
+api_format = "kit"
 model = "nomic-embed-text"
 dimension = 768
 [vector.people]
@@ -1753,13 +1754,23 @@ enabled = true
 retention_posture = "no retention"
 training_posture = "no training"
 `)
-	_, err := runServerSetup(t, sameEndpoint.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
-	require.ErrorContains(t, err, "--retention-posture")
-	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.people]
+	sameDeps := sameEndpoint.deps(t)
+	(&serverSetupSteps{}).install(&sameDeps)
+	_, err := runServerSetup(t, sameDeps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.NoError(t, err)
+	content := serverSetupOllamaText + `[vector.people]
 enabled = true
 retention_posture = "no retention"
 training_posture = "no training"
-`)
+[vector.multimodal]
+enabled = false
+provider = "voyage"
+endpoint = "https://user:pw@visual.example/v1?key=secret"
+model = "voyage-multimodal-3.5"
+dimension = 1024
+`
+	f := newSetupProvidersFixture(t, content)
+	beforeConsent := setupConsentFromStore(t.Context(), f.load(t), f.store)
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
@@ -1779,7 +1790,18 @@ training_posture = "no training"
 	assert.Contains(t, people.Reason, "--training-posture")
 	assert.NotContains(t, people.Reason, "retention=")
 	assert.NotContains(t, people.Reason, "training=")
-	assert.NotRegexp(t, `"dimension":\s*0\b`, stdout)
+	lanes := map[string]laneStatus{}
+	for _, lane := range preview.Report.Lanes {
+		lanes[lane.Lane] = lane
+	}
+	require.Contains(t, lanes, laneTextSearch)
+	assert.Equal(t, "http://127.0.0.1:11434/v1", lanes[laneTextSearch].Endpoint)
+	require.Contains(t, lanes, laneVisualSearch)
+	assert.Contains(t, lanes[laneVisualSearch].Reason, "invalid visual configuration")
+	assert.NotContains(t, stdout, "user:pw")
+	assert.NotContains(t, stdout, "secret")
+	assert.Equal(t, content, f.readConfig(t))
+	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
 	for flag, value := range map[string]string{"--retention-posture": "30 days", "--training-posture": "allowed"} {
 		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flag, value, "--yes")...)
 		require.ErrorContains(t, err, "--retention-posture")
@@ -1826,41 +1848,6 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
 }
 
-func TestSetupPreviewPreservesDisabledVoyageIdentity(t *testing.T) {
-	content := serverSetupOllamaText + `[vector.people]
-enabled = true
-retention_posture = "no retention"
-training_posture = "no training"
-[vector.multimodal]
-enabled = false
-provider = "voyage"
-endpoint = "https://user:pw@visual.example/v1?key=secret"
-model = "voyage-multimodal-3.5"
-dimension = 1024
-`
-	f := newSetupProvidersFixture(t, content)
-	beforeConsent := setupConsentFromStore(t.Context(), f.load(t), f.store)
-	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
-	require.NoError(t, err)
-	var result setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	var visual *laneStatus
-	for i := range result.Report.Lanes {
-		if result.Report.Lanes[i].Lane == laneVisualSearch {
-			visual = &result.Report.Lanes[i]
-		}
-	}
-	require.NotNil(t, visual)
-	assert.Equal(t, "voyage", visual.Provider)
-	assert.Equal(t, "voyage-multimodal-3.5", visual.Model)
-	assert.Equal(t, "https://visual.example/v1", visual.Endpoint)
-	assert.Equal(t, 1024, visual.Dimension)
-	assert.NotContains(t, stdout, "user:pw")
-	assert.NotContains(t, stdout, "secret")
-	assert.Equal(t, content, f.readConfig(t))
-	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
-}
-
 func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
@@ -1893,6 +1880,14 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 			assert.Equal(t, tc.model, tc.lane.Model)
 			assert.Equal(t, tc.endpoint, tc.lane.Endpoint)
 			assert.Equal(t, tc.dimension, tc.lane.Dimension)
+			if tc.name == "unconfigured visual" {
+				data, err := json.Marshal(tc.lane)
+				require.NoError(t, err)
+				assert.NotContains(t, string(data), `"dimension"`)
+			}
+			if tc.name == "visual" {
+				assert.Contains(t, tc.lane.Reason, "Endpoint: https://visual.example/v1")
+			}
 			if tc.visual {
 				assert.NotContains(t, tc.lane.Reason, "user:pw")
 				assert.NotContains(t, tc.lane.Reason, "secret")
