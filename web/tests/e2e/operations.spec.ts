@@ -89,7 +89,7 @@ test('Past runs keeps focus through history and related status, and preserves Me
   expect(exploreRequests).toBe(1);
 });
 
-test('unconfigured visual status opens Search & AI settings', async ({ page }) => {
+test('unconfigured visual status opens Search by meaning settings', async ({ page }) => {
   const fixture = await installOperations(page);
   fixture.setOperationConfigured('visual_embedding', false);
   await page.goto(historyURL({ operationStatus: 'getVisualAttachmentStatus' }));
@@ -98,7 +98,7 @@ test('unconfigured visual status opens Search & AI settings', async ({ page }) =
   await configure.click();
   const settings = page.getByRole('main', { name: 'Settings' });
   await expect(settings).toBeVisible();
-  await expect(settings.getByRole('heading', { level: 2, name: 'Search & AI' })).toBeVisible();
+  await expect(settings.getByRole('heading', { level: 2, name: 'Search by meaning' })).toBeVisible();
 });
 
 test('Refresh waits for completion and returns focus to its button', async ({ page }) => {

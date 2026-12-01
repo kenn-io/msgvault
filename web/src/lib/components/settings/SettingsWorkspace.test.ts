@@ -490,6 +490,15 @@ describe('SettingsWorkspace', () => {
     ]);
   });
 
+  it('opens People when setting up People lookups from Overview', async () => {
+    const { client, operationsController } = fixture();
+    const onCategoryChange = vi.fn();
+    render(SettingsWorkspace, { client, operationsController, onCategoryChange });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Set up People lookups' }));
+    expect(onCategoryChange).toHaveBeenCalledWith('people_catalog');
+    await screen.findByRole('heading', { name: 'People', level: 2 });
+  });
+
   it.each([
     ['server', 'Advanced'],
     ['enrichment', 'People'],

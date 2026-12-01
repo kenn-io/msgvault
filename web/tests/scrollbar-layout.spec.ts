@@ -39,9 +39,9 @@ test('Settings panel stays in place when a long category makes it scroll', async
   }));
   await page.goto('/');
   await selectWorkspace(page, 'Settings');
-  await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Server', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Advanced', exact: true }).click();
   const scroller = page.locator('.kit-settings__scroll');
-  const short = page.getByRole('heading', { name: 'Server', exact: true });
+  const short = page.getByRole('heading', { name: 'Advanced', exact: true });
   await expect(short).toBeVisible();
   expect(await scroller.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(false);
   const shortBox = await short.boundingBox();
