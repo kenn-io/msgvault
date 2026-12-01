@@ -537,7 +537,7 @@
   .group-request-error {
     display: grid;
     min-height: 200px;
-    gap: var(--space-3);
+    gap: var(--space-6);
     place-content: center;
     justify-items: center;
     padding: var(--space-6);

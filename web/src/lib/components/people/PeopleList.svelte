@@ -206,8 +206,8 @@
     {#if countLabel && rows.length > 0 && !degraded}<span class="count" aria-live="polite">{countLabel}</span>{/if}
   </div>
 
-  {#if degraded && (buildingCache || degraded.readiness === 'building')}
-    <EmptyState title="Preparing the people list…" role="status">{#snippet icon()}<Spinner size={20} label="" />{/snippet}</EmptyState>
+  {#if buildingCache || degraded?.readiness === 'building'}
+    <div class="people-preparing" role="status"><span aria-hidden="true"><Spinner size={16} label="" /></span><span>Preparing the people list…</span></div>
   {:else if degraded}
     <EmptyState title="The people list needs the analytics cache"><Button label="Build the people list" onclick={onBuildCache} /></EmptyState>
   {:else if error && rows.length === 0}
@@ -303,6 +303,7 @@
 </aside>
 
 <style>
+  .people-preparing { display: flex; align-items: center; justify-content: center; gap: var(--space-3); margin: auto; padding: var(--space-8) var(--space-6); color: var(--text-primary); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold, 600); }
   .selection-bar { display: flex; align-items: center; gap: var(--control-gap); flex-wrap: wrap; padding: var(--space-3); }
   .people-list {
     display: flex;

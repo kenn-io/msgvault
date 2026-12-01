@@ -116,6 +116,7 @@ export class RelationshipsController {
   listTotalCount = $state<number | null>(null);
   degraded = $state<ExploreCacheUnavailable | null>(null);
   buildingCache = $state(false);
+  cacheBuildFailed = $state(false);
   target = $state<string | null>(null);
   /** Fingerprint of the predicate `target` was last opened with — lets a
    * caller (AppShell's URL-hydration effect) tell "this target is already
@@ -216,6 +217,7 @@ export class RelationshipsController {
   async buildPeopleList(): Promise<void> {
     if (this.buildingCache) return;
     this.buildingCache = true;
+    this.cacheBuildFailed = false;
     try {
       const { data, error, response } = await buildCLICache({ full_rebuild: true }, this.client);
       if (!response.ok) throw new Error(error?.message || 'Could not build the people list.');
@@ -223,6 +225,7 @@ export class RelationshipsController {
       await this.reconcilePersonMerge(this.personMergeContextSnapshot());
     } catch (cause) {
       this.degraded = null;
+      this.cacheBuildFailed = true;
       this.listError = cause instanceof Error ? cause.message : 'Could not build the people list.';
     } finally {
       this.buildingCache = false;
@@ -238,6 +241,7 @@ export class RelationshipsController {
     this.listLoading = true;
     this.listLoadingMore = false;
     this.listError = null;
+    this.cacheBuildFailed = false;
     this.degraded = null;
     // A cursor belongs to the context that minted it: drop it (and the stale
     // total) the moment a new context load starts, so the scroll sentinel can
