@@ -926,7 +926,7 @@ func (s *Store) restorePersonSplitRowsTx(
 		if row.action == personMergeActionDeduplicated {
 			var restore bool
 			snapshotRow, restore, instructionLifecycleChanged, err = s.preparePersonSplitDeduplicatedRowTx(
-				ctx, tx, row, snapshotRow,
+				ctx, tx, mergeID, row, snapshotRow,
 			)
 			if err != nil {
 				return nil, err
@@ -2690,7 +2690,7 @@ func personSplitCurrentRowWhere(
 
 func (s *Store) preparePersonSplitDeduplicatedRowTx(
 	ctx context.Context,
-	tx *loggedTx,
+	tx *loggedTx, mergeID int64,
 	journal personSplitJournalRow,
 	original personMergeSnapshotRow,
 ) (personMergeSnapshotRow, bool, bool, error) {
@@ -2723,20 +2723,13 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 	}
 	currentByName := personSplitSnapshotColumnsByName(currentRows[0].Columns)
 	postByName := personSplitSnapshotColumnsByName(post.Columns)
-	instructionLifecycleChanged := original.TableName == personInstructionsTableName &&
-		personSplitInstructionLifecycleChanged(currentByName, postByName)
-	instructionContentChanged := original.TableName == personInstructionsTableName &&
-		instructionLifecycleChanged && personSplitInstructionHasConfirmation(currentByName)
-	protected := make(map[string]struct{}, len(spec.keyColumns())+len(spec.PersonReferences)*2)
-	for _, name := range spec.keyColumns() {
-		protected[name] = struct{}{}
+	instructionLifecycleChanged, err := s.personSplitJournalLifecycleDecidedTx(
+		ctx, tx, mergeID, journal, currentByName, postByName)
+	if err != nil {
+		return original, false, false, err
 	}
-	for _, reference := range spec.PersonReferences {
-		protected[reference.IDColumn] = struct{}{}
-		if reference.Kind == personMergeReferencePolymorphic {
-			protected[reference.KindColumn] = struct{}{}
-		}
-	}
+	instructionContentChanged := instructionLifecycleChanged && personSplitInstructionHasConfirmation(currentByName)
+	protected := personSplitProtectedColumns(spec)
 	for name := range protected {
 		currentValue, hasCurrent := currentByName[name]
 		postValue, hasPost := postByName[name]
@@ -2745,7 +2738,7 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 		}
 	}
 	preserveInstructionLifecycle := original.TableName == personInstructionsTableName &&
-		personSplitInstructionLifecycleMustPreserve(currentByName, postByName)
+		(instructionLifecycleChanged || personSplitInstructionLifecycleMustPreserve(currentByName, postByName))
 	reconciled := original
 	reconciled.Columns = slices.Clone(original.Columns)
 	for index := range reconciled.Columns {
@@ -2773,6 +2766,20 @@ func (s *Store) preparePersonSplitDeduplicatedRowTx(
 		}
 	}
 	return reconciled, true, instructionLifecycleChanged, nil
+}
+
+func personSplitProtectedColumns(spec personMergeTableSpec) map[string]struct{} {
+	protected := make(map[string]struct{}, len(spec.keyColumns())+len(spec.PersonReferences)*2)
+	for _, name := range spec.keyColumns() {
+		protected[name] = struct{}{}
+	}
+	for _, reference := range spec.PersonReferences {
+		protected[reference.IDColumn] = struct{}{}
+		if reference.Kind == personMergeReferencePolymorphic {
+			protected[reference.KindColumn] = struct{}{}
+		}
+	}
+	return protected
 }
 
 func personSplitInstructionContentColumn(name string) bool {
@@ -2961,7 +2968,7 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 	mergeID, sourcePersonID, newPersonID int64,
 	at time.Time,
 ) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,instruction_id,detail_json
+	rows, err := tx.QueryContext(ctx, `SELECT instruction_id,detail_json
 		FROM person_instruction_events
 		WHERE person_id=? AND action='merge_moved' AND instruction_id IS NOT NULL
 		ORDER BY id DESC`, sourcePersonID)
@@ -2969,7 +2976,6 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 		return fmt.Errorf("load split instruction decision-order snapshots: %w", err)
 	}
 	type collisionEvent struct {
-		eventID               int64
 		survivorInstructionID int64
 		detail                personInstructionMergeEventDetail
 	}
@@ -2977,7 +2983,7 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 	for rows.Next() {
 		var event collisionEvent
 		var detailJSON string
-		if err := rows.Scan(&event.eventID, &event.survivorInstructionID, &detailJSON); err != nil {
+		if err := rows.Scan(&event.survivorInstructionID, &detailJSON); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("scan split instruction decision-order snapshot: %w", err)
 		}
@@ -3007,8 +3013,8 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 			continue
 		}
 		seen[collision.survivorInstructionID] = struct{}{}
-		later, hasLater, err := s.personSplitLaterSurvivorDecisionOrderTx(
-			ctx, tx, collision.survivorInstructionID, collision.eventID,
+		later, err := s.personSplitLaterSurvivorDecisionOrderTx(
+			ctx, tx, mergeID, collision.survivorInstructionID, collision.detail.AbsorbedInstructionID,
 		)
 		if err != nil {
 			return err
@@ -3028,9 +3034,9 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 				continue
 			}
 			order, markerMergeID := instruction.order, mergeID
-			if hasLater {
+			if later.later {
 				retained, err := s.personSplitRetainsSurvivorLifecycleTx(
-					ctx, tx, mergeID, collision.survivorInstructionID, restored.ID,
+					ctx, tx, mergeID, collision.survivorInstructionID, restored.ID, later.decided,
 				)
 				if err != nil {
 					return err
@@ -3038,7 +3044,7 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 				if retained && instruction.id != collision.survivorInstructionID {
 					// Merge_id 0 keeps this split-time marker from being read as a
 					// reversed merge marker, which would discard the transferred order.
-					order, markerMergeID = &later, 0
+					order, markerMergeID = &later.order, 0
 				}
 			}
 			detail := map[string]any{
@@ -3079,39 +3085,46 @@ func loadPersonSplitInstructionOrderRowTx(
 	return instruction, true, nil
 }
 
+type personSplitLaterDecision struct {
+	order   personInstructionOwnerDecisionOrderSnapshot
+	later   bool
+	decided bool
+}
+
 // personSplitLaterSurvivorDecisionOrderTx returns the survivor's effective
-// order and whether an owner decision followed the collision. Call it before
+// order after the collision. later reports whether anything followed the
+// collision and decided whether a direct owner decision did. Call it before
 // restoration markers are appended so they cannot influence the answer.
 func (s *Store) personSplitLaterSurvivorDecisionOrderTx(
-	ctx context.Context, tx *loggedTx, survivorID, collisionEventID int64,
-) (personInstructionOwnerDecisionOrderSnapshot, bool, error) {
+	ctx context.Context, tx *loggedTx, mergeID, survivorID, absorbedID int64,
+) (personSplitLaterDecision, error) {
 	survivor, found, err := loadPersonSplitInstructionOrderRowTx(ctx, tx, survivorID)
 	if err != nil || !found {
-		return personInstructionOwnerDecisionOrderSnapshot{}, false, err
+		return personSplitLaterDecision{}, err
 	}
-	_, laterDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, survivor, collisionEventID)
+	history, err := personInstructionDecisionHistoryTx(ctx, tx, survivorID,
+		&personInstructionDecisionPin{mergeID: mergeID, absorbedID: absorbedID})
 	if err != nil {
-		return personInstructionOwnerDecisionOrderSnapshot{}, false, fmt.Errorf("check later instruction decisions after split target: %w", err)
+		return personSplitLaterDecision{}, fmt.Errorf("load instruction decision history after split target: %w", err)
 	}
-	if !laterDecision {
-		return personInstructionOwnerDecisionOrderSnapshot{}, false, nil
+	if !history.later {
+		return personSplitLaterDecision{}, nil
 	}
-	effective, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, survivor, 0)
-	if err != nil {
-		return personInstructionOwnerDecisionOrderSnapshot{}, false, fmt.Errorf("load effective instruction decision order after split: %w", err)
-	}
-	return personInstructionOwnerDecisionOrderSnapshot{
-		DecidedAt: effective.decidedAt,
-		EventID:   effective.eventID,
-	}, true, nil
+	effective := history.effective(survivor)
+	return personSplitLaterDecision{
+		order:   personInstructionOwnerDecisionOrderSnapshot{DecidedAt: effective.decidedAt, EventID: effective.eventID},
+		later:   true,
+		decided: history.decided,
+	}, nil
 }
 
 // personSplitRetainsSurvivorLifecycleTx reports whether the restored
 // instruction kept the survivor's current lifecycle. It applies the same
 // post-merge baseline comparison that restoration used when it recreated the
 // absorbed row, so equal states reached independently do not transfer order.
+// decided is the survivor's owner-decision answer from the same event walk.
 func (s *Store) personSplitRetainsSurvivorLifecycleTx(
-	ctx context.Context, tx *loggedTx, mergeID, survivorID, instructionID int64,
+	ctx context.Context, tx *loggedTx, mergeID, survivorID, instructionID int64, decided bool,
 ) (bool, error) {
 	if instructionID == survivorID {
 		return true, nil
@@ -3138,10 +3151,33 @@ func (s *Store) personSplitRetainsSurvivorLifecycleTx(
 	if err != nil || len(current) != 1 {
 		return false, err
 	}
-	return personSplitInstructionLifecycleChanged(
+	return decided || personSplitInstructionLifecycleChanged(
 		personSplitSnapshotColumnsByName(current[0].Columns),
 		personSplitSnapshotColumnsByName(post.Columns),
 	), nil
+}
+
+// personSplitJournalLifecycleDecidedTx reports whether a deduplicated
+// instruction row's survivor holds an owner decision made after the merge.
+// Values off the post-merge baseline prove one; a decision event proves one
+// that left the values unchanged, such as repeating "unsure". Other tables never
+// carry one. Restoration and retained order share this answer.
+func (s *Store) personSplitJournalLifecycleDecidedTx(
+	ctx context.Context, tx *loggedTx, mergeID int64, journal personSplitJournalRow,
+	current, post map[string]personMergeSnapshotValue,
+) (bool, error) {
+	if journal.tableName != personInstructionsTableName {
+		return false, nil
+	}
+	if personSplitInstructionLifecycleChanged(current, post) {
+		return true, nil
+	}
+	history, err := personInstructionDecisionHistoryTx(ctx, tx, journal.currentRowID.Int64,
+		&personInstructionDecisionPin{mergeID: mergeID, absorbedID: journal.originalRowID.Int64})
+	if err != nil {
+		return false, fmt.Errorf("check survivor owner decisions after merge: %w", err)
+	}
+	return history.decided, nil
 }
 
 // Lifecycle columns must reverse or retain an owner decision together. In
