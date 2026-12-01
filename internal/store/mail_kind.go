@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"slices"
-	"strings"
 
 	"go.kenn.io/msgvault/internal/mailkind"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -47,49 +46,14 @@ func (s *Store) BeginMailKindBatchContext(ctx context.Context) (func(), error) {
 	return mu.Unlock, nil
 }
 
-type mailKindQuerier interface {
-	contextStatementQuerier
-	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
-}
-
 // ListMailKindCandidatesContext reads metadata only. Body hydration is always
 // a separate primary-key read, bounded to one explicit batch.
 func (s *Store) ListMailKindCandidatesContext(ctx context.Context, limit int, ids []int64) ([]int64, error) {
-	if limit < 1 || limit > 100 || len(ids) > limit {
+	if limit < 1 || limit > 100 || len(ids) == 0 || len(ids) > limit {
 		return nil, errors.New("mail kind batch must contain between 1 and 100 messages")
 	}
-	for _, id := range ids {
-		if id < 1 {
-			return nil, errors.New("mail kind message IDs must be positive")
-		}
-	}
-	scope, args := sourceScopeClause(ctx, "m.source_id")
-	query := mailKindCandidatesSQL + scope
-	if len(ids) > 0 {
-		ids = slices.Clone(ids)
-		slices.Sort(ids)
-		ids = slices.Compact(ids)
-		query += ` AND m.id IN (` + strings.TrimRight(strings.Repeat("?,", len(ids)), ",") + `)`
-		for _, id := range ids {
-			args = append(args, id)
-		}
-	}
-	query += ` ORDER BY m.id DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	result := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		result = append(result, id)
-	}
-	return result, rows.Err()
+	predicate, args := messageExportInClause("m.id", ids)
+	return s.mailKindCandidatePageContext(ctx, predicate, "DESC", append(args, limit)...)
 }
 
 // NextMailKindCandidatesContext selects metadata without acknowledging work.
@@ -113,7 +77,7 @@ func (s *Store) NextMailKindCandidatesContext(ctx context.Context, fingerprint s
 			return nil, errors.New("unsupported or invalid mail kind scan state")
 		}
 	}
-	return s.mailKindCandidatePageContext(ctx, s.db, limit, "m.id > ?", state.Cursor, "ASC")
+	return s.mailKindCandidatePageContext(ctx, "m.id > ?", "ASC", state.Cursor, limit)
 }
 
 // CompleteMailKindCandidateContext acknowledges one final outcome, including a
@@ -156,29 +120,21 @@ func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprin
 	})
 }
 
-func (s *Store) mailKindCandidatePageContext(ctx context.Context, q mailKindQuerier, limit int, cursorClause string, cursor int64, order string) ([]int64, error) {
-	scope, args := sourceScopeClause(ctx, "m.source_id")
-	args = append(args, cursor, limit)
-	rows, err := q.QueryContext(ctx, mailKindCandidatesSQL+scope+` AND `+cursorClause+` ORDER BY m.id `+order+` LIMIT ?`, args...)
+// mailKindCandidatePageContext shares one eligibility predicate; args bind the
+// clause and then the trailing LIMIT.
+func (s *Store) mailKindCandidatePageContext(ctx context.Context, clause, order string, args ...any) ([]int64, error) {
+	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+	rows, err := s.db.QueryContext(ctx, mailKindCandidatesSQL+scope+` AND `+clause+` ORDER BY m.id `+order+` LIMIT ?`, append(scopeArgs, args...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result := []int64{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		result = append(result, id)
-	}
-	return result, rows.Err()
+	return scanInt64Rows(rows)
 }
 
 func mailKindScanStateKey(ctx context.Context, fingerprint string) (string, error) {
-	sourceIDs := sourcescope.IDs(ctx)
+	sourceIDs := sourcescope.IDs(ctx) // An owned copy, safe to sort.
 	if sourceIDs != nil {
-		sourceIDs = slices.Clone(sourceIDs)
 		slices.Sort(sourceIDs)
 		sourceIDs = slices.Compact(sourceIDs)
 	}
@@ -199,7 +155,7 @@ func (s *Store) MailKindInputContext(ctx context.Context, id int64) (mailkind.In
 	return s.mailKindInputWith(ctx, s.db, id)
 }
 
-func (s *Store) mailKindInputWith(ctx context.Context, q mailKindQuerier, id int64) (mailkind.Input, string, error) {
+func (s *Store) mailKindInputWith(ctx context.Context, q identityMatchReviewQuerier, id int64) (mailkind.Input, string, error) {
 	var in mailkind.Input
 	var sourceID int64
 	var sourceMessageID string

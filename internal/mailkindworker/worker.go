@@ -97,7 +97,7 @@ func (w Worker) Run(ctx context.Context, limit int, messageIDs []int64) (Counts,
 	if endpoint == "" {
 		endpoint = mailkind.Endpoint
 	}
-	var decider mailkind.Decider = mailkind.JevClient{Endpoint: endpoint, Key: key, HTTPClient: w.HTTPClient,
+	decider := mailkind.JevClient{Endpoint: endpoint, Key: key, HTTPClient: w.HTTPClient,
 		RequestGate: func(dispatchContext context.Context, dispatch func() error) (bool, error) {
 			return w.Store.MailKindConsentEgressContext(dispatchContext, fingerprint, dispatch)
 		}}
@@ -159,9 +159,6 @@ func (w Worker) Run(ctx context.Context, limit int, messageIDs []int64) (Counts,
 		changed, err := w.Store.ApplyMailKindLabelContext(ctx, fingerprint, id, token, judgment.Kind, w.BeginMutation)
 		if errors.Is(err, mailkind.ErrConsentRevoked) {
 			return counts, ErrConsentRequired
-		}
-		if errors.Is(err, store.ErrMailKindStale) {
-			return counts, err
 		}
 		if err != nil {
 			return counts, err

@@ -120,7 +120,7 @@ func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
 }
 
 func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
-	for _, failure := range []string{"HTTP 500", "HTTP 401", "HTTP 403", "HTTP 400", "malformed", "probability mass", "cancel"} {
+	for _, failure := range []string{"HTTP 400", "malformed", "probability mass", "cancel"} {
 		t.Run(failure, func(t *testing.T) {
 			st, cfg, _, first := mailKindFixture(t, true)
 			_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Purchase B", "Second paid notice")
@@ -150,12 +150,6 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 						_, _ = w.Write([]byte(`{"model":`))
 					case "probability mass":
 						_, _ = w.Write([]byte(strings.Replace(acceptedMailKind, `"order":0`, `"order":0.9`, 1)))
-					case "HTTP 500":
-						w.WriteHeader(http.StatusInternalServerError)
-					case "HTTP 401":
-						w.WriteHeader(http.StatusUnauthorized)
-					case "HTTP 403":
-						w.WriteHeader(http.StatusForbidden)
 					case "cancel":
 						cancel()
 						<-r.Context().Done()

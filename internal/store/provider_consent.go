@@ -187,9 +187,9 @@ func revokeAllConsents(
 	return changed, nil
 }
 
-func activeConsentFingerprints(ctx context.Context, tx *loggedTx, purpose ConsentPurpose) ([]string, error) {
+func activeConsentFingerprints(ctx context.Context, q contextRowsQuerier, purpose ConsentPurpose) ([]string, error) {
 	label := consentPurposes[purpose].label
-	rows, err := tx.QueryContext(ctx, `SELECT fingerprint FROM provider_consents
+	rows, err := q.QueryContext(ctx, `SELECT fingerprint FROM provider_consents
 		WHERE purpose = ? AND revoked_at IS NULL ORDER BY fingerprint`, string(purpose))
 	if err != nil {
 		return nil, fmt.Errorf("list active %s consents: %w", label, err)

@@ -87,9 +87,6 @@ func (s *Store) RevokeMailKindConsentContext(ctx context.Context, fingerprint, a
 }
 
 func (s *Store) HasMailKindConsentContext(ctx context.Context, fingerprint string) (bool, error) {
-	if err := validateConsentFingerprint(ConsentMailKindDecision, fingerprint); err != nil {
-		return false, err
-	}
 	if err := s.verifyMailKindProfile(ctx, fingerprint); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -121,18 +118,5 @@ func (s *Store) MailKindConsentEgressContext(ctx context.Context, fingerprint st
 // ListActiveMailKindConsentsContext remains available when configuration changes
 // or classification is disabled, so every outstanding grant can be revoked.
 func (s *Store) ListActiveMailKindConsentsContext(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT fingerprint FROM provider_consents WHERE purpose = ? AND revoked_at IS NULL ORDER BY fingerprint`, string(ConsentMailKindDecision))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	result := []string{}
-	for rows.Next() {
-		var fp string
-		if err := rows.Scan(&fp); err != nil {
-			return nil, err
-		}
-		result = append(result, fp)
-	}
-	return result, rows.Err()
+	return activeConsentFingerprints(ctx, s.db, ConsentMailKindDecision)
 }

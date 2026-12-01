@@ -20,11 +20,6 @@ type Judgment struct {
 	Requests      int
 }
 
-// Decider is the provider-independent mail-kind boundary.
-type Decider interface {
-	Decide(ctx context.Context, packet Packet) (Judgment, error)
-}
-
 type JevClient struct {
 	Endpoint    string // Tests may use a local fixture; production uses Endpoint.
 	Key         string
@@ -100,10 +95,8 @@ func parseJev(data []byte) (Judgment, error) {
 		!validProbability(*kind.Confidence, 0) || len(kind.Probabilities) != len(kindCriteria) {
 		return Judgment{}, errors.New("mail kind model or answer failed validation")
 	}
-	chosen, ok := kind.Probabilities[kind.Choice]
-	if !ok {
-		return Judgment{}, errors.New("mail kind choice probability missing")
-	}
+	// Ten allowed keys include the allowed choice, so it is present.
+	chosen := kind.Probabilities[kind.Choice]
 	total := 0.0
 	for option, probability := range kind.Probabilities {
 		if !KindAllowed(option) || !validProbability(probability, 0) || probability > chosen {

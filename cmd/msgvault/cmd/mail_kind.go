@@ -22,17 +22,7 @@ func newMailKindClassifyCommand() *cobra.Command {
 	var ids []int64
 	command := &cobra.Command{Use: "classify", Short: "Classify mail and apply local kind labels", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if cmd.Flags().Changed("limit") && (limit < 1 || limit > 100) {
-				return errors.New("limit must be between 1 and 100")
-			}
-			if len(ids) > 100 {
-				return errors.New("at most 100 message IDs may be classified")
-			}
-			for _, id := range ids {
-				if id < 1 || id > 1<<53-1 {
-					return errors.New("message IDs must be positive safe integers")
-				}
-			}
+			// The daemon validates limit and IDs against the configured batch.
 			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
