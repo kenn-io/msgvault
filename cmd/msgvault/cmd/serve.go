@@ -5255,5 +5255,7 @@ func (a *storeAPIAdapter) MailKindInputContext(ctx context.Context, id int64) (m
 }
 
 func (a *storeAPIAdapter) ApplyMailKindLabelContext(ctx context.Context, fingerprint string, id int64, token, kind string, gate func(context.Context) (func(), error)) (bool, error) {
-	return a.store.ApplyMailKindLabelContext(ctx, fingerprint, id, token, kind, gate)
+	changed, err := a.store.ApplyMailKindLabelContext(ctx, fingerprint, id, token, kind, gate)
+	a.refreshMailKindCache(ctx, changed, err)
+	return changed, err
 }

@@ -106,6 +106,18 @@ func (a *storeAPIAdapter) messageTags(ctx context.Context, id int64, change *ema
 	return result, nil
 }
 
+// refreshMailKindCache publishes a durable local mail-kind label. It runs after
+// the store call returns, so no archive gate is held, and it ignores client
+// cancellation. Unchanged or failed writes need no refresh.
+func (a *storeAPIAdapter) refreshMailKindCache(ctx context.Context, changed bool, err error) {
+	if err != nil || !changed {
+		return
+	}
+	refreshCtx, cancel := localDraftEvidenceContext(ctx)
+	defer cancel()
+	a.refreshAnalyticsCache(refreshCtx, "mail kind label changed", "label", "mail_kind")
+}
+
 func (a *storeAPIAdapter) providerMessageTags(ctx context.Context, source *store.Source, target store.EmailTagTarget, change *emailtags.MessageTagChange, archive *emailtags.ArchiveChange, write bool) (*emailtags.MessageTagResult, error) {
 	if target.Provider == sourceTypeMSMail {
 		state := invocationFromContext(ctx)

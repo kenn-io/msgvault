@@ -58,7 +58,7 @@ func labelCount(t *testing.T, st *store.Store, id int64) int {
 
 func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 	st, cfg, sourceID, id := mailKindFixture(t, true)
-	require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your purchase has been paid. https://shop.example/r?ref=abc'SecretPart", Valid: true}, sql.NullString{}))
+	require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your purchase has been paid. https://shop.example/r?ref=abc'SecretPart //intranet/r?ticket=AbCdEfGhIj", Valid: true}, sql.NullString{}))
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			State mailkind.Packet `json:"state"`
@@ -67,7 +67,7 @@ func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		assert.Equal(t, "Your purchase has been paid. [url]", request.State.Excerpt)
+		assert.Equal(t, "Your purchase has been paid. [url] [url]", request.State.Excerpt)
 		_, _ = w.Write([]byte(acceptedMailKind))
 	}))
 	defer provider.Close()

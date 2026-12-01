@@ -516,15 +516,21 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 // draft is durable, so aggregate views include it before the next sync. A
 // failure is logged and never changes the result the client already received.
 func (a *storeAPIAdapter) refreshDraftCache(ctx context.Context, source *store.Source) {
+	a.refreshAnalyticsCache(ctx, source.Identifier, "source_id", source.ID)
+}
+
+// refreshAnalyticsCache requests the daemon refresh once a local write is
+// durable. It is best-effort: failures are logged, never returned.
+func (a *storeAPIAdapter) refreshAnalyticsCache(ctx context.Context, label string, attrs ...any) {
 	if a.draftCacheRefresh == nil {
 		return
 	}
-	if err := a.draftCacheRefresh(ctx, source.Identifier); err != nil {
+	if err := a.draftCacheRefresh(ctx, label); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
 		}
 		if a.logger != nil {
-			a.logger.Error("draft analytics cache refresh failed", "source_id", source.ID, "error", err)
+			a.logger.Error("analytics cache refresh failed", append(attrs, "error", err)...)
 		}
 	}
 }
