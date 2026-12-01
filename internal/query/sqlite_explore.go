@@ -151,20 +151,28 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
  SELECT m.id AS message_id FROM messages m JOIN sources src ON src.id=m.source_id
  WHERE (m.id IN (` + store.UnsentCandidateMessageIDsSQL() + `) AND ` + store.UnsentMessageSQL() + `)
  OR ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages marker WHERE marker.message_id=m.id)") + `
-), owner_participants AS (
- SELECT p.id FROM participants p JOIN account_identities ai ON lower(p.email_address)=lower(ai.address)
+), source_owner_participants AS (
+ SELECT ai.source_id, p.id FROM participants p JOIN account_identities ai ON msgvault_unicode_lower(p.email_address)=msgvault_unicode_lower(ai.address)
  WHERE p.email_address IS NOT NULL AND trim(p.email_address) <> ''
  UNION
- SELECT pi.participant_id FROM participant_identifiers pi JOIN account_identities ai
- ON (pi.identifier_type='email' AND lower(pi.identifier_value)=lower(ai.address)
+ SELECT ai.source_id, pi.participant_id FROM participant_identifiers pi JOIN account_identities ai
+ ON (pi.identifier_type='email' AND msgvault_unicode_lower(pi.identifier_value)=msgvault_unicode_lower(ai.address)
      AND NOT EXISTS (SELECT 1 FROM participants p WHERE p.id=pi.participant_id AND p.email_address IS NOT NULL AND trim(p.email_address)<>''))
  OR (pi.identifier_type<>'email' AND pi.identifier_value=ai.address)
-), native_owner AS (
- SELECT m.id AS message_id, COALESCE(m.sender_id, (SELECT CASE WHEN COUNT(DISTINCT mr.participant_id)=1 THEN MIN(mr.participant_id) END FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from')) AS participant_id
- FROM messages m WHERE m.is_from_me
+), owner_participants AS (
+ SELECT DISTINCT id FROM source_owner_participants
+), message_attribution AS NOT MATERIALIZED (
+ SELECT m.id AS message_id, m.sender_id, m.is_from_me,
+  (SELECT MIN(mr.participant_id) FROM message_recipients mr JOIN account_identities ai ON ai.source_id=m.source_id AND msgvault_unicode_lower(ai.address)=msgvault_unicode_lower(mr.email_address) WHERE mr.message_id=m.id AND mr.recipient_type='from' AND mr.email_address IS NOT NULL AND trim(mr.email_address)<>'') AS envelope_owner,
+  EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from' AND mr.email_address IS NOT NULL AND trim(mr.email_address)<>'') AS envelope_present,
+  (SELECT CASE WHEN COUNT(DISTINCT mr.participant_id)=1 THEN MIN(mr.participant_id) END FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from') AS single_from,
+  EXISTS (SELECT 1 FROM source_owner_participants o WHERE o.source_id=m.source_id AND o.id=m.sender_id) AS sender_is_owner
+ FROM messages m
+), native_owner AS NOT MATERIALIZED (
+ SELECT message_id, CASE WHEN is_from_me THEN COALESCE(sender_id,envelope_owner,single_from) ELSE COALESCE(envelope_owner,sender_id,single_from) END AS participant_id
+ FROM message_attribution WHERE is_from_me OR envelope_owner IS NOT NULL OR (NOT envelope_present AND sender_is_owner)
 ), identity_walk(root,id) AS (
  SELECT id,id FROM owner_participants
- UNION SELECT participant_id,participant_id FROM native_owner WHERE participant_id IS NOT NULL
  UNION SELECT w.root,l.participant_b FROM participant_links l JOIN identity_walk w ON w.id=l.participant_a
  UNION SELECT w.root,l.participant_a FROM participant_links l JOIN identity_walk w ON w.id=l.participant_b
 ), valid_owner_roots AS (
@@ -173,11 +181,19 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
  AND lower(COALESCE(p.domain,'')) NOT LIKE '%.resource.calendar.google.com'
 ), owner_cluster AS (
  SELECT w.id FROM identity_walk w JOIN owner_participants o ON o.id=w.root JOIN valid_owner_roots v ON v.root=w.root
+), event_owner_walk(root,id) AS (
+ SELECT n.participant_id,n.participant_id FROM native_owner n JOIN messages m ON m.id=n.message_id WHERE n.participant_id IS NOT NULL AND m.message_type IN ('event','meeting')
+ UNION SELECT w.root,l.participant_b FROM participant_links l JOIN event_owner_walk w ON w.id=l.participant_a
+ UNION SELECT w.root,l.participant_a FROM participant_links l JOIN event_owner_walk w ON w.id=l.participant_b
+), valid_event_owners AS (
+ SELECT DISTINCT w.root FROM event_owner_walk w JOIN participants p ON p.id=w.id
+ WHERE lower(COALESCE(p.domain,'')) <> 'resource.calendar.google.com'
+ AND lower(COALESCE(p.domain,'')) NOT LIKE '%.resource.calendar.google.com'
 ), relationship_owner_event_messages AS MATERIALIZED (
  SELECT m.id AS message_id FROM messages m
- WHERE m.sender_id IN (SELECT id FROM owner_cluster)
+ WHERE m.message_type IN ('event','meeting') AND (m.sender_id IN (SELECT id FROM owner_cluster)
  OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.participant_id IN (SELECT id FROM owner_cluster))
- OR EXISTS (SELECT 1 FROM native_owner n JOIN valid_owner_roots v ON v.root=n.participant_id WHERE n.message_id=m.id)
+ OR EXISTS (SELECT 1 FROM native_owner n JOIN valid_event_owners v ON v.root=n.participant_id WHERE n.message_id=m.id))
 ), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	chat := sqlIsChatPredicate("message_type", "conversation_type")
 	response := &ExploreResponse{Rows: make([]EntryRow, 0), CacheRevision: snapshot.revision, SearchProvenance: provenance}
@@ -273,6 +289,14 @@ func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) s
  UNION
  SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
  WHERE p.entry_kind = 'conversation'
+ ), candidate_walk(root,id) AS (
+ SELECT participant_id,participant_id FROM links
+ UNION SELECT w.root,l.participant_b FROM participant_links l JOIN candidate_walk w ON w.id=l.participant_a
+ UNION SELECT w.root,l.participant_a FROM participant_links l JOIN candidate_walk w ON w.id=l.participant_b
+ ), valid_candidates AS (
+ SELECT DISTINCT w.root FROM candidate_walk w JOIN participants person ON person.id=w.id
+ WHERE lower(COALESCE(person.domain,'')) <> 'resource.calendar.google.com'
+ AND lower(COALESCE(person.domain,'')) NOT LIKE '%.resource.calendar.google.com'
  ), page_senders AS (` + senders + `)
  SELECT p.entry_key, p.entry_kind, m.id, m.conversation_id, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
@@ -286,7 +310,13 @@ func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) s
  NULL, stats.message_count, stats.has_attachments,
  (SELECT COUNT(*) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
  (SELECT COALESCE(SUM(size), 0) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
- stats.deleted_from_source, ?, NULL, CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
+ stats.deleted_from_source, ?,
+ CASE WHEN EXISTS (SELECT 1 FROM owner_participants) OR EXISTS (SELECT 1 FROM native_owner n JOIN valid_candidates v ON v.root=n.participant_id WHERE n.message_id=m.id)
+ THEN (SELECT MIN(l.participant_id) FROM links l WHERE l.entry_key=p.entry_key
+  AND l.participant_id IN (SELECT root FROM valid_candidates)
+  AND l.participant_id NOT IN (SELECT id FROM owner_cluster)
+  AND NOT EXISTS (SELECT 1 FROM native_owner n JOIN candidate_walk w ON w.root=n.participant_id AND w.id=l.participant_id JOIN valid_candidates v ON v.root=n.participant_id WHERE n.message_id=m.id)) END,
+ CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  JOIN stats ON stats.entry_key = p.entry_key

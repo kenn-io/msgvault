@@ -74,6 +74,10 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 		b.AddTo(linkedEvent, alias, "Owner alias")
 		identifierEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Identifier owner", SentAt: base.Add(13 * time.Hour), SenderID: &alice})
 		b.AddTo(identifierEvent, owner, "Owner")
+		envelopeEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Envelope owner", SentAt: base.Add(14 * time.Hour), SenderID: &alice, IsFromMe: true})
+		b.AddFrom(envelopeEvent, alice, "Alice")
+		b.recipients[len(b.recipients)-1].EmailAddress = "owner@example.test"
+		b.AddTo(envelopeEvent, bob, "Bob")
 	}
 	// Microseconds distinguish imported chat timestamps and adjacent date bounds.
 	for _, microsecond := range []int{100, 200} {
@@ -215,8 +219,10 @@ func TestSQLiteExplorePersonInteractionsWithOwnerAliases(t *testing.T) {
 	}
 	assert.Contains(t, titles(cache.Rows), "Identifier owner")
 	assert.Contains(t, titles(cache.Rows), "Linked owner")
+	assert.Contains(t, titles(cache.Rows), "Envelope owner")
 	assert.Equal(t, titles(cache.Rows), titles(live.Rows))
 	assert.Equal(t, cache.TotalCount, live.TotalCount)
+	assert.Equal(t, cache.Rows, live.Rows)
 }
 
 func TestSQLiteExploreCountsConversationOnceAcrossSources(t *testing.T) {
