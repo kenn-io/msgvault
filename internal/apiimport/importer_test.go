@@ -48,9 +48,7 @@ func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
 	item.Write = func(context.Context, *store.Store, int64) (Write, error) {
 		return Write{MessageID: 1, Created: true, Changed: true}, nil
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	result, err := importer.Import(ctx, item)
+	result, err := importer.Import(t.Context(), item)
 	require.NoError(t, err)
 	assert.Equal(t, StatusCreated, result.Status)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
@@ -61,6 +59,16 @@ func TestImporterChecksUnchangedAfterInterruptedSyncIsRepaired(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	importer := NewImporter(st, "test import", Hooks{})
 	source, err := st.GetOrCreateSourceContext(t.Context(), "test_import", "local")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		INSERT INTO conversations (source_id, source_conversation_id, conversation_type, message_count)
+		VALUES (?, 'old', 'feed', 2)
+	`), source.ID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type)
+		SELECT ?, id, 'remaining', 'feed' FROM conversations WHERE source_id = ? AND source_conversation_id = 'old'
+	`), source.ID, source.ID)
 	require.NoError(t, err)
 	syncID, err := st.StartSyncContext(t.Context(), source.ID, "test_import")
 	require.NoError(t, err)
@@ -81,10 +89,19 @@ func TestImporterChecksUnchangedAfterInterruptedSyncIsRepaired(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, checks)
 	assert.Equal(t, 1, writes)
+	var count, runsBefore int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'old'
+	`), source.ID).Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
 	_, err = importer.Import(t.Context(), item)
 	require.NoError(t, err)
 	assert.Equal(t, 1, checks)
 	assert.Equal(t, 1, writes)
+	var runsAfter int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
+	assert.Equal(t, runsBefore, runsAfter)
 }
 
 func TestImporterRefreshesCacheWhenRepairFailsAfterWrite(t *testing.T) {

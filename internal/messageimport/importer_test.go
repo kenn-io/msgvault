@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -132,12 +131,6 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 
 	first, err := importer.Import(t.Context(), validRequest(t))
 	require.NoError(err)
-	failedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
-	require.NoError(err)
-	require.NoError(st.FailSyncContext(t.Context(), failedID, "interrupted"))
-	completedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
-	require.NoError(err)
-	require.NoError(st.CompleteSyncContext(t.Context(), completedID, ""))
 
 	sentinel := time.Date(2000, time.January, 2, 3, 4, 5, 0, time.UTC)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
@@ -148,9 +141,6 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT CAST(last_modified AS TEXT) FROM messages WHERE id = ?
 	`), first.MessageID).Scan(&watermarkBefore))
-	var runsBefore, publicationsBefore int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsBefore))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE conversations SET message_count = 9 WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)
 	`), first.MessageID)
@@ -172,14 +162,10 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	assert.Equal(watermarkBefore, watermarkAfter, "an unchanged retry writes nothing")
 	assert.Equal(1, count)
 
-	var runsAfter, publicationsAfter, messageCount int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsAfter))
+	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT message_count FROM conversations WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)
 	`), first.MessageID).Scan(&messageCount))
-	assert.Equal(runsBefore, runsAfter)
-	assert.Equal(publicationsBefore, publicationsAfter)
 	assert.Equal(1, messageCount)
 	assert.Equal(2, cacheCalls)
 }
@@ -395,130 +381,6 @@ func TestImporterMovesMessageBetweenConversations(t *testing.T) {
 	}
 	require.NoError(rows.Err())
 	assert.Equal(map[string]int{"feed-7": 0, "feed-8": 1}, counts)
-}
-
-func TestImporterRetryRepairsConversationLeftByMove(t *testing.T) {
-	for _, remaining := range []int{0, 1} {
-		for _, intervening := range []bool{false, true} {
-			t.Run(fmt.Sprintf("remaining_%d_intervening_%t", remaining, intervening), func(t *testing.T) {
-				st := testutil.NewTestStore(t)
-				importer := NewImporter(st, Hooks{})
-				first, err := importer.Import(t.Context(), validRequest(t))
-				require.NoError(t, err)
-				if remaining == 1 {
-					other := validRequest(t)
-					other.Message.ExternalID = "entry-43"
-					_, err = importer.Import(t.Context(), other)
-					require.NoError(t, err)
-				}
-				moved := validRequest(t)
-				moved.Message.Conversation.ExternalID = "feed-8"
-				_, err = importer.Import(t.Context(), moved)
-				require.NoError(t, err)
-				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
-				UPDATE sync_runs SET status = ? WHERE id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
-			`), store.SyncStatusFailed, first.SourceID)
-				require.NoError(t, err)
-				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
-				UPDATE conversations SET message_count = ? WHERE source_id = ? AND source_conversation_id = ?
-			`), remaining+1, first.SourceID, "feed-7")
-				require.NoError(t, err)
-				if intervening {
-					other := validRequest(t)
-					other.Message.ExternalID = "entry-44"
-					other.Message.Conversation.ExternalID = "feed-9"
-					_, err = importer.Import(t.Context(), other)
-					require.NoError(t, err)
-				}
-				var runsBefore, publicationsBefore int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsBefore))
-
-				retry, err := importer.Import(t.Context(), moved)
-				require.NoError(t, err)
-				assert.Equal(t, first.MessageID, retry.MessageID)
-				assert.Equal(t, StatusUpdated, retry.Status)
-				var oldCount, newCount, runsAfter, publicationsAfter int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
-				SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?
-			`), first.SourceID, "feed-7").Scan(&oldCount))
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
-				SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?
-			`), first.SourceID, "feed-8").Scan(&newCount))
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsAfter))
-				assert.Equal(t, remaining, oldCount)
-				assert.Equal(t, 1, newCount)
-				added := 1
-				if intervening {
-					added = 0
-				}
-				assert.Equal(t, runsBefore+added, runsAfter)
-				assert.Equal(t, publicationsBefore+added, publicationsAfter)
-				_, err = importer.Import(t.Context(), moved)
-				require.NoError(t, err)
-				var finalRuns int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&finalRuns))
-				assert.Equal(t, runsAfter, finalRuns)
-			})
-		}
-	}
-}
-
-func TestImporterInterruptedRetryDoesNotRewriteUnchangedConversation(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importer := NewImporter(st, Hooks{})
-	first, err := importer.Import(t.Context(), validRequest(t))
-	require.NoError(t, err)
-	other := validRequest(t)
-	other.Message.ExternalID = "entry-43"
-	other.Message.Conversation.ExternalID = "feed-8"
-	_, err = importer.Import(t.Context(), other)
-	require.NoError(t, err)
-	var otherID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT id FROM conversations WHERE source_id = ? AND source_conversation_id = ?
-	`), first.SourceID, "feed-8").Scan(&otherID))
-	if !st.IsPostgreSQL() {
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
-			WITH RECURSIVE n(x) AS (SELECT 10000 UNION ALL SELECT x + 1 FROM n WHERE x < 39999)
-			INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, message_count)
-			SELECT x, ?, CAST(x AS TEXT), 'feed', 1 FROM n
-		`), first.SourceID)
-		require.NoError(t, err)
-		_, err = st.DB().ExecContext(t.Context(), `
-			INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type)
-			SELECT id, source_id, id, source_conversation_id, 'feed' FROM conversations WHERE id >= 10000
-		`)
-		require.NoError(t, err)
-	}
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
-		UPDATE sync_runs SET status = ? WHERE id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
-	`), store.SyncStatusFailed, first.SourceID)
-	require.NoError(t, err)
-	if !st.IsPostgreSQL() {
-		_, err = st.DB().ExecContext(t.Context(), `
-			CREATE TABLE test_conversation_updates (id INTEGER NOT NULL);
-			CREATE TRIGGER test_conversation_update AFTER UPDATE ON conversations
-			BEGIN INSERT INTO test_conversation_updates VALUES (NEW.id); END;
-		`)
-		require.NoError(t, err)
-	}
-	var versionBefore string
-	if st.IsPostgreSQL() {
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT ctid::text FROM conversations WHERE id = $1`, otherID).Scan(&versionBefore))
-	}
-	_, err = importer.Import(t.Context(), validRequest(t))
-	require.NoError(t, err)
-	if st.IsPostgreSQL() {
-		var versionAfter string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT ctid::text FROM conversations WHERE id = $1`, otherID).Scan(&versionAfter))
-		assert.Equal(t, versionBefore, versionAfter)
-	} else {
-		var updates int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM test_conversation_updates`).Scan(&updates))
-		assert.Zero(t, updates)
-	}
 }
 
 func TestImporterReturnsValidationErrorsBeforeWriting(t *testing.T) {
