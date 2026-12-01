@@ -185,7 +185,8 @@ Examples:
 			} else if len(mboxFiles) > 1 {
 				// If we don't have an active sync, fall back to the last successful
 				// sync run. This avoids rescanning already-finished files when a
-				// multi-file import is interrupted between files.
+				// multi-file import is interrupted between files. A finished export
+				// is read again so new options, such as labels, take effect.
 				last, err := st.GetLastSuccessfulSync(src.ID)
 				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 					return fmt.Errorf("check last successful sync: %w", err)
@@ -230,6 +231,9 @@ Examples:
 							if st, err := os.Stat(matchedPath); err == nil {
 								if cp.Offset == st.Size() {
 									startIdx++
+									if startIdx == len(mboxFiles) {
+										cursorOK = false
+									}
 								} else if cp.Offset > st.Size() {
 									// Ignore an invalid cursor (beyond EOF). Falling back to scanning
 									// all files is safer than skipping the matched file.
@@ -237,11 +241,7 @@ Examples:
 								}
 							}
 							if cursorOK {
-								if startIdx >= len(mboxFiles) {
-									mboxFiles = nil
-								} else {
-									mboxFiles = mboxFiles[startIdx:]
-								}
+								mboxFiles = mboxFiles[startIdx:]
 							}
 						}
 					}

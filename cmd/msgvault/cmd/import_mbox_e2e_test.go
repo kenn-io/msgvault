@@ -576,3 +576,77 @@ func TestImportMboxCmd_InterruptedConfirmsIdentityRunsMigrationAndPrintsSummary(
 	assert.ElementsMatch([]string{"archive@example.com", "legacy@example.com"}, addresses,
 		"the source keeps its own identifier and gains the migrated legacy address")
 }
+
+func TestImportMboxCmd_ZipRerunWithNewLabelAppliesIt(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	tmp := t.TempDir()
+	zipPath := writeTwoFileMboxZip(t, tmp)
+	var output bytes.Buffer
+	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+	rootCmd.SetOut(&output)
+	rootCmd.SetErr(&output)
+	importMboxLabels = nil
+	importMboxNoResume = false
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	output.Reset()
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--label", "Archive"})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+
+	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var messages, labeled int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE l.name = ?`, "Archive").Scan(&labeled))
+	assert.Equal(t, 3, messages)
+	assert.Equal(t, 3, labeled)
+	assert.Contains(t, output.String(), "Labels updated: 3 messages")
+}
+
+func TestImportMboxCmd_ZipResumesAfterInterruptionBetweenFiles(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	tmp := t.TempDir()
+	zipPath := writeTwoFileMboxZip(t, tmp)
+	extracted, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	require.NoError(t, err)
+	require.Len(t, extracted, 2)
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	_, err = importer.ImportMbox(t.Context(), st, extracted[0], importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", NoResume: true, CheckpointInterval: 1})
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+
+	var output bytes.Buffer
+	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+	rootCmd.SetOut(&output)
+	rootCmd.SetErr(&output)
+	importMboxSourceType = "mbox"
+	importMboxLabels = nil
+	importMboxNoResume = false
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.NotContains(t, output.String(), "a.mbox")
+	assert.Contains(t, output.String(), "b.mbox")
+	assert.Contains(t, output.String(), "Processed:      1 messages")
+	st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	assert.Equal(t, 3, messages)
+}
+
+func writeTwoFileMboxZip(t *testing.T, dir string) string {
+	t.Helper()
+	message := func(id string) string {
+		raw := email.NewMessage().From("Alice <alice@example.com>").To("Bob <bob@example.com>").Subject(id).Date("Mon, 01 Jan 2024 12:00:00 +0000").Header("Message-ID", "<"+id+"@example.com>").Body("Hello.\n").Bytes()
+		return "From alice@example.com Mon Jan 1 12:00:00 2024\n" + strings.TrimRight(string(raw), "\n") + "\n"
+	}
+	zipPath := filepath.Join(dir, "export.zip")
+	writeZipFile(t, zipPath, map[string]string{"a.mbox": message("one") + message("two"), "b.mbox": message("three")})
+	return zipPath
+}
