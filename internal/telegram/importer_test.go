@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -168,7 +167,7 @@ func TestImportReplacementExportAfterFailure(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id = 'user2:2'").Scan(&n))
 		assert.Equal(1, n)
 	})
-	t.Run("same size, changed mtime", func(t *testing.T) {
+	t.Run("same size, same mtime, new message in completed chat", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		st := testutil.NewTestStore(t)
@@ -182,12 +181,17 @@ func TestImportReplacementExportAfterFailure(t *testing.T) {
 		_, err = Import(ctx, st, ImportOptions{RootDir: root, Logger: slog.New(slog.NewTextHandler(cancelWriter{cancel}, nil))})
 		require.ErrorIs(err, context.Canceled)
 		testutil.WriteFile(t, root, "result.json", []byte(strings.Replace(data, `"id":1,"type":"message"`, `"id":2,"type":"message"`, 1)))
-		modified := info.ModTime().Add(time.Second)
-		require.NoError(os.Chtimes(filepath.Join(root, resultFile), modified, modified))
+		require.NoError(os.Chtimes(filepath.Join(root, resultFile), info.ModTime(), info.ModTime()))
 		summary, err := Import(t.Context(), st, ImportOptions{RootDir: root})
 		require.NoError(err)
 		assert.False(summary.WasResumed)
 		assert.EqualValues(2, summary.MessagesAdded)
+		var n int
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id = 'user2:2'").Scan(&n))
+		assert.Equal(1, n)
+		summary, err = Import(t.Context(), st, ImportOptions{RootDir: root})
+		require.NoError(err)
+		assert.EqualValues(0, summary.MessagesAdded)
 	})
 }
 

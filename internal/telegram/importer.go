@@ -21,11 +21,10 @@ const syncType = "import-telegram"
 const checkpointVersion = 1
 
 type telegramCheckpoint struct {
-	Version       int    `json:"version"`
-	RootDir       string `json:"root_dir"`
-	ExportSize    int64  `json:"export_size"`
-	ExportModTime int64  `json:"export_mod_time"`
-	NextChat      int    `json:"next_chat"`
+	Version      int    `json:"version"`
+	RootDir      string `json:"root_dir"`
+	ExportSHA256 string `json:"export_sha256"`
+	NextChat     int    `json:"next_chat"`
 }
 
 type ImportOptions struct {
@@ -74,10 +73,6 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		return summary, err
 	}
 	defer func() { retErr = errors.Join(retErr, reader.Close()) }()
-	info, err := reader.file.Stat()
-	if err != nil {
-		return summary, err
-	}
 	ownerID := reader.OwnerID()
 	if opts.Me != "" {
 		ownerID, err = strconv.ParseInt(strings.TrimSpace(opts.Me), 10, 64)
@@ -94,7 +89,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		return summary, err
 	}
 	summary.SourceID = source.ID
-	cp := telegramCheckpoint{Version: checkpointVersion, RootDir: root, ExportSize: info.Size(), ExportModTime: info.ModTime().UnixNano()}
+	cp := telegramCheckpoint{Version: checkpointVersion, RootDir: root, ExportSHA256: reader.Digest()}
 	if !opts.NoResume {
 		prev, err := st.GetLatestCheckpointedSyncByType(ctx, source.ID, syncType)
 		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
@@ -108,7 +103,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 			if prior.Version > checkpointVersion {
 				return summary, fmt.Errorf("telegram: checkpoint version %d is newer than supported; use --no-resume", prior.Version)
 			}
-			if prior.Version == checkpointVersion && prior.RootDir == root && prior.ExportSize == cp.ExportSize && prior.ExportModTime == cp.ExportModTime {
+			if prior.Version == checkpointVersion && prior.RootDir == root && prior.ExportSHA256 == cp.ExportSHA256 {
 				cp.NextChat = prior.NextChat
 				summary.WasResumed = true
 			}

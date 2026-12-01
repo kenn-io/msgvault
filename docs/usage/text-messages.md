@@ -552,8 +552,8 @@ each import, msgvault updates the conversation title with the export's chat
 name when that name is non-empty.
 
 If an import is interrupted, rerunning it resumes after the last completed chat
-as long as `result.json` in the same directory has the same size and
-modification time. Pass `--no-resume` to scan every chat again, or `--limit N`
+as long as `result.json` in the same directory has the same contents.
+Pass `--no-resume` to scan every chat again, or `--limit N`
 to cap how many messages one run adds.
 
 ## import-x
