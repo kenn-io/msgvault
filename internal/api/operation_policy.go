@@ -316,6 +316,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"listMessages":                       {AgentReadPermission: agentgrant.PermissionSearchRead},
 	"listOperationRuns":                  {},
 	"listSourceIdentities":               {},
+	"listUnresolvedSyncItems":            {},
 	"listSourceStatus":                   {},
 	"listTextConversationMessages":       {},
 	"listTextConversations":              {},

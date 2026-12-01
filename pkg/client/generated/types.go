@@ -17585,6 +17585,30 @@ func (t TriggerSyncResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(t))
 }
 
+type UnresolvedSyncItemsResponse struct {
+	Items        []SyncRunItemStatus `json:"items" validate:"required"`
+	NextBeforeID int64               `json:"next_before_id"`
+	Total        int64               `json:"total"`
+}
+
+func (u UnresolvedSyncItemsResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(u.Items, "required"); err != nil {
+		errors = errors.Append("Items", err)
+	}
+	for i, item := range u.Items {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Items[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type UpdateRequest struct {
 	AcceptReanchor *bool   `json:"accept_reanchor,omitempty"`
 	Account        *string `json:"account,omitzero"`

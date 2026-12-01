@@ -1931,6 +1931,62 @@ func syncRunItemStatuses(items []store.SyncRunItem) []SyncRunItemStatus {
 	return out
 }
 
+// UnresolvedSyncItemsResponse contains the current page and total for a source.
+type UnresolvedSyncItemsResponse struct {
+	Total        *int64              `json:"total" nullable:"true"`
+	Items        []SyncRunItemStatus `json:"items"`
+	NextBeforeID *int64              `json:"next_before_id" nullable:"true"`
+}
+
+func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("source_id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_source_id", "Source ID must be a positive integer")
+		return
+	}
+	before, present, err := queryInt64(r, "before_id")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	if present && before <= 0 {
+		s.rejectBadParam(w, newParamError("before_id", "query parameter \"before_id\" must be positive"))
+		return
+	}
+	st, ok := s.store.(SourceStatusStore)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
+		return
+	}
+	source, err := st.GetSourceByIDContext(r.Context(), id)
+	if errors.Is(err, store.ErrSourceNotFound) {
+		writeError(w, http.StatusNotFound, "source_not_found", "Source not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source")
+		return
+	}
+	result := UnresolvedSyncItemsResponse{Items: []SyncRunItemStatus{}}
+	if store.SourceTypeUsesEmailIdentity(source.SourceType) {
+		const limit = 100
+		total, items, err := st.ListUnresolvedSyncItems(r.Context(), id, before, limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve unresolved items")
+			return
+		}
+		result.Total = &total
+		if len(items) > limit {
+			items = items[:limit]
+			result.NextBeforeID = &items[len(items)-1].ID
+		}
+		if len(items) > 0 {
+			result.Items = syncRunItemStatuses(items)
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 // handleTriggerSync manually triggers a sync for an account.
 func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 	if s.scheduler == nil {

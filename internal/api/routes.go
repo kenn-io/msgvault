@@ -678,6 +678,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRouteWithRequest[AddAccountRequest, StatusMessageResponse](apiV1, "addAccount", http.MethodPost, "/accounts", "Add an account", s.handleAddAccount, http.StatusOK, http.StatusCreated)
 	s.registerSourceSyncSettingsRoutes(apiV1)
 	registerAPIV1RawHumaJSONRoute[SourceStatusResponse](apiV1, "listSourceStatus", http.MethodGet, "/sources/status", "List source sync status", s.handleSourceStatus)
+	registerAPIV1RawHumaJSONRoute[UnresolvedSyncItemsResponse](apiV1, "listUnresolvedSyncItems", http.MethodGet, "/sources/{source_id}/unresolved-items", "List unresolved source items", s.handleUnresolvedSyncItems)
 	registerAPIV1RawHumaJSONRoute[SourceIdentitiesResponse](apiV1, "listSourceIdentities", http.MethodGet, "/sources/{source_id}/identities", "List confirmed identities for one source", s.handleSourceIdentities)
 	repairOp := rawAPIV1Operation("repairAccountAttribution", http.MethodPost, "/sources/{source_id}/account-attribution/repair", "Retry account matching for one source")
 	repairOp.Responses = rawHumaResponses(http.StatusAccepted)
@@ -1173,6 +1174,8 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "listSourceStatus":
 		return []*huma.Param{queryStringParam("source_type", "Restrict to one source type", false)}
+	case "listUnresolvedSyncItems":
+		return []*huma.Param{pathNamedIntegerParam("source_id", "Source ID"), queryIntegerParam("before_id", "Page cursor")}
 	case "listSourceIdentities", "repairAccountAttribution":
 		return []*huma.Param{pathNamedIntegerParam("source_id", "Source ID")}
 	case "triggerSync":
