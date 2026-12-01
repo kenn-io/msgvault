@@ -1208,9 +1208,16 @@ func (s *Store) refreshObservationCitationExclusionsTx(ctx context.Context, tx *
 }
 
 func (s *Store) recomputeObservationCitationSummaryTx(ctx context.Context, tx *loggedTx, id int64) error {
-	citations, _, err := s.observationSummaryCitations(ctx, tx, id)
+	citations, err := s.observationCitations(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	retained, err := s.distinctRetainedObservationCitations(ctx, tx, id, citations)
+	if err != nil {
+		return err
+	}
+	for _, item := range retained {
+		citations = append(citations, item.Citation)
 	}
 	count, first, last := observationCitationTimes(citations)
 	_, err = tx.ExecContext(ctx, `UPDATE person_observations SET mention_count=?,first_seen_at=?,last_seen_at=? WHERE id=?`, count, first, last, id)
@@ -1515,28 +1522,14 @@ func (s *Store) observationLatestSupportedEvidenceTimeTx(ctx context.Context, tx
 			rolePredicate = `e.role IN (?,?)`
 			args = append(args, personobs.PremiseRoleCounter)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT e.premise_id FROM person_observation_premises e
+		premiseIDs, err := personMergeRowIDsTx(ctx, tx, `SELECT e.premise_id FROM person_observation_premises e
   JOIN person_observations derived ON derived.id=e.derived_id
   JOIN person_observations premise ON premise.id=e.premise_id AND premise.person_id=derived.person_id
   WHERE e.derived_id=? AND derived.person_id=? AND `+rolePredicate, args...)
 		if err != nil {
 			return nil, fmt.Errorf("read supported observation premises: %w", err)
 		}
-		for rows.Next() {
-			var premiseID int64
-			if err := rows.Scan(&premiseID); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan supported observation premise: %w", err)
-			}
-			pending = append(pending, premiseID)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("iterate supported observation premises: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close supported observation premises: %w", err)
-		}
+		pending = append(pending, premiseIDs...)
 	}
 
 	var latest *time.Time

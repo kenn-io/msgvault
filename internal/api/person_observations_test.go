@@ -100,11 +100,11 @@ func TestPersonObservationDecisionResponseOmitsSensitiveContent(t *testing.T) {
 	body := []byte(fmt.Sprintf(`{"action":"pin","expected_updated_at":%q}`, row.UpdatedAt))
 	response := doRequest(t, srv.Router(), http.MethodPost, path+"/decisions", body, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var result map[string]any
+	var result map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-	assert.Equal(t, float64(row.ID), result["id"])
+	assert.Equal(t, json.RawMessage(fmt.Sprint(row.ID)), result["id"])
 	assert.NotEmpty(t, result["updated_at"])
-	assert.Equal(t, "pin", result["action"])
+	assert.Equal(t, json.RawMessage(`"pin"`), result["action"])
 	assert.Len(t, result, 3)
 	for _, field := range []string{"content", "content_key", "subject_ref", "categories", "confidence_bp", "valid_from", "valid_until", "occurs_on", "mention_count", "supported_count", "first_seen_at", "last_seen_at"} {
 		assert.NotContains(t, result, field)

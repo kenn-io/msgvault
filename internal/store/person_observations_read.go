@@ -64,6 +64,11 @@ func scanObservation(row scanner) (personobs.Observation, error) {
 }
 
 func (s *Store) queryObservationRows(ctx context.Context, q contextRowsQuerier, predicate, order string, args ...any) ([]personobs.Observation, error) {
+	return s.queryObservationRowsFor(ctx, q, false, predicate, order, args...)
+}
+
+// Display summaries include retained citations; lifecycle readers keep linked support.
+func (s *Store) queryObservationRowsFor(ctx context.Context, q contextRowsQuerier, display bool, predicate, order string, args ...any) ([]personobs.Observation, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+observationColumns+` FROM person_observations WHERE `+predicate+` ORDER BY `+order, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query person observations: %w", err)
@@ -84,7 +89,7 @@ func (s *Store) queryObservationRows(ctx context.Context, q contextRowsQuerier, 
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if err := s.hydrateObservationRows(ctx, q, items); err != nil {
+	if err := s.hydrateObservationRows(ctx, q, items, display); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -92,9 +97,10 @@ func (s *Store) queryObservationRows(ctx context.Context, q contextRowsQuerier, 
 
 // hydrateObservationRows computes support from the shared generation chronology.
 // All row sets close before the next query, including on single-connection SQLite.
-func (s *Store) hydrateObservationRows(ctx context.Context, q contextRowsQuerier, items []personobs.Observation) error {
+func (s *Store) hydrateObservationRows(ctx context.Context, q contextRowsQuerier, items []personobs.Observation, display bool) error {
 	for i := range items {
-		citations, err := s.observationCitations(ctx, q, items[i].ID)
+		row := &items[i]
+		citations, err := s.observationCitations(ctx, q, row.ID)
 		if err != nil {
 			return err
 		}
@@ -110,10 +116,15 @@ func (s *Store) hydrateObservationRows(ctx context.Context, q contextRowsQuerier
 		}
 		for _, id := range ids {
 			if supported[id] {
-				items[i].SupportedCount++
+				row.SupportedCount++
 			}
 		}
-		rows, err := q.QueryContext(ctx, `SELECT category FROM person_observation_categories WHERE observation_id=? ORDER BY category`, items[i].ID)
+		if display {
+			if err := s.addRetainedObservationSummary(ctx, q, row, citations); err != nil {
+				return err
+			}
+		}
+		rows, err := q.QueryContext(ctx, `SELECT category FROM person_observation_categories WHERE observation_id=? ORDER BY category`, row.ID)
 		if err != nil {
 			return fmt.Errorf("read observation categories: %w", err)
 		}
@@ -123,7 +134,7 @@ func (s *Store) hydrateObservationRows(ctx context.Context, q contextRowsQuerier
 				_ = rows.Close()
 				return err
 			}
-			items[i].Categories = append(items[i].Categories, category)
+			row.Categories = append(row.Categories, category)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -196,11 +207,8 @@ func (s *Store) ListPersonObservations(ctx context.Context, personID int64, f pe
 		}
 		listArgs := append(append([]any(nil), args...), observationLimit(f.Limit), f.Offset)
 		var err error
-		page.Items, err = s.queryObservationRows(ctx, tx, predicate, `pinned DESC,last_seen_at DESC NULLS LAST,id DESC LIMIT ? OFFSET ?`, listArgs...)
-		if err != nil {
-			return err
-		}
-		return s.hydrateObservationDisplaySummaries(ctx, tx, page.Items)
+		page.Items, err = s.queryObservationRowsFor(ctx, tx, true, predicate, `pinned DESC,last_seen_at DESC NULLS LAST,id DESC LIMIT ? OFFSET ?`, listArgs...)
+		return err
 	})
 	return page, err
 }
@@ -225,15 +233,12 @@ func (s *Store) ListObservationsNeedingRecheck(ctx context.Context, personID int
 func (s *Store) GetPersonObservation(ctx context.Context, id int64) (personobs.Detail, error) {
 	var detail personobs.Detail
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		items, err := s.queryObservationRows(ctx, tx, `id=?`, `id`, id)
+		items, err := s.queryObservationRowsFor(ctx, tx, true, `id=?`, `id`, id)
 		if err != nil {
 			return err
 		}
 		if len(items) == 0 {
 			return sql.ErrNoRows
-		}
-		if err := s.hydrateObservationDisplaySummaries(ctx, tx, items); err != nil {
-			return err
 		}
 		detail.Observation = items[0]
 		detail.Evidence, err = s.observationDetailCitationsTx(ctx, tx, detail.Observation)
@@ -259,23 +264,8 @@ func (s *Store) GetPersonObservation(ctx context.Context, id int64) (personobs.D
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		rows, err = tx.QueryContext(ctx, `SELECT derived_id FROM person_observation_premises WHERE premise_id=? ORDER BY derived_id`, id)
+		detail.Dependents, err = personMergeRowIDsTx(ctx, tx, `SELECT derived_id FROM person_observation_premises WHERE premise_id=? ORDER BY derived_id`, id)
 		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var dependent int64
-			if err := rows.Scan(&dependent); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			detail.Dependents = append(detail.Dependents, dependent)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
 			return err
 		}
 		quotes := map[string]bool{}
@@ -372,32 +362,14 @@ func filterObservationEventQuotes(raw string, quotes map[string]bool) (string, e
 	return string(encoded), err
 }
 
-// Retained support is a display projection, not authoritative machine support.
-// Mutation and propagation readers continue using linked-ledger SupportedCount.
-func (s *Store) hydrateObservationDisplaySummaries(ctx context.Context, q contextRowsQuerier, items []personobs.Observation) error {
-	for i := range items {
-		citations, supported, err := s.observationSummaryCitations(ctx, q, items[i].ID)
-		if err != nil {
-			return err
-		}
-		items[i].MentionCount, items[i].FirstSeenAt, items[i].LastSeenAt = observationCitationTimes(citations)
-		items[i].SupportedCount = 0
-		for _, c := range citations {
-			if c.Exclusion == personobs.ExclusionReasonNone && supported[observationCitationID(c)] {
-				items[i].SupportedCount++
-			}
-		}
-	}
-	return nil
-}
-
 // loadObservationDisplayTx returns the owner-facing summary, not lifecycle support.
 func (s *Store) loadObservationDisplayTx(ctx context.Context, q contextRowsQuerier, id int64) (personobs.Observation, error) {
-	row, err := s.loadObservationTx(ctx, q, id)
+	rows, err := s.queryObservationRowsFor(ctx, q, true, `id=?`, `id`, id)
 	if err != nil {
-		return row, err
+		return personobs.Observation{}, err
 	}
-	items := []personobs.Observation{row}
-	err = s.hydrateObservationDisplaySummaries(ctx, q, items)
-	return items[0], err
+	if len(rows) == 0 {
+		return personobs.Observation{}, sql.ErrNoRows
+	}
+	return rows[0], nil
 }

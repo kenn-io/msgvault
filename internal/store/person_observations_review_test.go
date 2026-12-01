@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -264,4 +265,25 @@ func TestObservationRetainedCitationsSurviveEvidenceIDReuse(t *testing.T) {
 	assert.ElementsMatch(t, []string{"I run in the park", "I run near the lake"}, quotes)
 	assert.Equal(t, 2, detail.MentionCount)
 	assert.Equal(t, 2, detail.SupportedCount)
+	if f.store.IsPostgreSQL() {
+		return
+	}
+	var sequence int
+	var database, sourcePath string
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `PRAGMA database_list`).Scan(&sequence, &database, &sourcePath))
+	require.NoError(t, f.store.Close())
+	destinationDir := t.TempDir()
+	_, err = store.CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 100, store.CopySubsetOptions{IncludeIdentity: true, IncludeProfiles: true, IncludeAttributes: true, IncludeVCardResources: true})
+	require.NoError(t, err)
+	destination, err := store.Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, destination.Close()) })
+	exported, err := destination.GetPersonObservation(t.Context(), id)
+	require.NoError(t, err)
+	quotes = quotes[:0]
+	for _, citation := range exported.Evidence {
+		quotes = append(quotes, citation.Quote)
+	}
+	assert.ElementsMatch(t, []string{"I run in the park", "I run near the lake"}, quotes)
+	assert.Equal(t, 2, exported.MentionCount)
 }

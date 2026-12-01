@@ -31,25 +31,13 @@ func (s *Store) refreshObservationSupportForEvidenceTx(ctx context.Context, tx *
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT o.id FROM person_observations o WHERE o.person_id=? AND o.level='explicit'
-   AND EXISTS(SELECT 1 FROM person_observation_evidence e WHERE e.observation_id=o.id AND e.evidence_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)) ORDER BY o.id`, args...)
+		ids, err := personMergeRowIDsTx(ctx, tx, `SELECT o.id FROM person_observations o WHERE o.person_id=? AND o.level='explicit'
+   AND EXISTS(SELECT 1 FROM person_observation_evidence e WHERE e.observation_id=o.id AND e.evidence_id IN (`+placeholders(len(chunk))+`)) ORDER BY o.id`, args...)
 		if err != nil {
 			return fmt.Errorf("find observations for evidence support: %w", err)
 		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return err
-			}
+		for _, id := range ids {
 			affected[id] = true
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
 		}
 	}
 	ids := make([]int64, 0, len(affected))

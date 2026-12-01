@@ -134,9 +134,9 @@ func TestPersonObservationDecisionJSONOmitsSensitiveContent(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(output), &row))
 	output, err = runPersonObservationsCommand(ctx, t, "decide", strconv.FormatInt(row.ID, 10), "pin", "--json")
 	require.NoError(t, err)
-	var result map[string]any
+	var result map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(output), &result))
-	assert.Equal(t, float64(row.ID), result["id"])
+	assert.Equal(t, json.RawMessage(fmt.Sprint(row.ID)), result["id"])
 	assert.NotEmpty(t, result["updated_at"])
 	assert.NotContains(t, result, "content")
 	assert.NotContains(t, result, "content_key")

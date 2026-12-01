@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/msgvault/internal/personobs"
 )
@@ -88,8 +87,7 @@ func copySubsetOwnerObservations(ctx context.Context, tx *sql.Tx) error {
 		kept := retained.Items[:0]
 		seen := map[int64]bool{}
 		quotes := map[string]bool{}
-		mentions := map[int64]bool{}
-		var firstSeen, lastSeen *time.Time
+		var cited []personobs.Citation
 		for _, item := range retained.Items {
 			var selected bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM selected_messages WHERE id=?)`, item.Citation.Leaf.MessageID).Scan(&selected); err != nil {
@@ -104,18 +102,10 @@ func copySubsetOwnerObservations(ctx context.Context, tx *sql.Tx) error {
 			}
 			seen[item.Citation.EvidenceID] = true
 			quotes[quote] = true
-			if item.Citation.Exclusion == "" {
-				mentions[item.Citation.Leaf.MessageID] = true
-				at := item.Citation.Leaf.EventTime
-				if firstSeen == nil || at.Before(*firstSeen) {
-					firstSeen = &at
-				}
-				if lastSeen == nil || at.After(*lastSeen) {
-					lastSeen = &at
-				}
-			}
 			kept = append(kept, item)
+			cited = append(cited, item.Citation)
 		}
+		mentions, firstSeen, lastSeen := observationCitationTimes(cited)
 		retained.Items = kept
 		encoded := ""
 		if len(kept) > 0 {
@@ -125,7 +115,7 @@ func copySubsetOwnerObservations(ctx context.Context, tx *sql.Tx) error {
 			}
 			encoded = string(data)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET retained_citations=?,mention_count=?,first_seen_at=?,last_seen_at=? WHERE id=?`, encoded, len(mentions), firstSeen, lastSeen, owner.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET retained_citations=?,mention_count=?,first_seen_at=?,last_seen_at=? WHERE id=?`, encoded, mentions, firstSeen, lastSeen, owner.id); err != nil {
 			return err
 		}
 		if err := filterSubsetObservationEventQuotes(ctx, tx, owner.id, quotes); err != nil {

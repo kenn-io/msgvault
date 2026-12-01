@@ -1150,13 +1150,7 @@ func (s *Store) reconcileSplitObservationReferencesTx(
 	}
 	roots := make(map[int64]map[int64]struct{})
 	missingDeductiveConjuncts := make(map[int64]map[int64]struct{})
-	addRoot := func(personID, observationID int64) {
-		if roots[personID] == nil {
-			roots[personID] = make(map[int64]struct{})
-		}
-		roots[personID][observationID] = struct{}{}
-	}
-	readRoots := func(query string, args ...any) error {
+	readPairs := func(target map[int64]map[int64]struct{}, query string, args ...any) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
@@ -1167,7 +1161,10 @@ func (s *Store) reconcileSplitObservationReferencesTx(
 				_ = rows.Close()
 				return err
 			}
-			addRoot(personID, observationID)
+			if target[personID] == nil {
+				target[personID] = make(map[int64]struct{})
+			}
+			target[personID][observationID] = struct{}{}
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -1175,7 +1172,7 @@ func (s *Store) reconcileSplitObservationReferencesTx(
 		}
 		return rows.Close()
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT derived.person_id, derived.id
+	if err := readPairs(missingDeductiveConjuncts, `SELECT derived.person_id, derived.id
 		FROM person_observation_premises edge
 		JOIN person_observations derived ON derived.id=edge.derived_id
 		JOIN person_observations premise ON premise.id=edge.premise_id
@@ -1184,29 +1181,10 @@ func (s *Store) reconcileSplitObservationReferencesTx(
 		  AND derived.person_id<>premise.person_id
 		  AND derived.person_id IN (?,?) AND premise.person_id IN (?,?)`,
 		sourcePersonID, restoredPersonID, sourcePersonID, restoredPersonID,
-	)
-	if err != nil {
+	); err != nil {
 		return fmt.Errorf("find split-damaged deductive observations: %w", err)
 	}
-	for rows.Next() {
-		var personID, observationID int64
-		if err := rows.Scan(&personID, &observationID); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if missingDeductiveConjuncts[personID] == nil {
-			missingDeductiveConjuncts[personID] = make(map[int64]struct{})
-		}
-		missingDeductiveConjuncts[personID][observationID] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := readRoots(`SELECT derived.person_id, derived.id
+	if err := readPairs(roots, `SELECT derived.person_id, derived.id
 		FROM person_observation_premises edge
 		JOIN person_observations derived ON derived.id=edge.derived_id
 		JOIN person_observations premise ON premise.id=edge.premise_id
@@ -1216,7 +1194,7 @@ func (s *Store) reconcileSplitObservationReferencesTx(
 	); err != nil {
 		return fmt.Errorf("find split-crossing observation premises: %w", err)
 	}
-	if err := readRoots(`SELECT observation.person_id, observation.id
+	if err := readPairs(roots, `SELECT observation.person_id, observation.id
 		FROM person_observation_evidence citation
 		JOIN person_observations observation ON observation.id=citation.observation_id
 		JOIN person_fact_evidence evidence ON evidence.id=citation.evidence_id
@@ -1229,7 +1207,7 @@ func (s *Store) reconcileSplitObservationReferencesTx(
 	); err != nil {
 		return fmt.Errorf("find split-crossing observation citations: %w", err)
 	}
-	if err := readRoots(`SELECT observation.person_id, observation.id
+	if err := readPairs(roots, `SELECT observation.person_id, observation.id
 		FROM person_observations observation
 		WHERE observation.person_id IN (?,?)
 		  AND EXISTS (
