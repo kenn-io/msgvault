@@ -43,7 +43,7 @@ func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, summary.Errors)
 	assert.Equal(t, []string{
-		"false ",
+		"false ", "false ",
 		"true " + gmailSpamTrashQuery, "true " + gmailSpamTrashQuery,
 		"true ", "true ",
 	}, gmailMessageLists(t, provider.requests))

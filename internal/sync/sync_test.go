@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -817,6 +818,70 @@ func (c *cancelOnSecondListAPI) ListMessages(ctx context.Context, query, pageTok
 		return nil, fmt.Errorf("list messages: %w", context.Canceled)
 	}
 	return c.MockAPI.ListMessages(ctx, query, pageToken)
+}
+
+type repeatedPageTokenAPI struct {
+	*gmail.MockAPI
+
+	cycle bool
+	calls int
+}
+
+func (c *repeatedPageTokenAPI) ListMessages(ctx context.Context, query, pageToken string) (*gmail.MessageListResponse, error) {
+	c.calls++
+	if c.calls > 3 {
+		return nil, errors.New("listing did not stop")
+	}
+	if !c.cycle && pageToken == "page_1" {
+		return &gmail.MessageListResponse{NextPageToken: pageToken}, nil
+	}
+	if c.cycle && pageToken == "page_2" {
+		return &gmail.MessageListResponse{NextPageToken: "page_1"}, nil
+	}
+	return c.MockAPI.ListMessages(ctx, query, pageToken)
+}
+
+func TestFullSyncContinuesPastEmptyListPage(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+	env.Mock.MessagePages = [][]string{{"msg1", "msg2"}, {}, {"msg3", "msg4"}}
+
+	summary := runFullSync(t, env)
+	assertSummary(t, summary, WantSummary{Added: new(int64(4))})
+	assert.Equal(t, uint64(12345), summary.FinalHistoryID)
+	assertMessageCount(t, env.Store, 4)
+}
+
+func TestFullSyncFailsWhenPageTokenRepeats(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cycle      bool
+		processed  int64
+		checkpoint string
+	}{
+		{name: "repeat", processed: 2, checkpoint: "page_1"},
+		{name: "cycle", cycle: true, processed: 4, checkpoint: "page_2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			seedPagedMessages(env, 6)
+			env.Syncer = New(&repeatedPageTokenAPI{MockAPI: env.Mock, cycle: tc.cycle}, env.Store, nil)
+
+			_, err := env.Syncer.Full(env.Context, testEmail)
+			require.ErrorContains(t, err, `page token repeated "page_1"`)
+			source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+			require.NoError(t, err)
+			run, err := env.Store.GetLatestSync(source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusFailed, run.Status)
+			assert.Equal(t, tc.processed, run.MessagesProcessed)
+			assert.Equal(t, tc.checkpoint, run.CursorBefore.String)
+			assertMessageCount(t, env.Store, tc.processed)
+		})
+	}
 }
 
 func TestFullSyncCanceledFailsRunAndKeepsCheckpointResumable(t *testing.T) {
@@ -2377,6 +2442,104 @@ func TestRecoverExpiredHistoryDoesNotReconcileIncompleteSnapshot(t *testing.T) {
 	_, err = syncer.RecoverExpiredHistory(env.Context, source)
 	require.Error(t, err, "an incomplete snapshot must fail recovery")
 	assertDeletedFromSource(t, env.Store, "not-yet-enumerated", false)
+}
+
+// repeatedRecoveryListAPI serves the pages "", "a", "b" with next tokens
+// "a", "b", "a" on the recovery listing named by repeat.
+type repeatedRecoveryListAPI struct {
+	*labelMetadataSnapshotAPI
+
+	repeat string
+	calls  int
+}
+
+func repeatedRecoveryPage(pageToken string, first []gmail.MessageID) *gmail.MessageListResponse {
+	switch pageToken {
+	case "":
+		return &gmail.MessageListResponse{Messages: first, NextPageToken: "a"}
+	case "a":
+		return &gmail.MessageListResponse{NextPageToken: "b"}
+	default:
+		return &gmail.MessageListResponse{NextPageToken: "a"}
+	}
+}
+
+func (a *repeatedRecoveryListAPI) ListMessages(ctx context.Context, query, pageToken string) (*gmail.MessageListResponse, error) {
+	if query == gmailSpamTrashQuery {
+		if a.repeat == "spam-trash" {
+			a.calls++
+			if a.calls > 3 {
+				return nil, errors.New("listing did not stop")
+			}
+			return repeatedRecoveryPage(pageToken, []gmail.MessageID{{ID: "present", ThreadID: "thread_present"}}), nil
+		}
+		return &gmail.MessageListResponse{}, nil
+	}
+	return a.MockAPI.ListMessages(ctx, query, pageToken)
+}
+
+func (a *repeatedRecoveryListAPI) ListMessagesExcludingSpamTrash(ctx context.Context, query, pageToken string) (*gmail.MessageListResponse, error) {
+	response, err := a.MockAPI.ListMessages(ctx, query, pageToken)
+	if err != nil {
+		return nil, err
+	}
+	response.Messages = slices.DeleteFunc(response.Messages, func(message gmail.MessageID) bool {
+		return hasGmailSpamOrTrash(a.Messages[message.ID].LabelIDs)
+	})
+	return response, nil
+}
+
+func (a *repeatedRecoveryListAPI) ListCompleteMessageSnapshot(ctx context.Context, pageToken string) (*gmail.MessageListResponse, error) {
+	if a.repeat == "snapshot" {
+		a.calls++
+		if a.calls > 3 {
+			return nil, errors.New("listing did not stop")
+		}
+		return repeatedRecoveryPage(pageToken, []gmail.MessageID{{ID: "present", ThreadID: "thread_present"}}), nil
+	}
+	return a.MockAPI.ListCompleteMessageSnapshot(ctx, pageToken)
+}
+
+func TestRecoverExpiredHistoryFailsWhenListingTokenRepeats(t *testing.T) {
+	for _, tc := range []struct {
+		repeat string
+		err    string
+	}{
+		{repeat: "spam-trash", err: `list Gmail Spam and Trash: page token repeated "a"`},
+		{repeat: "snapshot", err: `list complete Gmail message snapshot: page token repeated "a"`},
+	} {
+		t.Run(tc.repeat, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			seedMessages(env, 2, 1000, "present", "removed")
+			runFullSync(t, env)
+			source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+			require.NoError(t, err)
+
+			delete(env.Mock.Messages, "removed")
+			env.Mock.Messages["present"].LabelIDs = []string{"SPAM"}
+			env.Mock.MessagePages = [][]string{{"present"}}
+			env.Mock.Profile.HistoryID = 2000
+			env.Mock.HistoryID = 2000
+			opts := DefaultOptions()
+			opts.GmailSkipSpamTrash = true
+			api := &repeatedRecoveryListAPI{labelMetadataSnapshotAPI: &labelMetadataSnapshotAPI{MockAPI: env.Mock}, repeat: tc.repeat}
+
+			_, err = New(api, env.Store, opts).RecoverExpiredHistory(env.Context, source)
+			require.ErrorContains(t, err, tc.err)
+			run, err := env.Store.GetLatestSync(source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusFailed, run.Status)
+			checkpoint, err := decodeRecoveryCheckpoint(run.CursorBefore.String)
+			require.NoError(t, err)
+			assert.Equal(t, recoveryReconcile, checkpoint.Phase)
+			assert.Equal(t, "2000", run.CursorAfter.String)
+			assertDeletedFromSource(t, env.Store, "removed", false)
+			if tc.repeat == "spam-trash" {
+				assertMessageHasLabel(t, env.Store, "present", "SPAM")
+			}
+		})
+	}
 }
 
 func TestRecoverExpiredHistoryRejectsUnmarkedActiveSync(t *testing.T) {
