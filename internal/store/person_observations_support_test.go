@@ -362,7 +362,6 @@ func TestObservationHealingEventsUseStatusGeneration(t *testing.T) {
 func TestObservationExclusionRefreshesSeenRange(t *testing.T) {
 	for _, name := range []string{"ObservationExclusionRefreshesSeenRange", "ObservationLaterExclusionUnsupports"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationExclusionRefreshesSeenRange":
 				f, in, generation := observationBatchFixture(t, "I run")
@@ -437,7 +436,6 @@ func TestObservationExclusionRefreshesSeenRange(t *testing.T) {
 func TestObservationReinforcementAddsCategoryAndPropagates(t *testing.T) {
 	for _, name := range []string{"ObservationReinforcementAddsCategoryAndPropagates", "ObservationReinforcementPropagatesStandaloneSensitivity", "ObservationTerminalRowsStillPropagateSensitivity"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationReinforcementAddsCategoryAndPropagates":
 				assert := assert.New(t)

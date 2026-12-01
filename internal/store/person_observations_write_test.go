@@ -1301,7 +1301,6 @@ func TestApplyObservationBatchLiftsSuppressionThroughDerivedPremise(t *testing.T
 func TestApplyObservationBatchDropsInvalidWithoutAbort(t *testing.T) {
 	for _, name := range []string{"ApplyObservationBatchDropsInvalidWithoutAbort", "ApplyObservationBatchInvalidEvidencePreservesSiblings"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ApplyObservationBatchDropsInvalidWithoutAbort":
 				f, in, generation := observationBatchFixture(t, "I run")
@@ -1337,7 +1336,6 @@ func TestApplyObservationBatchDropsInvalidWithoutAbort(t *testing.T) {
 func TestApplyObservationBatchRejectsGenerationOfOtherPerson(t *testing.T) {
 	for _, name := range []string{"ApplyObservationBatchRejectsGenerationOfOtherPerson", "ApplyObservationBatchRejectsGenerationOfOtherProgram"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ApplyObservationBatchRejectsGenerationOfOtherPerson":
 				require := require.New(t)
@@ -1366,7 +1364,6 @@ func TestApplyObservationBatchRejectsGenerationOfOtherPerson(t *testing.T) {
 func TestApplyObservationBatchRejectsSupportChangedAfterPreparation(t *testing.T) {
 	for _, name := range []string{"ApplyObservationBatchRejectsSupportChangedAfterPreparation", "ApplyObservationBatchRejectsChangedTransitivePremiseEvidence"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ApplyObservationBatchRejectsSupportChangedAfterPreparation":
 				for _, tt := range []struct {
@@ -1491,7 +1488,6 @@ func TestApplyObservationBatchRejectsSupportChangedAfterPreparation(t *testing.T
 func TestApplyObservationBatchRepairsExistingCitationExclusion(t *testing.T) {
 	for _, name := range []string{"ApplyObservationBatchRepairsExistingCitationExclusion", "ApplyObservationBatchDoesNotLiftSuppressionOnEvidenceExcludedAfterPreparation"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ApplyObservationBatchRepairsExistingCitationExclusion":
 				for _, exclusion := range []string{"list", "draft"} {
@@ -1586,7 +1582,6 @@ func TestApplyObservationBatchRepairsExistingCitationExclusion(t *testing.T) {
 func TestApplyObservationBatchRejectsCitationForDeletedMessage(t *testing.T) {
 	for _, name := range []string{"ApplyObservationBatchRejectsCitationForDeletedMessage", "ApplyObservationBatchRejectsSoftDeletedCitationSource", "ApplyObservationBatchRejectsDerivedProposalAfterAncestorCitationSourceDeleted"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ApplyObservationBatchRejectsCitationForDeletedMessage":
 				assert := assert.New(t)
@@ -1807,7 +1802,6 @@ func TestApplyObservationBatchRevalidatesContradictionAfterPremiseExclusionClear
 func TestApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded(t *testing.T) {
 	for _, name := range []string{"ApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded", "ApplyObservationBatchRefreshesTransitivePremiseCitationsBeforeValidation"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded":
 				for _, exclusion := range []string{"list", "draft"} {

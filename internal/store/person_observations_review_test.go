@@ -220,7 +220,6 @@ func TestObservationRetainedCitationsSurviveEvidenceIDReuse(t *testing.T) {
 func TestObservationEnd(t *testing.T) {
 	for _, name := range []string{"ObservationEndDoesNotExtendValidity", "OwnerObservationEndRejectsReversedValidity", "ObservationEndRejectedKeepsSuppression", "plain-end"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationEndDoesNotExtendValidity":
 				for _, explicit := range []bool{false, true} {
@@ -278,7 +277,6 @@ func TestObservationEnd(t *testing.T) {
 func TestObservationLinkedCitationsRequireCurrentSource(t *testing.T) {
 	for _, name := range []string{"ObservationLinkedCitationsRequireCurrentSource", "ObservationRetainedCitationsRequireCurrentSource"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationLinkedCitationsRequireCurrentSource":
 				for _, merged := range []bool{false, true} {
