@@ -126,30 +126,48 @@ func (s *Store) ConversationPolicyRefreshDue(ctx context.Context, settings conve
 }
 
 func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time) (bool, error) {
-	_, stored, err := s.conversationPolicySettingsTx(ctx, tx)
-	if err != nil || stored != raw {
-		return true, err
-	}
 	// Configuration recomputes self attribution when either identity revision
 	// moved since the last pass, or when no fingerprint was recorded yet.
-	var attribution, recorded string
-	var fingerprinted bool
-	err = tx.QueryRowContext(ctx, `SELECT
+	// Read all archive_metadata gates together with source/policy presence so
+	// archives with no managed chat rooms avoid scanning conversations or
+	// planning the multi-table messages expiry check.
+	var stored, attribution, recorded, expiryRaw string
+	var fingerprinted, hasDirty, hasSupportedSources, hasPolicyRows bool
+	err := tx.QueryRowContext(ctx, `SELECT
+		COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
 		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
 		COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
-		COUNT(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN 1 END) > 0
-		FROM archive_metadata`).Scan(&attribution, &recorded, &fingerprinted)
-	if err != nil || attribution != recorded || !fingerprinted {
+		COUNT(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN 1 END) > 0,
+		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
+		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' THEN 1 END) > 0,
+		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
+		EXISTS(SELECT 1 FROM conversation_policy)
+		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &hasSupportedSources, &hasPolicyRows)
+	if err != nil {
 		return true, err
 	}
-	var pending bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%')
-		OR EXISTS(SELECT 1 FROM conversations c JOIN sources src ON src.id=c.source_id
-			WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
-			  AND NOT EXISTS (SELECT 1 FROM conversation_policy p WHERE p.conversation_id=c.id))
-		OR NOT EXISTS(SELECT 1 FROM archive_metadata WHERE key='`+conversationPolicyActivityExpiryKey+`')`).Scan(&pending)
-	if err != nil || pending {
+	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
+		return true, nil
+	}
+	window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
+	since, err := parseConversationPolicyActivityExpiryCheckpoint(expiryRaw)
+	if err != nil {
 		return true, err
+	}
+	// A future expiry checkpoint means the clock moved backward. Re-evaluate
+	// so rooms admitted solely by now-future activity cannot stay Full until
+	// wall time catches up.
+	if since.After(now) {
+		return true, nil
+	}
+	var pending bool
+	if hasSupportedSources {
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c JOIN sources src ON src.id=c.source_id
+			WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
+			  AND NOT EXISTS (SELECT 1 FROM conversation_policy p WHERE p.conversation_id=c.id))`).Scan(&pending)
+		if err != nil || pending {
+			return true, err
+		}
 	}
 	// A configured override applies to any source, including ones without
 	// automatic classification, whose rooms may be created without a policy
@@ -168,6 +186,9 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		if err != nil || pending {
 			return true, err
 		}
+	}
+	if !hasPolicyRows {
+		return false, nil
 	}
 	// A config override names its room by source identifier and provider
 	// conversation ID. If either changes, the override stops matching but the
@@ -188,11 +209,6 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	if err = tx.QueryRowContext(ctx, s.Rebind(stale.String()), staleArgs...).Scan(&pending); err != nil || pending {
 		return true, err
 	}
-	window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
-	since, err := s.conversationPolicyActivityExpiryStartTx(ctx, tx, now, window)
-	if err != nil {
-		return true, err
-	}
 	// A room stops counting as active once its last activity falls behind the
 	// window cutoff. Widen the bounds by a second so timestamp precision can
 	// only add a refresh, never skip one.
@@ -203,6 +219,9 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	}
 	if err = tx.QueryRowContext(ctx, s.Rebind(crossed), lower, upper).Scan(&pending); err != nil || pending {
 		return true, err
+	}
+	if !hasSupportedSources {
+		return false, nil
 	}
 	// Expiry also rescans rooms whose message timestamps entered the present.
 	ids, err := s.conversationPolicyActivityIDsInIntervalTx(ctx, tx, since, now)

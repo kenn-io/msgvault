@@ -41,6 +41,13 @@ func initializeConversationPolicy(ctx context.Context, st *store.Store, cfg *con
 }
 
 func initializeConversationPolicySettings(ctx context.Context, st *store.Store, settings conversationpolicy.Settings, now time.Time) error {
+	due, err := st.ConversationPolicyRefreshDue(ctx, settings, now)
+	if err != nil {
+		return fmt.Errorf("configure conversation policy: %w", err)
+	}
+	if !due {
+		return nil
+	}
 	if _, err := st.ConfigureConversationPolicy(ctx, settings, now); err != nil {
 		return fmt.Errorf("configure conversation policy: %w", err)
 	}
