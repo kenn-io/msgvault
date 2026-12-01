@@ -3078,7 +3078,18 @@ func (s *Store) EnsureLabel(
 	sourceLabelID, name, labelType string,
 ) (int64, error) {
 	var id int64
-	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+	err := s.db.QueryRowContext(ctx, `
+		SELECT l.id FROM labels l
+		WHERE l.source_id = ? AND l.source_label_id = ? AND l.name = ? AND l.label_type = ?
+		  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_labels p WHERE p.label_id = l.id)
+	`, sourceID, sourceLabelID, name, labelType).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	err = s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
 		if err := labelFlipsTx(ctx, tx, sourceID).captureLabels([]string{sourceLabelID}, []string{name}); err != nil {
 			return err
 		}
@@ -3440,6 +3451,22 @@ func (s *Store) MessageLabelIDsBatchContext(ctx context.Context, messageIDs []in
 	return labels, nil
 }
 
+// MissingLabelIDs returns desired labels absent from the existing set.
+func MissingLabelIDs(existing, desired []int64) []int64 {
+	seen := make(map[int64]struct{}, len(existing)+len(desired))
+	for _, id := range existing {
+		seen[id] = struct{}{}
+	}
+	var missing []int64
+	for _, id := range desired {
+		if _, ok := seen[id]; !ok {
+			missing = append(missing, id)
+			seen[id] = struct{}{}
+		}
+	}
+	return missing
+}
+
 // ReplaceMessageLabels replaces all labels for a message atomically.
 func (s *Store) ReplaceMessageLabels(messageID int64, labelIDs []int64) error {
 	ctx := context.Background()
@@ -3484,6 +3511,7 @@ func (s *Store) reconcileMessageLabelsTxContext(
 	}
 
 	existing := make(map[int64]struct{})
+	var existingIDs []int64
 	for rows.Next() {
 		var labelID int64
 		if err := rows.Scan(&labelID); err != nil {
@@ -3491,6 +3519,7 @@ func (s *Store) reconcileMessageLabelsTxContext(
 			return false, err
 		}
 		existing[labelID] = struct{}{}
+		existingIDs = append(existingIDs, labelID)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -3526,12 +3555,7 @@ func (s *Store) reconcileMessageLabelsTxContext(
 		return true, nil
 	}
 
-	missing := make([]int64, 0, len(desired))
-	for labelID := range desired {
-		if _, ok := existing[labelID]; !ok {
-			missing = append(missing, labelID)
-		}
-	}
+	missing := MissingLabelIDs(existingIDs, labelIDs)
 	if len(missing) == 0 {
 		return false, nil
 	}

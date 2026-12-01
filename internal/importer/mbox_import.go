@@ -437,14 +437,7 @@ func ImportMbox(
 				// Add labels to existing message (same pattern as emlx importer).
 				if len(messageLabelIDs) > 0 {
 					if msgID, ok := existingWithRaw[p.SourceMsg]; ok && msgID > 0 {
-						missing := existingLabels == nil
-						for _, id := range messageLabelIDs {
-							if !slices.Contains(existingLabels[msgID], id) {
-								missing = true
-								break
-							}
-						}
-						if missing {
+						if len(store.MissingLabelIDs(existingLabels[msgID], messageLabelIDs)) > 0 {
 							if runErr = startRun(); runErr != nil {
 								return true
 							}

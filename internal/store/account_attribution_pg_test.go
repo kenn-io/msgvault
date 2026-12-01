@@ -19,6 +19,21 @@ import (
 
 const pgWaitBudget = 5 * time.Second
 
+func TestPostgreSQLEnsureUnchangedLabelDoesNotRewriteSource(t *testing.T) {
+	st := requirePostgreSQLStore(t)
+	source, err := st.GetOrCreateSource("mbox", "user@example.com")
+	require.NoError(t, err)
+	id, err := st.EnsureLabel(t.Context(), source.ID, "label", "label", "user")
+	require.NoError(t, err)
+	var before, after string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT xmin::text FROM sources WHERE id = $1`, source.ID).Scan(&before))
+	again, err := st.EnsureLabel(t.Context(), source.ID, "label", "label", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT xmin::text FROM sources WHERE id = $1`, source.ID).Scan(&after))
+	assert.Equal(t, id, again)
+	assert.Equal(t, before, after)
+}
+
 func requirePostgreSQLStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testutil.NewTestStore(t)
