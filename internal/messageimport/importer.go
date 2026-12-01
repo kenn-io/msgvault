@@ -70,18 +70,9 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		},
 		SourceMessageID: snapshot.SourceMessageID,
 		Unchanged: func(ctx context.Context, st *store.Store, sourceID int64) (int64, bool, error) {
-			existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{snapshot.SourceMessageID})
-			if err != nil {
-				return 0, false, fmt.Errorf("lookup existing message: %w", err)
-			}
-			prior, ok := existing[snapshot.SourceMessageID]
-			if ok {
-				priorID = prior.ID
-			}
-			if !ok || !storedMatches(ctx, st, prior, snapshot) {
-				return 0, false, nil
-			}
-			return prior.ID, true, recomputeStats(ctx, st, prior.ID, 0)
+			id, unchanged, err := checkUnchanged(ctx, st, sourceID, snapshot)
+			priorID = id
+			return id, unchanged, err
 		},
 		Write: func(ctx context.Context, st *store.Store, sourceID int64) (apiimport.Write, error) {
 			return persistChanged(ctx, st, sourceID, snapshot, priorID)
@@ -94,16 +85,26 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 // a replacement moved it, of the conversation it left. An unchanged retry
 // still refreshes them, which repairs a write interrupted before its stats.
 func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (apiimport.Write, error) {
+	priorID, unchanged, err := checkUnchanged(ctx, st, sourceID, snapshot)
+	if unchanged {
+		return apiimport.Write{MessageID: priorID}, err
+	}
+	if err != nil {
+		return apiimport.Write{}, err
+	}
+	return persistChanged(ctx, st, sourceID, snapshot, priorID)
+}
+
+func checkUnchanged(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (int64, bool, error) {
 	existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{snapshot.SourceMessageID})
 	if err != nil {
-		return apiimport.Write{}, fmt.Errorf("lookup existing message: %w", err)
+		return 0, false, fmt.Errorf("lookup existing message: %w", err)
 	}
 	prior, existed := existing[snapshot.SourceMessageID]
 	if existed && storedMatches(ctx, st, prior, snapshot) {
-		write := apiimport.Write{MessageID: prior.ID}
-		return write, recomputeStats(ctx, st, prior.ID, 0)
+		return prior.ID, true, recomputeStats(ctx, st, prior.ID, 0)
 	}
-	return persistChanged(ctx, st, sourceID, snapshot, prior.ID)
+	return prior.ID, false, nil
 }
 
 func persistChanged(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot, priorID int64) (apiimport.Write, error) {
