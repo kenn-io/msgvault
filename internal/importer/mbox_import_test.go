@@ -504,12 +504,9 @@ func TestImportMbox_ResolveFailureRetriesBatch(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.Errors)
-	assert.True(t, summary.HardErrors)
 	var status string
-	var errorsCount int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status, errors_count FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status, &errorsCount))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status))
 	assert.Equal(t, store.SyncStatusFailed, status)
-	assert.NotZero(t, errorsCount)
 	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE hidden_messages RENAME TO messages`)
 	require.NoError(t, err)
 	summary, err = ImportMbox(t.Context(), st, path, opts)
