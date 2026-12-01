@@ -84,3 +84,23 @@ func TestOwnerObservationOffsetValidity(t *testing.T) {
 	_, err = f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] swims", ValidFrom: &mixedFrom, ValidUntil: &mixedUntil})
 	require.NoError(err)
 }
+
+func TestOwnerObservationRepeatedAddPreservesMetadata(t *testing.T) {
+	f, in, _ := observationBatchFixture(t, "I run")
+	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	until := from.AddDate(1, 0, 0)
+	first, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{
+		PersonID: in.PersonID, Content: "[PERSON] plans to run", Kind: personobs.KindPlan,
+		Stability: personobs.StabilityFixed, ValidFrom: &from, ValidUntil: &until, Actor: "owner",
+	})
+	require.NoError(t, err)
+	repeated, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{
+		PersonID: in.PersonID, Content: first.Content, Actor: "owner",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, repeated.ID)
+	assert.Equal(t, first.Kind, repeated.Kind)
+	assert.Equal(t, first.Stability, repeated.Stability)
+	assert.Equal(t, first.ValidFrom, repeated.ValidFrom)
+	assert.Equal(t, first.ValidUntil, repeated.ValidUntil)
+}

@@ -352,18 +352,19 @@ func (s *Store) hydratePersonSweepMessageSet(
 
 func (s *Store) hydratePersonSweepMessageSetTx(
 	ctx context.Context, tx *loggedTx, personID int64, lane peoplesweep.SourceClass, ids []int64,
-) ([]peoplesweep.EvidenceItem, map[int64]bool, error) {
+) ([]peoplesweep.EvidenceItem, error) {
 	person, err := s.getPersonTx(ctx, tx, personID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve durable person %d: %w", personID, err)
+		return nil, fmt.Errorf("resolve durable person %d: %w", personID, err)
 	}
 	resolution, err := personSweepScopeForPerson(person)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return s.hydratePersonSweepMessageSetWithScope(
+	items, _, err := s.hydratePersonSweepMessageSetWithScope(
 		ctx, tx, personID, lane, ids, 0, resolution,
 	)
+	return items, err
 }
 
 func (s *Store) hydratePersonSweepMessageSetWithScope(
@@ -758,7 +759,7 @@ func (a PersonSweepEvidenceAligner) Align(ctx context.Context, input personfacts
 
 func (a PersonSweepEvidenceAligner) alignTx(ctx context.Context, tx *loggedTx, input personfacts.EvidenceInput) (personfacts.AlignmentResult, error) {
 	return a.align(ctx, input, func(ctx context.Context, input personfacts.EvidenceInput, ref peoplesweep.EvidenceRef) (peoplesweep.EvidenceItem, error) {
-		items, _, err := a.Store.hydratePersonSweepMessageSetTx(ctx, tx, input.PersonID, ref.SourceLane, []int64{ref.MessageID})
+		items, err := a.Store.hydratePersonSweepMessageSetTx(ctx, tx, input.PersonID, ref.SourceLane, []int64{ref.MessageID})
 		if err != nil {
 			return peoplesweep.EvidenceItem{}, err
 		}

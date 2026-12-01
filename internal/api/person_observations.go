@@ -204,11 +204,7 @@ func (s *Server) personObservationRequest(w http.ResponseWriter, r *http.Request
 	return observations, id, true
 }
 func observationIncludeSensitive(w http.ResponseWriter, r *http.Request) (bool, bool) {
-	value := r.URL.Query().Get("include_sensitive")
-	if value == "" {
-		return false, true
-	}
-	include, err := strconv.ParseBool(value)
+	include, _, err := queryBool(r, "include_sensitive")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "include_sensitive must be a boolean")
 		return false, false

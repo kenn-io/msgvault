@@ -10,7 +10,8 @@ without a model call or a person tracking requirement. They work for a saved
 person with no linked messages or participants.
 
 Adding a statement confirms it, including when it adopts an existing automatic
-statement with the same content key.
+statement with the same content key. Adding an already-owned statement again
+confirms it without replacing its saved kind, stability or dates.
 
 Observations are separate statements. They never update profile fields or
 become person fact claims. See [People and profiles](people.md) for contact
@@ -114,6 +115,12 @@ made after the merge, including an explicit confirmation or pin that repeats
 the merged value. Rejection and forgetting follow the statement you selected.
 Clearing a same-key suppression on the merged profile clears it for both
 restored profiles.
+
+With `create-subset --include-profiles`, the subset keeps owner statements,
+decisions and blocks. Quoted evidence is copied only when its message is selected.
+The subset omits merge undo history that requires machine facts, citations or
+premises, because it does not export the fact ledger. Complete owner-only merge
+history remains reversible. See [create-subset](../cli-reference.md#create-subset).
 
 ## Use the owner API
 

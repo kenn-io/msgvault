@@ -181,18 +181,22 @@ func newPersonObservationsCommand() *cobra.Command {
 			return writePersonFactCLIRawJSON(cmd, response.Body)
 		}
 		o := response.JSON200
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "observation:%d\n%s\nLevel: %s\nStatus: %s\nKind: %s\nUpdated: %s\nSupport: %d citation(s), %d premise(s), %d dependent(s)\n", o.ID, o.Content, o.Level, o.Status, o.Kind, o.UpdatedAt.Format(time.RFC3339Nano), len(o.Evidence), len(o.Premises), len(o.Dependents))
+		ownerState := ""
+		if o.OwnerState != nil {
+			ownerState = *o.OwnerState
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "observation:%d\n%s\nLevel: %s\nStatus: %s\nOwner state: %s\nPinned: %t\nSensitive: %t\nKind: %s\nUpdated: %s\nSupport: %d citation(s), %d premise(s), %d dependent(s)\n", o.ID, o.Content, o.Level, o.Status, ownerState, o.Pinned, o.Sensitive, o.Kind, o.UpdatedAt.Format(time.RFC3339Nano), len(o.Evidence), len(o.Premises), len(o.Dependents))
 		if err != nil {
 			return fmt.Errorf("write observation details: %w", err)
 		}
 		for _, citation := range o.Evidence {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Evidence %d (message %d): %s\n", citation.EvidenceID, citation.Leaf.MessageID, citation.Quote); err != nil {
-				return err
+				return fmt.Errorf("write observation details: %w", err)
 			}
 		}
 		for _, premise := range o.Premises {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Premise observation:%d (%s)\n", premise.ID, premise.Role); err != nil {
-				return err
+				return fmt.Errorf("write observation details: %w", err)
 			}
 		}
 		for _, event := range o.Events {
@@ -201,7 +205,7 @@ func newPersonObservationsCommand() *cobra.Command {
 				detail = *event.Detail
 			}
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s by %s %s\n", event.CreatedAt.Format(time.RFC3339Nano), event.Event, event.Actor, detail); err != nil {
-				return err
+				return fmt.Errorf("write observation details: %w", err)
 			}
 		}
 		return nil

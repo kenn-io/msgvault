@@ -122,21 +122,22 @@ func (s *Store) DecidePersonObservation(ctx context.Context, d personobs.Decisio
 	}
 	// Resolve the person without opening a transaction, then recheck it under its
 	// lock. A merge may have moved the row in between these two reads.
-	row, err := s.GetPersonObservation(ctx, d.ObservationID)
+	var personID int64
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT person_id FROM person_observations WHERE id=?`), d.ObservationID).Scan(&personID)
 	if err != nil {
 		return personobs.Observation{}, err
 	}
 	result, err := retryContendedWrite(ctx, s, "decide person observation", func() (*personobs.Observation, error) {
 		var result personobs.Observation
 		err := s.withTxContext(ctx, func(tx *loggedTx) error {
-			if err := s.lockPersonMutationTx(ctx, tx, row.PersonID); err != nil {
+			if err := s.lockPersonMutationTx(ctx, tx, personID); err != nil {
 				return err
 			}
 			current, err := s.loadObservationTx(ctx, tx, d.ObservationID)
 			if err != nil {
 				return err
 			}
-			if current.PersonID != row.PersonID || !current.UpdatedAt.Equal(d.ExpectedUpdatedAt) {
+			if current.PersonID != personID || !current.UpdatedAt.Equal(d.ExpectedUpdatedAt) {
 				return ErrObservationConflict
 			}
 			event := string(d.Action)

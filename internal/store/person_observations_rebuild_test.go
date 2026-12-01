@@ -59,13 +59,14 @@ func TestObservationRetainedCitationsRequireCurrentSource(t *testing.T) {
 			require.NotEmpty(t, observationGet(t, f.store, id).Evidence)
 			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
 			require.NoError(t, err)
-			if change == "edit" {
+			switch change {
+			case "edit":
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I swim", ref.MessageID)
-			} else if change == "delete" {
+			case "delete":
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
-			} else if change == "draft" {
+			case "draft":
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
-			} else {
+			case "mailing-list":
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "updates.example.test", ref.MessageID)
 			}
 			require.NoError(t, err)

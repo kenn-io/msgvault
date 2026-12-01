@@ -306,6 +306,8 @@ func (s *Store) observationPremiseSupportStatesTx(
 					}
 				}
 				switch observation.Level {
+				case personobs.LevelExplicit:
+					// Explicit support was evaluated above.
 				case personobs.LevelDeductive:
 					var forgottenSupport bool
 					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_observation_events e
@@ -1137,7 +1139,7 @@ func (s *Store) currentPersonSweepEvidenceItemTx(
 	if ref.SourceLane == peoplesweep.SourceDocumentText {
 		return peoplesweep.EvidenceItem{}, peoplesweep.ErrSourceTextUnavailable
 	}
-	items, _, err := s.hydratePersonSweepMessageSetTx(ctx, tx, evidence.PersonID, ref.SourceLane, []int64{ref.MessageID})
+	items, err := s.hydratePersonSweepMessageSetTx(ctx, tx, evidence.PersonID, ref.SourceLane, []int64{ref.MessageID})
 	if err != nil {
 		return peoplesweep.EvidenceItem{}, err
 	}
@@ -1291,7 +1293,7 @@ func (s *Store) promoteObservationToOwnerTx(ctx context.Context, tx *loggedTx, p
   generation_id=NULL,origin=?,kind=?,content=?,content_key=?,directness=?,
   sensitive=CASE WHEN ? THEN TRUE ELSE sensitive END,confidence_bp=?,valid_from=?,valid_until=?,occurs_on=?,
   status='active',status_reason='',support_flag='',stability=?,stability_source=?,
-  target_kind=?,target_key=?,program_fingerprint='',updated_at=? WHERE id=? AND person_id=?`,
+  target_kind=?,target_key=?,program_fingerprint='',updated_at=? WHERE id=? AND person_id=? AND origin<>'owner'`,
 		personobs.OriginOwner, proposal.Kind, proposal.Content, personobs.ContentKey(proposal.Level, proposal.SubjectRef, proposal.Content),
 		personobs.DirectnessFor(proposal.Level, proposal.Origin, proposal.Attribution), proposal.Sensitive, proposal.ConfidenceBP,
 		proposal.ValidFrom, proposal.ValidUntil, observationOptionalDate(proposal.OccursOn), stability, personobs.StabilitySourceOwner,

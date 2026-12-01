@@ -1,15 +1,15 @@
 package store_test
 
 import (
-	testassert "github.com/stretchr/testify/assert"
-	testrequire "github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personobs"
 	"testing"
 )
 
 func TestObservationRepeatedRejectReplacesSuppressionDecision(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 	before := observationGet(t, f.store, id)

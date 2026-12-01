@@ -1,8 +1,8 @@
 package store_test
 
 import (
-	testassert "github.com/stretchr/testify/assert"
-	testrequire "github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personobs"
 	"testing"
 )
@@ -14,17 +14,17 @@ func TestObservationClearConfirmationRechecksWithdrawnSupport(t *testing.T) {
 			id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 			observationDecide(t, f.store, id, personobs.DecisionActionConfirm)
 			_, err := f.store.ApplyPersonFactGenerationContext(t.Context(), observationStatusInput(t, f.store, in.PersonID, id, false, 1), nil)
-			testrequire.NoError(t, err)
-			testassert.Equal(t, personobs.SupportFlagLapsed, observationGet(t, f.store, id).SupportFlag)
+			require.NoError(t, err)
+			assert.Equal(t, personobs.SupportFlagLapsed, observationGet(t, f.store, id).SupportFlag)
 			current := observationDecide(t, f.store, id, action)
-			testassert.Equal(t, personobs.StatusUnsupported, current.Status)
+			assert.Equal(t, personobs.StatusUnsupported, current.Status)
 		})
 	}
 }
 
 func TestAddOwnerObservationAdoptionRetainsCitationCounts(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	require.Equal(1, observationGet(t, f.store, id).MentionCount)

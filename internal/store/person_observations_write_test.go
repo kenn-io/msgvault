@@ -138,7 +138,7 @@ func TestApplyObservationBatchRejectsGenerationOfOtherPerson(t *testing.T) {
 	_, err = f.store.ApplyPersonObservationBatch(t.Context(), batch, other, "owner")
 	require.Error(err)
 	var count int
-	require.NoError(f.store.DB().QueryRow(`SELECT COUNT(*) FROM person_observations`).Scan(&count))
+	require.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_observations`).Scan(&count))
 	assert.Zero(t, count)
 }
 
@@ -257,7 +257,7 @@ func TestApplyObservationBatchNeverWritesClaims(t *testing.T) {
 	f, in, generation := observationBatchFixture(t, "I run")
 	applyObservationInput(t, f.store, in, generation)
 	var claims int
-	require.NoError(t, f.store.DB().QueryRow(`SELECT COUNT(*) FROM person_fact_claims`).Scan(&claims))
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_fact_claims`).Scan(&claims))
 	assert.Zero(t, claims)
 }
 

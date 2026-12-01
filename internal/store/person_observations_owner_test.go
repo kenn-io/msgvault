@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	testassert "github.com/stretchr/testify/assert"
-	testrequire "github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
@@ -17,12 +17,12 @@ func observationDecide(t *testing.T, st *store.Store, id int64, action personobs
 	t.Helper()
 	row := observationGet(t, st, id)
 	result, err := st.DecidePersonObservation(t.Context(), personobs.Decision{ObservationID: id, Action: action, Actor: "owner", ExpectedUpdatedAt: row.UpdatedAt})
-	testrequire.NoError(t, err)
+	require.NoError(t, err)
 	return result
 }
 func TestObservationSuppressionBlocksMachineButNotOwner(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	observationDecide(t, f.store, id, personobs.DecisionActionReject)
@@ -37,8 +37,8 @@ func TestObservationSuppressionBlocksMachineButNotOwner(t *testing.T) {
 	assert.Equal(1000, owner.ConfidenceBP)
 }
 func TestAddOwnerObservationClearsSuppression(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 	observationDecide(t, f.store, id, personobs.DecisionActionForget)
@@ -58,8 +58,8 @@ func TestAddOwnerObservationClearsSuppression(t *testing.T) {
 	assert.Equal(1, lifted)
 }
 func TestDecideObservationRejectsStaleRevision(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 	before := observationGet(t, f.store, id)
@@ -69,8 +69,8 @@ func TestDecideObservationRejectsStaleRevision(t *testing.T) {
 	assert.Equal(personobs.StatusActive, observationGet(t, f.store, id).Status)
 }
 func TestForgetObservationKeepsHashOnlySuppression(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] has a private detail")
 	before := observationGet(t, f.store, id)
@@ -91,10 +91,10 @@ func TestRejectObservationNotifiesDependents(t *testing.T) {
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	child := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", id)
 	observationDecide(t, f.store, id, personobs.DecisionActionReject)
-	testassert.Equal(t, personobs.StatusUnsupported, observationGet(t, f.store, child).Status)
+	assert.Equal(t, personobs.StatusUnsupported, observationGet(t, f.store, child).Status)
 }
 func TestForgetObservationWithdrawsDeductionWithRemainingPremise(t *testing.T) {
-	assert := testassert.New(t)
+	assert := assert.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
 	first := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] runs")
 	second := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
@@ -104,8 +104,8 @@ func TestForgetObservationWithdrawsDeductionWithRemainingPremise(t *testing.T) {
 	assert.NotNil(observationGet(t, f.store, child).PremiseChangedAt)
 }
 func TestAddOwnerObservationWithoutParticipants(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	var personID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons(vcard_uid) VALUES('owner-only-observation') RETURNING id`).Scan(&personID))
@@ -117,7 +117,7 @@ func TestAddOwnerObservationWithoutParticipants(t *testing.T) {
 	assert.Equal(personobs.StabilitySourceOwner, row.StabilitySource)
 }
 func TestOwnerObservationDecisions(t *testing.T) {
-	assert := testassert.New(t)
+	assert := assert.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 	assert.Equal(personobs.OwnerStateConfirmed, observationDecide(t, f.store, id, personobs.DecisionActionConfirm).OwnerState)
@@ -131,8 +131,8 @@ func TestOwnerObservationDecisions(t *testing.T) {
 	assert.NotNil(ended.ValidUntil)
 }
 func TestOwnerObservationClearSuppression(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 	key := observationGet(t, f.store, id).ContentKey
@@ -144,8 +144,8 @@ func TestOwnerObservationClearSuppression(t *testing.T) {
 	require.Error(f.store.ClearObservationSuppression(t.Context(), in.PersonID, strings.Repeat("z", 64), "owner"))
 }
 func TestAddOwnerObservationAdoptsExistingMachineRow(t *testing.T) {
-	assert := testassert.New(t)
-	require := testrequire.New(t)
+	assert := assert.New(t)
+	require := require.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	status := observationStatusInput(t, f.store, in.PersonID, id, false, 1)
@@ -163,8 +163,8 @@ func TestOwnerObservationEndRejectsReversedValidity(t *testing.T) {
 	f, in, _ := observationBatchFixture(t, "I run")
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] will swim", ValidFrom: &start, Actor: "owner"})
-	testrequire.NoError(t, err)
+	require.NoError(t, err)
 	end := start.Add(-time.Hour)
 	_, err = f.store.DecidePersonObservation(t.Context(), personobs.Decision{ObservationID: row.ID, Action: personobs.DecisionActionEnd, ExpectedUpdatedAt: row.UpdatedAt, EndAt: &end, Actor: "owner"})
-	testrequire.Error(t, err)
+	require.Error(t, err)
 }
