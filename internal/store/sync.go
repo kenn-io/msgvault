@@ -1937,6 +1937,20 @@ func (s *Store) GetLastSuccessfulSyncExcludingTypeContext(ctx context.Context, s
 	return s.getLastSuccessfulSyncContext(ctx, sourceID, "<>", syncType)
 }
 
+// GetLastErrorFreeSyncExcludingTypeContext finds the last completed run without errors.
+func (s *Store) GetLastErrorFreeSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
+	query := `SELECT id, source_id, started_at, completed_at, status,
+		messages_processed, messages_added, messages_updated, errors_count,
+		error_message, cursor_before, cursor_after, request_fingerprint
+		FROM sync_runs WHERE source_id = ? AND status = 'completed' AND errors_count = 0 AND sync_type <> ?
+		ORDER BY completed_at DESC, id DESC LIMIT 1`
+	run, err := scanSyncRun(s.db.QueryRowContext(ctx, query, sourceID, syncType))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrSyncRunNotFound
+	}
+	return run, err
+}
+
 // lastSuccessfulSyncQuery reads the newest completed run for a source.
 // idx_sync_runs_completed_order matches its filter and order, so the lookup
 // stops at the first row instead of sorting every completed run. typeOp is ""

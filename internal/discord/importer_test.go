@@ -2662,6 +2662,7 @@ func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), summary.Errors)
+			assert.Equal(t, int64(2), summary.ContainersProcessed)
 			assert.Equal(t, []ContainerIssue{{ContainerID: "301", Name: "failed", Kind: ContainerIssueAPI, StatusCode: status, DiscordCode: 50035}}, summary.ContainerIssues)
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
@@ -2735,7 +2736,7 @@ func TestImporterContinuesAfterArchiveAPIError(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "301", items[0].SourceMessageID)
-	assert.Contains(t, items[0].ErrorMessage, "Discord channel 301:")
+	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (301):")
 }
 
 func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {

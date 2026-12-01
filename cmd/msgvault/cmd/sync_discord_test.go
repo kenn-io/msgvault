@@ -192,7 +192,7 @@ func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T
 	}{
 		{name: "forbidden", paths: []string{"/users/@me/threads/archived/private", "/messages"}, status: http.StatusForbidden, warnings: []string{"Private archived threads unavailable", "Container inaccessible"}},
 		{name: "messages", paths: []string{"/messages"}, status: http.StatusBadRequest, warnings: []string{"Container sync failed", "general (" + testDiscordChannel + ")"}, errors: true},
-		{name: "archive", paths: []string{"/threads/archived/public"}, status: http.StatusBadRequest, warnings: []string{"Public archived threads unavailable"}, errors: true},
+		{name: "archive", paths: []string{"/threads/archived/public"}, status: http.StatusBadRequest, warnings: []string{"Public archived threads unavailable", "general (" + testDiscordChannel + ")"}, errors: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newDiscordCLIStore(t)

@@ -271,7 +271,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	summary.CatalogIssues = append(summary.CatalogIssues, catalog.Issues...)
 	for _, issue := range catalog.Issues {
 		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.ParentID != "" && issue.Selected {
-			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, "", issue.Err, summary); err != nil {
+			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, issue.ParentName, issue.Err, summary); err != nil {
 				return summary, err
 			}
 		}
@@ -359,7 +359,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 		); err != nil {
 			return summary, fmt.Errorf("import Discord container %s: %w", container.Channel.ID, err)
 		}
-		summary.ContainersProcessed++
+		if _, failed := summary.failedChannels[container.Channel.ID]; !failed {
+			summary.ContainersProcessed++
+		}
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf("Discord container %s: %d messages", container.Channel.ID, summary.MessagesProcessed))
 		}

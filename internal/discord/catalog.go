@@ -61,6 +61,7 @@ type CatalogIssue struct {
 	Kind        CatalogIssueKind
 	GuildID     string
 	ParentID    string
+	ParentName  string
 	StatusCode  int
 	DiscordCode int
 	Fatal       bool
@@ -234,6 +235,7 @@ func discoverCatalog(
 			)
 			if scanErr != nil {
 				issue := newCatalogIssue(scope, guildID, parent.ID, scanErr)
+				issue.ParentName = parent.Name
 				if issue.Kind == CatalogIssueForbidden || issue.Kind == CatalogIssueUnknownChannel || channelFetchFailure(scanErr) {
 					issue.Fatal = false
 				}
