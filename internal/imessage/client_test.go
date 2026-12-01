@@ -21,6 +21,31 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func TestImportCanceledAfterPageKeepsConversationCount(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'one'), (725760001,'two');
+INSERT INTO chat VALUES ('any;-;one', '', 'peer@example.test');
+INSERT INTO chat_message_join VALUES (1,1), (1,2)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.pageSize = 1
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	summary, err := client.ImportWithProgress(ctx, st, src.ID, func(ImportSummary) { cancel() })
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, summary.MessagesAdded)
+	var messages, count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations LIMIT 1`).Scan(&count))
+	assert.Equal(t, 1, messages)
+	assert.Equal(t, messages, count)
+}
+
 func TestImportAdvancesPastAFullPageOfFailures(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite trigger injection")
 	require := require.New(t)
