@@ -560,27 +560,33 @@ func TestImportMbox_RerunRepairsMissingRawInsteadOfSkipping(t *testing.T) {
 	})
 	require.NoError(err, "upsert message")
 
-	summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
-		SourceType:         "mbox",
-		Identifier:         "me@example.com",
-		NoResume:           false,
-		CheckpointInterval: 1,
-	})
-	require.NoError(err, "ImportMbox")
-	require.Equal(int64(0), summary.MessagesSkipped, "MessagesSkipped")
-	require.Equal(int64(1), summary.MessagesUpdated)
-	var runs int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-	require.Equal(1, runs)
+	for i, noResume := range []bool{false, true} {
+		if i > 0 {
+			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw`)
+			require.NoError(err)
+		}
+		summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
+			SourceType:         "mbox",
+			Identifier:         "me@example.com",
+			NoResume:           noResume,
+			CheckpointInterval: 1,
+		})
+		require.NoError(err, "ImportMbox")
+		require.Equal(int64(0), summary.MessagesSkipped, "MessagesSkipped")
+		require.Equal(int64(1), summary.MessagesUpdated)
+		var runs int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+		require.Equal(i+1, runs)
 
-	var rawCount int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		var rawCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
 		SELECT COUNT(*)
 		FROM message_raw mr
 		JOIN messages m ON m.id = mr.message_id
 		WHERE m.source_id = ? AND m.source_message_id = ?
 	`, src.ID, sourceMsgID).Scan(&rawCount), "count message_raw")
-	require.Equal(1, rawCount, "rawCount")
+		require.Equal(1, rawCount, "rawCount")
+	}
 }
 
 func TestImportMbox_RerunRetriesAttachmentsAfterStoreFailure(t *testing.T) {

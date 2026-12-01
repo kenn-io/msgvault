@@ -502,6 +502,16 @@ func TestImportMboxCmd_ZipRepairAfterInterruptedNoResume(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw WHERE message_id = (SELECT id FROM messages WHERE subject = 'Three')`)
 	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	rootCmd.SetArgs(append(append([]string(nil), args...), "--no-resume"))
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&count))
+	require.Equal(t, 3, count)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw WHERE message_id = (SELECT id FROM messages WHERE subject = 'Three')`)
+	require.NoError(t, err)
 	files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
 	require.NoError(t, err)
 	require.Len(t, files, 3)
@@ -512,12 +522,12 @@ func TestImportMboxCmd_ZipRepairAfterInterruptedNoResume(t *testing.T) {
 	}
 	require.NoError(t, st.Close())
 
+	importMboxNoResume = false
 	rootCmd.SetArgs(args)
 	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 	st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&count))
 	assert.Equal(t, 3, count)
 }
