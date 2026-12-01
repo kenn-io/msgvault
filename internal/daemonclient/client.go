@@ -72,7 +72,7 @@ func WithArchiveUpgradeObserver(ctx context.Context, notify func()) context.Cont
 func (c *Client) SetArchiveUpgradeNotifier(f func()) { c.upgradeNotify = f }
 
 func (c *Client) observeArchiveUpgrade(ctx context.Context, resp *http.Response) {
-	if resp == nil || resp.Header.Get("X-Msgvault-Archive-Upgrade") != "pending" {
+	if resp == nil || (resp.Header.Get("X-Msgvault-Archive-Upgrade") != "pending" && resp.Header.Get("X-Msgvault-Archive-Upgrade") != "failed") {
 		return
 	}
 	if notify, ok := ctx.Value(archiveUpgradeObserverKey{}).(func()); ok {

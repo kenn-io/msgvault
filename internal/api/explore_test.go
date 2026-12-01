@@ -159,12 +159,33 @@ func TestLiveExploreNoticeAfterUpgradeFailure(t *testing.T) {
 	}
 }
 
+func TestLiveExploreSQLModeAfterUpgrade(t *testing.T) {
+	srv, _, _ := liveExploreTestServer(t)
+	srv.SetAnalyticsEngine(srv.QueryEngine(), AnalyticsModeSQL)
+	pending := true
+	srv.archiveUpgradePendingFunc = func() bool { return pending }
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.NotEmpty(t, page.Warnings)
+	assert.Contains(t, page.Warnings[0], "upgrade finishes")
+	pending = false
+	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+	page = ExploreHTTPResponse{}
+	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &page))
+	assert.Empty(t, page.Warnings)
+	assert.Equal(t, AnalyticsModeSQL, srv.AnalyticsMode())
+}
+
 func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	srv, st, _ := liveExploreTestServer(t)
 	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<69)
 	 INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT n,1,'page-' || n,1,'email','2026-07-01T00:00:00Z' FROM ids`)
 	require.NoError(t, err)
-	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":50}`)
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	var page ExploreHTTPResponse
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
@@ -183,6 +204,24 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"filters":[{"dimension":"source","values":["1"]}],"cursor":"`+page.NextCursor+`"}`)
 	assert.Equal(t, http.StatusBadRequest, changed.Code, changed.Body.String())
 	assert.Contains(t, changed.Body.String(), "invalid_cursor")
+	changedLimit := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":400,"cursor":"`+page.NextCursor+`"}`)
+	assert.Equal(t, http.StatusBadRequest, changedLimit.Code, changedLimit.Body.String())
+	assert.Contains(t, changedLimit.Body.String(), "invalid_cursor")
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	srv.SetAnalyticsInitializationActive(true)
+	building := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
+	require.Equal(t, http.StatusOK, building.Code, building.Body.String())
+	assert.Equal(t, "pending", building.Header().Get("X-Msgvault-Archive-Upgrade"))
+	var buildingPage ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(building.Body.Bytes(), &buildingPage))
+	require.Len(t, buildingPage.Rows, 50)
+	srv.SetAnalyticsInitializationActive(false)
+	srv.archiveUpgradePendingFunc = func() bool { return false }
+	normal := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
+	require.Equal(t, http.StatusOK, normal.Code, normal.Body.String())
+	var normalPage ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(normal.Body.Bytes(), &normalPage))
+	require.Len(t, normalPage.Rows, 62)
 }
 
 func liveExploreTestServer(t *testing.T) (*Server, *store.Store, string) {

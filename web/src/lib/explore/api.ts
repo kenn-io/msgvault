@@ -158,6 +158,15 @@ function requireCompletedCLIRun(stream: string): void {
   }
   if (!completed) throw new Error('Semantic index action did not complete');
 }
+async function waitForUpgradeRetry(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, 1000);
+    const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 export type TimelineScope = { kind: 'person'; id: number } | { kind: 'domain'; domain: string };
 export function createExploreAPI(client: APIClient, scope?: TimelineScope): ExploreAPI {
   return {
@@ -174,7 +183,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
           return { status: 'unavailable', unavailable: error };
         }
         if (response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
+          await waitForUpgradeRetry(signal);
           continue;
         }
         throw new ExploreAPIError(response.status, error);

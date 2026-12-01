@@ -365,7 +365,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	idleTracker := newDaemonIdleTracker(cfg, cancel, logger)
 	operationGate := api.NewSerialOperationGate()
-	var upgradePending, upgradeFailed atomic.Bool
+	var upgradePending, upgradeFailed, startupCachePending atomic.Bool
 	var upgradeRelease func()
 	upgradeReady := make(chan struct{})
 	if finishUpgrade != nil {
@@ -479,6 +479,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		return engineErr
 	}
+	startupCachePending.Store(finishUpgrade != nil && analyticsAsync)
 	engine, analyticsMode, engineErr = prepareUpgradeSQLReader(cfg, s, engine, analyticsMode, finishUpgrade != nil)
 	if engineErr != nil {
 		return engineErr
@@ -1160,7 +1161,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		AnalyticsInitializationActive: analyticsAsync,
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
-		ArchiveUpgradePending:         upgradePending.Load,
+		ArchiveUpgradePending:         func() bool { return upgradePending.Load() || startupCachePending.Load() },
 		ArchiveUpgradeFailed:          upgradeFailed.Load,
 		OperationHistoryReader:        storeAdapter,
 		BlobStore:                     blobStore,
@@ -1258,6 +1259,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 				ctx, cfg, s, startupCacheIntent, apiServer, ownership,
 				afterArchiveUpgrade{ready: upgradeReady, work: daemonAnalyticsCacheWorkTracker(idleTracker)}, finishUpgrade != nil,
 			)
+			if startupCachePending.Load() {
+				clearStartupCachePending(analyticsInit, &startupCachePending)
+			}
 		} else {
 			analyticsInit = completedDaemonAnalyticsInitHandle()
 		}

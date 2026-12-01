@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,6 +102,20 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStartupCachePendingClearsAfterInitializer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newDaemonAnalyticsInitHandle()
+		var pending atomic.Bool
+		pending.Store(true)
+		clearStartupCachePending(h, &pending)
+		synctest.Wait()
+		assert.True(t, pending.Load())
+		close(h.done)
+		synctest.Wait()
+		assert.False(t, pending.Load())
+	})
 }
 
 func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
@@ -237,7 +252,7 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	assert.IsType(t, &query.LiveExploreEngine{}, engine)
-	assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
+	assert.Equal(t, api.AnalyticsModeSQL, mode)
 }
 
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {

@@ -61,7 +61,10 @@ export class JobsStore {
     if (!controller.signal.aborted) {
       if (sources?.data) this.#sources = sources.data.sources;
       this.#sourceError = !sources?.data;
-      if (sources?.response) this.archiveUpgradePending = sources.response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending';
+      if (sources?.response) {
+        const upgrade = sources.response.headers.get('X-Msgvault-Archive-Upgrade');
+        this.archiveUpgradePending = upgrade === 'pending' || upgrade === 'failed';
+      }
     }
   }
 

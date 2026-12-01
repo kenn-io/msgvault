@@ -348,6 +348,9 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if semanticPage {
 		prepared.query.Page = query.PageSpec{Limit: exploreMaxLimit}
 	}
+	if live && s.archiveUpgradePending() && prepared.request.Cursor == "" {
+		prepared.query.Page.Limit = min(prepared.query.Page.Limit, 50)
+	}
 	if entries == nil {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
@@ -397,7 +400,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		response.Warnings = search.LiteralORWarnings(prepared.request.Query)
 	}
 	if live {
-		warning := "Showing live archive data because the analytical cache is unavailable. Grouping, person filters, semantic search, and bulk actions need it: run msgvault build-cache --full-rebuild, then restart msgvault."
+		warning := ""
 		if s.archiveUpgradePending() {
 			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions need the analytical cache."
 			if s.archiveUpgradeFailedFunc != nil && s.archiveUpgradeFailedFunc() {
@@ -405,8 +408,12 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 			}
 		} else if s.analyticsCacheInitializingForContext(r.Context()) {
 			warning = "Showing live archive data while the analytical cache rebuilds. Grouping, person filters, semantic search, and bulk actions return when it finishes."
+		} else if s.analyticsModeForContext(r.Context()) != AnalyticsModeSQL {
+			warning = "Showing live archive data because the analytical cache is unavailable. Grouping, person filters, semantic search, and bulk actions need it: run msgvault build-cache --full-rebuild, then restart msgvault."
 		}
-		response.Warnings = append(response.Warnings, warning)
+		if warning != "" {
+			response.Warnings = append(response.Warnings, warning)
+		}
 	}
 	response.CandidatePoolSaturated = searchSpec.CandidatePoolSaturated
 	if snapshotID != "" && s.exploreState != nil {
@@ -929,9 +936,6 @@ func (s *Server) writeExploreFilterError(w http.ResponseWriter, err error, fallb
 }
 
 func canonicalScopedExploreHash(request ExploreHTTPRequest, scope *ExploreFilter) string {
-	// A cursor identifies the filtered result and offset, so clients can
-	// change the number of rows requested on a subsequent page.
-	request.Limit = 0
 	if scope == nil {
 		return canonicalExploreHash(request)
 	}

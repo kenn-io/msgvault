@@ -199,7 +199,7 @@ def run(binary, seed, scratch, name):
             try:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     pending_write = pool.submit(probe_write, url, True) if expect_pending else None
-                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started, 50 if expect_pending else 500)
+                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started, 500)
                     if pending_write:
                         result["pending_write_status"] = pending_write.result()
                 check_freshness(result["first_reads"], expect_pending)
@@ -212,7 +212,7 @@ def run(binary, seed, scratch, name):
                 monitor_stop.set()
                 monitor_thread.join(timeout=5)
             result["upgrade_complete_seconds"] = completion[0]
-            result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic(), 50 if expect_pending else 500)
+            result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic(), 500)
             check_freshness(result["completed_reads"], False)
             if expect_pending:
                 result["completed_write_status"] = probe_write(url, False)

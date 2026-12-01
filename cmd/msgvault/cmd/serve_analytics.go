@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -34,6 +35,10 @@ func newDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {
 		done:    make(chan struct{}),
 		fatal:   make(chan error, 1),
 	}
+}
+
+func clearStartupCachePending(h *daemonAnalyticsInitHandle, pending *atomic.Bool) {
+	go func() { <-h.done; pending.Store(false) }()
 }
 
 func completedDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {
@@ -231,7 +236,7 @@ func prepareUpgradeSQLReader(c *config.Config, s *store.Store, engine query.Engi
 	if err := engine.Close(); err != nil {
 		return nil, "", fmt.Errorf("close initial analytics engine: %w", err)
 	}
-	return query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN()), api.AnalyticsModeSQLFallback, nil
+	return query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN()), api.AnalyticsModeSQL, nil
 }
 
 // startDaemonAnalyticsInitializer performs final cache selection after the

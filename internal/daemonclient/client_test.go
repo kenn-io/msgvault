@@ -1024,3 +1024,11 @@ func (r *boundaryErrorReader) Read(p []byte) (int, error) {
 }
 
 func (r *boundaryErrorReader) Close() error { return nil }
+
+func TestArchiveUpgradeObserverWarnsAfterFailure(t *testing.T) {
+	var observed atomic.Int32
+	ctx := WithArchiveUpgradeObserver(t.Context(), func() { observed.Add(1) })
+	client := &Client{}
+	client.observeArchiveUpgrade(ctx, &http.Response{Header: http.Header{"X-Msgvault-Archive-Upgrade": {"failed"}}})
+	assert.Equal(t, int32(1), observed.Load())
+}
