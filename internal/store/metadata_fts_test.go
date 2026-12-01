@@ -84,7 +84,6 @@ func TestMetadataTrigramIndexesRelayAddress(t *testing.T) {
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET recipient_type='from', email_address='relay@example.test', is_relayed=TRUE WHERE id=1`)
 	requirements.NoError(err)
 	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
-
 }
 
 func TestMetadataTrigramUpgrade(t *testing.T) {
