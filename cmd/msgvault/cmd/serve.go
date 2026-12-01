@@ -246,7 +246,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, cfg.Server.APIPort)
+	port := restartPort(cfg.Server.APIPort)
+	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, port)
 	if err != nil {
 		return err
 	}
@@ -1149,10 +1150,32 @@ func runServe(cmd *cobra.Command, args []string) error {
 		ArchiveSQLQueryRunner: func(requestCtx context.Context, sql string, fresh bool) (*query.QueryResult, *api.CacheBuildAccepted, error) {
 			return runDaemonSQLQueryWithJobs(requestCtx, cfg, s, nil, sql, daemonSQLQueryOptions{fresh: fresh, archiveOnly: true}, cacheJobs)
 		},
-		CacheBuildStatusReader:        cacheJobs.status,
-		BackupQuiesce:                 daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
-		ShutdownToken:                 ownership.shutdownToken,
-		ShutdownFunc:                  cancel,
+		CacheBuildStatusReader: cacheJobs.status,
+		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
+		ShutdownToken:          ownership.shutdownToken,
+		ShutdownFunc:           cancel,
+		RestartFunc: func() error {
+			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, serveRuntimeOverrides(cmd))
+			if err != nil {
+				return err
+			}
+			if err := prepareServeConfig(fresh); err != nil {
+				return err
+			}
+			if _, err := validatedLogLevel(state.options, fresh); err != nil {
+				return err
+			}
+			executable, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			restart := &restartRequest{executable: executable}
+			if fresh.Server.APIPort == 0 {
+				restart.port = boundPort
+			}
+			state.restart.Store(restart)
+			return nil
+		},
 		Scheduler:                     schedAdapter,
 		CardDAV:                       cardDAVController,
 		Logger:                        logger,

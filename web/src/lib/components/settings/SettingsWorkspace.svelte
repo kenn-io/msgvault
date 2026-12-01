@@ -7,7 +7,9 @@
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
+    restartDaemon as generatedRestartDaemon,
   } from '../../api/generated/api/api';
+  import { getSession } from '../../api/generated/session/session';
   import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
@@ -106,9 +108,45 @@
   let credentialETag = $state('');
   let drafts = $state<Record<string, unknown>>({});
   let secretUpdates = $state<Record<string, SecretUpdate>>({});
-  const inference = new PeopleInferenceController(untrack(() => client), () => loadSettings(true));
+  const inference = new PeopleInferenceController(untrack(() => client), async () => { await loadSettings(true); });
   onDestroy(() => inference.destroy());
   let pendingRestart = $state(false);
+  let restarting = $state(false);
+  let restartError = $state('');
+  const restartController = new AbortController();
+  onDestroy(() => restartController.abort());
+
+  async function restartDaemon() {
+    restarting = true;
+    restartError = '';
+    const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(120_000)]);
+    try {
+      const result = await generatedRestartDaemon({ ...client, signal });
+      if (!result.response.ok) throw new Error(apiErrorMessage(result.error, "Couldn't restart msgvault."));
+      while (!signal.aborted) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1000);
+          const abort = () => { clearTimeout(timer); reject(signal.reason); };
+          signal.addEventListener('abort', abort, { once: true });
+        });
+        try {
+          const session = await getSession({ ...client, signal });
+          if (!session.data) continue;
+          if (await loadSettings(true, signal)) {
+            onStatusChange();
+            return;
+          }
+        } catch {
+          // The daemon is draining or starting.
+        }
+      }
+      if (signal.aborted) throw signal.reason;
+    } catch (cause) {
+      if (!restartController.signal.aborted) restartError = signal.aborted ? "Couldn't reconnect to msgvault." : cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
+    } finally {
+      restarting = false;
+    }
+  }
   let loading = $state(true);
   let loaded = $state(false);
   let saving = $state(false);
@@ -316,10 +354,10 @@
     }
   });
 
-  async function loadSettings(retainDrafts: boolean) {
+  async function loadSettings(retainDrafts: boolean, signal?: AbortSignal) {
     if (!retainDrafts) loading = true;
     try {
-      const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings(client), inference.load()]);
+      const [{ data: document, error: responseError, response }, people] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
       settings = document.settings;
@@ -331,8 +369,11 @@
       if (retainDrafts) pruneSettledDrafts();
       else discardChanges();
       error = '';
+      return !document.pending_restart && people !== undefined && !people.pending_restart;
     } catch (cause) {
+      if (signal) throw cause;
       error = cause instanceof Error ? cause.message : "Can't load settings.";
+      return false;
     } finally {
       loading = false;
     }
@@ -553,7 +594,7 @@
               disabledReason={credentialDisabledReason(setting.credential_id)}
               restartRequired={Boolean(setting.restart_required)}
               onSaved={credentialSaved}
-              onConflict={() => loadSettings(true)}
+              onConflict={async () => { await loadSettings(true); }}
             />
           {:else}
           <SecretField
@@ -636,8 +677,8 @@
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
-          {#if pendingRestart || inference.status?.pending_restart}
-            <div class="restart-notice"><InlineNotice tone="warning" message="Restart pending."><span>On the computer running msgvault, restart its service, or stop and rerun your foreground <code>msgvault serve</code> with the same flags. Otherwise, run <code>msgvault daemon restart</code> with the same custom <code>--home</code> and <code>--config</code> options.</span></InlineNotice></div>
+          {#if pendingRestart || inference.status?.pending_restart || restarting || restartError}
+            <div class="restart-notice"><InlineNotice tone="warning" message={restartError || (restarting ? 'Restarting…' : 'Restart pending.')} actions={[{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon(), disabled: restarting }]} /></div>
           {/if}
         </div>
 
@@ -687,9 +728,9 @@
                     configETag={etag}
                     {credentialETag}
                     onSaved={providerSaved}
-                    onConfigConflict={() => loadSettings(true)}
+                    onConfigConflict={async () => { await loadSettings(true); }}
                     onCredentialSaved={credentialSaved}
-                    onCredentialConflict={() => loadSettings(true)}
+                    onCredentialConflict={async () => { await loadSettings(true); }}
                   />
                 {/each}
                 <div class="provider-add">
@@ -700,7 +741,7 @@
                       existingNames={providers.map((provider) => provider.name)}
                       configETag={etag}
                       onSaved={providerSaved}
-                      onConflict={() => loadSettings(true)}
+                      onConflict={async () => { await loadSettings(true); }}
                     />
                   {/each}
                 </div>

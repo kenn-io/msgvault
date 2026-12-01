@@ -277,6 +277,7 @@ type Server struct {
 	backupQuiesce          BackupQuiesceFunc
 	shutdownToken          string
 	shutdownFunc           func()
+	restartFunc            func() error
 	scheduler              SyncScheduler
 	cardDAV                *CardDAVController
 	logger                 *slog.Logger
@@ -563,6 +564,7 @@ type ServerOptions struct {
 	BackupQuiesce BackupQuiesceFunc
 	ShutdownToken string
 	ShutdownFunc  func()
+	RestartFunc   func() error
 	HybridEngine  *hybrid.Engine
 	VectorCfg     vector.Config
 	Backend       vector.Backend
@@ -675,6 +677,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		backupQuiesce:             opts.BackupQuiesce,
 		shutdownToken:             opts.ShutdownToken,
 		shutdownFunc:              opts.ShutdownFunc,
+		restartFunc:               opts.RestartFunc,
 		hybridEngine:              opts.HybridEngine,
 		vectorCfg:                 opts.VectorCfg,
 		backend:                   opts.Backend,
@@ -1579,6 +1582,25 @@ func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 		pathKey, r.URL.Path,
 		"remote_addr", r.RemoteAddr,
 	)
+}
+
+type DaemonRestartResponse struct {
+	Status string `json:"status" enum:"restarting"`
+}
+
+func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
+	if s.restartFunc == nil || s.shutdownFunc == nil {
+		writeError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
+		return
+	}
+	if err := s.restartFunc(); err != nil {
+		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", applicationJSONMediaType)
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = w.Write([]byte(`{"status":"restarting"}`))
+	go s.shutdownFunc()
 }
 
 func (s *Server) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -50,6 +51,7 @@ type invocationOptions struct {
 }
 
 type invocation struct {
+	restart   atomic.Pointer[restartRequest]
 	options   invocationOptions
 	cfg       *config.Config
 	logger    *slog.Logger

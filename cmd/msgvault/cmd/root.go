@@ -26,6 +26,14 @@ import (
 
 var rootCmd = newRootCommand()
 
+func validatedLogLevel(options invocationOptions, cfg *config.Config) (string, error) {
+	level := options.logLevel
+	if level == "" {
+		level = cfg.Log.Level
+	}
+	return level, logging.ValidateLevel(level)
+}
+
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   daemonService,
@@ -144,11 +152,8 @@ Output:
 				lv := slog.LevelDebug
 				levelOverride = &lv
 			}
-			levelString := inv.options.logLevel
-			if levelString == "" {
-				levelString = inv.cfg.Log.Level
-			}
-			if err := logging.ValidateLevel(levelString); err != nil {
+			levelString, err := validatedLogLevel(inv.options, inv.cfg)
+			if err != nil {
 				return err
 			}
 			logsDir := inv.cfg.LogsDir()
@@ -425,7 +430,16 @@ func Execute() error {
 func ExecuteContext(ctx context.Context) error {
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
-	return executeRootContext(ctx, rootCmd)
+	return executeAndRestart(ctx, rootCmd)
+}
+
+func executeAndRestart(ctx context.Context, root *cobra.Command) error {
+	err := executeRootContext(ctx, root)
+	var restart *restartRequest
+	if errors.As(err, &restart) {
+		return reexecServe(ctx, restart.executable, os.Args, restart.env())
+	}
+	return err
 }
 
 // executeRootContext gives one root execution a private owner for parsed
@@ -464,12 +478,18 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 			inv.logger.Info("msgvault exit",
 				"outcome", "error", "error", err.Error(),
 			)
+		} else if inv.restart.Load() != nil {
+			inv.logger.Info("msgvault exit", "outcome", "restart")
 		} else {
 			inv.logger.Info("msgvault exit", "outcome", "ok")
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("execute command: %w", err)
+	}
+	if restart := inv.restart.Load(); restart != nil {
+		copy := *restart
+		return &copy
 	}
 	return nil
 }

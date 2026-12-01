@@ -3567,6 +3567,15 @@ components:
         - canonical_state
         - schema_version
       type: object
+    DaemonRestartResponse:
+      properties:
+        status:
+          enum:
+            - restarting
+          type: string
+      required:
+        - status
+      type: object
     DailyNoteEntriesResponse:
       properties:
         entries:
@@ -21799,6 +21808,27 @@ paths:
       security:
         - apiKey: []
       summary: Get a bounded containing conversation
+      tags:
+        - API
+  /api/v1/daemon/restart:
+    post:
+      operationId: restartDaemon
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DaemonRestartResponse"
+          description: Accepted
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Restart the daemon
       tags:
         - API
   /api/v1/days/entries/{id}:

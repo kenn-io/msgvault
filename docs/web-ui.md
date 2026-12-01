@@ -792,9 +792,8 @@ sweep. The bar stays visible on **Contacts** while ordinary settings have
 unsaved changes. Leaving Settings or reloading the page prompts you first when
 either the bar or one of those forms has unsaved edits; switching categories
 keeps the bar's edits but drops unsaved edits in those forms. After a save that
-needs a restart, Settings shows `msgvault daemon restart` to run on the
-computer running msgvault. Reuse any custom `--home` and `--config` options, or
-restart the daemon's service.
+needs a restart, select **Restart now** in Settings. The page reconnects when
+msgvault starts again.
 
 Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault

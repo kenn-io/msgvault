@@ -3432,6 +3432,23 @@ func (c CreateSavedViewRequest) Validate() error {
 	return errors
 }
 
+type DaemonRestartResponse struct {
+	Status DaemonRestartResponseStatus `json:"status" validate:"required"`
+}
+
+func (d DaemonRestartResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(d.Status).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Status", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type DailyNoteEntriesResponse struct {
 	Entries []DailyNoteEntry `json:"entries" validate:"required"`
 }

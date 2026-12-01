@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SettingsWorkspace from './SettingsWorkspace.svelte';
@@ -151,6 +151,7 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
 const controllers: OperationsController[] = [];
 afterEach(() => {
   controllers.splice(0).forEach(controller => controller.destroy());
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -198,21 +199,111 @@ it.each([
   if (inferencePending && category === 'people_catalog') await screen.findByText(/running daemon still uses/);
   if (!settingsPending && !inferencePending) {
     await screen.findByText('Add a profile');
-    expect(screen.queryByText('msgvault daemon restart')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
     return;
   }
-  const command = await screen.findByText('msgvault daemon restart');
-  const notice = command.closest('[role="status"]')!;
-  expect(screen.getAllByText('msgvault daemon restart')).toHaveLength(1);
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  const notice = button.closest('[role="status"]')!;
   expect(notice.getAttribute('data-tone')).toBe('warning');
   if (settingsPending && !inferencePending) {
     expect(notice.textContent).toContain('Restart pending.');
-    expect(notice.textContent).toContain('computer running msgvault');
-    expect(notice.textContent).toContain('--home');
-    expect(notice.textContent).toContain('--config');
-    expect(notice.textContent).toContain('restart its service');
-    expect(notice.textContent).toContain('stop and rerun your foreground msgvault serve with the same flags.');
   }
+});
+
+it('reconnects after restarting and clears the pending notice', async () => {
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') {
+      doc.pending_restart = false;
+      return Response.json({ status: 'restarting' }, { status: 202 });
+    }
+    if (path === '/api/session') return Response.json({ auth_mode: 'session' });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull(), { timeout: 5000 });
+});
+
+it('keeps polling while the old server reports pending changes', async () => {
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') return Response.json({ status: 'restarting' }, { status: 202 });
+    if (path === '/api/session') return Response.json({ auth_mode: 'loopback' });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/session')).toHaveLength(1), { timeout: 5000 });
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(2));
+  expect(screen.getByText('Restarting…')).toBeDefined();
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/session')).toHaveLength(2), { timeout: 5000 });
+  doc.pending_restart = false;
+  await waitFor(() => expect(screen.queryByText('Restarting…')).toBeNull(), { timeout: 5000 });
+  const probes = seen.filter(request => request.path === '/api/session').length;
+  expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(probes + 1);
+  expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(probes + 1);
+});
+
+it('shows a restart failure and allows retry', async () => {
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    if (new URL(request.url).pathname === '/api/v1/daemon/restart') {
+      return Response.json({ error: 'restart_invalid_config', message: 'Invalid configuration' }, { status: 400 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await screen.findByText('Invalid configuration');
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
+});
+
+it.each(['restart', 'session', 'settings', 'people'])('times out a stalled %s request and retries', async phase => {
+  let attempts = 0;
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    const restart = path === '/api/v1/daemon/restart';
+    if (restart) attempts += 1;
+    const stalled = attempts === 1 && (
+      (phase === 'restart' && restart) ||
+      (phase === 'session' && path === '/api/session') ||
+      (phase === 'settings' && path === '/api/v1/settings' && request.method === 'GET') ||
+      (phase === 'people' && path.includes('/settings/people-inference'))
+    );
+    if (stalled) return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+    if (restart) { if (attempts > 1) doc.pending_restart = false; return Response.json({ status: 'restarting' }, { status: 202 }); }
+    if (path === '/api/session') return Response.json({ auth_mode: 'loopback' });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+  expect(screen.getByText("Couldn't reconnect to msgvault.")).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+});
+
+it('cancels a pending restart when leaving Settings', async () => {
+  let aborted = false;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    if (new URL(request.url).pathname === '/api/v1/daemon/restart') {
+      return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => {
+        aborted = true;
+        reject(request.signal.reason);
+      }, { once: true }));
+    }
+  });
+  const { unmount } = render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  unmount();
+  await waitFor(() => expect(aborted).toBe(true));
 });
 
 it('warns before leaving with drafts, keeps them on Stay, and discards before continuing', async () => {

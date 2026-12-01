@@ -771,6 +771,10 @@ type GetConversationResponse = ConversationResponse
 
 type GetConversationErrorResponse = ErrorResponse
 
+type RestartDaemonResponse = DaemonRestartResponse
+
+type RestartDaemonErrorResponse = ErrorResponse
+
 type DeleteDayEntryErrorResponse = ErrorResponse
 
 type DeleteDayEntryErrorResponseJSON = ErrorResponse
@@ -5254,6 +5258,14 @@ type GetConversationResp struct {
 	StatusCode   int
 	JSON200      *GetConversationResponse
 	JSONDefault  *GetConversationErrorResponse
+}
+
+type RestartDaemonResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON202      *RestartDaemonResponse
+	JSONDefault  *RestartDaemonErrorResponse
 }
 
 type DeleteDayEntryResp struct {
