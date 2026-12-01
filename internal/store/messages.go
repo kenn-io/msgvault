@@ -4573,42 +4573,25 @@ func (s *Store) RecomputeConversationStatsForConversationContext(ctx context.Con
 }
 
 func (s *Store) recomputeConversationStatsWith(q querier, whereClause string, arg any) error {
+	// Avoid a self-join: SQLite may scan all conversations for each source row.
+	const messageCount = `(SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id AND deleted_at IS NULL)`
+	const participantCount = `(SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id)`
+	const lastMessageAt = `(SELECT MAX(COALESCE(sent_at, received_at, internal_date)) FROM messages WHERE conversation_id = conversations.id AND deleted_at IS NULL)`
 	_, err := q.Exec(fmt.Sprintf(`
-		WITH stats AS (
-			SELECT id,
-				(
-					SELECT COUNT(*) FROM messages
-					WHERE conversation_id = conversations.id
-					  AND deleted_at IS NULL
-				) AS message_count,
-				(
-					SELECT COUNT(*) FROM conversation_participants
-					WHERE conversation_id = conversations.id
-				) AS participant_count,
-				(
-					SELECT MAX(COALESCE(sent_at, received_at, internal_date))
-					FROM messages
-					WHERE conversation_id = conversations.id
-					  AND deleted_at IS NULL
-				) AS last_message_at,
-				%s AS last_message_preview
-			FROM conversations
-			WHERE %s
-		)
 		UPDATE conversations
-		SET message_count = stats.message_count,
-			participant_count = stats.participant_count,
-			last_message_at = stats.last_message_at,
-			last_message_preview = stats.last_message_preview
-		FROM stats
-		WHERE conversations.id = stats.id
+		SET message_count = %s,
+			participant_count = %s,
+			last_message_at = %s,
+			last_message_preview = %s
+		WHERE %s
 		  AND (
-			conversations.message_count IS DISTINCT FROM stats.message_count
-			OR conversations.participant_count IS DISTINCT FROM stats.participant_count
-			OR conversations.last_message_at IS DISTINCT FROM stats.last_message_at
-			OR conversations.last_message_preview IS DISTINCT FROM stats.last_message_preview
+			conversations.message_count IS DISTINCT FROM %s
+			OR conversations.participant_count IS DISTINCT FROM %s
+			OR conversations.last_message_at IS DISTINCT FROM %s
+			OR conversations.last_message_preview IS DISTINCT FROM %s
 		  )
-	`, latestConversationPreviewSubquery, whereClause), arg)
+	`, messageCount, participantCount, lastMessageAt, latestConversationPreviewSubquery, whereClause,
+		messageCount, participantCount, lastMessageAt, latestConversationPreviewSubquery), arg)
 	if err != nil {
 		return fmt.Errorf("recompute conversation stats: %w", err)
 	}
