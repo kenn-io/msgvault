@@ -121,3 +121,29 @@ it('offers source setup only after a successful empty source read', async () => 
     operations.destroy();
   }
 });
+
+
+it('keeps sync failures visible while the archive upgrade is pending', async () => {
+  let pending = true;
+  let healthFails = false;
+  const client = createAPIClient(async input => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (path === '/api/v1/health') return healthFails ? Response.json({}, { status: 500 }) : Response.json({ status: 'ok' }, { headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {} });
+    return Response.json(path.includes('/sources') ? { sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] } : { lanes: operationLanes() });
+  });
+  const operations = new OperationsController(client);
+  const store = new JobsStore(client, operations);
+  try {
+    await store.refresh();
+    expect(store.health).toBe('failed');
+    expect(store.archiveUpgradePending).toBe(true);
+    healthFails = true;
+    await store.refresh();
+    expect(store.archiveUpgradePending).toBe(true);
+    healthFails = false;
+    pending = false;
+    await store.refresh();
+    expect(store.archiveUpgradePending).toBe(false);
+    expect(store.health).toBe('failed');
+  } finally { store.dispose(); operations.destroy(); }
+});
