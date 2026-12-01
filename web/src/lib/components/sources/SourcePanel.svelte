@@ -120,7 +120,7 @@
         </ul>
         {#if latest?.item_errors?.length}
           {@const itemErrors = latest.item_errors}
-          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item}<li>{item.error_message}</li>{/each}</ul></Disclosure>
+          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
         {/if}
       </section>
     {/if}

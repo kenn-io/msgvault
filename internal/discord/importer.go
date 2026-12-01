@@ -76,6 +76,12 @@ type ImportSummary struct {
 	CatalogIssues           []CatalogIssue
 	ContainerIssues         []ContainerIssue
 	processedMessageIDs     map[string]struct{}
+	channelFailures         map[string]*channelFailure
+}
+
+type channelFailure struct {
+	name    string
+	details []string
 }
 
 // ContainerIssueKind classifies a message-container scan that was skipped
@@ -150,6 +156,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	summary = &ImportSummary{
 		SourceID:            source.ID,
 		processedMessageIDs: make(map[string]struct{}),
+		channelFailures:     make(map[string]*channelFailure),
 	}
 	if opts.PublicChannels != nil {
 		if len(opts.PublicChannels) == 0 {
@@ -217,6 +224,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 		if completed || retErr == nil {
 			return
 		}
+		retErr = errors.Join(retErr, imp.writeChannelFailures(ctx, syncID, summary))
 		checkpoint := imp.checkpoint(state, summary)
 		if failErr := imp.store.InterruptSyncWithCheckpoint(ctx, syncID, retErr, checkpoint); failErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("finalize Discord sync run: %w", failErr))
@@ -247,18 +255,29 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 		}
 	}
 
+	knownParents := make(map[string]string)
+	if len(opts.GuildConfig.Include) > 0 {
+		metadata, err := imp.store.ConversationMetadataBatchContext(ctx, source.ID, opts.GuildConfig.Include)
+		if err != nil {
+			return summary, fmt.Errorf("load selected Discord container metadata: %w", err)
+		}
+		for id, value := range metadata {
+			if parent, ok := storedContainerParent(value); ok && parent != "" {
+				knownParents[id] = parent
+			}
+		}
+	}
 	catalog, catalogErr := discoverCatalog(
 		ctx, imp.api, opts.GuildID, opts.GuildConfig, state.ThreadCatalog, catalogScan{
-			full:       opts.Full || !hadBaseline || opts.PublicChannels != nil,
-			publicOnly: opts.PublicChannels != nil,
+			full:         opts.Full || !hadBaseline || opts.PublicChannels != nil,
+			publicOnly:   opts.PublicChannels != nil,
+			knownParents: knownParents,
 		},
 	)
 	summary.CatalogIssues = append(summary.CatalogIssues, catalog.Issues...)
 	for _, issue := range catalog.Issues {
 		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.ParentID != "" && issue.Selected {
-			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, issue.ParentName, issue.Err, summary); err != nil {
-				return summary, errors.Join(catalogErr, err)
-			}
+			summary.addChannelFailure(issue.ParentID, issue.ParentName, strings.ReplaceAll(string(issue.Scope), "_", " "), issue.Err)
 		}
 	}
 	if catalogErr != nil {
@@ -361,6 +380,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	}
 	finalState, err := state.Marshal()
 	if err != nil {
+		return summary, err
+	}
+	if err := imp.writeChannelFailures(ctx, syncID, summary); err != nil {
 		return summary, err
 	}
 	if err := imp.store.CompleteSyncContext(ctx, syncID, finalState); err != nil {
@@ -1266,9 +1288,7 @@ func (imp *Importer) handleContainerError(ctx context.Context,
 		}
 		issue.Name = name
 		summary.ContainerIssues = append(summary.ContainerIssues, issue)
-		if err := imp.recordChannelFailure(ctx, syncID, containerID, name, importErr, summary); err != nil {
-			return errors.Join(importErr, err)
-		}
+		summary.addChannelFailure(containerID, name, "messages", importErr)
 		return imp.saveCheckpoint(ctx, syncID, state, summary)
 	}
 	if err := imp.setContainerAccessMarker(ctx, conversationID, marker, reason); err != nil {
@@ -1289,18 +1309,30 @@ func channelFetchFailure(err error) bool {
 	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode >= 500 && apiErr.StatusCode <= 599)
 }
 
-func (imp *Importer) recordChannelFailure(ctx context.Context, syncID int64, channelID, name string, err error, summary *ImportSummary) error {
-	message := fmt.Sprintf("Discord channel %s", channelID)
-	if name != "" {
-		message = fmt.Sprintf("Discord channel %s (%s)", name, channelID)
+func (summary *ImportSummary) addChannelFailure(channelID, name, scope string, err error) {
+	failure := summary.channelFailures[channelID]
+	if failure == nil {
+		failure = &channelFailure{name: name}
+		summary.channelFailures[channelID] = failure
+		summary.Errors++
 	}
-	if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-		SyncRunID: syncID, SourceMessageID: channelID, Phase: "fetch", Status: store.SyncRunItemStatusError,
-		ErrorKind: "discord_fetch_error", ErrorMessage: message + ": " + err.Error(),
-	}); recordErr != nil {
-		return fmt.Errorf("record Discord channel failure: %w", recordErr)
+	failure.details = append(failure.details, scope+": "+err.Error())
+}
+
+func (imp *Importer) writeChannelFailures(ctx context.Context, syncID int64, summary *ImportSummary) error {
+	for channelID, failure := range summary.channelFailures {
+		message := fmt.Sprintf("Discord channel %s", channelID)
+		if failure.name != "" {
+			message = fmt.Sprintf("Discord channel %s (%s)", failure.name, channelID)
+		}
+		if err := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: channelID, Phase: "fetch", Status: store.SyncRunItemStatusError,
+			ErrorKind: "discord_fetch_error", ErrorMessage: message + ": " + strings.Join(failure.details, "; "),
+		}); err != nil {
+			return fmt.Errorf("record Discord channel failure: %w", err)
+		}
+		delete(summary.channelFailures, channelID)
 	}
-	summary.Errors++
 	return nil
 }
 

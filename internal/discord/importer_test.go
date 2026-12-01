@@ -2814,6 +2814,88 @@ func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {
 	}
 }
 
+func TestImporterCountsOneFailurePerChannel(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "readable"))
+	api.archiveHook = func(channel string, _ bool, _ ArchiveCursor) (ThreadPage, error) {
+		if channel == "300" {
+			return ThreadPage{}, &APIError{StatusCode: http.StatusBadRequest}
+		}
+		return ThreadPage{}, nil
+	}
+	api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+		if channel == "300" {
+			return nil, &APIError{StatusCode: http.StatusInternalServerError}, true
+		}
+		return nil, nil, false
+	}
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.Errors)
+	run, err := st.GetLastSuccessfulSync(summary.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), run.ErrorsCount)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, "public archive:")
+	assert.Contains(t, items[0].ErrorMessage, "private archive:")
+	assert.Contains(t, items[0].ErrorMessage, "messages:")
+	assert.Contains(t, items[0].ErrorMessage, "HTTP 400")
+	assert.Contains(t, items[0].ErrorMessage, "HTTP 500")
+}
+
+func TestImporterAttributesArchiveFailureAfterDiscovery(t *testing.T) {
+	for _, selected := range []string{"400", "401"} {
+		t.Run(selected, func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "other"))
+			metadata := &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}
+			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+				if channel == "300" && !private {
+					return ThreadPage{}, &APIError{StatusCode: http.StatusBadRequest}
+				}
+				if channel == "300" && private {
+					return ThreadPage{Threads: []Channel{{ID: "400", ParentID: "300", Type: channelTypePrivateThread, ThreadMetadata: metadata}}}, nil
+				}
+				if channel == "301" && !private {
+					return ThreadPage{Threads: []Channel{{ID: "401", ParentID: "301", Type: channelTypePublicThread, ThreadMetadata: metadata}}}, nil
+				}
+				return ThreadPage{}, nil
+			}
+			summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200", GuildConfig: config.DiscordGuildConfig{Include: []string{selected}}})
+			require.NoError(t, err)
+			if selected == "400" {
+				assert.Equal(t, int64(1), summary.Errors)
+			} else {
+				assert.Zero(t, summary.Errors)
+			}
+		})
+	}
+}
+
+func TestImporterAttributesArchiveFailureUsingStoredThreadParent(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "other"))
+	firstRun := true
+	api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+		if channel == "300" && !private && !firstRun {
+			return ThreadPage{}, &APIError{StatusCode: http.StatusBadRequest}
+		}
+		if channel == "301" && !private && firstRun {
+			return ThreadPage{Threads: []Channel{{ID: "401", ParentID: "301", Type: channelTypePublicThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
+		}
+		return ThreadPage{}, nil
+	}
+	importer := newTestImporter(st, api)
+	_, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	firstRun = false
+	summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200", GuildConfig: config.DiscordGuildConfig{Include: []string{"401"}}})
+	require.NoError(t, err)
+	assert.Zero(t, summary.Errors)
+}
+
 func TestImporterStopsAfterGuildCatalogAPIError(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {

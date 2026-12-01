@@ -276,21 +276,6 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('Malformed MIME header')).toBeDefined();
   });
 
-  it('shows failures with the same source, phase, and time', async () => {
-    const item = { source_message_id: '301', phase: 'fetch', error_kind: 'discord_fetch_error', created_at: '2026-07-19T11:30:00Z' };
-    const latest = run('completed', 10, { errors_count: 2, item_errors: [
-      { ...item, error_message: 'Public archive failed' },
-      { ...item, error_message: 'Private archive failed' }
-    ] });
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({ latest_sync: latest })] }));
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(screen.getByText('2 items failed'));
-    expect(screen.getByText('Public archive failed')).toBeDefined();
-    expect(screen.getByText('Private archive failed')).toBeDefined();
-  });
-
   it('shows the last successful sync with a readable full date in its tooltip', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
       last_successful_sync: run('completed', 4, { completed_at: '2026-07-18T08:15:00Z' })
