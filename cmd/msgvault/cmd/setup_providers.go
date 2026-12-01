@@ -64,6 +64,7 @@ type setupProvidersOptions struct {
 	trainingPosture        string
 	personRetentionPosture string
 	personTrainingPosture  string
+	missingPeoplePostures  bool
 	providerID             string
 	model                  string
 	credentialEnv          string
@@ -636,7 +637,12 @@ func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options s
 	switch {
 	case loaded.Vector.Enabled && loaded.Vector.People.Enabled && textLaneGate(plan) == gateServer:
 		lane.Action, lane.Gate = planActionEnable, gateServer
-		lane.Reason = "people search sends one attribute document per person; retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
+		lane.Reason = "people search sends one attribute document per person; "
+		if options.missingPeoplePostures {
+			lane.Reason += "switching requires explicit --retention-posture and --training-posture for the embedding server"
+		} else {
+			lane.Reason += "retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
+		}
 		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "people"}, Values: map[string]any{"retention_posture": options.personRetentionPosture, "training_posture": options.personTrainingPosture}}}
 	case loaded.Vector.Enabled && loaded.Vector.People.Enabled:
 		lane.Action = planActionKeep
@@ -1009,6 +1015,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
+	options.missingPeoplePostures = missingPeoplePostures
 	if options.providerID != "" && loaded.People.Sweep.Enabled {
 		return errors.New("people sweep is already enabled; use person provider add and person provider use to change providers")
 	}
@@ -1029,13 +1036,6 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	detection := detectSetupProviders(ctx, loaded, deps, options)
 	detection.configKeys = keys
 	plan := planSetupProviders(loaded, detection, options, now)
-	if missingPeoplePostures {
-		for i := range plan.Lanes {
-			if plan.Lanes[i].Lane == lanePersonSearch {
-				plan.Lanes[i].Reason = "switching people search requires explicit --retention-posture and --training-posture for the embedding server"
-			}
-		}
-	}
 	if options.embeddingServer != "" {
 		if err := planServerCredentialRemoval(loaded, &plan); err != nil {
 			return err

@@ -1842,11 +1842,21 @@ training_posture = "no training"
 		case laneTextSearch, laneVisualSearch:
 			assert.Equal(t, planActionEnable, lane.Action)
 		case lanePersonSearch:
+			assert.Equal(t, planActionEnable, lane.Action)
+			assert.Contains(t, lane.Reason, "people search sends one attribute document per person")
+			assert.NotContains(t, lane.Reason, "retention=")
+			assert.NotContains(t, lane.Reason, "training=")
 			assert.Contains(t, lane.Reason, "--retention-posture")
 			assert.Contains(t, lane.Reason, "--training-posture")
 		}
 	}
 	assert.True(t, seen[laneTextSearch] && seen[laneVisualSearch] && seen[lanePersonSearch])
+	textOutput, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run")...)
+	require.NoError(t, err)
+	assert.Contains(t, textOutput, "people search sends one attribute document per person")
+	assert.Contains(t, textOutput, "--retention-posture")
+	assert.Contains(t, textOutput, "--training-posture")
+	assert.NotContains(t, textOutput, "retention=provider-declared")
 	after, err := os.ReadFile(f.path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
