@@ -105,3 +105,22 @@ func TestOwnerInstructionEditAndDetachedRejectionSurviveSplit(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT person_id FROM person_instruction_events WHERE instruction_key=? AND action='reject' AND instruction_id IS NULL`), rejected.InstructionKey).Scan(&personID))
 	assert.Equal(t, split.NewPerson.ID, personID)
 }
+
+func TestInstructionSplitRejectsUnsupportedRecoveryEventVersion(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+	first := addTestInstruction(t, st, alice.ID, "Vee")
+	addTestInstruction(t, st, bob.ID, "Vee")
+	merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instruction_events SET detail_json=? WHERE instruction_id=? AND action='merge_moved'`), `{"version":2}`, first.ID)
+	require.NoError(t, err)
+	_, err = st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
+		SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID, ParticipantIDs: bob.ParticipantIDs,
+		ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "future-instruction-detail", Actor: "owner",
+	})
+	require.ErrorIs(t, err, store.ErrPersonMergeSnapshotCorrupt)
+	current := testInstruction(t, st, first.ID)
+	assert.Equal(t, merged.Person.ID, current.PersonID)
+}

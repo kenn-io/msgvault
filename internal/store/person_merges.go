@@ -2619,13 +2619,26 @@ type personInstructionOwnerDecisionOrderSnapshot struct {
 	EventID   int64     `json:"event_id"`
 }
 
+const personInstructionMoveDetailVersion = 1
+
 type personInstructionMergeEventDetail struct {
+	Version                int                                          `json:"version"`
 	Collision              bool                                         `json:"collision"`
 	MergeID                int64                                        `json:"merge_id"`
 	AbsorbedInstructionID  int64                                        `json:"absorbed_instruction_id"`
 	LifecycleDecisionOrder *personInstructionOwnerDecisionOrderSnapshot `json:"lifecycle_decision_order"`
 	SurvivorDecisionOrder  *personInstructionOwnerDecisionOrderSnapshot `json:"survivor_decision_order"`
 	AbsorbedDecisionOrder  *personInstructionOwnerDecisionOrderSnapshot `json:"absorbed_decision_order"`
+}
+
+func decodePersonInstructionMoveDetail(data string, detail *personInstructionMergeEventDetail) error {
+	if err := json.Unmarshal([]byte(data), detail); err != nil {
+		return err
+	}
+	if detail.Version != personInstructionMoveDetailVersion {
+		return fmt.Errorf("%w: unsupported instruction move detail version %d", ErrPersonMergeSnapshotCorrupt, detail.Version)
+	}
+	return nil
 }
 
 func personInstructionOwnerDecisionOrderAfter(a, b personInstructionOwnerDecisionOrder) bool {
@@ -2688,7 +2701,7 @@ func personInstructionOwnerDecisionOrderTx(
 		if event.action == string(personfacts.InstructionActionMergeMoved) ||
 			event.action == string(personfacts.InstructionActionSplitMoved) {
 			var mergeDetail personInstructionMergeEventDetail
-			if err := json.Unmarshal([]byte(event.detail), &mergeDetail); err != nil {
+			if err := decodePersonInstructionMoveDetail(event.detail, &mergeDetail); err != nil {
 				return order, fmt.Errorf("decode person instruction move decision history: %w", err)
 			}
 			if mergeDetail.Collision && mergeDetail.LifecycleDecisionOrder != nil {
@@ -2774,7 +2787,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 	moved := make(map[int64]bool)
 	for _, row := range absorbed {
 		destination := row
-		detail := map[string]any{"absorbed_instruction_id": row.ID, "collision": false}
+		detail := map[string]any{"version": personInstructionMoveDetailVersion, "absorbed_instruction_id": row.ID, "collision": false}
 		if existing, ok := live[row.InstructionKey]; ok && instructionLive(row) {
 			source, sourceName := existing, "survivor"
 			absorbedDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, row)

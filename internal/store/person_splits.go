@@ -2973,7 +2973,7 @@ func (s *Store) markSplitPersonInstructionsTx(ctx context.Context, tx *loggedTx,
 		if _, err = tx.ExecContext(ctx, `UPDATE person_instructions SET review_state=? WHERE id=?`, reviewState, row.ID); err != nil {
 			return fmt.Errorf("mark split instruction: %w", err)
 		}
-		if err = appendPersonInstructionEventTx(ctx, tx, &row, personfacts.InstructionActionSplitMoved, "system", now, map[string]any{}); err != nil {
+		if err = appendPersonInstructionEventTx(ctx, tx, &row, personfacts.InstructionActionSplitMoved, "system", now, map[string]any{"version": personInstructionMoveDetailVersion}); err != nil {
 			return err
 		}
 	}
@@ -3006,7 +3006,7 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 			_ = rows.Close()
 			return fmt.Errorf("scan split instruction decision-order snapshot: %w", err)
 		}
-		if err := json.Unmarshal([]byte(detailJSON), &event.detail); err != nil {
+		if err := decodePersonInstructionMoveDetail(detailJSON, &event.detail); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("decode split instruction decision-order snapshot: %w", err)
 		}
@@ -3076,6 +3076,7 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 				}
 			}
 			detail := map[string]any{
+				"version":                  personInstructionMoveDetailVersion,
 				"collision":                true,
 				"merge_id":                 mergeID,
 				"lifecycle_decision_order": order,
@@ -3128,7 +3129,7 @@ func personInstructionHasDecisionAfterEventTx(
 			return true, nil
 		}
 		var detail personInstructionMergeEventDetail
-		if err := json.Unmarshal([]byte(event.detail), &detail); err != nil {
+		if err := decodePersonInstructionMoveDetail(event.detail, &detail); err != nil {
 			return false, fmt.Errorf("decode later person instruction move decision: %w", err)
 		}
 		if detail.Collision && detail.LifecycleDecisionOrder != nil {

@@ -64,7 +64,7 @@ func TestWriteInstructionCLIRowsFormatsContactScopes(t *testing.T) {
 		{ID: 1, PersonID: 42, ScopeKey: `{"address_kind":"email","normalized_value":"alice@example.com"}`},
 		{ID: 2, PersonID: 42, ScopeKey: `{"address_kind":"username","service_id":11,"scope_kind":"network","scope_value":"irc.example.test","normalized_value":"alice"}`},
 		{ID: 3, PersonID: 42, ScopeKey: `{"address_kind":"username","service_id":12,"scope_kind":"workspace","scope_value":"team.example.test","normalized_value":"alice"}`},
-		{ID: 4, PersonID: 42, ScopeKey: `{"address_kind":"phone","normalized_value":"+12025550123"}`},
+		{ID: 4, PersonID: 42, ScopeMissing: true, ScopeKey: `{"address_kind":"phone","normalized_value":"+12025550123"}`},
 	}
 
 	require.NoError(writeInstructionCLIRows(cmd, rows))
@@ -72,7 +72,7 @@ func TestWriteInstructionCLIRowsFormatsContactScopes(t *testing.T) {
 	assert.Contains(output.String(), "email: alice@example.com")
 	assert.Contains(output.String(), "username: alice (service #11) (network irc.example.test)")
 	assert.Contains(output.String(), "username: alice (service #12) (workspace team.example.test)")
-	assert.Contains(output.String(), "phone: +12025550123")
+	assert.Contains(output.String(), "phone: +12025550123 (missing)")
 }
 
 func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
@@ -120,7 +120,7 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 	assert.Contains(output, "ID")
 	assert.Contains(output, "call me iPhone")
 	assert.NotContains(output, "call me iphone")
-	output, err = runInstructionCommand(ctx, t, "revoke", strconv.FormatInt(rows[0].ID, 10), "--reason", "changed", "--revision", "1")
+	output, err = runInstructionCommand(ctx, t, "revoke", strconv.FormatInt(rows[0].ID, 10), "--reason", "changed", "--revision", "1", "--reason", "Owner confirmed wording")
 	require.NoError(err)
 	assert.Contains(output, "revoked")
 	row, err := st.GetPersonInstructionContext(t.Context(), rows[0].ID)

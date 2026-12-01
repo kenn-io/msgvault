@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -126,12 +125,15 @@ func ValidateInstructionText(in InstructionText) *InstructionValidationError {
 	if !in.Kind.Valid() {
 		return fail("kind", "unknown-kind")
 	}
+	if strings.ContainsRune(in.Text, 0) || strings.ContainsRune(in.ValueText, 0) {
+		return fail("text", "nul-character")
+	}
 	text := strings.TrimSpace(norm.NFKC.String(in.Text))
 	normalizedLength := utf8.RuneCountInString(NormalizeInstructionText(text))
 	if n := utf8.RuneCountInString(text); n < 1 || n > 280 || normalizedLength < 1 || normalizedLength > 280 {
 		return fail("text", "text-length")
 	}
-	if strings.ContainsAny(in.Text, ";\n\r\u2028\u2029") || strings.ContainsAny(text, ";\n\r\u2028\u2029") || strings.Contains(cases.Fold().String(text), "e.g.") {
+	if strings.ContainsAny(in.Text, ";\n\r\u2028\u2029") || strings.ContainsAny(text, ";\n\r\u2028\u2029") {
 		return fail("text", "multiple-statements")
 	}
 	value := strings.TrimSpace(in.ValueText)
@@ -155,41 +157,7 @@ func ValidateInstructionText(in InstructionText) *InstructionValidationError {
 			return fail("valid_until", "valid-until-too-far")
 		}
 	}
-	if InstructionExpandsDelivery(text, in.ScopeAddress) || InstructionExpandsDelivery(value, in.ScopeAddress) {
-		return fail("text", "instruction-expands-delivery")
-	}
 	return nil
-}
-
-var instructionDeliveryLexicon = regexp.MustCompile(`\b(?:cc|bcc|forward (?:to|it|this)|copy in|loop in|also (?:send|email)|you (?:may|can) send|allowed to send|permission to send|on my behalf)\b`)
-var instructionEmailToken = regexp.MustCompile(`[^\s<>()\[\]{},;:!?"']+@[^\s<>()\[\]{},;:!?"']+`)
-var instructionDigits = regexp.MustCompile(`[0-9]{7,}`)
-
-// InstructionExpandsDelivery recognizes only the closed delivery-expansion lexicon.
-func InstructionExpandsDelivery(text, scopeAddress string) bool {
-	text = cases.Fold().String(norm.NFKC.String(text))
-	text = strings.Join(strings.Fields(text), " ")
-	scopeAddress = NormalizeInstructionText(scopeAddress)
-	for _, token := range instructionEmailToken.FindAllString(text, -1) {
-		if NormalizeInstructionText(token) != scopeAddress {
-			return true
-		}
-	}
-	textWithoutEmailTokens := instructionEmailToken.ReplaceAllString(text, " ")
-	if instructionDeliveryLexicon.MatchString(textWithoutEmailTokens) {
-		return true
-	}
-	textForDigitScan := textWithoutEmailTokens
-	if scopeAddress != "" {
-		scopedAddressPattern := regexp.MustCompile(`(^|[^\pL\pN_])` + regexp.QuoteMeta(scopeAddress) + `([^\pL\pN_]|$)`)
-		textForDigitScan = scopedAddressPattern.ReplaceAllString(textForDigitScan, " ")
-	}
-	for _, token := range instructionDigits.FindAllString(textForDigitScan, -1) {
-		if token != strings.TrimPrefix(scopeAddress, "+") {
-			return true
-		}
-	}
-	return false
 }
 
 type InstructionState struct {

@@ -79,12 +79,13 @@ type PersonInstructionFilter struct {
 	AsOf           time.Time
 }
 
+const personInstructionScopeMissing = `(i.scope_key <> '' AND NOT EXISTS(SELECT 1 FROM person_contact_points cp
+ WHERE cp.id=i.contact_point_id AND cp.person_id=i.person_id AND cp.superseded_at IS NULL AND cp.active_until IS NULL))`
+
 const personInstructionSelect = `SELECT i.id,i.person_id,i.instruction_key,i.kind,i.scope_key,i.contact_point_id,
  i.original_text,i.normalized_text,i.value_text,i.origin,i.status,i.review_state,i.valid_from,i.valid_until,
  i.supersedes_id,i.confirmed_at,i.confirmed_by,i.revision,i.created_at,i.updated_at,
- (i.scope_key <> '' AND NOT EXISTS(SELECT 1 FROM person_contact_points cp
- WHERE cp.id=i.contact_point_id AND cp.person_id=i.person_id AND cp.superseded_at IS NULL AND cp.active_until IS NULL))
- FROM person_instructions i`
+ ` + personInstructionScopeMissing + ` FROM person_instructions i`
 
 func scanPersonInstruction(sc scanner, asOf time.Time) (*PersonInstruction, error) {
 	var i PersonInstruction
@@ -156,7 +157,11 @@ func (s *Store) ListPersonInstructionReviewContext(ctx context.Context, limit in
 	if limit < 1 || limit > 200 {
 		return nil, fmt.Errorf("%w: limit must be 1–200", ErrInstructionInvalid)
 	}
-	return listPersonInstructionRows(ctx, s.db, personInstructionSelect+` WHERE i.status='active' AND i.review_state<>'none' ORDER BY i.updated_at,i.id LIMIT ?`, time.Now().UTC(), limit)
+	now := time.Now().UTC()
+	return listPersonInstructionRows(ctx, s.db, personInstructionSelect+` WHERE i.status='active'
+		AND i.valid_from<=? AND (i.valid_until IS NULL OR i.valid_until>?)
+		AND (i.review_state<>'none' OR `+personInstructionScopeMissing+`)
+		ORDER BY i.updated_at,i.id LIMIT ?`, now, now, now, limit)
 }
 
 func (s *Store) lockPersonInstructionsTx(ctx context.Context, tx *loggedTx, personID int64) error {

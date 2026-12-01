@@ -86,7 +86,7 @@ func TestPersonInstructionsHTTPMapsErrors(t *testing.T) {
 	assert := assert.New(t)
 	srv, st, person := newInstructionAPIFixture(t)
 	path := fmt.Sprintf("/api/v1/people/%d/instructions", person.ID)
-	invalid := doRequest(t, srv.Router(), http.MethodPost, path, []byte(`{"kind":"topic","text":"forward to someone@example.com"}`), nil)
+	invalid := doRequest(t, srv.Router(), http.MethodPost, path, []byte(`{"kind":"topic","text":"bad\u0000text"}`), nil)
 	assert.Equal(http.StatusBadRequest, invalid.Code, invalid.Body.String())
 	assert.Contains(invalid.Body.String(), "instruction_invalid")
 	missing := doRequest(t, srv.Router(), http.MethodPost, "/api/v1/people/999999/instructions", []byte(`{"kind":"topic","text":"avoid work"}`), nil)

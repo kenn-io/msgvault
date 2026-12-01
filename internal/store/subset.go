@@ -2325,56 +2325,6 @@ func reconcileSubsetCommunicationServices(ctx context.Context, tx *sql.Tx, inclu
 			return fmt.Errorf("select %s services: %w", reference.table, err)
 		}
 	}
-	if includeProfiles {
-		hasInstructions, err := sourceTableExists(ctx, tx, personInstructionsTableName)
-		if err != nil {
-			return fmt.Errorf("check person instruction service scopes: %w", err)
-		}
-		if hasInstructions {
-			hasScopeKey, err := sourceColumnExists(ctx, tx, personInstructionsTableName, "scope_key")
-			if err != nil {
-				return fmt.Errorf("check person instruction scope key: %w", err)
-			}
-			if hasScopeKey {
-				var serviceIDs []int64
-				err := func() (returnErr error) {
-					rows, err := tx.QueryContext(ctx, `SELECT scope_key FROM src.person_instructions
-						WHERE person_id IN (SELECT id FROM persons)`)
-					if err != nil {
-						return fmt.Errorf("load person instruction service scopes: %w", err)
-					}
-					defer func() {
-						if err := rows.Close(); err != nil && returnErr == nil {
-							returnErr = fmt.Errorf("close person instruction service scopes: %w", err)
-						}
-					}()
-					for rows.Next() {
-						var scopeKey string
-						if err := rows.Scan(&scopeKey); err != nil {
-							return fmt.Errorf("scan person instruction service scope: %w", err)
-						}
-						var scope personInstructionScopeIdentity
-						if err := json.Unmarshal([]byte(scopeKey), &scope); err == nil && scope.ServiceID != nil {
-							serviceIDs = append(serviceIDs, *scope.ServiceID)
-						}
-					}
-					if err := rows.Err(); err != nil {
-						return fmt.Errorf("iterate person instruction service scopes: %w", err)
-					}
-					return nil
-				}()
-				if err != nil {
-					return err
-				}
-				for _, serviceID := range serviceIDs {
-					if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO selected_profile_services (source_id)
-						VALUES (?)`, serviceID); err != nil {
-						return fmt.Errorf("select person instruction service %d: %w", serviceID, err)
-					}
-				}
-			}
-		}
-	}
 
 	hasServices, err := sourceTableExists(ctx, tx, "communication_services")
 	if err != nil {
