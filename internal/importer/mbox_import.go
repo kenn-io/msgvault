@@ -511,13 +511,13 @@ func ImportMbox(
 
 		// Compute stable IDs:
 		// - rawHash: sha256(raw MIME), used for thread fallback and dedup
-		// - sourceMsgID: mbox-{rawHash}, or the key an older import stored for
+		// - sourceMsgID: mbox-{rawHash}-{seq}, or the key already stored for
 		//   the same bytes, so reordered or extended exports skip known mail.
 		msgSeq++
 		sum := sha256.Sum256(msg.Raw)
 		rawHash := hex.EncodeToString(sum[:])
 		nextOffset := r.NextFromOffset()
-		sourceMsgID := "mbox-" + rawHash
+		sourceMsgID := fmt.Sprintf("mbox-%s-%d", rawHash, msgSeq)
 		for _, p := range pending {
 			if p.RawHash == rawHash {
 				if flushPending() {

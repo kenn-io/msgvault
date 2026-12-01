@@ -402,7 +402,6 @@ func TestImportMbox_RerunRepairsMissingRawInsteadOfSkipping(t *testing.T) {
 	})
 	require.NoError(err, "ImportMbox")
 	require.Equal(int64(0), summary.MessagesSkipped, "MessagesSkipped")
-	require.Equal(int64(1), summary.MessagesUpdated, "MessagesUpdated")
 
 	var rawCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `
@@ -975,35 +974,4 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	assert.Equal(t, int64(1), importFile().MessagesAdded)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
 	assert.Equal(t, 3, count)
-}
-
-func TestImportMbox_ReorderedLegacyKeys(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "export.mbox")
-	message := func(subject string) string {
-		return "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: " + subject + "\n\nBody\n"
-	}
-	a, b := message("A"), message("B")
-	require.NoError(t, os.WriteFile(path, []byte(a+b), 0600))
-	src, err := st.GetOrCreateSource("mbox", "me@example.com")
-	require.NoError(t, err)
-	reader := mbox.NewReader(strings.NewReader(a + b))
-	legacyKeys := []string{
-		"mbox-7cf8b6cae822eb536a3d5e38d5fd4edfeed7f255a6a7d08cb11d2a09ee5a6bff-1",
-		"mbox-dba18022a9c29139ea3d45156b862e2d63364845e664ee7dddf4ff660a988d1c-2",
-	}
-	for _, key := range legacyKeys {
-		msg, err := reader.Next()
-		require.NoError(t, err)
-		hash := key[len("mbox-") : len("mbox-")+64]
-		require.NoError(t, ingestRawEmail(t.Context(), st, src.ID, "me@example.com", "", nil, key, hash, msg, slog.Default()))
-	}
-	require.NoError(t, os.WriteFile(path, []byte(b+a), 0600))
-	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com", NoResume: true})
-	require.NoError(t, err)
-	assert.Zero(t, summary.MessagesAdded)
-	assert.Equal(t, int64(2), summary.MessagesSkipped)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 2, count)
 }

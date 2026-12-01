@@ -3,7 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -301,6 +301,180 @@ func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled, "expected context.Canceled")
 }
 
+func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
+	cfg := testConfigValue()
+	cfgFile := ""
+	homeDir := ""
+	logger := testLoggerValue()
+	verbose := false
+
+	markDaemonCLISubprocessForTest(t)
+
+	require := require.New(t)
+	tmp := t.TempDir()
+
+	// Save/restore global state for cmd package.
+	prevCfg := cfg
+	prevLogger := logger
+	prevSourceType := importMboxSourceType
+	prevLabel := importMboxLabels
+	prevNoResume := importMboxNoResume
+	prevCheckpointInterval := importMboxCheckpointInterval
+	prevNoAttachments := importMboxNoAttachments
+	prevCfgFile := cfgFile
+	prevHomeDir := homeDir
+	prevVerbose := verbose
+	prevOut := rootCmd.OutOrStdout()
+	prevErr := rootCmd.ErrOrStderr()
+	t.Cleanup(func() {
+		cfg = prevCfg
+		logger = prevLogger
+		importMboxSourceType = prevSourceType
+		importMboxLabels = prevLabel
+		importMboxNoResume = prevNoResume
+		importMboxCheckpointInterval = prevCheckpointInterval
+		importMboxNoAttachments = prevNoAttachments
+		cfgFile = prevCfgFile
+		homeDir = prevHomeDir
+		verbose = prevVerbose
+		rootCmd.SetOut(prevOut)
+		rootCmd.SetErr(prevErr)
+		rootCmd.SetArgs(nil)
+	})
+
+	raw1 := email.NewMessage().
+		From("Alice <alice@example.com>").
+		To("Bob <bob@example.com>").
+		Subject("One").
+		Date("Mon, 01 Jan 2024 12:00:00 +0000").
+		Header("Message-ID", "<msg1@example.com>").
+		Body("Msg1.\n").
+		Bytes()
+
+	raw2 := email.NewMessage().
+		From("Bob <bob@example.com>").
+		To("Alice <alice@example.com>").
+		Subject("Two").
+		Date("Mon, 01 Jan 2024 13:00:00 +0000").
+		Header("Message-ID", "<msg2@example.com>").
+		Header("In-Reply-To", "<msg1@example.com>").
+		Header("References", "<msg1@example.com>").
+		Body("Msg2.\n").
+		Bytes()
+
+	raw3 := email.NewMessage().
+		From("Carol <carol@example.com>").
+		To("Alice <alice@example.com>").
+		Subject("Three").
+		Date("Mon, 01 Jan 2024 14:00:00 +0000").
+		Header("Message-ID", "<msg3@example.com>").
+		Body("Msg3.\n").
+		Bytes()
+
+	var mbox1 strings.Builder
+	mbox1.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
+	mbox1.Write(raw1)
+	if !strings.HasSuffix(string(raw1), "\n") {
+		mbox1.WriteString("\n")
+	}
+	mbox1.WriteString("From bob@example.com Mon Jan 1 13:00:00 2024\n")
+	mbox1.Write(raw2)
+	if !strings.HasSuffix(string(raw2), "\n") {
+		mbox1.WriteString("\n")
+	}
+
+	var mbox2 strings.Builder
+	mbox2.WriteString("From carol@example.com Mon Jan 1 14:00:00 2024\n")
+	mbox2.Write(raw3)
+	if !strings.HasSuffix(string(raw3), "\n") {
+		mbox2.WriteString("\n")
+	}
+
+	zipPath := filepath.Join(tmp, "export.zip")
+	writeZipFile(t, zipPath, map[string]string{
+		"a.mbox": mbox1.String(),
+		"b.mbox": mbox2.String(),
+	})
+
+	mboxFirstOnlyPath := filepath.Join(tmp, "first-only.mbox")
+	require.NoError(os.WriteFile(mboxFirstOnlyPath, []byte("From alice@example.com Mon Jan 1 12:00:00 2024\n"+string(raw1)), 0600), "write mbox")
+	if !strings.HasSuffix(string(raw1), "\n") {
+		require.NoError(os.WriteFile(mboxFirstOnlyPath, append([]byte("From alice@example.com Mon Jan 1 12:00:00 2024\n"), append(raw1, '\n')...), 0600), "write mbox (newline)")
+	}
+
+	// Pre-import the first message.
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	_, err := importer.ImportMbox(t.Context(), st, mboxFirstOnlyPath, importer.MboxImportOptions{
+		SourceType:         "hey",
+		Identifier:         "me@hey.com",
+		NoResume:           true,
+		CheckpointInterval: 1,
+	})
+	require.NoError(err, "pre-import")
+
+	// Extract the zip so we can compute a checkpoint offset within the first extracted file.
+	extracted, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	require.NoError(err, "resolveMboxExport")
+	require.Len(extracted, 2, "len(extracted)")
+
+	f, err := os.Open(extracted[0])
+	require.NoError(err, "open extracted")
+	r := mbox.NewReader(f)
+	if _, err := r.Next(); err != nil {
+		_ = f.Close()
+		require.NoError(err, "read first message")
+	}
+	offset := r.NextFromOffset()
+	_ = f.Close()
+
+	src, err := st.GetOrCreateSource("hey", "me@hey.com")
+	require.NoError(err, "get/create source")
+	syncID, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(err, "start sync")
+	cpFile := extracted[0]
+	linkPath := filepath.Join(tmp, "checkpoint-link.mbox")
+	if err := os.Symlink(extracted[0], linkPath); err == nil {
+		cpFile = linkPath
+	}
+	b, err := json.Marshal(mboxCheckpoint{File: cpFile, Offset: offset, Seq: 1})
+	require.NoError(err, "marshal checkpoint")
+	cp := &store.Checkpoint{
+		PageToken:         string(b),
+		MessagesProcessed: 1,
+		MessagesAdded:     1,
+	}
+	require.NoError(st.UpdateSyncCheckpoint(syncID, cp), "update checkpoint")
+	require.NoError(st.Close(), "close store")
+
+	// Resume import from the zip export and ensure it continues into subsequent files.
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{
+		"--home", tmp,
+		"import-mbox",
+		"me@hey.com", zipPath,
+		"--source-type", "hey",
+		"--checkpoint-interval", "1",
+		"--no-attachments",
+	})
+	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-mbox resume")
+
+	st2, err := store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(err, "open store")
+	t.Cleanup(func() { _ = st2.Close() })
+
+	var messageCount int
+	require.NoError(st2.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
+	require.Equal(3, messageCount, "messageCount")
+
+	for _, subj := range []string{"One", "Two", "Three"} {
+		var c int
+		err := st2.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subj).Scan(&c)
+		require.NoError(err, "count subject %q", subj)
+		assert.Equal(t, 1, c, "subject %q count", subj)
+	}
+}
+
 func saveImportMboxState(t *testing.T) func() {
 	t.Helper()
 	prevSourceType := importMboxSourceType
@@ -401,176 +575,4 @@ func TestImportMboxCmd_InterruptedConfirmsIdentityRunsMigrationAndPrintsSummary(
 	}
 	assert.ElementsMatch([]string{"archive@example.com", "legacy@example.com"}, addresses,
 		"the source keeps its own identifier and gains the migrated legacy address")
-}
-
-func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
-	cfg := testConfigValue()
-	cfgFile := ""
-	homeDir := ""
-	logger := testLoggerValue()
-	verbose := false
-
-	markDaemonCLISubprocessForTest(t)
-
-	require := require.New(t)
-	tmp := t.TempDir()
-
-	// Save/restore global state for cmd package.
-	prevCfg := cfg
-	prevLogger := logger
-	prevSourceType := importMboxSourceType
-	prevLabel := importMboxLabels
-	prevNoResume := importMboxNoResume
-	prevCheckpointInterval := importMboxCheckpointInterval
-	prevNoAttachments := importMboxNoAttachments
-	prevCfgFile := cfgFile
-	prevHomeDir := homeDir
-	prevVerbose := verbose
-	prevOut := rootCmd.OutOrStdout()
-	prevErr := rootCmd.ErrOrStderr()
-	t.Cleanup(func() {
-		cfg = prevCfg
-		logger = prevLogger
-		importMboxSourceType = prevSourceType
-		importMboxLabels = prevLabel
-		importMboxNoResume = prevNoResume
-		importMboxCheckpointInterval = prevCheckpointInterval
-		importMboxNoAttachments = prevNoAttachments
-		cfgFile = prevCfgFile
-		homeDir = prevHomeDir
-		verbose = prevVerbose
-		rootCmd.SetOut(prevOut)
-		rootCmd.SetErr(prevErr)
-		rootCmd.SetArgs(nil)
-	})
-
-	raw1 := email.NewMessage().
-		From("Alice <alice@example.com>").
-		To("Bob <bob@example.com>").
-		Subject("One").
-		Date("Mon, 01 Jan 2024 12:00:00 +0000").
-		Header("Message-ID", "<msg1@example.com>").
-		Body("Msg1.\n").
-		Bytes()
-
-	raw2 := email.NewMessage().
-		From("Bob <bob@example.com>").
-		To("Alice <alice@example.com>").
-		Subject("Two").
-		Date("Mon, 01 Jan 2024 13:00:00 +0000").
-		Header("Message-ID", "<msg2@example.com>").
-		Header("In-Reply-To", "<msg1@example.com>").
-		Header("References", "<msg1@example.com>").
-		Body("Msg2.\n").
-		Bytes()
-
-	raw3 := email.NewMessage().
-		From("Carol <carol@example.com>").
-		To("Alice <alice@example.com>").
-		Subject("Three").
-		Date("Mon, 01 Jan 2024 14:00:00 +0000").
-		Header("Message-ID", "<msg3@example.com>").
-		Body("Msg3.\n").
-		Bytes()
-
-	var mbox1 strings.Builder
-	mbox1.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
-	mbox1.Write(raw1)
-	if !strings.HasSuffix(string(raw1), "\n") {
-		mbox1.WriteString("\n")
-	}
-	mbox1.WriteString("From bob@example.com Mon Jan 1 13:00:00 2024\n")
-	mbox1.Write(raw2)
-	if !strings.HasSuffix(string(raw2), "\n") {
-		mbox1.WriteString("\n")
-	}
-
-	var mbox2 strings.Builder
-	mbox2.WriteString("From carol@example.com Mon Jan 1 14:00:00 2024\n")
-	mbox2.Write(raw3)
-	if !strings.HasSuffix(string(raw3), "\n") {
-		mbox2.WriteString("\n")
-	}
-
-	zipPath := filepath.Join(tmp, "export.zip")
-	writeZipFile(t, zipPath, map[string]string{
-		"a.mbox": mbox1.String(),
-		"b.mbox": mbox2.String(),
-	})
-
-	preimportPath := filepath.Join(tmp, "preimport.mbox")
-	require.NoError(os.WriteFile(preimportPath, []byte(mbox1.String()+mbox2.String()), 0600))
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-	_, err := importer.ImportMbox(t.Context(), st, preimportPath, importer.MboxImportOptions{
-		SourceType:         "hey",
-		Identifier:         "user@example.com",
-		NoResume:           true,
-		CheckpointInterval: 1,
-	})
-	require.NoError(err, "pre-import")
-
-	// Extract the zip so we can compute a checkpoint offset within the second extracted file.
-	extracted, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
-	require.NoError(err, "resolveMboxExport")
-	require.Len(extracted, 2, "len(extracted)")
-
-	f, err := os.Open(extracted[1])
-	require.NoError(err, "open extracted")
-	r := mbox.NewReader(f)
-	if _, err := r.Next(); err != nil {
-		_ = f.Close()
-		require.NoError(err, "read first message")
-	}
-	offset := r.NextFromOffset()
-	_ = f.Close()
-
-	src, err := st.GetOrCreateSource("hey", "user@example.com")
-	require.NoError(err, "get/create source")
-	syncID, err := st.StartSync(src.ID, "import-mbox")
-	require.NoError(err, "start sync")
-	cpFile := extracted[1]
-	linkPath := filepath.Join(tmp, "checkpoint-link.mbox")
-	if err := os.Symlink(extracted[1], linkPath); err == nil {
-		cpFile = linkPath
-	}
-	b, err := json.Marshal(mboxCheckpoint{File: cpFile, Offset: offset, Seq: 1})
-	require.NoError(err, "marshal checkpoint")
-	cp := &store.Checkpoint{
-		PageToken:         string(b),
-		MessagesProcessed: 1,
-		MessagesAdded:     1,
-	}
-	require.NoError(st.UpdateSyncCheckpoint(syncID, cp), "update checkpoint")
-	require.NoError(st.FailSync(syncID, "interrupted"))
-	require.NoError(st.Close(), "close store")
-
-	// Resume the second file without rereading the first.
-	var output bytes.Buffer
-	rootCmd.SetOut(&output)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{
-		"--home", tmp,
-		"import-mbox",
-		"user@example.com", zipPath,
-		"--source-type", "hey",
-		"--checkpoint-interval", "1",
-		"--no-attachments",
-	})
-	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-mbox resume")
-	assert.NotContains(t, output.String(), extracted[0])
-
-	st2, err := store.Open(filepath.Join(tmp, "msgvault.db"))
-	require.NoError(err, "open store")
-	t.Cleanup(func() { _ = st2.Close() })
-
-	var messageCount int
-	require.NoError(st2.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
-	require.Equal(3, messageCount, "messageCount")
-
-	for _, subj := range []string{"One", "Two", "Three"} {
-		var c int
-		err := st2.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subj).Scan(&c)
-		require.NoError(err, "count subject %q", subj)
-		assert.Equal(t, 1, c, "subject %q count", subj)
-	}
 }

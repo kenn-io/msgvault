@@ -141,9 +141,9 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("get/create source: %w", err)
 			}
-			active, err := st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
+			active, err := st.GetActiveSync(src.ID)
 			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-				return fmt.Errorf("check resumable sync: %w", err)
+				return fmt.Errorf("check active sync: %w", err)
 			}
 			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var cp mboxCheckpoint
