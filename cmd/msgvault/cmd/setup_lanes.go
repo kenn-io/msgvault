@@ -359,7 +359,7 @@ func buildLaneReport(cfg *config.Config, env setupEnvironment) laneReport {
 func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneTextSearch, Label: "Search by meaning (messages, chats, meetings)"}
 	embeddings := cfg.Vector.Embeddings
-	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" || embeddings.LocalOnly {
+	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" {
 		lane.Provider = textEmbeddingProviderName(embeddings)
 		lane.Model = embeddings.Model
 		lane.Dimension = embeddings.Dimension

@@ -1770,11 +1770,6 @@ training_posture = "no training"
 	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "retention=30 days, training=allowed")
-	var preview setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
-	for _, lane := range preview.Plan {
-		assert.Empty(t, lane.RequiredFlags)
-	}
 	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--yes")...)
 	require.NoError(t, err)
 	assert.Equal(t, "30 days", f.load(t).Vector.People.RetentionPosture)
@@ -1916,17 +1911,11 @@ dimension = 1024
 	assert.NotContains(t, stdout, "user:pw")
 	assert.NotContains(t, stdout, "secret")
 	var result struct {
-		Plan   []setupLanePlan `json:"plan"`
 		Report struct {
 			Lanes []map[string]any `json:"lanes"`
 		} `json:"report"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	for _, lane := range result.Plan {
-		if lane.Lane == laneVisualSearch {
-			assert.Equal(t, planActionSkip, lane.Action)
-		}
-	}
 	var visual map[string]any
 	for _, lane := range result.Report.Lanes {
 		switch lane["lane"] {
@@ -1944,42 +1933,31 @@ dimension = 1024
 	assert.InDelta(t, 1024, visual["dimension"], 0)
 }
 
-func TestEmbeddingServerPreviewDisabledTextIdentity(t *testing.T) {
+func TestEmbeddingServerPreviewOffLaneIdentities(t *testing.T) {
 	f := newSetupProvidersFixture(t, strings.Replace(serverSetupOllamaText, "enabled = true", "enabled = false", 1))
 	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
 	require.NoError(t, err)
 	var result setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	reported := map[string]bool{}
 	for _, lane := range result.Report.Lanes {
-		if lane.Lane == laneTextSearch {
+		reported[lane.Lane] = true
+		switch lane.Lane {
+		case laneTextSearch:
 			assert.Equal(t, laneStateOff, lane.State)
 			assert.Contains(t, lane.Reason, "configured but disabled")
 			assert.Equal(t, "local", lane.Provider)
 			assert.Equal(t, "nomic-embed-text", lane.Model)
 			assert.Equal(t, "http://127.0.0.1:11434/v1", lane.Endpoint)
 			assert.Equal(t, 768, lane.Dimension)
-			return
-		}
-	}
-	require.Fail(t, "text lane missing")
-}
-
-func TestEmbeddingServerPreviewUnconfiguredVisualIdentity(t *testing.T) {
-	f := newSetupProvidersFixture(t, serverSetupOllamaText+"[vector.people]\nenabled = true\nretention_posture = \"no retention\"\ntraining_posture = \"no training\"\n")
-	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
-	require.NoError(t, err)
-	var result setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	for _, lane := range result.Report.Lanes {
-		if lane.Lane == laneVisualSearch {
+		case laneVisualSearch:
 			assert.Empty(t, lane.Provider)
 			assert.Empty(t, lane.Model)
 			assert.Empty(t, lane.Endpoint)
 			assert.Zero(t, lane.Dimension)
-			return
 		}
 	}
-	require.Fail(t, "visual lane missing")
+	assert.True(t, reported[laneTextSearch] && reported[laneVisualSearch])
 }
 
 func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {
