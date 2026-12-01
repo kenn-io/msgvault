@@ -327,13 +327,16 @@ func TestMCPMeetingRecordDelegated(t *testing.T) {
 }
 
 func TestMCPArchiveCatalogBudgets(t *testing.T) {
+	// get_mail_kind_status adds 1,649 JSON bytes and one list separator.
+	// Keep the pre-existing catalog headroom unchanged.
+	const mailKindStatusBytes = 1_650
 	for _, tc := range []struct {
 		name   string
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 268_620},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 332_283},
+		{"mail only", []string{"mbox"}, 268_620 + mailKindStatusBytes},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 332_283 + mailKindStatusBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
