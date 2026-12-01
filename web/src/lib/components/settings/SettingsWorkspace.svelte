@@ -112,6 +112,7 @@
   let pendingRestart = $state(false);
   let restarting = $state(false);
   let restartError = $state('');
+  let restartTimedOut = $state(false);
   const restartController = new AbortController();
   onDestroy(() => restartController.abort());
 
@@ -119,6 +120,7 @@
     const restartWaitMs = 35 * 60_000;
     restarting = true;
     restartError = '';
+    restartTimedOut = false;
     const signal = restartController.signal;
     try {
       const result = await generatedRestartDaemon({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
@@ -140,7 +142,7 @@
           // The daemon is draining or starting.
         }
       }
-      if (!signal.aborted) restartError = "msgvault didn't come back. On the computer running msgvault, restart its service or run msgvault serve, then reload this page.";
+      if (!signal.aborted) restartTimedOut = true;
     } catch (cause) {
       if (!signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {
@@ -675,7 +677,7 @@
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
-            <div class="restart-notice"><InlineNotice tone="warning" message={restartError || (restarting ? 'Restarting…' : 'Restart pending.')} actions={[{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon(), disabled: restarting }]} /></div>
+            <div class="restart-notice"><InlineNotice tone="warning" message={restartError || (restarting ? 'Restarting…' : 'Restart pending.')} messageContent={restartTimedOut ? restartRecovery : undefined} actions={restarting ? undefined : [{ label: restartTimedOut ? 'Reload' : restartError ? 'Retry' : 'Restart now', onclick: restartTimedOut ? () => window.location.reload() : () => void restartDaemon() }]} /></div>
           {/if}
         </div>
 
@@ -779,6 +781,8 @@
   {/if}
 </main>
 
+{#snippet restartRecovery()}msgvault didn't come back. On the computer running msgvault, restart its service or run <code>msgvault serve</code>, then reload this page.{/snippet}
+
 <style>
   .settings-fields {
     display: flex;
@@ -854,6 +858,17 @@
   }
   .restart-notice :global(.kit-notice.kit-notice) {
     border-color: var(--status-warning-ink);
+  }
+  .restart-notice :global(.inline-notice:has(.inline-notice__lead)) {
+    --control-h: 28px;
+  }
+  .restart-notice :global(.kit-notice:has(.inline-notice__lead)) {
+    padding-block: 8px;
+  }
+  .restart-notice :global(.inline-notice__lead button) {
+    min-height: 28px;
+    padding: 0 8px;
+    border: 1px solid currentColor;
   }
   .notice {
     margin: 0;

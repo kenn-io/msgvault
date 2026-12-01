@@ -240,6 +240,7 @@ it('keeps polling beyond two minutes while the old server reports pending change
   await fireEvent.click(button);
   await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
   expect(screen.getByText('Restarting…')).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
   doc.pending_restart = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -259,7 +260,8 @@ it('offers recovery when msgvault does not come back', async () => {
   vi.setSystemTime(Date.now() + 35 * 60_000);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(screen.getByText(/msgvault didn't come back/)).toBeDefined();
-  expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByText('msgvault serve').tagName).toBe('CODE');
+  expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined();
 });
 
 it('shows a restart failure and allows retry', async () => {
