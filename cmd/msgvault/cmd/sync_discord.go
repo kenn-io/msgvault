@@ -145,9 +145,6 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 		target := issue.GuildID
 		if issue.ParentID != "" {
 			target = issue.ParentID
-			if issue.ParentName != "" && issue.Kind == discord.CatalogIssueAPI {
-				target = fmt.Sprintf("%s (%s)", issue.ParentName, issue.ParentID)
-			}
 		}
 		_, _ = fmt.Fprintf(out, "  Warning: %s for %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}

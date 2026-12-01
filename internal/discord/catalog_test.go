@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -246,38 +247,45 @@ func TestDiscoverCatalogRejectsDuplicateThreadWithConflictingParent(t *testing.T
 }
 
 func TestDiscoverCatalogArchiveDenialsAreNonfatalAndIndependent(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/channels/301/threads/archived/public":
-			writeDiscordJSON(w, http.StatusForbidden, map[string]any{"code": 50013, "message": "missing permissions"})
-		case "/channels/301/users/@me/threads/archived/private":
-			writeCatalogThreads(w, false, catalogThread("431", "301", "private", "2026-07-19T00:00:00Z"))
-		case "/channels/302/threads/archived/public":
-			writeCatalogThreads(w, false, catalogThread("432", "302", "public", "2026-07-18T00:00:00Z"))
-		default:
-			serveTwoParentCatalog(w, request)
-		}
-	}))
-	t.Cleanup(server.Close)
-	client, err := NewClient(server.URL, "test-token")
-	require.NoError(err)
-	prior := map[string]ThreadCatalogState{
-		"301": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-17T00:00:00Z"},
-		"302": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-16T00:00:00Z"},
+	for _, tc := range []struct {
+		status int
+		kind   CatalogIssueKind
+	}{{http.StatusForbidden, CatalogIssueForbidden}, {http.StatusBadRequest, CatalogIssueAPI}, {http.StatusInternalServerError, CatalogIssueAPI}} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/channels/301/threads/archived/public":
+					writeDiscordJSON(w, tc.status, map[string]any{"code": 50013, "message": "failure"})
+				case "/channels/301/users/@me/threads/archived/private":
+					writeCatalogThreads(w, false, catalogThread("431", "301", "private", "2026-07-19T00:00:00Z"))
+				case "/channels/302/threads/archived/public":
+					writeCatalogThreads(w, false, catalogThread("432", "302", "public", "2026-07-18T00:00:00Z"))
+				default:
+					serveTwoParentCatalog(w, request)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := NewClient(server.URL, "test-token")
+			require.NoError(err)
+			prior := map[string]ThreadCatalogState{
+				"301": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-17T00:00:00Z"},
+				"302": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-16T00:00:00Z"},
+			}
+
+			result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, prior, false)
+
+			require.NoError(err)
+			require.Len(result.Issues, 1)
+			assert.Equal(tc.kind, result.Issues[0].Kind)
+			assert.False(result.Issues[0].Fatal)
+			assert.Equal("2026-07-17T00:00:00Z", result.ThreadCatalog["301"].PublicArchiveWatermark)
+			assert.Equal("2026-07-19T00:00:00Z", result.ThreadCatalog["301"].PrivateArchiveWatermark)
+			assert.Equal("2026-07-18T00:00:00Z", result.ThreadCatalog["302"].PublicArchiveWatermark)
+			assert.Equal("2026-07-16T00:00:00Z", result.ThreadCatalog["302"].PrivateArchiveWatermark)
+		})
 	}
-
-	result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, prior, false)
-
-	require.NoError(err)
-	require.Len(result.Issues, 1)
-	assert.Equal(CatalogIssueForbidden, result.Issues[0].Kind)
-	assert.False(result.Issues[0].Fatal)
-	assert.Equal("2026-07-17T00:00:00Z", result.ThreadCatalog["301"].PublicArchiveWatermark)
-	assert.Equal("2026-07-19T00:00:00Z", result.ThreadCatalog["301"].PrivateArchiveWatermark)
-	assert.Equal("2026-07-18T00:00:00Z", result.ThreadCatalog["302"].PublicArchiveWatermark)
-	assert.Equal("2026-07-16T00:00:00Z", result.ThreadCatalog["302"].PrivateArchiveWatermark)
 }
 
 func TestDiscoverCatalogRejectsActiveThreadsWithoutAuthoritativeParents(t *testing.T) {
@@ -457,24 +465,25 @@ func TestDiscoverCatalogFatalArchiveFailuresPreserveOnlyFailedWatermarks(t *test
 }
 
 func TestDiscoverCatalogTopLevelAndActiveFailuresReturnPartialResult(t *testing.T) {
-	t.Run("top-level channels", func(t *testing.T) {
-		assert := assert.New(t)
-		require := require.New(t)
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeDiscordJSON(w, http.StatusUnauthorized, map[string]any{"code": 0, "message": "unauthorized"})
-		}))
-		t.Cleanup(server.Close)
-		client, err := NewClient(server.URL, "test-token")
-		require.NoError(err)
+	for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest, http.StatusInternalServerError} {
+		t.Run("top-level channels/"+strconv.Itoa(status), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeDiscordJSON(w, status, map[string]any{"code": 0, "message": "unauthorized"})
+			}))
+			t.Cleanup(server.Close)
+			client, err := NewClient(server.URL, "test-token")
+			require.NoError(err)
 
-		result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
+			result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
 
-		require.Error(err)
-		require.Len(result.Issues, 1)
-		assert.Equal(CatalogScopeGuildChannels, result.Issues[0].Scope)
-		assert.True(result.Issues[0].Fatal)
-	})
-
+			require.Error(err)
+			require.Len(result.Issues, 1)
+			assert.Equal(CatalogScopeGuildChannels, result.Issues[0].Scope)
+			assert.True(result.Issues[0].Fatal)
+		})
+	}
 	t.Run("active threads", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
