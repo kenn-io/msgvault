@@ -264,7 +264,7 @@ tasks, and set priority and labels; outbound task metadata appears under
 service or index failures offer **Open Settings**. Select **Don't show again**
 on the disabled notice to stop showing it below messages; your browser
 remembers that choice. Service and index failures still appear, and
-**Settings › Tasks** and **Add to task…** still offer setup.
+**Settings › Connections** and **Add to task…** still offer setup.
 
 ### Related copies
 
@@ -740,13 +740,15 @@ background features. Select **Refresh feature status** to update **Overview**
 after background work changes. **Build index** appears when the daemon offers
 it and asks for confirmation before starting a full rebuild.
 
-Settings is organized into nine categories: **Overview**, **Server**, **Search
-& AI**, **People lookups**, **People**, **Tasks**, **Contacts**, **Sources**,
-and **Advanced**. **Sources** includes source and attachment settings, and
-**Advanced** includes archive settings and **Appearance**. **People lookups**
-holds named enrichment providers, People sweep profiles, and **Fields kept
-updated** (the fields **Keep this profile updated** may change), with sensitive
-fields folded until you open them.
+Settings is organized into eight categories: **Overview**, **Appearance**,
+**Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
+and **Advanced**. **Appearance** holds theme, density, and default search mode.
+**People** holds **People lookups**, named enrichment providers, People sweep
+profiles, and **Fields kept updated** (the fields **Keep this profile updated**
+may change), with sensitive fields folded until you open them. **Connections**
+holds the Tasks and Kata integrations. **Sources** includes source and
+attachment settings, and **Advanced** includes **Server**, **Logs**,
+**Archive**, and **Deletion**.
 
 The daemon supplies allowed values and validation, while Settings provides
 category and selected field labels, groups controls into the category rail, and
@@ -798,7 +800,7 @@ Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault
 rejects the stale edit; reload before saving again.
 
-A theme or density saved under **Advanced** applies to the open tab at once
+A theme or density saved under **Appearance** applies to the open tab at once
 unless a **Display** menu override is active in that tab, in which case the
 override still wins. To return to the saved values, choose **Use Settings
 defaults** in **Display**. A saved default search mode does not change the
