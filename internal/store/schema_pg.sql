@@ -4194,6 +4194,7 @@ CREATE TABLE IF NOT EXISTS person_observation_suppressions (
     actor TEXT NOT NULL,
     rejected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     cleared_at TIMESTAMPTZ,
+    prior_decisions TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

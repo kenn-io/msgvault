@@ -30,6 +30,9 @@ func TestSubsetOwnerObservationEvidenceStaysWithinSelectedMessages(t *testing.T)
 			if merged {
 				observationMerge(t, f.store, f.bobPersonID, in.PersonID)
 			}
+			var sourceEventDetails string
+			require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COALESCE(group_concat(detail,''),'') FROM person_observation_events WHERE observation_id=?`, id).Scan(&sourceEventDetails))
+			require.Contains(t, sourceEventDetails, quote)
 			var sequence int
 			var database, sourcePath string
 			require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `PRAGMA database_list`).Scan(&sequence, &database, &sourcePath))
@@ -41,6 +44,13 @@ func TestSubsetOwnerObservationEvidenceStaysWithinSelectedMessages(t *testing.T)
 				destination, err := store.Open(filepath.Join(destinationDir, "msgvault.db"))
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, destination.Close()) })
+				var storedEventDetails string
+				require.NoError(t, destination.DB().QueryRowContext(t.Context(), `SELECT COALESCE(group_concat(detail,''),'') FROM person_observation_events WHERE observation_id=?`, id).Scan(&storedEventDetails))
+				if count == 100 {
+					assert.Contains(t, storedEventDetails, quote)
+				} else {
+					assert.NotContains(t, storedEventDetails, quote)
+				}
 				detail, err := destination.GetPersonObservation(t.Context(), id)
 				require.NoError(t, err)
 				if count == 100 {

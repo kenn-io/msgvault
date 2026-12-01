@@ -140,10 +140,10 @@ func (s *Store) movePersonObservationsTx(ctx context.Context, tx *loggedTx, merg
 // An outdated rejection can be lifted by new support. Keep a stricter
 // rejection when keys collide; otherwise keep the latest rejection boundary.
 func (s *Store) moveObservationSuppressionTx(ctx context.Context, tx *loggedTx, survivorID, id int64) error {
-	var key, reason, actor string
+	var key, reason string
 	var rejected requiredTimestamp
 	var cleared nullableTimestamp
-	if err := tx.QueryRowContext(ctx, `SELECT content_key,reason,actor,rejected_at,cleared_at FROM person_observation_suppressions WHERE id=?`, id).Scan(&key, &reason, &actor, &rejected, &cleared); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT content_key,reason,rejected_at,cleared_at FROM person_observation_suppressions WHERE id=?`, id).Scan(&key, &reason, &rejected, &cleared); err != nil {
 		return err
 	}
 	if !cleared.Valid {
@@ -155,12 +155,11 @@ func (s *Store) moveObservationSuppressionTx(ctx context.Context, tx *loggedTx, 
 			return err
 		}
 		if err == nil {
-			if keptReason == "outdated" && (reason != "outdated" || rejected.Time.After(keptRejected.Time)) {
-				// Keep the survivor row active in place. Updating its decision metadata
-				// lets the snapshot restore each side without a temporary live-key clash.
-				if _, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions SET reason=?,actor=?,rejected_at=? WHERE id=?`, reason, actor, rejected.Time, keptID); err != nil {
-					return err
-				}
+			// Keep the survivor row active in place. Folding both rows' decisions into
+			// it lets the snapshot restore each side without a temporary live-key clash.
+			absorbedWins := keptReason == "outdated" && (reason != "outdated" || rejected.Time.After(keptRejected.Time))
+			if err := s.foldCollidingObservationSuppressionsTx(ctx, tx, keptID, id, absorbedWins); err != nil {
+				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions SET cleared_at=CURRENT_TIMESTAMP WHERE id=?`, id); err != nil {
 				return err
@@ -653,7 +652,12 @@ type personMergeObservationSuppressionDecision struct {
 	baselineActor         string
 	baselineRejected      time.Time
 	baselineCleared       nullableTimestamp
+	baselinePrior         sql.NullString
 	hasBaseline           bool
+	// Decisions on other targets of the same key, split by lineage. Only set
+	// when the active row recorded earlier targets.
+	survivorDecisions observationSuppressionDecisions
+	absorbedDecisions observationSuppressionDecisions
 }
 
 func (s *Store) capturePostMergeObservationSuppressionsTx(
@@ -676,6 +680,15 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 		if row.TableName == "person_observation_suppressions" {
 			if row.OriginSide == personMergeOriginAbsorbed {
 				absorbedObservationKeys[personSplitSnapshotRowText(row, "content_key")] = struct{}{}
+				// A target forgotten before the merge has no observation row left, so its
+				// decision is the only record of the absorbed lineage.
+				targets, err := observationSuppressionRowTargets(row)
+				if err != nil {
+					return nil, err
+				}
+				for _, id := range targets {
+					absorbedObservationIDs[id] = true
+				}
 			}
 			baselineByID[row.RowID] = row
 			originalByID[row.RowID] = row
@@ -710,8 +723,9 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 		actor                 string
 		rejected              requiredTimestamp
 		cleared               nullableTimestamp
+		prior                 sql.NullString
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,content_key,reason,actor,rejected_at,cleared_at,decision_observation_id
+	rows, err := tx.QueryContext(ctx, `SELECT id,content_key,reason,actor,rejected_at,cleared_at,decision_observation_id,prior_decisions
 		FROM person_observation_suppressions WHERE person_id=? ORDER BY id`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("read merged observation suppressions: %w", err)
@@ -719,7 +733,7 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 	current := []currentSuppression{}
 	for rows.Next() {
 		var row currentSuppression
-		if err := rows.Scan(&row.id, &row.contentKey, &row.reason, &row.actor, &row.rejected, &row.cleared, &row.decisionObservationID); err != nil {
+		if err := rows.Scan(&row.id, &row.contentKey, &row.reason, &row.actor, &row.rejected, &row.cleared, &row.decisionObservationID, &row.prior); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan merged observation suppression: %w", err)
 		}
@@ -758,6 +772,16 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 		if row.decisionObservationID.Valid && !absorbedObservationIDs[row.decisionObservationID.Int64] && !row.cleared.Valid {
 			decision.targetSide = personMergeOriginSurvivor
 		}
+		if !row.cleared.Valid {
+			prior, err := decodeObservationPriorDecisions(row.prior.String)
+			if err != nil {
+				return nil, err
+			}
+			if len(prior) > 0 {
+				head := observationSuppressionDecision{ObservationID: row.decisionObservationID.Int64, Reason: row.reason, Actor: row.actor, RejectedAt: row.rejected.Time.UTC()}
+				decision.survivorDecisions, decision.absorbedDecisions = partitionObservationDecisions(head, prior, absorbedObservationIDs)
+			}
+		}
 		if baseline, ok := originalByID[row.id]; ok {
 			values := personSplitSnapshotColumnsByName(baseline.Columns)
 			rejectedAt, err := time.Parse(time.RFC3339Nano, personSplitSnapshotRowText(baseline, "rejected_at"))
@@ -783,6 +807,9 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 			decision.baselineActor = personSplitSnapshotRowText(baseline, "actor")
 			decision.baselineRejected = rejectedAt.UTC()
 			decision.baselineCleared = clearedAt
+			if text := values["prior_decisions"].Text; text != nil {
+				decision.baselinePrior = sql.NullString{String: *text, Valid: true}
+			}
 			decision.hasBaseline = true
 		}
 		previous, exists := decisions[row.contentKey]
@@ -803,7 +830,7 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 func sameObservationSuppressionState(current, baseline personMergeSnapshotRow) bool {
 	currentValues := personSplitSnapshotColumnsByName(current.Columns)
 	baselineValues := personSplitSnapshotColumnsByName(baseline.Columns)
-	for _, name := range []string{"content_key", "reason", "actor", "rejected_at", "cleared_at", "decision_observation_id"} {
+	for _, name := range []string{"content_key", "reason", "actor", "rejected_at", "cleared_at", "decision_observation_id", "prior_decisions"} {
 		if !reflect.DeepEqual(currentValues[name], baselineValues[name]) {
 			return false
 		}
@@ -812,6 +839,10 @@ func sameObservationSuppressionState(current, baseline personMergeSnapshotRow) b
 }
 
 func observationSuppressionDecisionAfter(candidate, previous personMergeObservationSuppressionDecision) bool {
+	// The active row owns the key; a cleared merge-collision loser is never newer.
+	if candidate.cleared.Valid != previous.cleared.Valid {
+		return !candidate.cleared.Valid
+	}
 	candidateAt := candidate.rejected.Time
 	if candidate.cleared.Valid && candidate.cleared.Time.After(candidateAt) {
 		candidateAt = candidate.cleared.Time
@@ -835,6 +866,9 @@ func (s *Store) restorePostMergeObservationSuppressionsTx(
 ) error {
 	for _, decision := range decisions {
 		if err := s.restorePostMergeObservationSuppressionTx(ctx, tx, sourceID, newPersonID, decision); err != nil {
+			return err
+		}
+		if err := s.restoreObservationSideDecisionsTx(ctx, tx, sourceID, newPersonID, decision); err != nil {
 			return err
 		}
 	}
@@ -926,9 +960,9 @@ func (s *Store) restoreSurvivorObservationSuppressionBaselineTx(
 		clearedAt = decision.baselineCleared.Time
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions
-		SET reason=?,actor=?,rejected_at=?,cleared_at=?,decision_observation_id=? WHERE id=? AND person_id=?`,
+		SET reason=?,actor=?,rejected_at=?,cleared_at=?,decision_observation_id=?,prior_decisions=? WHERE id=? AND person_id=?`,
 		decision.baselineReason, decision.baselineActor, decision.baselineRejected,
-		clearedAt, decision.baselineObservationID, decision.id, sourceID)
+		clearedAt, decision.baselineObservationID, decision.baselinePrior, decision.id, sourceID)
 	if err != nil {
 		return fmt.Errorf("restore survivor observation suppression baseline: %w", err)
 	}

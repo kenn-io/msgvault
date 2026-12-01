@@ -179,7 +179,7 @@ func (s *Store) DecidePersonObservation(ctx context.Context, d personobs.Decisio
 				if d.Action == personobs.DecisionActionForget {
 					reason = "owner-forgotten"
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO person_observation_suppressions(person_id,content_key,reason,actor,rejected_at,decision_observation_id) VALUES(?,?,?,?,?,?) ON CONFLICT (person_id,content_key) WHERE cleared_at IS NULL DO UPDATE SET reason=excluded.reason,actor=excluded.actor,rejected_at=excluded.rejected_at,decision_observation_id=excluded.decision_observation_id`, current.PersonID, current.ContentKey, reason, d.Actor, time.Now().UTC(), current.ID); err != nil {
+				if err := s.upsertObservationSuppressionTx(ctx, tx, current, reason, d.Actor); err != nil {
 					return err
 				}
 				if d.Action == personobs.DecisionActionForget {

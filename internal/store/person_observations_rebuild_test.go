@@ -8,6 +8,7 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestObservationSplitPreservesReaffirmedOwnerDecisions(t *testing.T) {
@@ -358,5 +359,82 @@ func TestObservationSplitKeepsClearedForgottenCollision(t *testing.T) {
 				assert.Zero(active)
 			}
 		})
+	}
+}
+
+func TestObservationSplitPreservesDistinctForgottenTargets(t *testing.T) {
+	for _, absorbedFirst := range []bool{false, true} {
+		for _, mode := range []string{"blocked", "cleared", "readded", "reused"} {
+			name := map[bool]string{false: "survivor-first", true: "absorbed-first"}[absorbedFirst] + "/" + mode
+			t.Run(name, func(t *testing.T) {
+				if mode == "reused" {
+					testutil.SkipIfPostgres(t, "SQLite plain integer primary keys may be reused")
+				}
+				f, in, _ := observationBatchFixture(t, "I run")
+				const content = "[PERSON] runs"
+				survivor := observationOwnerRow(t, f.store, f.bobPersonID, content)
+				absorbed := observationOwnerRow(t, f.store, in.PersonID, content)
+				merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+				ids := []int64{survivor, absorbed}
+				if absorbedFirst {
+					ids[0], ids[1] = ids[1], ids[0]
+				}
+				for _, id := range ids {
+					actor := "survivor-owner"
+					if id == absorbed {
+						actor = "absorbed-owner"
+					}
+					observationDecideAsActor(t, f.store, id, personobs.DecisionActionForget, actor)
+				}
+				key := personobs.ContentKey(personobs.LevelExplicit, "", content)
+				var active, observations, events int
+				require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), f.bobPersonID, key).Scan(&active))
+				assert.Equal(t, 1, active)
+				require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE id IN (?,?)`), survivor, absorbed).Scan(&observations))
+				assert.Zero(t, observations)
+				require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id IN (?,?)`), survivor, absorbed).Scan(&events))
+				assert.Zero(t, events)
+				if mode == "cleared" {
+					require.NoError(t, f.store.ClearObservationSuppression(t.Context(), f.bobPersonID, key, "owner"))
+				}
+				var oldSuppressionID int64
+				if mode == "reused" {
+					require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT id FROM person_observation_suppressions WHERE cleared_at IS NULL`).Scan(&oldSuppressionID))
+					_, err := f.store.DB().ExecContext(t.Context(), `DELETE FROM person_observation_suppressions WHERE id=?`, oldSuppressionID)
+					require.NoError(t, err)
+				}
+				if mode == "readded" || mode == "reused" {
+					added, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: f.bobPersonID, Content: content, Actor: "new-owner"})
+					require.NoError(t, err)
+					observationDecideAsActor(t, f.store, added.ID, personobs.DecisionActionForget, "new-owner")
+					if mode == "reused" {
+						var id int64
+						var prior any
+						require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT id,prior_decisions FROM person_observation_suppressions WHERE cleared_at IS NULL`).Scan(&id, &prior))
+						assert.Equal(t, oldSuppressionID, id)
+						assert.Nil(t, prior)
+					}
+				}
+				restoredID := observationSplit(t, f.store, merge, f.aliceID)
+				for _, original := range []struct {
+					personID int64
+					actor    string
+				}{{f.bobPersonID, "survivor-owner"}, {restoredID, "absorbed-owner"}} {
+					var count int
+					var actor, reason string
+					require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*),COALESCE(MAX(actor),''),COALESCE(MAX(reason),'') FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), original.personID, key).Scan(&count, &actor, &reason))
+					if mode == "cleared" || ((mode == "readded" || mode == "reused") && original.personID == restoredID) {
+						assert.Zero(t, count)
+					} else {
+						if mode == "readded" || mode == "reused" {
+							original.actor = "new-owner"
+						}
+						assert.Equal(t, 1, count)
+						assert.Equal(t, original.actor, actor)
+						assert.Equal(t, "owner-forgotten", reason)
+					}
+				}
+			})
+		}
 	}
 }
