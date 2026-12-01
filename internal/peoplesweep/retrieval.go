@@ -48,6 +48,7 @@ func (r *contextRetriever) RetrievePersonSweepContext(ctx context.Context, reque
 		candidates, err = r.archive.ListPersonSweepHistoricalCandidates(ctx, HistoricalCandidateRequest{
 			PersonID: request.PersonID, SourceClasses: append([]SourceClass(nil), request.SourceClasses...),
 			SourceSince: request.SourceSince, SourceUntil: request.SourceUntil, Limit: candidateLimit,
+			IncludeNativeOwner: request.IncludeNativeOwner,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("list person sweep candidates: %w", err)

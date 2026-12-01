@@ -382,6 +382,8 @@ func TestBuildBriefWindowReachesPersonMessagesBehindOwnerHeavyTraffic(t *testing
 	require.Len(archive.candidateCalls, 1)
 	assert.True(archive.candidateCalls[0].AuthoredByPerson,
 		"the listing filters authorship instead of leaving it to the window")
+	assert.True(archive.candidateCalls[0].IncludeNativeOwner,
+		"the brief listing opts into native-owner messages explicitly")
 	assert.Equal(request.MaxItems*briefCandidateHeadroom, archive.candidateCalls[0].Limit)
 }
 
