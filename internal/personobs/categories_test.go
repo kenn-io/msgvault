@@ -6,14 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestCategorySpecial(t *testing.T) {
-	assertions := assert.New(t)
-	assertions.True(CategoryHealth.Special())
-	assertions.False(CategoryFinances.Special())
-	assertions.False(CategoryLegalProceedings.Special())
-	assertions.False(Category("unknown").Special())
-}
-
 func TestDetectCategories(t *testing.T) {
 	for _, tt := range []struct {
 		text  string

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -45,9 +46,9 @@ func TestPersonObservationsHTTPRoundTrip(t *testing.T) {
 	require.Equal(http.StatusOK, decision.Code, decision.Body.String())
 	var result map[string]json.RawMessage
 	require.NoError(json.Unmarshal(decision.Body.Bytes(), &result))
-	assert.Equal(json.RawMessage(fmt.Sprint(row.ID)), result["id"])
+	assert.JSONEq(strconv.FormatInt(row.ID, 10), string(result["id"]))
 	assert.NotEmpty(result["updated_at"])
-	assert.Equal(json.RawMessage(`"reject"`), result["action"])
+	assert.JSONEq(`"reject"`, string(result["action"]))
 	assert.Len(result, 3)
 	for _, field := range []string{"content", "content_key", "subject_ref", "categories", "confidence_bp", "valid_from", "valid_until", "occurs_on", "mention_count", "supported_count", "first_seen_at", "last_seen_at"} {
 		assert.NotContains(result, field)

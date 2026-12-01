@@ -69,7 +69,6 @@ func TestObservationSplitRejectsUnknownCitationRecoveryVersion(t *testing.T) {
 func TestObservationOwnerCitationsSurviveMergeAndSplit(t *testing.T) {
 	for _, name := range []string{"ObservationOwnerCitationsSurviveMergeAndSplit", "ObservationMergeOwnerReinforcedByMachineRetainsCitationSummaries", "ObservationMergeConvertsPinnedExplicitMachineRow"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationOwnerCitationsSurviveMergeAndSplit":
 				f, in, generation := observationBatchFixture(t, "I run")
@@ -150,7 +149,6 @@ func TestObservationOwnerCitationsSurviveMergeAndSplit(t *testing.T) {
 func TestObservationSplitSuppressionFollowsDecisionTarget(t *testing.T) {
 	for _, name := range []string{"ObservationSplitSuppressionFollowsDecisionTarget", "ObservationSplitRestoresPostMergeRejectionSuppressionToAbsorbedPerson", "ObservationSplitRestoresAPIDecisionRejectionToAbsorbedPerson", "ObservationSplitRestoresAPIForgottenSuppressionWithoutEvents", "ObservationSplitDecisionWithPriorSameKeyRejections", "ObservationSplitPreservesSurvivorSuppressionAfterPostMergeRejection"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationSplitSuppressionFollowsDecisionTarget":
 				for _, absorbedTarget := range []bool{false, true} {
@@ -318,7 +316,6 @@ func TestObservationSplitSuppressionFollowsDecisionTarget(t *testing.T) {
 func TestObservationSplitKeepsClearedForgottenCollision(t *testing.T) {
 	for _, name := range []string{"ObservationSplitKeepsClearedForgottenCollision", "ObservationSplitDoesNotRestoreClearedAPISuppression"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationSplitKeepsClearedForgottenCollision":
 				f, in, _ := observationBatchFixture(t, "I run")

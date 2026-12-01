@@ -286,7 +286,6 @@ func TestObservationCounterPremiseCategoryPropagatesToExistingContradiction(t *t
 	var events int
 	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='sensitivity-changed'`), contradictionID).Scan(&events))
 	assert.Equal(1, events)
-
 }
 
 func observationNewSupport(t *testing.T, f personSweepJournalFixture, name, text string) personobs.SupportInput {

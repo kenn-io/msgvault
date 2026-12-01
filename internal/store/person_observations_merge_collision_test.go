@@ -262,7 +262,6 @@ func TestObservationSplitEndDoesNotCreateSuppression(t *testing.T) {
 func TestObservationSplitPreservesReaffirmedSensitivityWithoutCategories(t *testing.T) {
 	for _, name := range []string{"ObservationSplitPreservesReaffirmedSensitivityWithoutCategories", "ObservationSplitPreservesMergeAddedCategoryAfterReinforcement", "ObservationSplitRetainsIndependentMachineSensitivity"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "ObservationSplitPreservesReaffirmedSensitivityWithoutCategories":
 				assert := assert.New(t)

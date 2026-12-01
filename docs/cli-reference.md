@@ -4186,7 +4186,7 @@ the inspected `updated_at` value with `--expected-updated-at`.
 
 See [person observations](usage/people-observations.md) for action semantics,
 category handling, and suppression behavior. These commands need API schema
-3.25.0 or newer.
+5.35.0 or newer.
 
 ### person enrichment
 

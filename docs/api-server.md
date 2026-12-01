@@ -505,7 +505,7 @@ API returns `409 person_uid_ambiguous`.
 
 ### Person observations
 
-API schema 3.25.0 adds owner-only statements about saved people. Observations
+API schema 5.35.0 adds owner-only statements about saved people. Observations
 never update profile fields. Delegated tokens receive `401 unauthorized` on
 all observation and suppression routes.
 

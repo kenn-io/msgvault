@@ -109,7 +109,6 @@ func TestOwnerObservationDecisions(t *testing.T) {
 func TestAddOwnerObservationAdoptsMachineRow(t *testing.T) {
 	for _, name := range []string{"AddOwnerObservationAdoptsExistingMachineRow", "OwnerObservationAdoptionUsesOwnerMetadata", "AddOwnerObservationAdoptionRetainsCitationCounts", "ObservationOwnerAdoptionRetainsCitations", "AddOwnerObservationAdoptsExistingMachineRowAfterEvidenceWithdrawn"} {
 		t.Run(name, func(t *testing.T) {
-
 			switch name {
 			case "AddOwnerObservationAdoptsExistingMachineRow":
 				assert := assert.New(t)

@@ -48,6 +48,3 @@ func (c Category) Valid() bool {
 	}
 	return false
 }
-func (c Category) Special() bool {
-	return c.Valid() && c != CategoryFinances && c != CategoryLegalProceedings
-}

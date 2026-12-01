@@ -387,8 +387,8 @@ func observationSplitSnapshotRow(row personMergeSnapshotRow) personMergeSnapshot
 	}
 	row.Columns = append([]personMergeSnapshotColumn(nil), row.Columns...)
 	for i, column := range row.Columns {
-		// All absorbed citations belonged to the discarded ledger. Owner rows
-		// keep their assertion but cannot recover its old citation projections.
+		// Reset summaries from the discarded ledger. Retained citations rebuild
+		// mention counts and dates after the observation is restored.
 		switch column.Name {
 		case "first_seen_at", "last_seen_at":
 			row.Columns[i].Value = personMergeSnapshotValue{Kind: personMergeSnapshotNull}
