@@ -204,3 +204,27 @@ func TestImportMaildirFolderNamedLikeFlagLabel(t *testing.T) {
 	require.NoError(rows.Err())
 	assert.Equal([]string{"TRASH", "UNREAD"}, labels)
 }
+
+func TestImportMaildirResumeAfterLastMailboxRemoved(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "mail")
+	mailbox := filepath.Join(root, "Inbox")
+	email.Maildir(t, mailbox)
+	require.NoError(t, os.WriteFile(filepath.Join(mailbox, "new", "message"), []byte("Subject: One\r\n\r\nbody"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	opts := MaildirImportOptions{Identifier: "resume@example.test"}
+	_, err := ImportMaildir(ctx, st, root, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, os.RemoveAll(mailbox))
+	resumed, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.True(t, resumed.WasResumed)
+	assert.Zero(t, resumed.MessagesAdded)
+	latest, err := st.GetLatestSync(resumed.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", latest.Status)
+	opts.NoResume = true
+	_, err = ImportMaildir(t.Context(), st, root, opts)
+	assert.ErrorContains(t, err, "no Maildir mailboxes")
+}

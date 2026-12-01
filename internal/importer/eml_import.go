@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/eml"
+	"go.kenn.io/msgvault/internal/maildir"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
@@ -130,7 +131,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 
 	started := time.Now()
 	mailboxes, err := layout.discover(root)
-	if err != nil {
+	discoveryErr := err
+	if err != nil && !errors.Is(err, eml.ErrNoMailboxes) && !errors.Is(err, maildir.ErrNoMailboxes) {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", err)
 	}
 	absRoot, err := filepath.Abs(root)
@@ -188,6 +190,9 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.WasResumed = true
 		}
 	}
+	if discoveryErr != nil && !summary.WasResumed {
+		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
+	}
 	syncID, err = execution.StartSyncContext(ownershipCtx, "import-"+layout.sourceType, "")
 	if err != nil {
 		return nil, fmt.Errorf("start directory import: %w", err)
@@ -203,7 +208,10 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 
 	lastBox := startBox
-	lastPath := mailboxes[startBox].Path
+	lastPath := ""
+	if len(mailboxes) > 0 {
+		lastPath = mailboxes[startBox].Path
+	}
 	lastFile := ""
 	if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, &checkpoint); err != nil {
 		failSync(err.Error())

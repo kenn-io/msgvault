@@ -2,11 +2,15 @@
 package maildir
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// ErrNoMailboxes means discovery found no mailboxes.
+var ErrNoMailboxes = errors.New("no Maildir mailboxes (cur, new, tmp) found")
 
 // Mailbox contains the delivered files and archive label of one Maildir.
 type Mailbox struct {
@@ -97,7 +101,7 @@ func Discover(root string) ([]Mailbox, error) {
 		return nil, fmt.Errorf("discover Maildir: %w", err)
 	}
 	if len(boxes) == 0 {
-		return nil, fmt.Errorf("no Maildir mailboxes (cur, new, tmp) found under %q", root)
+		return nil, fmt.Errorf("%w under %q", ErrNoMailboxes, root)
 	}
 	return boxes, nil
 }

@@ -324,7 +324,7 @@ func TestImportEMLDirResumeRescansFilesBeforeCheckpoint(t *testing.T) {
 	assert.Equal(2, messageCount)
 }
 
-func TestImportEMLDirResumeAfterMailboxTreeChanges(t *testing.T) {
+func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
 	for _, change := range []string{"added", "removed"} {
 		t.Run(change, func(t *testing.T) {
 			st, tmp := openTestStore(t)
@@ -456,4 +456,37 @@ func TestRelayedSenderNamesAfterImport(t *testing.T) {
 		requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT p.display_name FROM messages m JOIN participants p ON p.id=m.sender_id WHERE m.source_message_id=?`, id).Scan(&name))
 		assertions.Equal(want, name, id)
 	}
+}
+
+func TestImportEMLDirResumeAfterLastMailboxRemoved(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "MailMate")
+	mailbox := filepath.Join(root, "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0o700))
+	writeTestEML(t, filepath.Join(mailbox, "1.eml"), "One")
+	ctx, cancel := context.WithCancel(t.Context())
+	opts := EMLImportOptions{Identifier: "resume@example.test", CheckpointInterval: 1}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
+		cancel()
+		return err
+	}
+	first, err := ImportEMLDir(ctx, st, root, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, int64(1), first.MessagesAdded)
+	require.NoError(t, os.RemoveAll(mailbox))
+	opts.IngestFunc = nil
+	resumed, err := ImportEMLDir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.True(t, resumed.WasResumed)
+	assert.Zero(t, resumed.MessagesAdded)
+	latest, err := st.GetLatestSync(resumed.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusCompleted, latest.Status)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 1, count)
+	opts.NoResume = true
+	_, err = ImportEMLDir(t.Context(), st, root, opts)
+	assert.ErrorContains(t, err, "no .eml files found")
 }
