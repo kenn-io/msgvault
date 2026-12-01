@@ -1125,9 +1125,7 @@ when no version is stored.
   "boundary": {
     "event_memory_version": 1,
     "event_memory": [
-      {"highlight": {"text": "their interview", "speaker": "person", "evidence_ids": ["evidence:..."], "observed_at": "2026-08-29", "confidence_basis_points": 700,
-        "life_event": {"date": "2026-09-02", "anchor_id": "evidence:...", "quote": "I have an interview on September 2.", "question": "How did the interview go?", "resolution": null, "state": "upcoming"}},
-       "sources": [{"source_lane": "conversation_text", "source_id": 21, "message_id": 4411, "attachment_id": 0, "source_message_id": "example-message", "occurrence_key": "", "chunk_key": "", "span_start": 0, "span_end": 0}]}
+      {"sources": [{"source_lane": "conversation_text", "source_id": 21, "message_id": 4411, "attachment_id": 0, "source_message_id": "example-message", "occurrence_key": "", "chunk_key": "", "span_start": 0, "span_end": 0}]}
     ],
     "admission_through_event_time": "2026-08-29T18:41:55Z",
     "next_event_at": "2026-09-03T00:00:00Z",
@@ -1165,8 +1163,9 @@ archive items the brief used as a whole, with `evidence_supported: false` once a
 later status event invalidates an item's source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
-boundary contains retained event memory, its source references, the admission
-watermark, and the next scheduled event transition when present. See
+boundary contains retained event source references, the admission watermark,
+and the next scheduled event transition when present. Event prose lives in
+`structured`; known-version boundaries omit the duplicate stored highlight. See
 [People briefs](usage/people-briefs.md) for event states and retention limits.
 
 ---

@@ -443,7 +443,7 @@ func sanitizeBriefHighlight(highlight *peoplesweep.BriefHighlight) {
 	}
 }
 
-// sanitizedPersonBriefBoundary sanitizes event prose in the response only.
+// sanitizedPersonBriefBoundary omits duplicate prose from known stored boundaries.
 func sanitizedPersonBriefBoundary(raw jsontext.Value) jsontext.Value {
 	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return personBriefJSON(raw)
@@ -451,9 +451,6 @@ func sanitizedPersonBriefBoundary(raw jsontext.Value) jsontext.Value {
 	var boundary peoplesweep.BriefBoundary
 	if err := json.Unmarshal(raw, &boundary); err != nil || boundary.EventMemoryVersion > 1 {
 		return personBriefJSON(raw)
-	}
-	for index := range boundary.EventMemory {
-		sanitizeBriefHighlight(&boundary.EventMemory[index].Highlight)
 	}
 	encoded, err := json.Marshal(boundary, json.Deterministic(true))
 	if err != nil {

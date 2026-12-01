@@ -171,9 +171,12 @@ func TestPersonSweepEventAtLastJSONDatePreservesBoundaryAndMemory(t *testing.T) 
 	assert.False(boundary.AdmissionThroughEventTime.IsZero())
 	assert.Nil(boundary.NextEventAt)
 	require.Len(boundary.EventMemory, 1)
-	require.NotNil(boundary.EventMemory[0].Highlight.LifeEvent)
-	require.NotNil(boundary.EventMemory[0].Highlight.LifeEvent.Date)
-	assert.Equal("9999-12-31", *boundary.EventMemory[0].Highlight.LifeEvent.Date)
+	var output peoplesweep.BriefOutput
+	require.NoError(json.Unmarshal(stored.Structured, &output))
+	require.Len(output.Highlights, 1)
+	require.NotNil(output.Highlights[0].LifeEvent)
+	require.NotNil(output.Highlights[0].LifeEvent.Date)
+	assert.Equal("9999-12-31", *output.Highlights[0].LifeEvent.Date)
 	require.Len(boundary.EventMemory[0].Sources, 1)
 
 	f.runner.candidate = func(map[string]any) json.RawMessage { return emptyEventBrief() }
@@ -461,6 +464,9 @@ func TestPersonSweepEventCapacityPreservesCurrent(t *testing.T) {
 				required.Equal(message, last.MessageID)
 			}
 			if tc.byteLimit {
+				eligibility, enrolled, err := st.PersonSweepBriefEligibility(t.Context(), person)
+				required.NoError(err)
+				required.True(enrolled)
 				profile, err := f.worker.Config.Profile()
 				required.NoError(err)
 				catalog, err := st.BuildPersonFactCatalogContext(t.Context(), profile.AllowSensitive)
@@ -473,7 +479,7 @@ func TestPersonSweepEventCapacityPreservesCurrent(t *testing.T) {
 					OverlapItems:     f.worker.Config.Brief.OverlapItems,
 					MaxOutputTokens:  f.worker.Config.Brief.MaxOutputTokens,
 					MaxRenderedRunes: f.worker.Config.Brief.MaxRenderedRunes,
-					ThroughSequence:  through, Previous: &boundary,
+					ThroughSequence:  through, Previous: eligibility.Boundary,
 				}
 				// The saved boundary describes the earlier, larger packet. Measure
 				// the actual one-item replay, including its retained event context.
