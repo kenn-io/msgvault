@@ -15,6 +15,23 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
+  it('does not retry a query timeout after the upgrade finishes', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503 }));
+    const api = createExploreAPI(createAPIClient(fetchFn));
+    await expect(api.explore({ filters: [], presentation: 'table' })).rejects.toThrow();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending-upgrade timeout retry', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }));
+    const controller = new AbortController();
+    const api = createExploreAPI(createAPIClient(fetchFn));
+    const request = api.explore({ filters: [], presentation: 'table' }, controller.signal);
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(request).rejects.toThrow();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
   it('keeps public TypeScript file metadata strings required and non-nullable', () => {
     expect(generatedFileStringContract).toEqual([true, true, true, true]);
   });

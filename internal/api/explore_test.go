@@ -139,6 +139,32 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
+func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
+	srv, st, _ := liveExploreTestServer(t)
+	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<69)
+	 INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT n,1,'page-' || n,1,'email','2026-07-01T00:00:00Z' FROM ids`)
+	require.NoError(t, err)
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":50}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.Len(t, page.Rows, 50)
+	require.NotEmpty(t, page.NextCursor)
+	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+	var second ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &second))
+	require.Len(t, second.Rows, 12)
+	keys := make(map[string]struct{}, 62)
+	for _, row := range append(page.Rows, second.Rows...) {
+		keys[row.Key] = struct{}{}
+	}
+	assert.Len(t, keys, 62)
+	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"filters":[{"dimension":"source","values":["1"]}],"cursor":"`+page.NextCursor+`"}`)
+	assert.Equal(t, http.StatusBadRequest, changed.Code, changed.Body.String())
+	assert.Contains(t, changed.Body.String(), "invalid_cursor")
+}
+
 func liveExploreTestServer(t *testing.T) (*Server, *store.Store, string) {
 	t.Helper()
 	requirements := require.New(t)

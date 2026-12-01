@@ -926,6 +926,9 @@ func (s *Server) writeExploreFilterError(w http.ResponseWriter, err error, fallb
 }
 
 func canonicalScopedExploreHash(request ExploreHTTPRequest, scope *ExploreFilter) string {
+	// A cursor identifies the filtered result and offset, so clients can
+	// change the number of rows requested on a subsequent page.
+	request.Limit = 0
 	if scope == nil {
 		return canonicalExploreHash(request)
 	}

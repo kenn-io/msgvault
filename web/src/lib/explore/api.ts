@@ -48,6 +48,15 @@ function isCacheUnavailable(value: unknown): value is ExploreCacheUnavailable {
     typeof candidate.recovery_action === 'string'
   );
 }
+
+function waitForUpgradeRetry(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(signal?.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, 1000);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 function normalize(data: ExploreResponse): ExploreResult {
   return {
     rows: data.rows,
@@ -163,16 +172,22 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
   return {
     async explore(predicate, signal) {
       const options = { ...client, signal };
-      const { data, error, response } = await (scope?.kind === 'person'
-        ? getParticipantTimeline({ id: scope.id }, predicate, options)
-        : scope?.kind === 'domain'
-          ? getDomainTimeline({ domain: scope.domain }, predicate, options)
-          : generatedExplore(predicate, options));
-      if (data) return { status: 'ready', result: normalize(data) };
-      if (response.status === 503 && isCacheUnavailable(error)) {
-        return { status: 'unavailable', unavailable: error };
+      for (;;) {
+        const { data, error, response } = await (scope?.kind === 'person'
+          ? getParticipantTimeline({ id: scope.id }, predicate, options)
+          : scope?.kind === 'domain'
+            ? getDomainTimeline({ domain: scope.domain }, predicate, options)
+            : generatedExplore(predicate, options));
+        if (data) return { status: 'ready', result: normalize(data) };
+        if (response.status === 503 && isCacheUnavailable(error)) {
+          return { status: 'unavailable', unavailable: error };
+        }
+        if (response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
+          await waitForUpgradeRetry(signal);
+          continue;
+        }
+        throw new ExploreAPIError(response.status, error);
       }
-      throw new ExploreAPIError(response.status, error);
     },
     async groups(predicate, dimension, signal) {
       const body = {

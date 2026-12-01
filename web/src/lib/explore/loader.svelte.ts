@@ -200,7 +200,7 @@ export class ExploreLoader {
           (this.pageGrouping = grouping[0]!), controller.signal
         )
         : this.api.groups(predicate, (this.pageGrouping = grouping[0]!), controller.signal))
-      : this.api.explore({ ...predicate, grouping: undefined, presentation: 'table' }, controller.signal);
+      : this.api.explore({ ...predicate, grouping: undefined, presentation: 'table', limit: Math.min(predicate.limit ?? 500, 50) }, controller.signal);
     void request
       .then((loaded) => {
         if (generation !== this.requestGeneration) return;
