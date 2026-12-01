@@ -122,8 +122,8 @@ const (
 // message ID the hidden text backfill committed, so an interrupted run resumes.
 const hiddenTextBackfillCursorKey = "hidden_text_backfill_cursor"
 
-// backfillMessagesHiddenText walks message IDs in bounded transactions. Bodies
-// are streamed with their IDs, and only non-empty HTML reaches the detector.
+// backfillMessagesHiddenText walks non-empty HTML bodies in bounded transactions.
+// Bodies are streamed in message-ID order, one at a time.
 // Each batch commits its last ID with its flags, and the next run continues
 // after it. content_changed_at stays unchanged; PostgreSQL's blanket
 // last_modified and embedding triggers still run on flag updates.
@@ -145,14 +145,14 @@ func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
 	var checked, flagged int64
 	for {
 		// The first batch has no lower bound, since zero and negative IDs are legal.
-		query := `SELECT m.id, b.body_html FROM messages m
-			LEFT JOIN message_bodies b ON b.message_id = m.id AND b.body_html <> ''
-			ORDER BY m.id LIMIT ?`
+		query := `SELECT b.message_id, b.body_html FROM message_bodies b
+			WHERE b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+			ORDER BY b.message_id LIMIT ?`
 		args := []any{batchSize}
 		if haveCursor {
-			query = `SELECT m.id, b.body_html FROM messages m
-				LEFT JOIN message_bodies b ON b.message_id = m.id AND b.body_html <> ''
-				WHERE m.id > ? ORDER BY m.id LIMIT ?`
+			query = `SELECT b.message_id, b.body_html FROM message_bodies b
+				WHERE b.message_id > ? AND b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+				ORDER BY b.message_id LIMIT ?`
 			args = []any{afterID, batchSize}
 		}
 		var ids []int64
