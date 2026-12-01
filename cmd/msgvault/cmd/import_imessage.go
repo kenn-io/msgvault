@@ -478,7 +478,7 @@ func printImessageSummary(
 	}
 	elapsed := time.Since(startTime)
 	fmt.Println()
-	fmt.Println("iMessage import summary:")
+	fmt.Println("iMessage import complete!")
 	fmt.Printf("  Duration:         %s\n", elapsed.Round(time.Second))
 	fmt.Printf("  Messages:         %d imported, %d added, %d updated\n", summary.MessagesImported, summary.MessagesAdded, summary.MessagesUpdated)
 	fmt.Printf("  Conversations:    %d\n", summary.ConversationsImported)
