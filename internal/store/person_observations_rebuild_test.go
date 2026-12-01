@@ -6,6 +6,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
+	"strings"
 	"testing"
 )
 
@@ -53,10 +54,19 @@ func TestObservationRetainedCitationsRequireCurrentSource(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			f, in, generation := observationBatchFixture(t, "I run")
 			id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+			applyObservationInput(t, f.store, in, generation)
 			_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
 			require.NoError(t, err)
 			merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
-			require.NotEmpty(t, observationGet(t, f.store, id).Evidence)
+			before := observationGet(t, f.store, id)
+			require.NotEmpty(t, before.Evidence)
+			var reinforced bool
+			for _, event := range before.Events {
+				if event.Event == "reinforced" && strings.Contains(event.Detail, "I run") {
+					reinforced = true
+				}
+			}
+			require.True(t, reinforced)
 			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
 			require.NoError(t, err)
 			switch change {
@@ -70,9 +80,17 @@ func TestObservationRetainedCitationsRequireCurrentSource(t *testing.T) {
 				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "updates.example.test", ref.MessageID)
 			}
 			require.NoError(t, err)
-			assert.Empty(t, observationGet(t, f.store, id).Evidence)
+			detail := observationGet(t, f.store, id)
+			assert.Empty(t, detail.Evidence)
+			for _, event := range detail.Events {
+				assert.NotContains(t, event.Detail, "I run")
+			}
 			observationSplit(t, f.store, merge, f.aliceID)
-			assert.Empty(t, observationGet(t, f.store, id).Evidence)
+			detail = observationGet(t, f.store, id)
+			assert.Empty(t, detail.Evidence)
+			for _, event := range detail.Events {
+				assert.NotContains(t, event.Detail, "I run")
+			}
 		})
 	}
 }

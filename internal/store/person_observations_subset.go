@@ -54,6 +54,7 @@ func copySubsetOwnerObservations(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = rows.Close() }()
 	type sourceRow struct {
 		id  int64
 		raw string
@@ -166,6 +167,7 @@ func filterSubsetObservationEventQuotes(ctx context.Context, tx *sql.Tx, id int6
 	if err != nil {
 		return err
 	}
+	defer func() { _ = rows.Close() }()
 	details := map[int64]string{}
 	for rows.Next() {
 		var eventID int64
@@ -184,25 +186,11 @@ func filterSubsetObservationEventQuotes(ctx context.Context, tx *sql.Tx, id int6
 		return err
 	}
 	for eventID, raw := range details {
-		var detail struct {
-			Quotes         []string `json:"quotes"`
-			OwnerAssertion bool     `json:"owner_assertion,omitempty"`
-		}
-		if err := json.Unmarshal([]byte(raw), &detail); err != nil {
-			return fmt.Errorf("decode subset observation event: %w", err)
-		}
-		kept := detail.Quotes[:0]
-		for _, quote := range detail.Quotes {
-			if quotes[quote] {
-				kept = append(kept, quote)
-			}
-		}
-		detail.Quotes = kept
-		encoded, err := json.Marshal(detail)
+		encoded, err := filterObservationEventQuotes(raw, quotes)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_observation_events SET detail=? WHERE id=?`, string(encoded), eventID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE person_observation_events SET detail=? WHERE id=?`, encoded, eventID); err != nil {
 			return err
 		}
 	}

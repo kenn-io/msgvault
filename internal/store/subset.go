@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1478,10 +1479,8 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 	if err != nil {
 		return false, fmt.Errorf("verify person merge packet %d snapshot: %w", mergeID, err)
 	}
-	for _, row := range snapshot.Rows {
-		if subsetObservationSnapshotNeedsLedger(row) {
-			return false, nil
-		}
+	if slices.ContainsFunc(snapshot.Rows, subsetObservationSnapshotNeedsLedger) {
+		return false, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT table_name, current_row_id, current_row_key,
 		action, provenance_kind, split_id, snapshot_path, post_merge_row_json

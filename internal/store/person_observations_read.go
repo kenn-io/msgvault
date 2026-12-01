@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -271,6 +272,12 @@ func (s *Store) GetPersonObservation(ctx context.Context, id int64) (personobs.D
 		if err := rows.Close(); err != nil {
 			return err
 		}
+		quotes := map[string]bool{}
+		for _, citation := range detail.Evidence {
+			if citation.Exclusion == "" {
+				quotes[citation.Quote] = true
+			}
+		}
 		rows, err = tx.QueryContext(ctx, `SELECT id,observation_id,event,actor,detail,created_at FROM person_observation_events WHERE observation_id=? ORDER BY id`, id)
 		if err != nil {
 			return err
@@ -281,6 +288,13 @@ func (s *Store) GetPersonObservation(ctx context.Context, id int64) (personobs.D
 			if err := rows.Scan(&event.ID, &event.ObservationID, &event.Event, &event.Actor, &event.Detail, &created); err != nil {
 				_ = rows.Close()
 				return err
+			}
+			if event.Event == "reinforced" {
+				event.Detail, err = filterObservationEventQuotes(event.Detail, quotes)
+				if err != nil {
+					_ = rows.Close()
+					return err
+				}
 			}
 			event.CreatedAt = created.Time
 			detail.Events = append(detail.Events, event)
@@ -329,4 +343,25 @@ func (s *Store) PersonObservationLayout(ctx context.Context, personID int64) (pe
 		}
 	}
 	return layout, rows.Err()
+}
+
+// Reinforcement history exposes only quotes still available through evidence.
+// Keep assertion provenance even when its supporting source is unavailable.
+func filterObservationEventQuotes(raw string, quotes map[string]bool) (string, error) {
+	var detail struct {
+		Quotes         []string `json:"quotes"`
+		OwnerAssertion bool     `json:"owner_assertion,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(raw), &detail); err != nil {
+		return "", fmt.Errorf("decode observation event: %w", err)
+	}
+	kept := detail.Quotes[:0]
+	for _, quote := range detail.Quotes {
+		if quotes[quote] {
+			kept = append(kept, quote)
+		}
+	}
+	detail.Quotes = kept
+	encoded, err := json.Marshal(detail)
+	return string(encoded), err
 }
