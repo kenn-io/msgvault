@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -143,18 +144,45 @@ func (c *Client) Close() error {
 
 // dateFilter uses the same per-row timestamp threshold as appleTimestampToTime.
 func (c *Client) dateFilter(col string) (string, []any) {
-	nano := fmt.Sprintf("(%[1]s > %[2]d OR %[1]s < -%[2]d)", col, appleNanosecondThreshold)
-	// SQLite integer division truncates toward zero; normalize negative fractions.
-	date := fmt.Sprintf("(CASE WHEN %[2]s THEN %[1]s / 1000000000 - (%[1]s %% 1000000000 < 0) ELSE %[1]s END, CASE WHEN %[2]s THEN (%[1]s %% 1000000000 + 1000000000) %% 1000000000 ELSE 0 END)", col, nano)
 	var clause string
 	var args []any
-	if !c.afterDate.IsZero() {
-		clause += " AND " + date + " >= (?, ?)"
-		args = append(args, timeToAppleTimestamp(c.afterDate, false), c.afterDate.Nanosecond())
-	}
-	if !c.beforeDate.IsZero() {
-		clause += " AND " + date + " < (?, ?)"
-		args = append(args, timeToAppleTimestamp(c.beforeDate, false), c.beforeDate.Nanosecond())
+	for _, bound := range []struct {
+		date  time.Time
+		after bool
+	}{{c.afterDate, true}, {c.beforeDate, false}} {
+		if bound.date.IsZero() {
+			continue
+		}
+		op := "<"
+		if bound.after {
+			op = ">="
+		}
+		seconds := timeToAppleTimestamp(bound.date, false)
+		if bound.date.Nanosecond() != 0 {
+			seconds++
+		}
+		parts := []string{fmt.Sprintf("(%[1]s BETWEEN -%[2]d AND %[2]d AND %[1]s %[3]s ?)", col, appleNanosecondThreshold, op)}
+		args = append(args, seconds)
+		minNano := time.Unix(appleEpochOffset+math.MinInt64/1_000_000_000, math.MinInt64%1_000_000_000)
+		maxNano := time.Unix(appleEpochOffset+math.MaxInt64/1_000_000_000, math.MaxInt64%1_000_000_000)
+		below := !bound.date.After(minNano)
+		above := bound.date.After(maxNano)
+		if !(bound.after && above || !bound.after && below) {
+			comparison := ""
+			if !(bound.after && below || !bound.after && above) {
+				comparison = " AND " + col + " " + op + " ?"
+				sec := timeToAppleTimestamp(bound.date, false)
+				var nano int64
+				if sec < 0 {
+					nano = (sec+1)*1e9 + int64(bound.date.Nanosecond()) - 1e9
+				} else {
+					nano = sec*1e9 + int64(bound.date.Nanosecond())
+				}
+				args = append(args, nano, nano)
+			}
+			parts = append(parts, fmt.Sprintf("(%s < -%d%s)", col, appleNanosecondThreshold, comparison), fmt.Sprintf("(%s > %d%s)", col, appleNanosecondThreshold, comparison))
+		}
+		clause += " AND (" + strings.Join(parts, " OR ") + ")"
 	}
 	return clause, args
 }

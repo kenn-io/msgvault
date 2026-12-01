@@ -503,6 +503,10 @@ func TestImportDateFiltersBoundaries(t *testing.T) {
 		{"negative fraction before", -1_500_000_000_001, WithBeforeDate(time.Unix(appleEpochOffset-1500, 0)), 1},
 		{"negative fraction after", -1_500_000_000_001, WithAfterDate(time.Unix(appleEpochOffset-1500, 0)), 0},
 		{"positive fraction inclusive", 1_500_000_000_001, WithAfterDate(time.Unix(appleEpochOffset+1500, 1)), 1},
+		{"minimum nano inclusive", math.MinInt64 + 1, WithAfterDate(time.Unix(appleEpochOffset+math.MinInt64/1_000_000_000, math.MinInt64%1_000_000_000+1)), 1},
+		{"minimum nano before", math.MinInt64 + 1, WithBeforeDate(time.Unix(appleEpochOffset+math.MinInt64/1_000_000_000, math.MinInt64%1_000_000_000+1)), 0},
+		{"maximum nano inclusive", math.MaxInt64 - 1, WithAfterDate(time.Unix(appleEpochOffset+math.MaxInt64/1_000_000_000, math.MaxInt64%1_000_000_000-1)), 1},
+		{"maximum nano before", math.MaxInt64 - 1, WithBeforeDate(time.Unix(appleEpochOffset+math.MaxInt64/1_000_000_000, math.MaxInt64%1_000_000_000-1)), 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
