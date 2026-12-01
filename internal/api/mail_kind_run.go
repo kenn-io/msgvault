@@ -98,15 +98,13 @@ func (s *Server) handleMailKindRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	worker := mailkindworker.Worker{Store: st, Config: s.cfg.Mail.KindClassification,
-		Endpoint: s.mailKindEndpoint, BeginMutation: s.beginMailKindMutation}
+		Endpoint: s.mailKindEndpoint, BeginMutation: s.beginMutation("mail kind policy")}
 	counts, err := worker.Run(r.Context(), limit, ids)
 	response := MailKindRunResponse{Counts: counts, Warning: mailKindWarning}
 	if err != nil {
 		response.Blocker = "classification_stopped"
 		if errors.Is(err, mailkindworker.ErrConsentRequired) {
 			response.Blocker = "consent_required"
-		} else if errors.Is(err, errMailKindGateBusy) {
-			response.Blocker = "archive_busy"
 		}
 	}
 	writeJSON(w, http.StatusOK, response)

@@ -55,6 +55,9 @@ func TestMailKindRunThroughGeneratedClient(t *testing.T) {
 			return
 		}
 		assert.Equal(t, "Your purchase has been paid.", request.State.Excerpt)
+		if requests.Load() == 2 {
+			gate.StartDrain() // Provider dispatch succeeds; the subsequent local write must be refused.
+		}
 		_, _ = w.Write([]byte(`{"model":"jev-1.13.0","answers":{"transactional":{"type":"noul","noul":0.95},"kind":{"type":"choice","choice":"receipt","confidence":0.2,"probabilities":{"order":0,"shipment":0,"receipt":0.9,"invoice":0.1,"flight":0,"lodging":0,"reservation":0,"event_ticket":0,"subscription":0,"other":0}}}}`))
 	}))
 	defer provider.Close()
@@ -82,6 +85,14 @@ func TestMailKindRunThroughGeneratedClient(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, response.StatusCode)
 		assert.Zero(t, requests.Load())
 	}
+	releaseBatch, err := st.BeginMailKindBatchContext(t.Context())
+	require.NoError(t, err)
+	busy, err := client.ClassifyMailKind(t.Context(), fingerprint, &limit, []int64{id})
+	releaseBatch()
+	require.NoError(t, err)
+	require.NotNil(t, busy.Blocker)
+	assert.Equal(t, "classification_stopped", *busy.Blocker)
+	assert.Zero(t, requests.Load())
 	result, err := client.ClassifyMailKind(t.Context(), fingerprint, &limit, []int64{id})
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, result.Labeled)
@@ -89,6 +100,15 @@ func TestMailKindRunThroughGeneratedClient(t *testing.T) {
 	assert.Contains(t, result.Warning, "untrusted")
 	assert.Nil(t, result.Blocker)
 	assert.EqualValues(t, 1, requests.Load())
+	_, nextID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture@example.test", "classify-2", "Purchase notice", "Your purchase has been paid.")
+	require.NoError(t, err)
+	stopped, err := client.ClassifyMailKind(t.Context(), fingerprint, &limit, []int64{nextID})
+	require.NoError(t, err)
+	require.NotNil(t, stopped.Blocker)
+	assert.Equal(t, "classification_stopped", *stopped.Blocker)
+	assert.EqualValues(t, 1, stopped.Classified)
+	assert.Zero(t, stopped.Labeled)
+	assert.EqualValues(t, 2, requests.Load())
 }
 
 func TestMailKindRunUsesProtectiveDeadline(t *testing.T) {

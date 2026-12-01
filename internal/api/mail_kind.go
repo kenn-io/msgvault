@@ -158,12 +158,12 @@ func (s *Server) handleMailKindConsentDecision(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusConflict, "disclosure_changed", "Read the current enabled disclosure before deciding")
 			return
 		}
-		_, changed, err = st.GrantMailKindConsentContext(r.Context(), *status.Disclosure, "local_operator", s.beginMailKindMutation)
+		_, changed, err = st.GrantMailKindConsentContext(r.Context(), *status.Disclosure, "local_operator", s.beginMutation("mail kind policy"))
 	} else {
-		changed, err = st.RevokeMailKindConsentContext(r.Context(), body.DisclosureFingerprint, "local_operator", s.beginMailKindMutation)
+		changed, err = st.RevokeMailKindConsentContext(r.Context(), body.DisclosureFingerprint, "local_operator", s.beginMutation("mail kind policy"))
 	}
 	if err != nil {
-		if errors.Is(err, errMailKindGateBusy) {
+		if errors.Is(err, errMutationGateBusy) {
 			writeOperationGateBusy(w, r, s.operationGate)
 			return
 		}
@@ -171,17 +171,4 @@ func (s *Server) handleMailKindConsentDecision(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, http.StatusOK, MailKindConsentResponse{DisclosureFingerprint: body.DisclosureFingerprint, ConsentActive: grant, Changed: changed})
-}
-
-var errMailKindGateBusy = errors.New("archive is busy or shutting down")
-
-func (s *Server) beginMailKindMutation(ctx context.Context) (func(), error) {
-	if s.operationGate == nil {
-		return func() {}, nil
-	}
-	done, ok := beginGateWorkBounded(ctx, s.operationGate, "mail kind policy")
-	if !ok {
-		return nil, errMailKindGateBusy
-	}
-	return done, nil
 }

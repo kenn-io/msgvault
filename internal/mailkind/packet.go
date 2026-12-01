@@ -162,32 +162,27 @@ func htmlText(body string) (string, bool) {
 			return
 		}
 		if n.Type == html.ElementNode {
-			if slices.Contains([]string{"head", "script", "style", "template", "title", "blockquote"}, n.Data) {
-				return
-			}
+			omit := slices.Contains([]string{"head", "script", "style", "template", "title", "blockquote"}, n.Data)
 			for _, attr := range n.Attr {
-				if attr.Key == "class" {
-					for class := range strings.FieldsSeq(attr.Val) {
-						if slices.Contains([]string{"gmail_quote", "gmail_signature", "yahoo_quoted", "moz-signature"}, class) {
-							return
-						}
-					}
+				for class := range strings.FieldsSeq(attr.Val) {
+					omit = omit || attr.Key == "class" && slices.Contains([]string{"gmail_quote", "gmail_signature", "yahoo_quoted", "moz-signature"}, class)
 				}
+			}
+			if omit {
+				b.WriteByte(' ')
+				return
 			}
 		}
 		if n.Type == html.TextNode {
 			b.WriteString(n.Data)
 		}
+	children:
 		for child := n.FirstChild; child != nil && complete; child = child.NextSibling {
-			outlook := false
 			for _, attr := range child.Attr {
 				if attr.Key == "id" && attr.Val == "divRplyFwdMsg" {
-					outlook = true
+					break children // Outlook's flat reply marker quotes the remaining siblings.
 				}
 			}
-			if outlook {
-				break
-			} // Outlook's flat reply marker quotes the remaining siblings.
 			walk(child, depth+1)
 		}
 		if n.Type == html.ElementNode && slices.Contains([]string{"br", "p", "div", "tr", "li", "hr"}, n.Data) {
