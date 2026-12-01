@@ -1848,11 +1848,43 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
 }
 
+func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, section string
+		configured    bool
+	}{
+		{name: "omitted"},
+		{name: "empty", section: "\n[vector.multimodal]\n", configured: true},
+		{name: "disabled defaults", section: "\n[vector.multimodal]\nenabled = false\n", configured: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, serverSetupOllamaText+tc.section)
+			stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
+			require.NoError(t, err)
+			var result setupProvidersOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			lane := findLane(t, result.Report, laneVisualSearch)
+			if tc.configured {
+				assert.Equal(t, "voyage", lane.Provider)
+				assert.NotEmpty(t, lane.Model)
+				assert.NotEmpty(t, lane.Endpoint)
+				assert.NotZero(t, lane.Dimension)
+			} else {
+				assert.Empty(t, lane.Provider)
+				assert.Empty(t, lane.Model)
+				assert.Empty(t, lane.Endpoint)
+				assert.Zero(t, lane.Dimension)
+			}
+		})
+	}
+}
+
 func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
 	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://user:pw@old.example/v1/path?k=v", Model: "text-model", Dimension: 768}
 	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://user:pw@visual.example/v1?key=secret", Model: "visual-model", Dimension: 1024}
+	cfg.MultimodalConfigured = true
 	disabledText := *cfg
 	disabledText.Vector.Enabled = false
 	disabledVisual := *cfg

@@ -427,7 +427,7 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneVisualSearch, Label: "Visual attachment search"}
 	multimodal := cfg.Vector.Multimodal
-	if multimodal.Enabled || multimodal.Provider != "" || multimodal.Model != "" || multimodal.Endpoint != "" {
+	if multimodal.Enabled || cfg.MultimodalConfigured {
 		lane.Provider = multimodal.Provider
 		lane.Model = multimodal.Model
 		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
