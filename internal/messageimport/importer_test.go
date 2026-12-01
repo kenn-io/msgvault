@@ -358,7 +358,7 @@ func TestImporterResolvesSenders(t *testing.T) {
 	})
 }
 
-func TestImporterRetryRepairsOldConversationAfterLaterImport(t *testing.T) {
+func TestImporterRepairsInterruptedMoveBeforeLaterRetry(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	importer := NewImporter(st, Hooks{})
 	first, err := importer.Import(t.Context(), validRequest(t))
@@ -378,16 +378,23 @@ func TestImporterRetryRepairsOldConversationAfterLaterImport(t *testing.T) {
 	failedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
 	require.NoError(t, err)
 	require.NoError(t, st.FailSyncContext(t.Context(), failedID, "interrupted"))
-	completedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	later := validRequest(t)
+	later.Message.ExternalID = "entry-44"
+	later.Message.Conversation.ExternalID = "feed-9"
+	_, err = importer.Import(t.Context(), later)
 	require.NoError(t, err)
-	require.NoError(t, st.CompleteSyncContext(t.Context(), completedID, ""))
+	var oldCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-7'
+	`), first.SourceID).Scan(&oldCount))
+	assert.Equal(t, 1, oldCount)
 	var runsBefore int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
 	retry, err := importer.Import(t.Context(), moved)
 	require.NoError(t, err)
 	assert.Equal(t, first.MessageID, retry.MessageID)
 	assert.Equal(t, StatusUpdated, retry.Status)
-	var oldCount, newCount, runsAfter int
+	var newCount, runsAfter int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-7'
 	`), first.SourceID).Scan(&oldCount))
