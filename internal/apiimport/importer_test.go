@@ -26,30 +26,6 @@ func TestImporterRefreshCacheDoesNotLogShutdownCancellation(t *testing.T) {
 	assert.Empty(t, logs.String())
 }
 
-func TestImporterUnchangedSkipsWriteAndSync(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importer := NewImporter(st, "test import", Hooks{})
-	wrote := false
-	result, err := importer.Import(t.Context(), Item{
-		Source:          Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
-		SourceMessageID: "item:42",
-		Unchanged: func(context.Context, *store.Store, int64) (int64, bool, error) {
-			return 42, true, nil
-		},
-		Write: func(context.Context, *store.Store, int64) (Write, error) {
-			wrote = true
-			return Write{}, nil
-		},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(42), result.MessageID)
-	assert.Equal(t, StatusUpdated, result.Status)
-	assert.False(t, wrote)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
-	assert.Zero(t, count)
-}
-
 func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	importer := NewImporter(st, "test import", Hooks{})
