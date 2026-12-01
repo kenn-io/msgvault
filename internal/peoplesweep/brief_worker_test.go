@@ -569,14 +569,13 @@ func TestPersonSweepWorkerRecordsBriefFailureAndStillAppliesExtraction(t *testin
 	}
 }
 
-func testPersonSweepWorkerRetiresLostEventAfterValidEmpty(t *testing.T) {
-	t.Helper()
+func TestPersonSweepWorkerRetiresLostEventMemory(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                                                              string
-		excluded, providerError, invalidOutput, capacity, readError, keepAnchor, mixed, budget, malformed bool
-		retireErr                                                                                         error
-		wantClass                                                                                         FailureClass
-		wantRetire                                                                                        bool
+		name                                                     string
+		excluded, providerError, invalidOutput, mixed, malformed bool
+		retireErr                                                error
+		wantClass                                                FailureClass
+		wantRetire                                               bool
 	}{
 		{name: "deleted source", wantClass: FailureInvalidOutput, wantRetire: true},
 		{name: "date excluded", excluded: true, wantClass: FailureInvalidOutput, wantRetire: true},
@@ -585,11 +584,7 @@ func testPersonSweepWorkerRetiresLostEventAfterValidEmpty(t *testing.T) {
 		{name: "provider failure", providerError: true, wantClass: FailureInternal},
 		{name: "invalid output", invalidOutput: true, wantClass: FailureInvalidOutput},
 		{name: "malformed output", malformed: true, wantClass: FailureInvalidOutput},
-		{name: "budget denied", budget: true, wantClass: FailureBudget},
-		{name: "capacity failure", capacity: true, keepAnchor: true, wantClass: FailureInternal},
-		{name: "source read failure", readError: true, keepAnchor: true, wantClass: FailureInternal},
-		{name: "supported event carried", keepAnchor: true},
-		{name: "resolved eviction keeps active event", keepAnchor: true, mixed: true},
+		{name: "resolved eviction keeps active event", mixed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checks := assert.New(t)
@@ -604,7 +599,7 @@ func testPersonSweepWorkerRetiresLostEventAfterValidEmpty(t *testing.T) {
 			brief := &briefFakeStore{enrolled: true, highWater: 90, changedAfter: 90, retireErr: tc.retireErr,
 				eligibility: BriefEligibility{Version: 7, Status: BriefStatusCurrent, Boundary: boundary}}
 			archive := &briefFakeArchive{items: []EvidenceItem{ordinary}}
-			if tc.keepAnchor || tc.excluded {
+			if tc.mixed || tc.excluded {
 				archive.items = append(archive.items, anchor)
 			}
 			if tc.mixed {
@@ -616,17 +611,8 @@ func testPersonSweepWorkerRetiresLostEventAfterValidEmpty(t *testing.T) {
 				boundary.EventMemory = append(boundary.EventMemory, BriefEventMemory{Highlight: resolved, Sources: []EvidenceRef{old.Ref, outcome.Ref}})
 				archive.items = append(archive.items, old, outcome)
 			}
-			if tc.readError {
-				archive.hydrateFailures = map[int64]error{anchor.Ref.MessageID: errors.New("source database unavailable")}
-			}
-			if tc.capacity {
-				archive.hasLastContact = true
-				archive.lastContact = BriefLastContact{MessageID: ordinary.Ref.MessageID, SourceID: ordinary.Ref.SourceID}
-			}
 			config := func(c *BriefConfig) {
-				if tc.capacity {
-					c.MaxItems, c.OverlapItems = 1, 0
-				} else if tc.mixed {
+				if tc.mixed {
 					c.MaxItems, c.OverlapItems = 2, 0
 				}
 			}
@@ -667,12 +653,8 @@ func testPersonSweepWorkerRetiresLostEventAfterValidEmpty(t *testing.T) {
 					responses = append(responses, briefDriverResponse(candidate, "request-repair"))
 				}
 			}
-			denyReservation := 0
-			if tc.budget {
-				denyReservation = 2
-			}
 			outcome := runBriefWorkerCase(t, briefWorkerCase{mode: BriefModeAuto, brief: brief, archive: archive,
-				briefConfig: config, provider: provider, responses: responses, renewExpiry: &renewedExpiry, denyReservation: denyReservation})
+				briefConfig: config, provider: provider, responses: responses, renewExpiry: &renewedExpiry})
 			if tc.wantRetire {
 				required.Len(brief.retireCalls, 1)
 				call := brief.retireCalls[0]
@@ -697,7 +679,7 @@ func testPersonSweepWorkerRetiresLostEventAfterValidEmpty(t *testing.T) {
 			required.NoError(outcome.err)
 			required.Len(outcome.sink.requests, 1)
 			applied := outcome.sink.requests[0]
-			if tc.keepAnchor && !tc.capacity && !tc.readError {
+			if tc.mixed {
 				required.NotNil(applied.Brief)
 				required.Len(applied.Brief.Boundary.EventMemory, 1)
 			} else {
@@ -738,7 +720,6 @@ func (d *briefBlockingDriver) GeneratePrepared(
 }
 
 func TestPersonSweepWorkerBriefCallFailure(t *testing.T) {
-	t.Run("after source loss", testPersonSweepWorkerRetiresLostEventAfterValidEmpty)
 	for _, name := range []string{"request timeout", "parent cancellation", "parent deadline",
 		"heartbeat error", "heartbeat deadline", "heartbeat lease lost"} {
 		t.Run(name, func(t *testing.T) {

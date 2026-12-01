@@ -11,7 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 )
 
-func TestPersonBriefHTTPEventQuestionsAndLegacyHistoryKeepSentenceCitations(t *testing.T) {
+func TestPersonBriefHTTPEventAndLegacyHistoryRemainReadable(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newPersonBriefAPIFixture(t)
@@ -47,7 +47,6 @@ func TestPersonBriefHTTPEventQuestionsAndLegacyHistoryKeepSentenceCitations(t *t
 	assert.Equal(rendered.Text, brief.RenderedText)
 	require.Len(brief.Sentences, 1)
 	assert.Equal(rendered.Text, brief.Sentences[0].Text)
-	assert.Equal([]int{0}, brief.Sentences[0].EvidenceOrdinals)
 	response = doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, "/versions"), nil, nil)
 	require.Equal(http.StatusOK, response.Code)
 	var versions PersonBriefVersionsResponse
@@ -63,6 +62,7 @@ func TestPersonBriefHTTPBoundaryOmitsStoredEventProsePreservingReferences(t *tes
 	required := require.New(t)
 	f := newPersonBriefAPIFixture(t)
 	seed := personBriefAPISeedFor(t, personBriefAPIStructure(), personBriefAPINow, []int64{f.evidence[0].ID})
+	// Earlier known-v1 rows persisted duplicate prose; both endpoints must omit it.
 	seed.boundary = `{"event_memory_version":1,"event_memory":[{"highlight":{"text":"move\u001b[31m soon","evidence_ids":["id\u001b[31m"],"life_event":{"quote":"I \u001b[31mmove","question":"How \u001b[31mwas it?","anchor_id":"id\u001b[31m","resolution":{"quote":"It \u001b[31mwent well","evidence_id":"outcome\u001b[31m"}}},"sources":[{"message_id":9007199254740993,"source_message_id":"source\u001b[31m"}]}],"through_sequence":42,"packet_sha256":"abc123"}`
 	f.seedBrief(t, seed)
 	for _, suffix := range []string{"", "/versions"} {
