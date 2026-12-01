@@ -310,14 +310,18 @@ func TestInstructionSplitAfterConflictCleanupRestoresBaseline(t *testing.T) {
 
 func TestInstructionSplitRetainsLaterOwnerDecisionOrder(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		action      personfacts.InstructionAction
-		priorUnsure bool
+		name         string
+		action       personfacts.InstructionAction
+		priorUnsure  bool
+		survivorLast bool
 	}{
 		{name: "no_later_decision"},
 		{name: "confirm", action: personfacts.InstructionActionConfirm},
 		{name: "unsure", action: personfacts.InstructionActionUnsure},
 		{name: "both_previously_unsure", priorUnsure: true},
+		{name: "repeated_unsure", priorUnsure: true, action: personfacts.InstructionActionUnsure},
+		{name: "repeated_unsure_survivor_won", priorUnsure: true, survivorLast: true, action: personfacts.InstructionActionUnsure},
+		{name: "prior_unsure_survivor_won", priorUnsure: true, survivorLast: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
@@ -329,6 +333,9 @@ func TestInstructionSplitRetainsLaterOwnerDecisionOrder(t *testing.T) {
 			if tc.priorUnsure {
 				decideTestInstructionEvent(t, st, first, string(personfacts.InstructionActionUnsure))
 				decideTestInstructionEvent(t, st, second, string(personfacts.InstructionActionUnsure))
+				if tc.survivorLast {
+					decideTestInstructionEvent(t, st, first, string(personfacts.InstructionActionUnsure))
+				}
 			}
 			third := addTestInstruction(t, st, carol.ID, "vee")
 			merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
@@ -388,5 +395,54 @@ func TestInstructionNestedSplitDoesNotPinReversedSurvivorOrder(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, instructions[2].Text, testInstruction(t, st, instructions[0].ID).Text)
 		})
+	}
+}
+
+func TestInstructionRepeatedUnsureBetweenMerges(t *testing.T) {
+	for _, repeat := range []bool{false, true} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("repeat=%v/reverse=%v", repeat, reverse), func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				people := make([]*store.Person, 4)
+				for i, name := range []string{"Alice", "Bob", "Carol", "Dana"} {
+					people[i] = mustPromotedPerson(t.Context(), t, st, fmt.Sprintf("person%d@example.com", i), name)
+					_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), people[i].ID)
+					require.NoError(t, err)
+					people[i].ParticipantIDs = nil
+				}
+				a := addTestInstruction(t, st, people[0].ID, "Vee")
+				b := addTestInstruction(t, st, people[1].ID, "VEE")
+				decideTestInstructionEvent(t, st, b, string(personfacts.InstructionActionUnsure))
+				decideTestInstructionEvent(t, st, a, string(personfacts.InstructionActionUnsure))
+				addTestInstruction(t, st, people[2].ID, "vee")
+				d := addTestInstruction(t, st, people[3].ID, "vEe")
+				first, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[1].ID)
+				require.NoError(t, err)
+				if repeat {
+					decideTestInstructionEvent(t, st, a, string(personfacts.InstructionActionUnsure))
+				}
+				second, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[2].ID)
+				require.NoError(t, err)
+				merges := []*store.PersonMergeResult{first, second}
+				if reverse {
+					merges = []*store.PersonMergeResult{second, first}
+				}
+				for i, merged := range merges {
+					current, err := st.GetPersonContext(t.Context(), people[0].ID)
+					require.NoError(t, err)
+					split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: current.ID, MergeID: merged.Merge.ID, ExpectedSourceRevision: current.Revision, IdempotencyKey: fmt.Sprintf("between-split-%d", i), Actor: "owner"})
+					require.NoError(t, err)
+					require.True(t, split.ExactReversal)
+				}
+				restored := testInstruction(t, st, b.ID)
+				_, err = mergeInstructionPeople(t.Context(), t, st, restored.PersonID, people[3].ID)
+				require.NoError(t, err)
+				want := d.Text
+				if repeat {
+					want = b.Text
+				}
+				assert.Equal(t, want, testInstruction(t, st, b.ID).Text)
+			})
+		}
 	}
 }

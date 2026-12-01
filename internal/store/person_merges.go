@@ -2659,82 +2659,190 @@ func personInstructionMoveMarkerReversedTx(
 	return reversed, nil
 }
 
-// personInstructionOwnerDecisionOrderTx also reports whether the selected events
-// contain an owner decision, independently of the confirmed_at fallback.
+type personInstructionDecisionEvent struct {
+	id        int64
+	action    string
+	createdAt time.Time
+	detail    string
+}
+
+// personInstructionDecisionPin names the merge collision marker a split is
+// reversing. A pinned walk reports what the survivor decided after that merge.
+type personInstructionDecisionPin struct {
+	mergeID, absorbedID int64
+}
+
+type personInstructionDecisionHistory struct {
+	// order is the effective owner order from events alone, before the
+	// confirmed_at fallback; hasOrder reports whether any event set it.
+	order    personInstructionOwnerDecisionOrder
+	hasOrder bool
+	// later and decided are set only by a pinned walk. later reports a direct
+	// owner event or an unreversed collision marker after the pin. decided
+	// reports a direct owner decision after the pin, including one that left
+	// every lifecycle value unchanged, such as repeating "unsure".
+	later, decided bool
+}
+
+func (h personInstructionDecisionHistory) effective(instruction PersonInstruction) personInstructionOwnerDecisionOrder {
+	order := h.order
+	// Exact splits can restore confirmed_at to an instruction while its
+	// confirmation event remains with the surviving instruction. Keep that
+	// owner decision in the ordering even when this row has only older events.
+	if instruction.ConfirmedAt != nil && (!h.hasOrder || instruction.ConfirmedAt.After(order.decidedAt)) {
+		order.decidedAt = *instruction.ConfirmedAt
+	}
+	return order
+}
+
 func personInstructionOwnerDecisionOrderTx(
-	ctx context.Context, tx *loggedTx, instruction PersonInstruction, afterEventID int64,
-) (personInstructionOwnerDecisionOrder, bool, error) {
-	var order personInstructionOwnerDecisionOrder
-	hasOrder := false
+	ctx context.Context, tx *loggedTx, instruction PersonInstruction,
+) (personInstructionOwnerDecisionOrder, error) {
+	history, err := personInstructionDecisionHistoryTx(ctx, tx, instruction.ID, nil)
+	if err != nil {
+		return personInstructionOwnerDecisionOrder{}, err
+	}
+	return history.effective(instruction), nil
+}
+
+// personInstructionDecisionHistoryTx walks the instruction's events from newest
+// to oldest once. The newest unreversed collision marker records the order
+// everything before it produced, so it ends the effective order. A pin keeps
+// the walk going down to the pinned merge marker to find direct owner decisions
+// made after that merge, even below a later merge's marker.
+func personInstructionDecisionHistoryTx(
+	ctx context.Context, tx *loggedTx, instructionID int64, pin *personInstructionDecisionPin,
+) (personInstructionDecisionHistory, error) {
+	events, err := loadPersonInstructionDecisionEventsTx(ctx, tx, instructionID)
+	if err != nil {
+		return personInstructionDecisionHistory{}, err
+	}
+	walk := personInstructionDecisionWalk{pin: pin, above: pin != nil}
+	for _, event := range events {
+		if event.action != string(personfacts.InstructionActionMergeMoved) &&
+			event.action != string(personfacts.InstructionActionSplitMoved) {
+			walk.direct(event)
+			continue
+		}
+		var detail personInstructionMergeEventDetail
+		if err := decodePersonInstructionMoveDetail(event.detail, &detail); err != nil {
+			return personInstructionDecisionHistory{}, fmt.Errorf("decode person instruction move decision history: %w", err)
+		}
+		if err := walk.marker(ctx, tx, instructionID, event, detail); err != nil {
+			return personInstructionDecisionHistory{}, err
+		}
+		if walk.settled && !walk.above {
+			break
+		}
+	}
+	if walk.above {
+		// The pinned marker is gone, so there is no baseline to measure from.
+		walk.history.later, walk.history.decided = false, false
+	}
+	return walk.history, nil
+}
+
+func loadPersonInstructionDecisionEventsTx(
+	ctx context.Context, tx *loggedTx, instructionID int64,
+) ([]personInstructionDecisionEvent, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,action,created_at,detail_json
 		FROM person_instruction_events
-		WHERE instruction_id=? AND id>? AND action IN ('propose','edit','confirm','unsure','merge_moved','split_moved')
-		ORDER BY id DESC`, instruction.ID, afterEventID)
+		WHERE instruction_id=? AND action IN ('propose','edit','confirm','unsure','merge_moved','split_moved')
+		ORDER BY id DESC`, instructionID)
 	if err != nil {
-		return order, false, fmt.Errorf("read person instruction owner decision order: %w", err)
+		return nil, fmt.Errorf("read person instruction owner decision order: %w", err)
 	}
-	type decisionEvent struct {
-		id        int64
-		action    string
-		createdAt time.Time
-		detail    string
-	}
-	events := make([]decisionEvent, 0)
+	events := make([]personInstructionDecisionEvent, 0)
 	for rows.Next() {
-		var event decisionEvent
+		var event personInstructionDecisionEvent
 		if err := rows.Scan(&event.id, &event.action, &event.createdAt, &event.detail); err != nil {
 			_ = rows.Close()
-			return order, false, fmt.Errorf("scan person instruction decision history: %w", err)
+			return nil, fmt.Errorf("scan person instruction decision history: %w", err)
 		}
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return order, false, fmt.Errorf("iterate person instruction decision history: %w", err)
+		return nil, fmt.Errorf("iterate person instruction decision history: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return order, false, fmt.Errorf("close person instruction decision history: %w", err)
+		return nil, fmt.Errorf("close person instruction decision history: %w", err)
 	}
-	for _, event := range events {
-		if event.action == string(personfacts.InstructionActionMergeMoved) ||
-			event.action == string(personfacts.InstructionActionSplitMoved) {
-			var mergeDetail personInstructionMergeEventDetail
-			if err := decodePersonInstructionMoveDetail(event.detail, &mergeDetail); err != nil {
-				return order, false, fmt.Errorf("decode person instruction move decision history: %w", err)
-			}
-			if mergeDetail.Collision && mergeDetail.LifecycleDecisionOrder != nil {
-				reversed, err := personInstructionMoveMarkerReversedTx(ctx, tx, instruction.ID, mergeDetail)
-				if err != nil {
-					return order, false, fmt.Errorf("check person instruction decision marker reversal: %w", err)
-				}
-				if reversed {
-					continue
-				}
-				snapshot := personInstructionOwnerDecisionOrder{
-					decidedAt: mergeDetail.LifecycleDecisionOrder.DecidedAt,
-					eventID:   mergeDetail.LifecycleDecisionOrder.EventID,
-				}
-				if !hasOrder || personInstructionOwnerDecisionOrderAfter(snapshot, order) {
-					order = snapshot
-				}
-				hasOrder = true
-				break
-			}
-			continue
+	return events, nil
+}
+
+type personInstructionDecisionWalk struct {
+	history personInstructionDecisionHistory
+	pin     *personInstructionDecisionPin
+	// above is true until the walk reaches the pinned marker. settled is true
+	// once an unreversed collision marker has fixed the effective order.
+	above, settled bool
+	// pending is the survivor order the nearest newer merge recorded. It is
+	// compared with the next older marker's order to find a decision between
+	// the two merges.
+	pending *personInstructionOwnerDecisionOrderSnapshot
+}
+
+func (w *personInstructionDecisionWalk) raise(candidate personInstructionOwnerDecisionOrder) {
+	if !w.history.hasOrder || personInstructionOwnerDecisionOrderAfter(candidate, w.history.order) {
+		w.history.order = candidate
+	}
+	w.history.hasOrder = true
+}
+
+func (w *personInstructionDecisionWalk) direct(event personInstructionDecisionEvent) {
+	if w.settled {
+		return
+	}
+	w.raise(personInstructionOwnerDecisionOrder{decidedAt: event.createdAt, eventID: event.id})
+	if w.above {
+		w.history.later, w.history.decided = true, true
+	}
+}
+
+func (w *personInstructionDecisionWalk) marker(
+	ctx context.Context, tx *loggedTx, instructionID int64,
+	event personInstructionDecisionEvent, detail personInstructionMergeEventDetail,
+) error {
+	if !detail.Collision || detail.LifecycleDecisionOrder == nil {
+		return nil
+	}
+	newer := w.above
+	if newer {
+		// Events between two merges are invisible above the newer marker, but
+		// that marker's survivor order shows whether one was decided.
+		if w.pending != nil && personInstructionOwnerDecisionOrderAfter(
+			personInstructionOwnerDecisionOrder{decidedAt: w.pending.DecidedAt, eventID: w.pending.EventID},
+			personInstructionOwnerDecisionOrder{
+				decidedAt: detail.LifecycleDecisionOrder.DecidedAt, eventID: detail.LifecycleDecisionOrder.EventID,
+			},
+		) {
+			w.history.decided = true
 		}
-		candidate := personInstructionOwnerDecisionOrder{decidedAt: event.createdAt, eventID: event.id}
-		if !hasOrder || personInstructionOwnerDecisionOrderAfter(candidate, order) {
-			order = candidate
-			hasOrder = true
+		w.pending = detail.SurvivorDecisionOrder
+		if event.action == string(personfacts.InstructionActionMergeMoved) &&
+			detail.MergeID == w.pin.mergeID && detail.AbsorbedInstructionID == w.pin.absorbedID {
+			w.above, newer = false, false
 		}
 	}
-	// Exact splits can restore confirmed_at to an instruction while its
-	// confirmation event remains with the surviving instruction. Keep that
-	// owner decision in the ordering even when this row has only older events.
-	if instruction.ConfirmedAt != nil && (!hasOrder || instruction.ConfirmedAt.After(order.decidedAt)) {
-		order.decidedAt = *instruction.ConfirmedAt
+	if w.settled {
+		return nil
 	}
-	return order, hasOrder, nil
+	reversed, err := personInstructionMoveMarkerReversedTx(ctx, tx, instructionID, detail)
+	if err != nil {
+		return fmt.Errorf("check person instruction decision marker reversal: %w", err)
+	}
+	if reversed {
+		return nil
+	}
+	w.raise(personInstructionOwnerDecisionOrder{
+		decidedAt: detail.LifecycleDecisionOrder.DecidedAt, eventID: detail.LifecycleDecisionOrder.EventID,
+	})
+	w.settled = true
+	if newer {
+		w.history.later = true
+	}
+	return nil
 }
 
 func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, mergeID, survivorID, absorbedID int64) error {
@@ -2765,11 +2873,11 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 		detail := map[string]any{"version": personInstructionMoveDetailVersion, "absorbed_instruction_id": row.ID, "collision": false}
 		if existing, ok := live[row.InstructionKey]; ok && row.Status == personfacts.InstructionStatusActive {
 			source, sourceName := existing, "survivor"
-			absorbedDecision, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, row, 0)
+			absorbedDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, row)
 			if err != nil {
 				return fmt.Errorf("read absorbed instruction owner decision order: %w", err)
 			}
-			survivorDecision, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, existing, 0)
+			survivorDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, existing)
 			if err != nil {
 				return fmt.Errorf("read survivor instruction owner decision order: %w", err)
 			}
