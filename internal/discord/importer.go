@@ -270,7 +270,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	)
 	summary.CatalogIssues = append(summary.CatalogIssues, catalog.Issues...)
 	for _, issue := range catalog.Issues {
-		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.ParentID != "" && issue.Selected {
+		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.Selected {
 			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, issue.ParentName, issue.Err, summary); err != nil {
 				return summary, err
 			}
@@ -1278,7 +1278,7 @@ func (imp *Importer) handleContainerError(ctx context.Context,
 	marker, reason, ok := containerAccessMarker(importErr)
 	if !ok {
 		issue, classified := newContainerIssue(containerID, importErr)
-		if !classified || issue.Kind != ContainerIssueAPI {
+		if !classified {
 			return importErr
 		}
 		issue.Name = name
@@ -1336,14 +1336,15 @@ func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 		StatusCode:  apiErr.StatusCode,
 		DiscordCode: apiErr.Code,
 	}
-	switch {
-	case channelFetchFailure(err):
+	if channelFetchFailure(err) {
 		issue.Kind = ContainerIssueAPI
 		return issue, true
-	case apiErr.StatusCode == http.StatusForbidden:
+	}
+	switch apiErr.StatusCode {
+	case http.StatusForbidden:
 		issue.Kind = ContainerIssueForbidden
 		return issue, true
-	case apiErr.StatusCode == http.StatusNotFound:
+	case http.StatusNotFound:
 		if apiErr.Code == 10003 {
 			issue.Kind = ContainerIssueUnknownChannel
 			return issue, true

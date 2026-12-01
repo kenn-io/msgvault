@@ -115,9 +115,9 @@ type catalogScan struct {
 func discoverCatalog(
 	ctx context.Context, api API, guildID string, guildConfig config.DiscordGuildConfig,
 	prior map[string]ThreadCatalogState, scan catalogScan,
-) (result CatalogResult, catalogErr error) {
+) (CatalogResult, error) {
 	full, publicOnly := scan.full, scan.publicOnly
-	result = CatalogResult{ThreadCatalog: cloneThreadCatalog(prior)}
+	result := CatalogResult{ThreadCatalog: cloneThreadCatalog(prior)}
 	if api == nil {
 		return result, errors.New("discover Discord catalog: nil API")
 	}
@@ -132,19 +132,6 @@ func discoverCatalog(
 	parents := make(map[string]Channel)
 	containerIndexes := make(map[string]int)
 	threadParents := make(map[string]string)
-	defer func() {
-		for id, parent := range scan.knownParents {
-			if _, found := threadParents[id]; !found {
-				threadParents[id] = parent
-			}
-		}
-		for i := range result.Issues {
-			issue := &result.Issues[i]
-			if issue.ParentID != "" {
-				issue.Selected = archiveMayContainSelectedThread(guildConfig, issue.ParentID, parents, threadParents)
-			}
-		}
-	}()
 	for _, channel := range channels {
 		parents[channel.ID] = channel
 		if !IsThreadCatalogParent(channel.Type) {
@@ -258,6 +245,16 @@ func discoverCatalog(
 		}
 	}
 
+	for id, parent := range scan.knownParents {
+		if _, found := threadParents[id]; !found {
+			threadParents[id] = parent
+		}
+	}
+	for i := range result.Issues {
+		if result.Issues[i].ParentID != "" {
+			result.Issues[i].Selected = archiveMayContainSelectedThread(guildConfig, result.Issues[i].ParentID, parents, threadParents)
+		}
+	}
 	return result, errors.Join(fatalErrors...)
 }
 
