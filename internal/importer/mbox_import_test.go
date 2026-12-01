@@ -493,7 +493,7 @@ func TestImportMbox_RerunRetriesAttachmentsAfterStoreFailure(t *testing.T) {
 	require.Equal(int64(1), summary.MessagesSkipped, "MessagesSkipped")
 }
 
-func TestImportMbox_ResolveFailureRetriesBatch(t *testing.T) {
+func TestImportMbox_ResolveFailureFailsSyncAndRerunImports(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	path := filepath.Join(t.TempDir(), "export.mbox")

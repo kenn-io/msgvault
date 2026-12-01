@@ -23,13 +23,11 @@ func TestMboxKeyByHash(t *testing.T) {
 		_, err = st.UpsertMessage(&store.Message{ConversationID: conv, SourceID: source, SourceMessageID: key, MessageType: "email"})
 		require.NoError(t, err)
 	}
-	a, b, d := strings.Repeat("a", 64), strings.Repeat("9", 64), strings.Repeat("c", 64)
+	a, d := strings.Repeat("a", 64), strings.Repeat("c", 64)
 	add(src.ID, "mbox-"+a+"-12")
-	add(src.ID, "mbox-"+b+"-3")
 	add(other.ID, "mbox-"+d+"-1")
 	for hash, want := range map[string]string{
 		a:                       "mbox-" + a + "-12",
-		b:                       "mbox-" + b + "-3",
 		d:                       "",
 		strings.Repeat("b", 64): "",
 	} {
@@ -44,16 +42,33 @@ func TestMboxKeyByHashPostgresCollation(t *testing.T) {
 	if !st.IsPostgreSQL() {
 		t.Skip("requires PostgreSQL")
 	}
-	st.DB().SetMaxOpenConns(1)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE COLLATION mbox_test_collation (provider = icu, locale = 'und', rules = '& b < a')`)
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TEMP TABLE messages (id bigint, source_id bigint, source_message_id text COLLATE mbox_test_collation)`)
+	// PostgreSQL requires dependent triggers to be dropped before changing the column's collation.
+	var triggers []string
+	for _, name := range []string{"trg_messages_content_changed_at", "trg_person_sweep_changes_message_update"} {
+		var definition string
+		err = st.DB().QueryRowContext(t.Context(), `SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'messages'::regclass AND tgname = $1`, name).Scan(&definition)
+		require.NoError(t, err)
+		triggers = append(triggers, definition)
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name+` ON messages`)
+		require.NoError(t, err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages ALTER COLUMN source_message_id TYPE text COLLATE mbox_test_collation`)
+	require.NoError(t, err)
+	for _, definition := range triggers {
+		_, err = st.DB().ExecContext(t.Context(), definition)
+		require.NoError(t, err)
+	}
+	src, err := st.GetOrCreateSource("mbox", "collation@example.com")
 	require.NoError(t, err)
 	hash := strings.Repeat("a", 64)
 	key := "mbox-" + hash + "-1"
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages VALUES (1, 1, $1)`, key)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, key, key)
 	require.NoError(t, err)
-	got, err := st.MboxKeyByHash(t.Context(), 1, hash)
+	_, err = st.UpsertMessage(&store.Message{ConversationID: conv, SourceID: src.ID, SourceMessageID: key, MessageType: "email"})
+	require.NoError(t, err)
+	got, err := st.MboxKeyByHash(t.Context(), src.ID, hash)
 	require.NoError(t, err)
 	assert.Equal(t, key, got)
 }

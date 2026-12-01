@@ -502,9 +502,6 @@ type UnresolvedMessageReply struct {
 func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) (string, error) {
 	lower := "mbox-" + hash
 	last := hash[len(hash)-1] + 1
-	if last == ':' {
-		last = 'a'
-	}
 	upper := lower[:len(lower)-1] + string(last)
 	// Hex bounds require byte ordering, regardless of the database collation.
 	collation := "BINARY"
