@@ -1007,33 +1007,33 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 		targetKey      = "59e9a7d3-4904-4d0e-97d1-d0680e1e9e55"
 		targetRevision = "sha256:99794c3a2a04a5e39a49ee51f24d5a1790e3d787ff98d57f00ff1c6d80741787"
 		resolver       = "person-fact-resolver-v1"
-		providerPolicy = "b4cd8faea9a6903d08c6df206eb542032028c6c83f974b81eff3dd4128dfda7a"
+		providerPolicy = "60ac46f7f1e8da3f8c381315b489d8977494c92c1b18e8993d3cbcc4c7fefc58"
 		resolvedAt     = "2026-08-22T12:00:00Z"
 		zeroScore      = `{"authority":0,"confidence":0,"corroboration":0,"directness":0,"freshness":0,"source_class":0,"total":0}`
 		appliedScore   = `{"authority":100,"confidence":100,"corroboration":0,"directness":400,"freshness":0,"source_class":300,"total":900}`
-		originalClaim  = "sha256:627d55ad9939c88f5ee37bd7335c045da79bf929cc4aface008dbbee29e67b39"
-		editedClaim    = "sha256:c5e012d7a85eb953a5deb28152f678b3aa30d38622d3a990435dbcb79ad39168"
+		originalClaim  = "sha256:ed576ef565832f1c3b4cd7ac7faf225979971e2cfae31b046392b77c868eeca5"
+		editedClaim    = "sha256:2e6ea7fe7af2a82e326a39373afecffcdb77b4693e6eba00e72a066fe145f97d"
 	)
 	wantResolutions := []parityResolutionSnapshot{
 		{RunID: "run-parity-deleted", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:2ef17b9bd7f05e9e6bef2f414bfc95b436897cf13a45fee239ca61a84d455107",
+			InputFingerprint:          "sha256:c57d82d2de66c7bb216e33645a5a7853e6cc08aaf267c44d69dbdaff680d45e5",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:3d12b9920f34964d24b3b16302a72b68d28c1dfe9f49a7d31497c23ee69b22a3",
+			DecisionKey: "sha256:f19b42744618492455de34773a6df668c028a4814e6e32ad42835cbdc00df860",
 			ClaimKey:    originalClaim, Action: "retained", Reason: "evidence-unsupported",
 			ScoreJSON: zeroScore, ProjectionKind: "person_attribute", ProjectionRowID: 1},
 		{RunID: "run-parity-reimported", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:d28662c7747fd0513ee80628e1ecd0e9d6427366c1f53b2280344d53c886e8eb",
+			InputFingerprint:          "sha256:3a4bf032ad5ded043c94c0c8ec81f5de85d9f5b6995267975f337dea5757225c",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:6020af1bc587840b6b4a7e39668e0c1389548fb43be7bd6e9b183c0153d9fc50",
+			DecisionKey: "sha256:cf26bae05ef615be87d5560645f50c6f87c4978e40216f07bdf562b33e18c2ec",
 			ClaimKey:    originalClaim, Action: "applied", Reason: "applied-projection",
 			ScoreJSON: appliedScore, ProjectionKind: "person_attribute", ProjectionRowID: 2},
 		{RunID: "run-parity-success", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:06a125246aa3c69a5cf7303d2a0854c099a0b790ca50c33d7e03c287030c7ca4",
+			InputFingerprint:          "sha256:1f7e8ed2f25c7022caed6e8a8d2574eee3d29a723dabe29dd4e23460a4ec0bb2",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:53457a110470f894bbc26b41bd57e8f5d13383c1a22601076f7b743e126888e6",
+			DecisionKey: "sha256:cbfc8ca2f550cbf66adb7256d82f981d71157145197c365ece5e1df1f4af9774",
 			ClaimKey:    originalClaim, Action: "applied", Reason: "applied-projection",
 			ScoreJSON: appliedScore, ProjectionKind: "person_attribute", ProjectionRowID: 1},
 	}

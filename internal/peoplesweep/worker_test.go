@@ -146,8 +146,8 @@ type workerFailureStore struct {
 
 	// renewFailure is returned by every renewal while failRenewals is set,
 	// whichever heartbeat sends it.
-	renewFailure error
-	failRenewals atomic.Bool
+	renewFailure    error
+	failRenewals    atomic.Bool
 	renewExpiry     *time.Time
 	failNextRenewal atomic.Bool
 }

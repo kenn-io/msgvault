@@ -19,7 +19,8 @@ func TestPersonBriefHTTPEventAndLegacyHistoryRemainReadable(t *testing.T) {
 	f.seedBrief(t, legacy)
 	// A v1 saved version stays readable after a current v2 event version.
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_briefs
-		SET program_version = 'v1' WHERE person_id = ? AND version = 1`), f.personID)
+		SET program_version = 'v1', renderer_policy = ? WHERE person_id = ? AND version = 1`),
+		peoplesweep.BriefRendererPolicyV1, f.personID)
 	require.NoError(err)
 	input := f.evidence[0].Input
 	evidenceID := peoplesweep.PersonSweepEvidenceID(input.SourceRef, input.SourceVersion, input.ContentSHA256)
@@ -53,8 +54,12 @@ func TestPersonBriefHTTPEventAndLegacyHistoryRemainReadable(t *testing.T) {
 	require.NoError(json.Unmarshal(response.Body.Bytes(), &versions))
 	require.Len(versions.Versions, 2)
 	assert.Equal("v1", versions.Versions[1].ProgramVersion)
+	assert.Equal(peoplesweep.BriefRendererPolicyV1, versions.Versions[1].RendererPolicy)
 	assert.Equal(legacy.rendered, versions.Versions[1].RenderedText)
-	assert.NotEmpty(versions.Versions[1].Sentences)
+	require.Len(versions.Versions[1].Sentences, 4)
+	for _, sentence := range versions.Versions[1].Sentences {
+		assert.Equal([]int{0}, sentence.EvidenceOrdinals)
+	}
 }
 
 func TestPersonBriefHTTPBoundaryOmitsStoredEventProsePreservingReferences(t *testing.T) {

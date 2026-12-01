@@ -317,7 +317,7 @@ func TestProviderFingerprintIncludesProtocolCapabilities(t *testing.T) {
 		assert.Equal(want.Fingerprint, got.Fingerprint)
 	})
 
-	assert.Contains(string(want.PolicyJSON), peoplesweep.PacketRendererPolicyV1)
+	assert.Contains(string(want.PolicyJSON), peoplesweep.PacketRendererPolicyV2)
 	assert.Contains(string(want.PolicyJSON), peoplesweep.ProgramFingerprint())
 	mutated := want
 	mutated.PacketRendererPolicy = "other-renderer"
@@ -356,9 +356,9 @@ func TestProviderProfileHasStableCanonicalPolicy(t *testing.T) {
 		"source_until":"2025-12-31",
 		"allow_sensitive":false,
 		"execution_boundary":"",
-		"packet_renderer_policy":"person-sweep-packet-v1",
+		"packet_renderer_policy":"person-sweep-packet-owner-direct-chat-v2",
 		"program_fingerprint":"PROGRAM_FINGERPRINT",
-		"disclosed_packet_fields":["person_id","program_identity","catalog","current_projection","unresolved_claims","seed_evidence","retrieved_context"]
+		"disclosed_packet_fields":["person_id","program_identity","catalog","current_projection","unresolved_claims","seed_evidence","retrieved_context","brief_context","appreciation_peers","appreciation_owners","appreciation_owners.exact_excerpt: bounded owner-authored direct-chat text for prior-thanks checks"]
 	}`, "PROGRAM_FINGERPRINT", peoplesweep.ProgramFingerprint()), string(profile.PolicyJSON))
 	assert.Contains(string(profile.PolicyJSON), peoplesweep.ProgramFingerprint())
 	assert.NoError(profile.Validate())
