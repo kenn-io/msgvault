@@ -821,17 +821,51 @@ func (c *cancelOnSecondListAPI) ListMessages(ctx context.Context, query, pageTok
 
 type repeatedPageTokenAPI struct {
 	*gmail.MockAPI
-	cycle bool
+	cycle              bool
+	repeatWithMessages bool
 }
 
 func (c *repeatedPageTokenAPI) ListMessages(ctx context.Context, query, pageToken string) (*gmail.MessageListResponse, error) {
 	if !c.cycle && pageToken == "page_1" {
+		if c.repeatWithMessages {
+			response, err := c.MockAPI.ListMessages(ctx, query, pageToken)
+			if err != nil {
+				return nil, err
+			}
+			response.NextPageToken = pageToken
+			return response, nil
+		}
 		return &gmail.MessageListResponse{NextPageToken: pageToken}, nil
 	}
 	if c.cycle && pageToken == "page_2" {
 		return &gmail.MessageListResponse{NextPageToken: "page_1"}, nil
 	}
 	return c.MockAPI.ListMessages(ctx, query, pageToken)
+}
+
+func TestFullSyncResumedLimitedRunFailsWhenPageTokenRepeats(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	seedPagedMessages(env, 4)
+	opts := DefaultOptions()
+	opts.Limit = 4
+	env.Syncer = New(&cancelOnSecondListAPI{MockAPI: env.Mock}, env.Store, opts)
+	_, err := env.Syncer.Full(env.Context, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
+
+	env.Syncer = New(&repeatedPageTokenAPI{MockAPI: env.Mock, repeatWithMessages: true}, env.Store, opts)
+	_, err = env.Syncer.Full(env.Context, testEmail)
+	require.ErrorContains(t, err, `page token repeated "page_1"`)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusFailed, run.Status)
+	checkpoint, err := env.Store.GetLatestCheckpointedSyncByType(t.Context(), source.ID, "full")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), checkpoint.MessagesProcessed)
+	assert.Equal(t, "page_1", checkpoint.CursorBefore.String)
+	assertMessageCount(t, env.Store, 2)
 }
 
 func TestFullSyncContinuesPastEmptyListPage(t *testing.T) {

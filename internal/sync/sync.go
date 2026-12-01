@@ -1648,6 +1648,9 @@ func (s *Syncer) full(
 	firstPage := true
 	pageToken := state.pageToken
 	seenTokens := make(map[string]struct{})
+	if pageToken != "" {
+		seenTokens[pageToken] = struct{}{}
+	}
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		// List messages
