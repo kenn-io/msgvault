@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +12,32 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type calendarQueryReader struct {
+	SQLReader
+
+	queries []string
+}
+
+func (r *calendarQueryReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	r.queries = append(r.queries, query)
+	return r.SQLReader.QueryContext(ctx, query, args...)
+}
+
+func (r *calendarQueryReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	r.queries = append(r.queries, query)
+	return r.SQLReader.QueryRowContext(ctx, query, args...)
+}
+
+func TestCalendarEventRowsEmptyCalendarSkipsMessageQueries(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	reader := &calendarQueryReader{SQLReader: st.meetingSQLReader(t.Context())}
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	rows, err := calendarEventRowsInWindow(t.Context(), reader, st.dialect, from, from.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	assert.NotContains(t, strings.ToLower(strings.Join(reader.queries, "\n")), "messages")
+}
 
 func calendarWindow(t *testing.T, st *Store, from, to string) ([]CalendarEventRow, error) {
 	t.Helper()

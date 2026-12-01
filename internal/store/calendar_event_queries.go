@@ -179,6 +179,14 @@ func loadCalendarAttendees(ctx context.Context, r SQLReader, events []CalendarEv
 }
 
 func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect, from, to time.Time) ([]CalendarEventRow, error) {
+	// Empty calendars need no window queries.
+	var hasEvents bool
+	if err := r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM calendar_events)`).Scan(&hasEvents); err != nil {
+		return nil, fmt.Errorf("check for calendar events: %w", err)
+	}
+	if !hasEvents {
+		return nil, nil
+	}
 	lower, upper := from.UTC().Add(-calendarCandidateMargin), to.UTC().Add(calendarCandidateMargin)
 	// RDATE can precede DTSTART by any amount. Retain those masters for exact
 	// expansion rather than treating their stored start as the earliest instance.
