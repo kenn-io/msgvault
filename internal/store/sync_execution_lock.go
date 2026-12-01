@@ -68,6 +68,16 @@ func (s *Store) AcquireSyncExecutionContext(
 	return &SyncExecution{store: s.withoutSyncScope(), sourceID: sourceID, lock: lock}, nil
 }
 
+// RejectConflictingOperation checks for a reserved operation while ownership is held.
+func (e *SyncExecution) RejectConflictingOperation(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.released {
+		return errors.New("sync execution already released")
+	}
+	return e.store.rejectConflictingSyncOperation(ctx, e.store.db, e.sourceID, "")
+}
+
 // StartSyncContext creates a durable run under this execution's existing
 // source ownership. Completing the run does not release the source lock.
 func (e *SyncExecution) StartSyncContext(

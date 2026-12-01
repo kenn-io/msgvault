@@ -132,7 +132,7 @@ Examples:
 			return err
 		}
 
-		// If we're resuming, start from the active file in a multi-file zip export.
+		// If we're resuming, start from the checkpointed file in a multi-file zip export.
 		// Source creation here is for resume detection only; the post-import
 		// runPostSourceCreateMigrations call below covers both resume and
 		// --no-resume paths.
@@ -144,6 +144,12 @@ Examples:
 			active, err := st.GetActiveSync(src.ID)
 			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 				return fmt.Errorf("check active sync: %w", err)
+			}
+			if active == nil {
+				active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
+				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+					return fmt.Errorf("check resumable sync: %w", err)
+				}
 			}
 			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var cp mboxCheckpoint
@@ -181,70 +187,6 @@ Examples:
 						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.File)
 					}
 					mboxFiles = mboxFiles[startIdx:]
-				}
-			} else if len(mboxFiles) > 1 {
-				// If we don't have an active sync, fall back to the last successful
-				// sync run. This avoids rescanning already-finished files when a
-				// multi-file import is interrupted between files.
-				last, err := st.GetLastSuccessfulSync(src.ID)
-				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-					return fmt.Errorf("check last successful sync: %w", err)
-				}
-				if last != nil && last.CursorBefore.Valid && last.CursorBefore.String != "" {
-					var cp mboxCheckpoint
-					if err := json.Unmarshal([]byte(last.CursorBefore.String), &cp); err == nil && cp.File != "" {
-						cpFile := cp.File
-						if abs, err := filepath.Abs(cpFile); err == nil {
-							cpFile = abs
-						}
-						cpFile = filepath.Clean(cpFile)
-						if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-							cpFile = resolved
-						}
-						cpInfo, cpInfoErr := os.Stat(cpFile)
-
-						startIdx := -1
-						var matchedPath string
-						for i, p := range mboxFiles {
-							pp := p
-							if abs, err := filepath.Abs(pp); err == nil {
-								pp = abs
-							}
-							pp = filepath.Clean(pp)
-
-							if pp == cpFile {
-								startIdx = i
-								matchedPath = p
-								break
-							}
-							if cpInfoErr == nil {
-								if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-									startIdx = i
-									matchedPath = p
-									break
-								}
-							}
-						}
-						if startIdx != -1 {
-							cursorOK := true
-							if st, err := os.Stat(matchedPath); err == nil {
-								if cp.Offset == st.Size() {
-									startIdx++
-								} else if cp.Offset > st.Size() {
-									// Ignore an invalid cursor (beyond EOF). Falling back to scanning
-									// all files is safer than skipping the matched file.
-									cursorOK = false
-								}
-							}
-							if cursorOK {
-								if startIdx >= len(mboxFiles) {
-									mboxFiles = nil
-								} else {
-									mboxFiles = mboxFiles[startIdx:]
-								}
-							}
-						}
-					}
 				}
 			}
 		}

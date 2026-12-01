@@ -19,6 +19,33 @@ import (
 
 const pgWaitBudget = 5 * time.Second
 
+func TestEnsureUnchangedLabelDoesNotRewriteSource(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("mbox", "user@example.com")
+	require.NoError(t, err)
+	id, err := st.EnsureLabel(t.Context(), source.ID, "work", "work", "user")
+	require.NoError(t, err)
+	var before string
+	if st.IsPostgreSQL() {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT xmin::text FROM sources WHERE id = $1`, source.ID).Scan(&before))
+	} else {
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TEMP TABLE source_updates (id INTEGER); CREATE TEMP TRIGGER audit_source_update AFTER UPDATE ON sources BEGIN INSERT INTO source_updates VALUES (NEW.id); END`)
+		require.NoError(t, err)
+	}
+	again, err := st.EnsureLabel(t.Context(), source.ID, "work", "work", "user")
+	require.NoError(t, err)
+	assert.Equal(t, id, again)
+	if st.IsPostgreSQL() {
+		var after string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT xmin::text FROM sources WHERE id = $1`, source.ID).Scan(&after))
+		assert.Equal(t, before, after)
+	} else {
+		var updates int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM source_updates`).Scan(&updates))
+		assert.Zero(t, updates)
+	}
+}
+
 func requirePostgreSQLStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := testutil.NewTestStore(t)
