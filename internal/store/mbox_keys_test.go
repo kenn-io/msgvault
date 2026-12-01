@@ -38,3 +38,22 @@ func TestMboxKeyByHash(t *testing.T) {
 		assert.Equal(t, want, got)
 	}
 }
+
+func TestMboxKeyByHashPostgresCollation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	st.DB().SetMaxOpenConns(1)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE COLLATION mbox_test_collation (provider = icu, locale = 'und', rules = '& b < a')`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TEMP TABLE messages (id bigint, source_id bigint, source_message_id text COLLATE mbox_test_collation)`)
+	require.NoError(t, err)
+	hash := strings.Repeat("a", 64)
+	key := "mbox-" + hash + "-1"
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages VALUES (1, 1, $1)`, key)
+	require.NoError(t, err)
+	got, err := st.MboxKeyByHash(t.Context(), 1, hash)
+	require.NoError(t, err)
+	assert.Equal(t, key, got)
+}

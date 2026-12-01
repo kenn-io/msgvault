@@ -506,10 +506,14 @@ func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) 
 		last = 'a'
 	}
 	upper := lower[:len(lower)-1] + string(last)
-	// The bounded range uses the source and message key index.
+	// Hex bounds require byte ordering, regardless of the database collation.
+	collation := "BINARY"
+	if s.IsPostgreSQL() {
+		collation = `"C"`
+	}
 	var key string
 	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT source_message_id FROM messages
-		WHERE source_id = ? AND source_message_id >= ? AND source_message_id < ? ORDER BY id LIMIT 1`), sourceID, lower, upper).Scan(&key)
+		WHERE source_id = ? AND source_message_id COLLATE `+collation+` >= ? AND source_message_id COLLATE `+collation+` < ? ORDER BY id LIMIT 1`), sourceID, lower, upper).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
