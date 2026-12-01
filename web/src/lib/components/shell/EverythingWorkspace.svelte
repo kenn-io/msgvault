@@ -770,6 +770,7 @@
     <SearchCoverage
       requestedMode={exploreState.current.searchMode}
       coverage={session.coverage}
+      hideDetail={session.coverage.status === 'stale' && Boolean(loader.error || loader.pageError) && searchMessage === staleSearchMessage(session.coverage.detail)}
       onaction={handleCoverageAction}
     />
   {/if}

@@ -8,10 +8,11 @@
   interface Props {
     requestedMode?: ExploreSearchMode;
     coverage: SearchCoverageValue;
+    hideDetail?: boolean;
     onaction?: (action: SearchCoverageAction) => void;
   }
 
-  let { requestedMode = 'full_text', coverage, onaction = undefined }: Props = $props();
+  let { requestedMode = 'full_text', coverage, hideDetail = false, onaction = undefined }: Props = $props();
 
 
   const count = $derived(coverage.eligible_count.toLocaleString());
@@ -31,8 +32,8 @@
 
 <div class="coverage" role="status" aria-live="polite">
   <span>{summary}.</span>
-  {#if coverage.status === 'stale'}<span>{staleSearchMessage(coverage.detail)}</span>
-  {:else if coverage.detail}<span>{coverage.detail}</span>{/if}
+  {#if coverage.status === 'stale' && !hideDetail}<span>{staleSearchMessage(coverage.detail)}</span>
+  {:else if coverage.status !== 'stale' && coverage.detail}<span>{coverage.detail}</span>{/if}
   {#if requestedMode === 'semantic' && coverage.status === 'incomplete'}
     <span>Items not yet prepared for semantic search won't appear in results.</span>
   {/if}
