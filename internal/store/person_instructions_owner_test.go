@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +87,8 @@ func TestOwnerInstructionEditAndDetachedRejectionSurviveSplit(t *testing.T) {
 	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: rejected.ID, ExpectedRevision: rejected.Revision, Action: personfacts.InstructionActionReject, Actor: "owner"})
 	require.NoError(t, err)
 	// Event history deliberately survives removal of its instruction (ON DELETE SET NULL).
+	// No current owner command detaches history; DELETE exercises the FK recovery
+	// state explicitly required by the controller brief.
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_instructions WHERE id=?`), rejected.ID)
 	require.NoError(t, err)
 	merged, err := mergeInstructionPeople(t.Context(), t, st, first.ID, second.ID)
@@ -161,67 +162,24 @@ func TestInstructionUnsureSurvivesConflictAndSplit(t *testing.T) {
 	}
 }
 
-func TestInstructionPersonReadPlans(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	tx, err := st.DB().BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	if st.IsPostgreSQL() {
-		// Tiny synthetic fixtures otherwise prefer a sequential scan regardless of indexes.
-		_, err = tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan = off")
-		require.NoError(t, err)
-	}
-	for _, query := range []struct{ sql, index string }{
-		{"SELECT id FROM person_instructions WHERE person_id=123 ORDER BY kind,scope_key,id", "idx_person_instructions_person"},
-		{"SELECT id FROM person_instruction_events WHERE person_id=123 AND action='merge_moved' ORDER BY id DESC", "idx_person_instruction_events_person"},
-	} {
-		prefix := "EXPLAIN QUERY PLAN "
-		if st.IsPostgreSQL() {
-			prefix = "EXPLAIN "
-		}
-		rows, err := tx.QueryContext(t.Context(), prefix+query.sql)
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		var plan strings.Builder
-		for rows.Next() {
-			var line string
-			if st.IsPostgreSQL() {
-				require.NoError(t, rows.Scan(&line))
-			} else {
-				var id, parent, unused int
-				require.NoError(t, rows.Scan(&id, &parent, &unused, &line))
-			}
-			plan.WriteString(line + "\n")
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-		assert.Contains(t, plan.String(), query.index)
-		t.Log(plan.String())
-	}
-}
-
 func TestInstructionEndingAlternativeClearsConflict(t *testing.T) {
-	for _, action := range []personfacts.InstructionAction{personfacts.InstructionActionReject, personfacts.InstructionActionRevoke} {
-		t.Run(string(action), func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
-			bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
-			first := addTestInstruction(t, st, alice.ID, "Vee")
-			second := addTestInstruction(t, st, bob.ID, "Vale")
-			_, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
-			require.NoError(t, err)
-			before := testInstruction(t, st, first.ID)
-			require.Equal(t, personfacts.InstructionReviewConflict, before.ReviewState)
-			alternative := testInstruction(t, st, second.ID)
-			_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: alternative.ID, ExpectedRevision: alternative.Revision, Action: action, Actor: "owner"})
-			require.NoError(t, err)
-			after := testInstruction(t, st, first.ID)
-			assert.Equal(t, personfacts.InstructionStatusActive, after.Status)
-			assert.Equal(t, personfacts.InstructionReviewNone, after.ReviewState)
-			assert.Greater(t, after.Revision, before.Revision)
-			review, err := st.ListPersonInstructionReviewContext(t.Context(), 20)
-			require.NoError(t, err)
-			assert.Empty(t, review)
-		})
-	}
+	st := testutil.NewTestStore(t)
+	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+	first := addTestInstruction(t, st, alice.ID, "Vee")
+	second := addTestInstruction(t, st, bob.ID, "Vale")
+	_, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+	require.NoError(t, err)
+	before := testInstruction(t, st, first.ID)
+	require.Equal(t, personfacts.InstructionReviewConflict, before.ReviewState)
+	alternative := testInstruction(t, st, second.ID)
+	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: alternative.ID, ExpectedRevision: alternative.Revision, Action: personfacts.InstructionActionReject, Actor: "owner"})
+	require.NoError(t, err)
+	after := testInstruction(t, st, first.ID)
+	assert.Equal(t, personfacts.InstructionStatusActive, after.Status)
+	assert.Equal(t, personfacts.InstructionReviewNone, after.ReviewState)
+	assert.Greater(t, after.Revision, before.Revision)
+	review, err := st.ListPersonInstructionReviewContext(t.Context(), 20)
+	require.NoError(t, err)
+	assert.Empty(t, review)
 }

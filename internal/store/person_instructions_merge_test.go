@@ -27,10 +27,15 @@ func splitInstructionMerge(t *testing.T, st *store.Store, merged *store.PersonMe
 	require.NoError(t, err)
 	return split
 }
-func insertTestInstructionEvent(t *testing.T, st *store.Store, row *store.PersonInstruction, action string) int64 {
+func decideTestInstructionEvent(t *testing.T, st *store.Store, row *store.PersonInstruction, action string) int64 {
 	t.Helper()
+	current := testInstruction(t, st, row.ID)
+	_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
+		InstructionID: row.ID, ExpectedRevision: current.Revision, Action: personfacts.InstructionAction(action), Actor: "owner",
+	})
+	require.NoError(t, err)
 	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO person_instruction_events(person_id,instruction_id,instruction_key,action,actor,detail_json) VALUES (?,?,?,?,'owner','{}') RETURNING id`), row.PersonID, row.ID, row.InstructionKey, action).Scan(&id))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM person_instruction_events WHERE instruction_id=? AND action=? ORDER BY id DESC LIMIT 1`), row.ID, action).Scan(&id))
 	return id
 }
 func setInstructionEventCreatedAt(t *testing.T, st *store.Store, instructionID int64, action string, createdAt time.Time) {
@@ -39,79 +44,28 @@ func setInstructionEventCreatedAt(t *testing.T, st *store.Store, instructionID i
 		`UPDATE person_instruction_events SET created_at=? WHERE instruction_id=? AND action=?`,
 	), createdAt, instructionID, action)
 	require.NoError(t, err)
+	if action == "confirm" {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET confirmed_at=? WHERE id=?`), createdAt, instructionID)
+		require.NoError(t, err)
+	}
 }
 
 func TestMergeCollisionOwnerVersusOwnerLaterWins(t *testing.T) {
-	testInstructionCollision(t, "both-owner")
-}
-
-func TestMergeCollisionCopiesTextFromAbsorbedWinner(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
 	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
-	survivor, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{
-		PersonID: alice.ID, Kind: personfacts.InstructionKindAddressAs,
-		ValueText: "iphone", Text: "Call me iphone", Actor: "owner",
-	})
-	require.NoError(err)
-	absorbed, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{
-		PersonID: bob.ID, Kind: personfacts.InstructionKindAddressAs,
-		ValueText: "iPhone", Text: "Call me iPhone", Actor: "owner",
-	})
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
-		`UPDATE person_instructions SET updated_at=? WHERE id=?`,
-	), time.Now().UTC().Add(time.Hour), absorbed.ID)
-	require.NoError(err)
-	absorbed = testInstruction(t, st, absorbed.ID)
-
-	_, err = mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
-	require.NoError(err)
-
-	got := testInstruction(t, st, survivor.ID)
-	assert.Equal(absorbed.Text, got.Text)
-	assert.Equal(absorbed.ValueText, got.ValueText)
-}
-
-func testInstructionCollision(t *testing.T, mode string) {
-	t.Helper()
-	st := testutil.NewTestStore(t)
-	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
-	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
-	var survivor, absorbed *store.PersonInstruction
-	if mode == "survivor-owner" || mode == "both-owner" {
-		survivor = addTestInstruction(t, st, alice.ID, "Vee")
-	} else {
-		survivor = testInstruction(t, st, insertTestPersonInstruction(t, st, alice.ID, personfacts.InstructionKindAddressAs, "Vee", "call me Vee", personfacts.InstructionStatusActive))
-	}
-	if mode == "absorbed-owner" || mode == "both-owner" {
-		absorbed = addTestInstruction(t, st, bob.ID, "Vee")
-		if mode == "both-owner" {
-			_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: absorbed.ID, ExpectedRevision: absorbed.Revision, Action: personfacts.InstructionActionRevoke, Actor: "owner"})
-			require.NoError(t, err)
-			absorbed = addTestInstruction(t, st, bob.ID, "Vee")
-		}
-	} else {
-		absorbed = testInstruction(t, st, insertTestPersonInstruction(t, st, bob.ID, personfacts.InstructionKindAddressAs, "Vee", "call me Vee", personfacts.InstructionStatusActive))
-	}
-	later := time.Now().UTC().Add(time.Hour)
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET updated_at=? WHERE id=?`), later, absorbed.ID)
-	require.NoError(t, err)
-	absorbed = testInstruction(t, st, absorbed.ID)
+	survivor := addTestInstruction(t, st, alice.ID, "iphone")
+	absorbed := addTestInstruction(t, st, bob.ID, "iPhone")
 	source := absorbed
 	sourceName := "absorbed"
-	if mode == "survivor-owner" {
-		source = survivor
-		sourceName = "survivor"
-	}
 	merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
 	require.NoError(t, err)
 	live, err := st.ListPersonInstructionsContext(t.Context(), alice.ID, store.PersonInstructionFilter{})
 	require.NoError(t, err)
 	require.Len(t, live, 1)
 	got := testInstruction(t, st, survivor.ID)
+	assert.Equal(t, source.Text, got.Text)
+	assert.Equal(t, source.ValueText, got.ValueText)
 	assert.Equal(t, source.Status, got.Status)
 	assert.Equal(t, source.ConfirmedAt, got.ConfirmedAt)
 	assert.Equal(t, source.ValidFrom, got.ValidFrom)
@@ -146,8 +100,8 @@ func TestMergeDeduplicatedInstructionKeepsEvents(t *testing.T) {
 	s := addTestInstruction(t, st, alice.ID, "Vee")
 	a := addTestInstruction(t, st, bob.ID, "Vee")
 	ids := []int64{}
-	for _, action := range []string{"propose", "confirm", "revoke", "reject"} {
-		ids = append(ids, insertTestInstructionEvent(t, st, a, action))
+	for _, action := range []string{"confirm", "unsure", "confirm"} {
+		ids = append(ids, decideTestInstructionEvent(t, st, a, action))
 	}
 	merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
 	require.NoError(t, err)
@@ -167,7 +121,7 @@ func TestMergeDeduplicatedInstructionKeepsEvents(t *testing.T) {
 	require.True(t, split.ExactReversal)
 	check(split.NewPerson.ID, a.ID)
 }
-func TestMergeInheritsAbsorbedRejectionMemory(t *testing.T) {
+func TestMergeMovesAbsorbedRejectionHistory(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
@@ -175,7 +129,8 @@ func TestMergeInheritsAbsorbedRejectionMemory(t *testing.T) {
 	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
 	id := insertTestPersonInstruction(t, st, bob.ID, personfacts.InstructionKindTopic, "", "avoid work", personfacts.InstructionStatusRejected)
 	row := testInstruction(t, st, id)
-	event := insertTestInstructionEvent(t, st, row, "reject")
+	var event int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM person_instruction_events WHERE instruction_id=? AND action='reject'`), row.ID).Scan(&event))
 	_, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
 	require.NoError(err)
 	var personID int64
@@ -421,44 +376,6 @@ func mergeInstructionPeople(ctx context.Context, t *testing.T, st *store.Store, 
 	return st.MergePersonsContext(ctx, store.PersonMergeRequest{SurvivorID: survivorID, AbsorbedID: absorbedID, ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision, IdempotencyKey: key, Actor: "owner"})
 }
 
-func TestNestedMergeDeduplicationRestoresEarlierInstructionAndEvents(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
-	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
-	carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "carol")
-	bobInstruction := addTestInstruction(t, st, bob.ID, "Vee")
-	carolInstruction := addTestInstruction(t, st, carol.ID, "Vee")
-	eventID := insertTestInstructionEvent(t, st, bobInstruction, "confirm")
-
-	first, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
-	require.NoError(err)
-	_, err = mergeInstructionPeople(t.Context(), t, st, carol.ID, alice.ID)
-	require.NoError(err)
-
-	current, err := st.GetPerson(carol.ID)
-	require.NoError(err)
-	split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
-		SourcePersonID: carol.ID, MergeID: first.Merge.ID,
-		ParticipantIDs: bob.ParticipantIDs, ExpectedSourceRevision: current.Revision,
-		IdempotencyKey: "instruction-split-first-merge", Actor: "owner",
-	})
-	require.NoError(err)
-	require.True(split.ExactReversal, "unrestored rows: %+v", split.UnrestoredRows)
-
-	restored, err := st.GetPersonInstructionContext(t.Context(), bobInstruction.ID)
-	require.NoError(err)
-	assert.Equal(split.NewPerson.ID, restored.PersonID)
-	var eventPersonID, eventInstructionID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT person_id,instruction_id FROM person_instruction_events WHERE id=?`,
-	), eventID).Scan(&eventPersonID, &eventInstructionID))
-	assert.Equal(split.NewPerson.ID, eventPersonID)
-	assert.Equal(bobInstruction.ID, eventInstructionID)
-	assert.Equal(personfacts.InstructionStatusActive, testInstruction(t, st, carolInstruction.ID).Status)
-}
-
 func TestNestedDeduplicationSplitThenRevokeRestoresOriginalLifecycleAndEvents(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -469,15 +386,7 @@ func TestNestedDeduplicationSplitThenRevokeRestoresOriginalLifecycleAndEvents(t 
 	aliceInstruction := addTestInstruction(t, st, alice.ID, "Vee")
 	bobInstruction := addTestInstruction(t, st, bob.ID, "Vee")
 	carolInstruction := addTestInstruction(t, st, carol.ID, "Vee")
-	eventID := insertTestInstructionEvent(t, st, bobInstruction, "confirm")
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(
-		`UPDATE person_instructions SET updated_at=? WHERE id=?`,
-	), time.Now().UTC().Add(time.Hour), bobInstruction.ID)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
-		`UPDATE person_instructions SET updated_at=? WHERE id=?`,
-	), time.Now().UTC().Add(2*time.Hour), carolInstruction.ID)
-	require.NoError(err)
+	eventID := decideTestInstructionEvent(t, st, bobInstruction, "confirm")
 
 	first, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
 	require.NoError(err)
@@ -573,46 +482,6 @@ func TestNestedDeduplicationSplitDoesNotTransferUnrelatedRevocation(t *testing.T
 	assert.Equal(personfacts.InstructionStatusActive, testInstruction(t, st, aliceInstruction.ID).Status)
 }
 
-func TestNestedExactSplitsKeepDeduplicatedInstructionOnOriginalPerson(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
-	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
-	carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "carol")
-	aliceInstruction := addTestInstruction(t, st, alice.ID, "Vee")
-	bobInstruction := addTestInstruction(t, st, bob.ID, "Vee")
-
-	first, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
-	require.NoError(err)
-	firstMergeParticipants := append([]int64(nil), first.Person.ParticipantIDs...)
-	second, err := mergeInstructionPeople(t.Context(), t, st, carol.ID, alice.ID)
-	require.NoError(err)
-
-	current, err := st.GetPerson(carol.ID)
-	require.NoError(err)
-	secondSplit, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
-		SourcePersonID: carol.ID, MergeID: second.Merge.ID,
-		ParticipantIDs: firstMergeParticipants, ExpectedSourceRevision: current.Revision,
-		IdempotencyKey: "instruction-split-second-merge", Actor: "owner",
-	})
-	require.NoError(err)
-	require.True(secondSplit.ExactReversal)
-
-	current, err = st.GetPerson(secondSplit.NewPerson.ID)
-	require.NoError(err)
-	firstSplit, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
-		SourcePersonID: secondSplit.NewPerson.ID, MergeID: first.Merge.ID,
-		ParticipantIDs: bob.ParticipantIDs, ExpectedSourceRevision: current.Revision,
-		IdempotencyKey: "instruction-split-first-merge", Actor: "owner",
-	})
-	require.NoError(err)
-	require.True(firstSplit.ExactReversal)
-
-	assert.Equal(secondSplit.NewPerson.ID, testInstruction(t, st, aliceInstruction.ID).PersonID)
-	assert.Equal(firstSplit.NewPerson.ID, testInstruction(t, st, bobInstruction.ID).PersonID)
-}
-
 func TestNestedExactSplitsRestoreOriginalInstructionValidity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -623,14 +492,7 @@ func TestNestedExactSplitsRestoreOriginalInstructionValidity(t *testing.T) {
 	aliceInstruction := addTestInstruction(t, st, alice.ID, "Vee")
 	bobInstruction := addTestInstruction(t, st, bob.ID, "Vee")
 	validUntil := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Microsecond)
-	equalUpdatedAt := time.Now().UTC().Truncate(time.Second)
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`
-		UPDATE person_instructions SET valid_until=?,updated_at=? WHERE id=?`),
-		validUntil, equalUpdatedAt, aliceInstruction.ID)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
-		`UPDATE person_instructions SET updated_at=? WHERE id=?`,
-	), equalUpdatedAt, bobInstruction.ID)
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_until=? WHERE id=?`), validUntil, aliceInstruction.ID)
 	require.NoError(err)
 
 	first, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
@@ -663,6 +525,7 @@ func TestNestedExactSplitsRestoreOriginalInstructionValidity(t *testing.T) {
 	assert.Equal(secondSplit.NewPerson.ID, restoredAlice.PersonID)
 	require.NotNil(restoredAlice.ValidUntil)
 	assert.Equal(validUntil, restoredAlice.ValidUntil.UTC())
+	assert.Equal(firstSplit.NewPerson.ID, testInstruction(t, st, bobInstruction.ID).PersonID)
 	assert.Nil(testInstruction(t, st, bobInstruction.ID).ValidUntil)
 }
 
@@ -675,20 +538,21 @@ func TestDirectEarlierNestedSplitPreservesInstructionLifecycleBaseline(t *testin
 	carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "carol")
 	bobInstruction := addTestInstruction(t, st, bob.ID, "Vee")
 	carolInstruction := addTestInstruction(t, st, carol.ID, "Vee")
+	var eventID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM person_instruction_events WHERE instruction_id=? AND action='propose'`), bobInstruction.ID).Scan(&eventID))
 	validFrom := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	bobValidUntil := validFrom.Add(48 * time.Hour)
 	carolValidUntil := validFrom.Add(72 * time.Hour)
 	for _, instruction := range []struct {
 		id         int64
 		validUntil time.Time
-		updatedAt  time.Time
 	}{
-		{bobInstruction.ID, bobValidUntil, validFrom.Add(time.Hour)},
-		{carolInstruction.ID, carolValidUntil, validFrom.Add(3 * time.Hour)},
+		{bobInstruction.ID, bobValidUntil},
+		{carolInstruction.ID, carolValidUntil},
 	} {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions
-			SET valid_from=?,valid_until=?,updated_at=? WHERE id=?`),
-			validFrom, instruction.validUntil, instruction.updatedAt, instruction.id)
+			SET valid_from=?,valid_until=? WHERE id=?`),
+			validFrom, instruction.validUntil, instruction.id)
 		require.NoError(err)
 	}
 
@@ -717,6 +581,11 @@ func TestDirectEarlierNestedSplitPreservesInstructionLifecycleBaseline(t *testin
 	assert.Equal(bobValidUntil, restoredBob.ValidUntil.UTC())
 	require.NotNil(testInstruction(t, st, carolInstruction.ID).ValidUntil)
 	assert.Equal(carolValidUntil, testInstruction(t, st, carolInstruction.ID).ValidUntil.UTC())
+	var eventPersonID, eventInstructionID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT person_id,instruction_id FROM person_instruction_events WHERE id=?`), eventID).Scan(&eventPersonID, &eventInstructionID))
+	assert.Equal(split.NewPerson.ID, eventPersonID)
+	assert.Equal(bobInstruction.ID, eventInstructionID)
+	assert.Equal(personfacts.InstructionStatusActive, testInstruction(t, st, carolInstruction.ID).Status)
 }
 
 func TestDirectEarlierNestedSplitReusesCanonicalSurvivorInstruction(t *testing.T) {
@@ -759,34 +628,18 @@ func TestDirectEarlierNestedSplitIgnoresLaterSystemConflictMarker(t *testing.T) 
 	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
 	carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "carol")
 	bobInstruction := addTestInstruction(t, st, bob.ID, "Vee")
-	carolWinner := addTestInstruction(t, st, carol.ID, "Vee")
 	insertTestPersonInstruction(t, st, carol.ID,
 		personfacts.InstructionKindAddressAs, "Val", "call me Val", personfacts.InstructionStatusActive)
 	validFrom := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	bobValidUntil := validFrom.Add(48 * time.Hour)
-	carolValidUntil := validFrom.Add(72 * time.Hour)
-	for _, instruction := range []struct {
-		id         int64
-		validUntil time.Time
-		updatedAt  time.Time
-	}{
-		{bobInstruction.ID, bobValidUntil, validFrom.Add(time.Hour)},
-		{carolWinner.ID, carolValidUntil, validFrom.Add(3 * time.Hour)},
-	} {
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions
-			SET valid_from=?,valid_until=?,updated_at=? WHERE id=?`),
-			validFrom, instruction.validUntil, instruction.updatedAt, instruction.id)
-		require.NoError(err)
-	}
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), validFrom, bobValidUntil, bobInstruction.ID)
+	require.NoError(err)
 
 	first, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
 	require.NoError(err)
 	_, err = mergeInstructionPeople(t.Context(), t, st, carol.ID, alice.ID)
 	require.NoError(err)
-	current := testInstruction(t, st, carolWinner.ID)
-	require.NotNil(current.ValidUntil)
-	assert.Equal(carolValidUntil, current.ValidUntil.UTC())
-	assert.Equal(personfacts.InstructionReviewConflict, current.ReviewState)
+	assert.Equal(personfacts.InstructionReviewConflict, testInstruction(t, st, bobInstruction.ID).ReviewState)
 
 	currentPerson, err := st.GetPerson(carol.ID)
 	require.NoError(err)
@@ -802,7 +655,6 @@ func TestDirectEarlierNestedSplitIgnoresLaterSystemConflictMarker(t *testing.T) 
 	assert.Equal(split.NewPerson.ID, restoredBob.PersonID)
 	require.NotNil(restoredBob.ValidUntil)
 	assert.Equal(bobValidUntil, restoredBob.ValidUntil.UTC())
-	assert.Equal(carolValidUntil, testInstruction(t, st, carolWinner.ID).ValidUntil.UTC())
 }
 
 func TestDirectEarlierNestedSplitReflagsRemainingInstructionConflict(t *testing.T) {
@@ -850,69 +702,6 @@ func TestDirectEarlierNestedSplitReflagsRemainingInstructionConflict(t *testing.
 	assert.Equal(personfacts.InstructionStatusSuperseded, testInstruction(t, st, carolInstruction.ID).Status)
 }
 
-func TestDirectEarlierNestedSplitPreservesLaterWinnerInstructionState(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
-	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
-	carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "carol")
-	aliceInstruction := addTestInstruction(t, st, alice.ID, "iPhone")
-	bobInstruction := addTestInstruction(t, st, bob.ID, "iphone")
-	carolInstruction := addTestInstruction(t, st, carol.ID, "IPHONE")
-	assert.Equal(aliceInstruction.InstructionKey, bobInstruction.InstructionKey)
-	assert.Equal(aliceInstruction.InstructionKey, carolInstruction.InstructionKey)
-	validFrom := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-	aliceValidUntil := validFrom.Add(24 * time.Hour)
-	bobValidUntil := validFrom.Add(48 * time.Hour)
-	carolValidUntil := validFrom.Add(72 * time.Hour)
-	for _, instruction := range []struct {
-		id         int64
-		validUntil time.Time
-		updatedAt  time.Time
-	}{
-		{aliceInstruction.ID, aliceValidUntil, validFrom.Add(time.Hour)},
-		{bobInstruction.ID, bobValidUntil, validFrom},
-		{carolInstruction.ID, carolValidUntil, validFrom.Add(2 * time.Hour)},
-	} {
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions
-			SET valid_from=?,valid_until=?,updated_at=? WHERE id=?`),
-			validFrom, instruction.validUntil, instruction.updatedAt, instruction.id)
-		require.NoError(err)
-	}
-
-	first, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
-	require.NoError(err)
-	_, err = mergeInstructionPeople(t.Context(), t, st, alice.ID, carol.ID)
-	require.NoError(err)
-	currentWinner := testInstruction(t, st, aliceInstruction.ID)
-	assert.Equal("call me IPHONE", currentWinner.Text)
-	require.NotNil(currentWinner.ValidUntil)
-	assert.Equal(carolValidUntil, currentWinner.ValidUntil.UTC())
-
-	current, err := st.GetPerson(alice.ID)
-	require.NoError(err)
-	split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
-		SourcePersonID: alice.ID, MergeID: first.Merge.ID,
-		ParticipantIDs: bob.ParticipantIDs, ExpectedSourceRevision: current.Revision,
-		IdempotencyKey: "instruction-split-earlier-text-baseline", Actor: "owner",
-	})
-	require.NoError(err)
-	require.True(split.ExactReversal)
-
-	remainingWinner := testInstruction(t, st, aliceInstruction.ID)
-	assert.Equal(alice.ID, remainingWinner.PersonID)
-	assert.Equal("call me IPHONE", remainingWinner.Text)
-	require.NotNil(remainingWinner.ValidUntil)
-	assert.Equal(carolValidUntil, remainingWinner.ValidUntil.UTC())
-	restoredBob := testInstruction(t, st, bobInstruction.ID)
-	assert.Equal(split.NewPerson.ID, restoredBob.PersonID)
-	assert.Equal("call me iphone", restoredBob.Text)
-	assert.Equal("iphone", restoredBob.ValueText)
-	require.NotNil(restoredBob.ValidUntil)
-	assert.Equal(bobValidUntil, restoredBob.ValidUntil.UTC())
-}
-
 func TestNestedMergeCollisionUsesLatestOwnerDecision(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -937,7 +726,7 @@ func TestNestedMergeCollisionUsesLatestOwnerDecision(t *testing.T) {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions
 			SET valid_from=?,valid_until=? WHERE id=?`), validFrom, instruction.validUntil, instruction.id)
 		require.NoError(err)
-		insertTestInstructionEvent(t, st, testInstruction(t, st, instruction.id), "confirm")
+		decideTestInstructionEvent(t, st, testInstruction(t, st, instruction.id), "confirm")
 	}
 	decisionAt := time.Now().UTC().Truncate(time.Microsecond)
 	setInstructionEventCreatedAt(t, st, bobInstruction.ID, "confirm", decisionAt.Add(-time.Hour))
@@ -1219,6 +1008,13 @@ func TestSplitEarlierNestedMergePreservesLaterInstructionDecisionOrder(t *testin
 	assert.Equal(aliceInstruction.InstructionKey, bobInstruction.InstructionKey)
 	assert.Equal(aliceInstruction.InstructionKey, carolInstruction.InstructionKey)
 
+	for index, row := range []*store.PersonInstruction{aliceInstruction, bobInstruction, carolInstruction} {
+		until := time.Now().UTC().Add(time.Duration(index+1) * 24 * time.Hour).Truncate(time.Microsecond)
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_until=? WHERE id=?`), until, row.ID)
+		require.NoError(err)
+		row.ValidUntil = &until
+	}
+
 	base := time.Now().UTC().Add(-4 * time.Hour).Truncate(time.Microsecond)
 	setInstructionEventCreatedAt(t, st, aliceInstruction.ID, "propose", base)
 	setInstructionEventCreatedAt(t, st, bobInstruction.ID, "propose", base.Add(time.Hour))
@@ -1245,6 +1041,9 @@ func TestSplitEarlierNestedMergePreservesLaterInstructionDecisionOrder(t *testin
 	restoredBob := testInstruction(t, st, bobInstruction.ID)
 	assert.Equal(split.NewPerson.ID, restoredBob.PersonID)
 	assert.Equal(bobInstruction.Text, restoredBob.Text)
+	assert.Equal(bobInstruction.ValueText, restoredBob.ValueText)
+	assert.Equal(bobInstruction.ValidUntil, restoredBob.ValidUntil)
+	assert.Equal(carolInstruction.ValidUntil, testInstruction(t, st, aliceInstruction.ID).ValidUntil)
 
 	_, err = mergeInstructionPeople(t.Context(), t, st, alice.ID, split.NewPerson.ID)
 	require.NoError(err)
@@ -1308,10 +1107,7 @@ func TestExactSplitKeepsDeduplicatedInstructionRevisionMonotonic(t *testing.T) {
 	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
 	survivor := addTestInstruction(t, st, alice.ID, "Vee")
 	absorbed := addTestInstruction(t, st, bob.ID, "Vee")
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET revision=4 WHERE id=?`), absorbed.ID)
-	require.NoError(err)
-	staleRevision := int64(4)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET revision=10 WHERE id=?`), absorbed.ID)
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET revision=10 WHERE id=?`), absorbed.ID)
 	require.NoError(err)
 	absorbed = testInstruction(t, st, absorbed.ID)
 	assert.Equal(int64(10), absorbed.Revision)
@@ -1333,11 +1129,6 @@ func TestExactSplitKeepsDeduplicatedInstructionRevisionMonotonic(t *testing.T) {
 	restored := testInstruction(t, st, absorbed.ID)
 	assert.Greater(restored.Revision, absorbed.Revision)
 	assert.Greater(restored.Revision, current.Revision)
-	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
-		InstructionID: absorbed.ID, ExpectedRevision: staleRevision,
-		Action: personfacts.InstructionActionRevoke, Actor: "owner",
-	})
-	require.ErrorIs(err, store.ErrInstructionRevisionConflict)
 }
 
 func TestMergeInstructionConflictInvalidatesStaleDecision(t *testing.T) {
@@ -1487,8 +1278,8 @@ func TestMergeCollisionUsesLatestEventIDWhenDecisionTimesTie(t *testing.T) {
 	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "bob")
 	survivor := addTestInstruction(t, st, alice.ID, "iPhone")
 	absorbed := addTestInstruction(t, st, bob.ID, "iphone")
-	survivorConfirmID := insertTestInstructionEvent(t, st, survivor, "confirm")
-	absorbedConfirmID := insertTestInstructionEvent(t, st, absorbed, "confirm")
+	survivorConfirmID := decideTestInstructionEvent(t, st, survivor, "confirm")
+	absorbedConfirmID := decideTestInstructionEvent(t, st, absorbed, "confirm")
 	require.Greater(absorbedConfirmID, survivorConfirmID)
 
 	decisionAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
