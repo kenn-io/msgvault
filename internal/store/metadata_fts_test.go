@@ -147,6 +147,7 @@ func TestPreparedSchema(t *testing.T) {
 		run  func(*testing.T, *Store)
 	}{
 		{"indexes", func(t *testing.T, st *Store) {
+			t.Helper()
 			requirements := require.New(t)
 			_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_content_changed;
  DROP INDEX idx_messages_rfc822_message_id_canonical;
@@ -166,6 +167,7 @@ func TestPreparedSchema(t *testing.T) {
 			assert.Equal(t, 1, count)
 		}},
 		{"retry", func(t *testing.T, st *Store) {
+			t.Helper()
 			requirements := require.New(t)
 			_, err := st.DB().ExecContext(t.Context(), `
  UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';

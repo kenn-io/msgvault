@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"fmt"
 	"sync/atomic"
 	"testing"
 
@@ -23,17 +24,27 @@ func (c hiddenTextCountingConnector) Connect(ctx context.Context) (driver.Conn, 
 	if err != nil {
 		return nil, err
 	}
-	return &hiddenTextCountingConn{SQLiteConn: conn.(*sqlite3.SQLiteConn), count: c.count}, nil
+	sqliteConn, ok := conn.(*sqlite3.SQLiteConn)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("unexpected SQLite connection type %T", conn)
+	}
+	return &hiddenTextCountingConn{SQLiteConn: sqliteConn, count: c.count}, nil
 }
 
 type hiddenTextCountingConn struct {
 	*sqlite3.SQLiteConn
+
 	count *atomic.Int64
 }
 
 func (c *hiddenTextCountingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.count.Add(1)
-	return c.SQLiteConn.QueryContext(ctx, query, args)
+	rows, err := c.SQLiteConn.QueryContext(ctx, query, args)
+	if err != nil {
+		return nil, fmt.Errorf("query SQLite: %w", err)
+	}
+	return rows, nil
 }
 
 func TestHiddenTextBackfillBatchesBodyReads(t *testing.T) {
