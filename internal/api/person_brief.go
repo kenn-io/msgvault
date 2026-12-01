@@ -28,17 +28,8 @@ const (
 
 var errUnsupportedPersonBriefVersion = errors.New("person brief has unsupported program version")
 
-func supportedPersonBriefVersion(version string) bool {
-	switch version {
-	case "v1", "v2", "v3":
-		return true
-	default:
-		return false
-	}
-}
-
 func requireSupportedPersonBriefVersion(brief store.PersonBrief) error {
-	if supportedPersonBriefVersion(brief.ProgramVersion) {
+	if peoplesweep.SupportedBriefProgramVersion(brief.ProgramVersion) {
 		return nil
 	}
 	return fmt.Errorf("%w %q", errUnsupportedPersonBriefVersion, brief.ProgramVersion)
@@ -330,13 +321,18 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 	if !decodePersonRequest(w, r, &request) {
 		return
 	}
-	brief, err := briefs.RejectPersonBriefContext(r.Context(), personID,
-		request.Reason, s.clockNow().UTC())
+	current, err := briefs.GetPersonBriefContext(r.Context(), personID, 0)
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return
 	}
-	if err := requireSupportedPersonBriefVersion(*brief); err != nil {
+	if err := requireSupportedPersonBriefVersion(*current); err != nil {
+		s.writePersonBriefError(w, err)
+		return
+	}
+	brief, err := briefs.RejectPersonBriefContext(r.Context(), personID,
+		request.Reason, s.clockNow().UTC())
+	if err != nil {
 		s.writePersonBriefError(w, err)
 		return
 	}

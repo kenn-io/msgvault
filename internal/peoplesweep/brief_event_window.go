@@ -41,7 +41,7 @@ func briefRetainedEvents(
 	byID := make(map[string]EvidenceItem)
 	items := make([]EvidenceItem, 0)
 	for _, id := range ids {
-		hydrated, err := archive.HydratePersonSweepMessages(ctx, request.PersonID, []int64{id}, request.ThroughSequence)
+		hydrated, err := archive.HydratePersonSweepMessagesForBrief(ctx, request.PersonID, []int64{id}, request.ThroughSequence)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, nil, nil, ctx.Err()

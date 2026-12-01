@@ -234,6 +234,12 @@ func (a *briefFakeArchive) HydratePersonSweepMessages(
 	return out, nil
 }
 
+func (a *briefFakeArchive) HydratePersonSweepMessagesForBrief(
+	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+) ([]EvidenceItem, error) {
+	return a.HydratePersonSweepMessages(ctx, personID, messageIDs, throughSequence)
+}
+
 func (a *briefFakeArchive) PersonSweepLastContact(
 	_ context.Context, _ int64,
 ) (BriefLastContact, bool, error) {

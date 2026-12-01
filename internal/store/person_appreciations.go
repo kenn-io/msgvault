@@ -33,12 +33,11 @@ func (s *Store) currentAppreciationsTx(ctx context.Context, tx *loggedTx, person
 		return PersonAppreciationProjection{}, err
 	}
 	projection := PersonAppreciationProjection{Brief: brief, Appreciations: []peoplesweep.BriefAppreciationMemory{}}
-	switch brief.ProgramVersion {
-	case "v1", "v2":
-		return projection, nil
-	case peoplesweep.BriefProgramVersion:
-	default:
+	if !peoplesweep.SupportedBriefProgramVersion(brief.ProgramVersion) {
 		return PersonAppreciationProjection{}, fmt.Errorf("%w: %q", ErrPersonAppreciationVersionUnsupported, brief.ProgramVersion)
+	}
+	if brief.ProgramVersion != peoplesweep.BriefProgramVersion {
+		return projection, nil
 	}
 	var boundary peoplesweep.BriefBoundary
 	if err := json.Unmarshal(brief.Boundary, &boundary); err != nil || !peoplesweep.ValidBriefAppreciationMemory(boundary.AppreciationMemory) {

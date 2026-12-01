@@ -24,6 +24,19 @@ const (
 	briefReplayText  = " Retain prior supported appreciations from brief_context.appreciations using their original anchors and quotes; do not re-anchor the same contribution."
 )
 
+// SupportedBriefProgramVersion reports versions whose stored brief structure
+// every reader in this repository understands. Keep legacy versions here when
+// their records remain readable, and derive the current version from the
+// writer constant so a version bump cannot silently leave readers behind.
+func SupportedBriefProgramVersion(version string) bool {
+	switch version {
+	case "v1", "v2", BriefProgramVersion:
+		return true
+	default:
+		return false
+	}
+}
+
 // BriefSpeaker attributes one highlight to the scoped person, the archive
 // owner, or a third party.
 type BriefSpeaker string
