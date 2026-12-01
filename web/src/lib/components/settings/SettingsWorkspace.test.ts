@@ -501,8 +501,8 @@ describe('SettingsWorkspace', () => {
 
   it('updates tracked field names after editing a field on People', async () => {
     const definitions = [
-      { id: 41, slug: 'favorite_color', label: 'Favorite color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
-      { id: 42, slug: 'favorite_plant', label: 'Favorite plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
+      { id: 41, slug: 'favorite_color', label: 'Favorite color', description: 'A preferred color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+      { id: 42, slug: 'favorite_plant', label: 'Favorite plant', description: 'A preferred plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
     ];
     const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
       const path = new URL(request.url).pathname;
@@ -512,7 +512,7 @@ describe('SettingsWorkspace', () => {
         return Response.json(definitions[0], { headers: { ETag: '"field-41"' } });
       }
       if (path.endsWith('/person-fact-targets')) return Response.json({ targets: definitions.map(field => ({
-        key: `field:${field.slug}`, kind: 'attribute', slug: field.slug, description: '', sensitive: false
+        key: `field:${field.slug}`, kind: 'attribute', slug: field.slug, description: field.description, sensitive: false
       })) });
     });
     render(SettingsWorkspace, { client, operationsController, category: 'people_catalog' });
@@ -522,12 +522,17 @@ describe('SettingsWorkspace', () => {
     const edit = await screen.findByRole('button', { name: 'Edit Favorite color' });
     expect(seen.filter(request => request.path.endsWith('/attribute-definitions'))).toHaveLength(2);
     expect(seen.filter(request => request.path.endsWith('/person-fact-targets'))).toHaveLength(2);
+    const disclosure = within(tracked).getByText('Show sensitive fields').closest('details')!;
+    await fireEvent.click(within(tracked).getByText('Show sensitive fields'));
+    await within(tracked).findByText('No sensitive fields');
+    expect(disclosure.open).toBe(true);
     await fireEvent.click(edit);
     await fireEvent.input(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Preferred color' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await within(tracked).findByText('Preferred color');
     expect(within(tracked).getByText('Favorite plant')).toBeDefined();
     expect(within(tracked).queryByText('Favorite color')).toBeNull();
+    expect(disclosure.open).toBe(true);
   });
 
   it('shows the plain-HTTP warning on Advanced only', async () => {
