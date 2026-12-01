@@ -2807,7 +2807,7 @@ func TestImporterCountsOneFailurePerChannel(t *testing.T) {
 	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	assert.Contains(t, items[0].ErrorMessage, "Discord channel 300:")
+	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (300):")
 }
 
 func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
@@ -2831,5 +2831,5 @@ func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
 	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	assert.Contains(t, items[0].ErrorMessage, "Discord channel 300:")
+	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (300):")
 }
