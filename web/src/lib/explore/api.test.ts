@@ -15,28 +15,26 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
-  it('retries a query timeout while the upgrade is pending', async () => {
-    vi.useFakeTimers();
+  it.each([true, false])('retries a query timeout only while the upgrade is pending: %s', async (pending) => {
+    if (pending) vi.useFakeTimers();
     try {
       const fetchFn = vi.fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }))
+        .mockResolvedValueOnce(Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {} }))
         .mockResolvedValueOnce(Response.json({ rows: [], total_count: 0, cache_revision: 'cache-1', search_provenance: {} }));
       const api = createExploreAPI(createAPIClient(fetchFn));
       const result = api.explore({ filters: [], presentation: 'table' });
-      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(1000);
-      await expect(result).resolves.toMatchObject({ status: 'ready' });
-      expect(fetchFn).toHaveBeenCalledTimes(2);
+      if (pending) {
+        await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(result).resolves.toMatchObject({ status: 'ready' });
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(result).rejects.toThrow();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+      }
     } finally {
-      vi.useRealTimers();
+      if (pending) vi.useRealTimers();
     }
-  });
-
-  it('does not retry a query timeout after the upgrade finishes', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503 }));
-    const api = createExploreAPI(createAPIClient(fetchFn));
-    await expect(api.explore({ filters: [], presentation: 'table' })).rejects.toThrow();
-    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it('keeps public TypeScript file metadata strings required and non-nullable', () => {

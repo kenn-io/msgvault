@@ -62,7 +62,7 @@ func TestArchiveUpgradeRetriesAfterFailure(t *testing.T) {
 		assert.False(t, pending.Load())
 		assert.False(t, failed.Load())
 		writer, ok = gate.BeginRequestWorkContext(ctx, "writer")
-		require.True(t, ok, "successful retry kept the gate")
+		require.True(t, ok, "successful retry did not release the gate")
 		writer()
 		select {
 		case <-ready:

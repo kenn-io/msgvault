@@ -760,7 +760,8 @@ func TestHealthEndpointAndArchiveUpgradeHeader(t *testing.T) {
 	}
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
-	srv.archiveUpgradePendingFunc = func() bool { return true }
+	pending := true
+	srv.archiveUpgradePendingFunc = func() bool { return pending }
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()
@@ -774,6 +775,11 @@ func TestHealthEndpointAndArchiveUpgradeHeader(t *testing.T) {
 
 	assert.Equal(t, "ok", resp["status"], "health status")
 	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
+	pending = false
+	w = httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, w.Header().Get("X-Msgvault-Archive-Upgrade"))
 }
 
 func TestHealthEndpoint_HEAD(t *testing.T) {

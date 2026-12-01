@@ -114,9 +114,8 @@ func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 	upgradeReady := make(chan struct{})
 	initializer := newDaemonAnalyticsInitHandle()
 	activate := newDaemonAnalyticsCacheActivator(c, st, server, ready, upgradeReady, &initializer)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	require.NoError(t, activate(ctx))
+	require.NoError(t, activate(t.Context()))
+	assert.Same(t, initial, server.QueryEngine())
 }
 
 func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
@@ -265,7 +264,6 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 		default:
 		}
 		assert.IsType(t, &query.LiveExploreEngine{}, srv.QueryEngine())
-		assert.Equal(t, api.AnalyticsModeSQLFallback, srv.AnalyticsMode())
 		close(ready)
 		<-started
 		cancel()

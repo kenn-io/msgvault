@@ -149,6 +149,6 @@ it('keeps sync failures visible while the archive upgrade is pending', async () 
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(false);
     expect(store.health).toBe('failed');
-    expect(paths).not.toContain('/api/v1/health');
+    expect(paths.some(path => path.endsWith('/health'))).toBe(false);
   } finally { store.dispose(); operations.destroy(); }
 });
