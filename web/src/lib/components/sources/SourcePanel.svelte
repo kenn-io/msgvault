@@ -79,6 +79,7 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
+  const offset = $derived(cursors.length * 100);
   const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
@@ -157,10 +158,11 @@
           {#if count > 0}
             <Disclosure variant="plain" class="item-errors">
               {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} failed{/snippet}
+              {#snippet meta()}{#if offset > 0 || unresolved?.next_before_id}<span class="range">{offset + 1}–{offset + (unresolved?.items.length ?? 0)} of {count.toLocaleString()}</span>{/if}{/snippet}
               <ul>
                 {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
               </ul>
-              <Pager offset={cursors.length * 100} count={unresolved.items.length} total={count} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
+              <Pager {offset} count={unresolved.items.length} total={count} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
           {/if}
         {:else if latest?.item_errors?.length}
@@ -190,6 +192,12 @@
     color: var(--text-secondary);
     font-size: var(--type-small-size);
     line-height: var(--type-small-line);
+  }
+
+  .range {
+    font-size: var(--type-small-size);
+    line-height: var(--type-small-line);
+    font-weight: 400;
   }
 
   .panel :global(.item-errors li .muted) {
