@@ -324,7 +324,7 @@ func TestImportEMLDirResumeRescansFilesBeforeCheckpoint(t *testing.T) {
 	assert.Equal(2, messageCount)
 }
 
-func TestImportEMLDirResumeAfterMailboxTreeChange(t *testing.T) {
+func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
 	for _, format := range []string{"eml", "maildir"} {
 		for _, change := range []string{"added", "removed"} {
 			t.Run(format+"/"+change, func(t *testing.T) {
