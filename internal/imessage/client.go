@@ -580,7 +580,8 @@ func (c *Client) importMessage(
 	if err != nil {
 		return fmt.Errorf("persist message: %w", err)
 	}
-	if err := s.IndexStoredMessageContext(ctx, msgID); err != nil {
+	// The message is saved; index it even if the import is canceled now.
+	if err := s.IndexStoredMessageContext(context.WithoutCancel(ctx), msgID); err != nil {
 		c.logger.Warn("failed to index message for search", "message_id", msgID, "error", err)
 	}
 	if exists {
