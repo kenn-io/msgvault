@@ -3637,7 +3637,7 @@ func TestTombstonePlaceholderKeepsOrphanedReplies(t *testing.T) {
 	assert.Equal(1, n)
 }
 
-func TestTombstonePlaceholderRetriesIncompletePersistence(t *testing.T) {
+func TestTombstonePageRetriesAfterFailedPersistence(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
@@ -3646,29 +3646,27 @@ func TestTombstonePlaceholderRetriesIncompletePersistence(t *testing.T) {
 	imp, opts := testImporter(t, f)
 	st := imp.store
 
-	// Break the final auxiliary snapshot write. The message row and body have
-	// already been upserted, but the tombstone is not complete and must remain
-	// eligible for retry.
+	// Break the final auxiliary snapshot write so the tombstone needs a retry.
 	err := dropReactionsTable(t.Context(), st.DB())
 	require.NoError(err)
 	_, err = imp.Import(t.Context(), opts)
 	require.Error(err, "the auxiliary store failure must abort the run")
 
 	rootID := "C80:" + rootTS
-	var messageID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT id FROM messages WHERE source_message_id = ?`), rootID).Scan(&messageID))
-	_, err = st.GetMessageRaw(messageID)
-	require.Error(err, "raw JSON is the completion marker and must be written only after fatal auxiliary snapshots")
+	var rows int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), rootID).Scan(&rows))
+	require.Zero(rows)
 
 	// Once the store heals, the held cursor re-serves the tombstone. A row
-	// without the completion marker must be processed rather than mistaken
-	// for a previously archived original.
+	// after the failed page must be processed on the next attempt.
 	require.NoError(st.InitSchema())
 	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	assert.Positive(sum.MessagesProcessed)
 
+	var messageID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_message_id = ?`), rootID).Scan(&messageID))
 	raw, err := st.GetMessageRaw(messageID)
 	require.NoError(err)
 	assert.Contains(string(raw), `"subtype":"tombstone"`)

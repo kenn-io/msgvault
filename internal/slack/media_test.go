@@ -176,6 +176,21 @@ type recordingTransport struct {
 	// redirect reaches the body instead of looping.
 	redirectOnce bool
 	status       int
+	statusByPath map[string]int
+}
+
+type cancelSecondMediaTransport struct {
+	recording recordingTransport
+	cancel    context.CancelFunc
+}
+
+func (rt *cancelSecondMediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(rt.recording.requests) == 1 {
+		rt.recording.requests = append(rt.recording.requests, req.URL.String())
+		rt.cancel()
+		return nil, context.Canceled
+	}
+	return rt.recording.RoundTrip(req)
 }
 
 func (rt *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -197,6 +212,9 @@ func (rt *recordingTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		}, nil
 	}
 	status := rt.status
+	if pathStatus, ok := rt.statusByPath[req.URL.Path]; ok {
+		status = pathStatus
+	}
 	if status == 0 {
 		status = http.StatusOK
 	}
@@ -1019,4 +1037,52 @@ func TestMediaPolicyFailsClosedOnUnreadableMembership(t *testing.T) {
 	assert.Empty(reason)
 	assert.NotEmpty(contentHash, "a readable roster releases the deferred download")
 	assert.Len(transport.requests, 1)
+}
+
+func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "C01", "test")
+	require.NoError(t, err)
+	cc := &convScope{sourceID: source.ID, convID: conv, channelID: "C01", opts: ImportOptions{AttachmentsDir: t.TempDir()}}
+	msgs := []Message{{Type: "message", TS: "100.000001", Raw: []byte(`{"type":"message"}`)}, {Type: "message", TS: "101.000001", Raw: []byte(`{"type":"message"}`)}}
+	for i, id := range []string{"first", "second", "third", "fourth"} {
+		msgs[i/2].Files = append(msgs[i/2].Files, File{ID: id, Name: id, Size: 5, URLPrivate: "https://files.slack.com/files-pri/" + id})
+	}
+	client := NewClient("", "xoxp-test")
+	var calls []string
+	for run := range 3 {
+		ctx, cancel := context.WithCancel(t.Context())
+		rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
+		client.mediaTransport = rt
+		imp := NewImporter(st, client, "T01")
+		sum := &ImportSummary{}
+		err := imp.processPage(ctx, cc, msgs, sum)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		calls = append(calls, rt.recording.requests...)
+		ids, err := st.MessageExistsBatch(source.ID, []string{"C01:100.000001", "C01:101.000001"})
+		require.NoError(t, err)
+		assert.Len(t, ids, len(msgs))
+		if run == 0 {
+			refs, err := st.MessageSlackAttachments(ids["C01:100.000001"])
+			require.NoError(t, err)
+			assert.NotEmpty(t, refs["slack:first"].ContentHash)
+			assert.Equal(t, attachmentpolicy.StatePending, refs["slack:second"].State)
+			assert.Equal(t, 1, sum.AttachmentsDownloaded)
+			assert.Equal(t, 1, sum.AttachmentsPending)
+			pending, err := st.ListSlackPendingAttachmentMessages(source.ID)
+			require.NoError(t, err)
+			assert.Len(t, pending, 2, "unfinished files remain available to media backfill")
+		}
+	}
+	rt := &recordingTransport{body: "bytes"}
+	client.mediaTransport = rt
+	sum := &ImportSummary{}
+	require.NoError(t, NewImporter(st, client, "T01").processPage(t.Context(), cc, msgs, sum))
+	calls = append(calls, rt.requests...)
+	assert.Equal(t, []string{"https://files.slack.com/files-pri/first", "https://files.slack.com/files-pri/second", "https://files.slack.com/files-pri/second", "https://files.slack.com/files-pri/third", "https://files.slack.com/files-pri/third", "https://files.slack.com/files-pri/fourth", "https://files.slack.com/files-pri/fourth"}, calls)
+	assert.Equal(t, 1, sum.AttachmentsDownloaded)
+	assert.Zero(t, sum.AttachmentsPending)
 }

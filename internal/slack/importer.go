@@ -43,6 +43,7 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
+	mediaQueue             *[]pageMedia
 	budgetUsed             int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
@@ -741,14 +742,8 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			sum.Errors++
 			return nil
 		}
-		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
-		if err != nil {
+		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
-		}
-		for i := range page.Messages {
-			if err := imp.processMessageWithExisting(ctx, cc, &page.Messages[i], existing, sum); err != nil {
-				return err
-			}
 		}
 		cc.budgetUsed += len(page.Messages)
 		// Record each discovered root as durable thread-drain debt BEFORE the
@@ -918,25 +913,15 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 		progressed := false
 		reanchored := false
 		preDrained := pt.DrainedTo
+		saved := *pt
+		// The response leads with the parent regardless of bounds. Skip it
+		// when already archived — no write, no charge: re-persisting would
+		// refresh its content and reactions, which is --maintenance work, not
+		// the drain's. It is only processed when missing (this fetch is then
+		// the first to see the root, and SetReplyTo needs it in place).
+		msgs := make([]Message, 0, len(page.Messages))
 		for i := range page.Messages {
-			m := &page.Messages[i]
-			if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
-				// The entry was anchored at a REPLY (an unparseable-permalink
-				// sweep hit): replies(ts=<reply>) serves ONLY that reply
-				// (probed live — no bound or limit changes it). The reply's
-				// own thread_ts names the true root; adopt it and keep
-				// draining so the FULL thread is fetched, the parent guard
-				// can fire, and sibling replies are covered.
-				pt.RootTS = m.ThreadTS
-				reanchored = true
-			}
-			if !m.IsThreadReply() {
-				// The response leads with the parent regardless of bounds.
-				// Skip it when already archived — no write, no charge:
-				// re-persisting would refresh its content and reactions,
-				// which is --maintenance work, not the drain's. It is only
-				// processed when missing (this fetch is then the first to
-				// see the root, and SetReplyTo needs it in place).
+			if m := &page.Messages[i]; !m.IsThreadReply() {
 				archived, err := imp.parentArchived(ctx, cc.sourceID, cc.channelID, m.TS)
 				if err != nil {
 					return fmt.Errorf("check archived thread parent: %w", err)
@@ -944,24 +929,45 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 				if archived {
 					continue
 				}
+			}
+			msgs = append(msgs, page.Messages[i])
+		}
+		err = imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
+			for i := range msgs {
+				m := &msgs[i]
+				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
+					// The entry was anchored at a REPLY (an unparseable-permalink
+					// sweep hit): replies(ts=<reply>) serves ONLY that reply
+					// (probed live — no bound or limit changes it). The reply's
+					// own thread_ts names the true root; adopt it and keep
+					// draining so the FULL thread is fetched, the parent guard
+					// can fire, and sibling replies are covered.
+					pt.RootTS = m.ThreadTS
+					reanchored = true
+				}
 				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 					return err
 				}
 				cc.budgetUsed++
-				continue
+				if !m.IsThreadReply() {
+					continue
+				}
+				sum.RepliesFetched++
+				if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
+					pt.DrainedTo = m.TS
+					progressed = true
+				}
+				if pt.Forecast > 0 {
+					pt.Forecast--
+				}
 			}
-			if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
-				return err
-			}
-			cc.budgetUsed++
-			sum.RepliesFetched++
-			if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
-				pt.DrainedTo = m.TS
-				progressed = true
-			}
-			if pt.Forecast > 0 {
-				pt.Forecast--
-			}
+			return nil
+		})
+		if err != nil {
+			// The page rolled back. An interrupted run saves this resume
+			// point, so keep it where the committed replies left it.
+			*pt = saved
+			return err
 		}
 		if page.NextCursor == "" {
 			if reanchored {
@@ -1220,14 +1226,8 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 			sum.Errors++
 			return nil
 		}
-		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
-		if err != nil {
+		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
-		}
-		for i := range page.Messages {
-			if err := imp.processMessageWithExisting(ctx, cc, &page.Messages[i], existing, sum); err != nil {
-				return err
-			}
 		}
 		// Repair thread REPLIES too: history structurally excludes them,
 		// and the rescan's contract is edits/reactions on recent messages
@@ -1278,14 +1278,8 @@ func (imp *Importer) rescanThread(ctx context.Context, cc *convScope, rootTS str
 			sum.Errors++
 			return nil
 		}
-		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
-		if err != nil {
+		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
-		}
-		for i := range page.Messages {
-			if err := imp.processMessageWithExisting(ctx, cc, &page.Messages[i], existing, sum); err != nil {
-				return err
-			}
 		}
 		if page.NextCursor == "" {
 			return nil
@@ -1403,7 +1397,15 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	}
 
 	if !cc.filesHandledExternally {
-		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, cc.opts, sum); err != nil {
+		opts, mediaSum := cc.opts, sum
+		if cc.mediaQueue != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
+			opts.NoMedia = true
+			mediaSum = &ImportSummary{}
+			if len(m.Files) > 0 {
+				*cc.mediaQueue = append(*cc.mediaQueue, pageMedia{messageID: messageID, message: m})
+			}
+		}
+		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, opts, mediaSum); err != nil {
 			return err
 		}
 	}

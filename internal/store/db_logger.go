@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -240,6 +241,10 @@ type loggedTx struct {
 	// attribution records the locks withAttributionTxContext took before the
 	// sync fence; nil for every other transaction.
 	attribution *attributionLockState
+	// isolateJoinedCalls runs each store call that joins this transaction in
+	// its own savepoint. PostgreSQL aborts the whole transaction on any failed
+	// statement, while SQLite needs to roll back earlier writes in a failed call.
+	isolateJoinedCalls bool
 	// accountCatalogChanged is set when this transaction wrote account
 	// attribution; Commit then bumps the catalog revision once.
 	accountCatalogChanged bool
@@ -267,6 +272,31 @@ func (t *loggedTx) Exec(
 	query string, args ...any,
 ) (sql.Result, error) {
 	return t.ExecContext(context.Background(), query, args...)
+}
+
+// inSavepoint runs fn in a savepoint when the transaction isolates joined
+// calls, rolling fn's writes back if it fails, and runs fn directly otherwise.
+func (t *loggedTx) inSavepoint(ctx context.Context, fn func() error) error {
+	if !t.isolateJoinedCalls {
+		return fn()
+	}
+	if _, err := t.Tx.ExecContext(ctx, `SAVEPOINT msgvault_call`); err != nil {
+		return fmt.Errorf("open call savepoint: %w", err)
+	}
+	if err := fn(); err != nil {
+		if _, rbErr := t.Tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO SAVEPOINT msgvault_call`); rbErr != nil {
+			if errors.Is(rbErr, sql.ErrTxDone) && t.ctx.Err() != nil {
+				return err
+			}
+			return errors.Join(err, fmt.Errorf("roll back call savepoint: %w", rbErr))
+		}
+		_, _ = t.Tx.ExecContext(context.WithoutCancel(ctx), `RELEASE SAVEPOINT msgvault_call`)
+		return err
+	}
+	if _, err := t.Tx.ExecContext(ctx, `RELEASE SAVEPOINT msgvault_call`); err != nil {
+		return fmt.Errorf("release call savepoint: %w", err)
+	}
+	return nil
 }
 
 // ExecContext rebinds before delegating.

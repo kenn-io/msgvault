@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
@@ -203,6 +204,9 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 	refs := make([]store.AttachmentRef, 0, len(m.Files))
 	seen := map[string]bool{}
 	for i := range m.Files {
+		if ctx.Err() != nil {
+			break
+		}
 		f := &m.Files[i]
 		if f.ID == "" || f.Mode == "tombstone" {
 			continue // preserved below if a downloaded row already exists
@@ -335,7 +339,7 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 				// Interrupted: keep the pending marker without charging an error.
 				refs = append(refs, pendingRow)
 				sum.AttachmentsPending++
-				continue
+				break
 			}
 			pend(store.SyncRunItemStatusError, "slack_media_error", derr)
 			continue
@@ -375,16 +379,29 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 	sort.Strings(keep)
 	for _, id := range keep {
 		ref := existing[id]
-		if ref.ContentHash == "" && ref.MediaType != "link" {
+		if ctx.Err() == nil && ref.ContentHash == "" && ref.MediaType != "link" {
 			ref.MediaType = "link"
 		}
 		refs = append(refs, ref)
 	}
-	if err := imp.store.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
-		return fmt.Errorf("replace attachment rows: %w", err)
+	writeRefs := func(ctx context.Context) error {
+		if err := imp.store.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
+			return fmt.Errorf("replace attachment rows: %w", err)
+		}
+		if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
+			return fmt.Errorf("recompute attachment stats: %w", err)
+		}
+		return nil
 	}
-	if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-		return fmt.Errorf("recompute attachment stats: %w", err)
+	err = writeRefs(ctx)
+	if ctx.Err() != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
+		if err != nil {
+			// Finish recording downloaded bytes and the remaining pending files.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			err = writeRefs(cleanupCtx)
+		}
+		return errors.Join(ctx.Err(), err)
 	}
-	return nil
+	return err
 }
