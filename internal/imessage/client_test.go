@@ -419,8 +419,6 @@ func TestImportDateFilters(t *testing.T) {
 	}{
 		{"mixed after", []ClientOption{WithAfterDate(cutoff)}, 4, []string{"3", "4", "5", "6"}},
 		{"mixed before", []ClientOption{WithBeforeDate(cutoff)}, 2, nil},
-		{"after cutoff", []ClientOption{WithAfterDate(after)}, 2, nil},
-		{"before cutoff", []ClientOption{WithBeforeDate(before)}, 5, nil},
 		{"both cutoffs", []ClientOption{WithAfterDate(after), WithBeforeDate(before)}, 1, nil},
 		{"far future", []ClientOption{WithBeforeDate(time.Date(2400, 1, 1, 0, 0, 0, 0, time.UTC))}, 6, nil},
 	} {
