@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Reimporting a finished ZIP export with `--label` now adds the label to its messages.
+- Reimporting a finished ZIP export scans its messages again, so `--label` adds the label to them.
