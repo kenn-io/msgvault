@@ -183,22 +183,15 @@ func refreshDerivedDatasetsOnly(
 	var relatedChangeSeq int64
 	var relatedKinds relatedChangeKinds
 	if repairRelated {
-		// A late terminal sync can add children to an already-exported parent.
-		// Acknowledge its addition counter only from the same snapshot used to
-		// repair those children. Changed facts remain full repairs.
+		// Check message changes in the same snapshot used to repair child rows.
+		// Changed facts and uncached messages need a full repair.
 		counters, err := readCacheSyncCountersContext(ctx, sourceSnapshot)
 		if err != nil {
 			return nil, fmt.Errorf("read related-refresh sync counters: %w", err)
 		}
-		if counters.updates != state.LastCacheUpdateCount ||
-			counters.additions < state.LastCacheAdditionCount {
+		if counters.updates != state.LastCacheUpdateCount {
 			return nil, fmt.Errorf("%w: sync counters require a full repair",
 				ErrDerivedRefreshRequiresFullBuild)
-		}
-		if counters.additions != state.LastCacheAdditionCount {
-			if err := verifyRelatedOnlyAdditions(ctx, sourceSnapshot, state); err != nil {
-				return nil, err
-			}
 		}
 		state.LastCacheAdditionCount = counters.additions
 		if err := sourceSnapshot.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM sqlite_sequence
@@ -218,6 +211,9 @@ func refreshDerivedDatasetsOnly(
 		if relatedKinds.other {
 			return nil, fmt.Errorf("%w: unsupported related-row journal dataset",
 				ErrDerivedRefreshRequiresFullBuild)
+		}
+		if err := verifyRelatedOnlyAdditions(ctx, sourceSnapshot, state); err != nil {
+			return nil, err
 		}
 	}
 	relatedExports := make(map[string]int64)
@@ -624,23 +620,10 @@ func publishDerivedCache(
 	)
 }
 
-// verifyRelatedOnlyAdditions confirms that new sync additions changed only
-// child rows of cached messages. A refresh may then record the new addition
-// count. Any change to the message population needs a full build instead:
-// an old message that became exportable inside the cached boundary, or an
-// exportable message above it. The staleness check ignores a message deleted
-// at the source when it looks for new messages, so such a message above the
-// boundary would otherwise stay out of the cache.
+// verifyRelatedOnlyAdditions prevents a refresh from acknowledging an
+// exportable message above the cached boundary. Changes within the boundary
+// are caught by the message-facts journal before this check.
 func verifyRelatedOnlyAdditions(ctx context.Context, snapshot *cacheSourceSnapshot, state syncState) error {
-	var coveredCount int64
-	if err := snapshot.QueryRowContext(ctx, coveredCacheMessageCountSQL(), state.LastMessageID).
-		Scan(&coveredCount); err != nil {
-		return fmt.Errorf("check related-refresh message population: %w", err)
-	}
-	if coveredCount != state.ArchivedMessageCount {
-		return fmt.Errorf("%w: cached message population changed",
-			ErrDerivedRefreshRequiresFullBuild)
-	}
 	var uncachedExportable bool
 	if err := snapshot.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id > ? AND `+
 		exportableMessageWhere("")+`)`, state.LastMessageID).Scan(&uncachedExportable); err != nil {

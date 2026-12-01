@@ -107,8 +107,6 @@ func TestCacheCatchUpExportsSourceDeletedMessageAboveBoundary(t *testing.T) {
 					sent_at, deleted_from_source_at)
 					VALUES (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00', '2024-01-03 00:00:00');
 				INSERT INTO message_labels (message_id, label_id) VALUES (1, 1);
-				INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_added)
-					VALUES (1, datetime('now'), datetime('now'), 'completed', 1);
 			`)
 			require.NoError(err)
 			stale := cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
@@ -250,4 +248,23 @@ func TestCSVIncrementalBuildExportsOnlyNewChildRows(t *testing.T) {
 			assertCacheExportParity(t, tmp, incDir, fullDir, query.RequiredParquetDirs)
 		})
 	}
+}
+
+func TestCacheCatchUpRepairsInsertedMessageWithinBoundary(t *testing.T) {
+	c, st := openTestDaemonAnalyticsStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type) VALUES (1, 1, 'thread', 'email_thread');
+		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at) VALUES (2, 1, 'm2', 1, 'email', '2024-01-02');
+	`)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at) VALUES (1, 1, 'm1', 1, 'email', '2024-01-01')`)
+	require.NoError(t, err)
+	assert.True(t, cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).FullRebuild)
+	built, err := buildCacheAuto(t.Context(), c.DatabaseDSN(), c.AnalyticsDir())
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, built.StagedCount)
+	assert.False(t, cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
 }

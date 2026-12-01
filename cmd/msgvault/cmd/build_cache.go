@@ -1272,9 +1272,9 @@ func buildCacheLockedAttempt(
 	coveredCounted := false
 	if !fullRebuild && hasPreviousState && hasSyncRunsTable > 0 {
 		updatesChanged := syncCounters.updates != previousState.LastCacheUpdateCount
-		additionsRegressed := syncCounters.additions < previousState.LastCacheAdditionCount
+		additionsRegressed := hasRelatedChangeJournal == 0 && syncCounters.additions < previousState.LastCacheAdditionCount
 		populationChanged := false
-		if syncCounters.additions != previousState.LastCacheAdditionCount {
+		if hasRelatedChangeJournal == 0 && syncCounters.additions != previousState.LastCacheAdditionCount {
 			if err := sourceSnapshot.QueryRowContext(ctx, coveredCacheMessageCountSQL(), previousState.LastMessageID).
 				Scan(&coveredCount); err != nil {
 				return nil, fmt.Errorf("check cached message population: %w", err)
@@ -1309,7 +1309,7 @@ func buildCacheLockedAttempt(
 		relatedKinds.recipients = true
 	}
 	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments
-	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 &&
+	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 && hasRelatedChangeJournal == 0 &&
 		syncCounters.additions != previousState.LastCacheAdditionCount &&
 		maxID <= previousState.LastMessageID && !repairRelated {
 		// Without journaled child changes there is no bounded repair for an

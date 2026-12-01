@@ -196,3 +196,50 @@ func TestBuildCache_InterruptedUnchangedUpdatesBeforeSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.StagedCount, "only the new message is exported")
 }
+
+func TestCacheNeedsBuild_ResumedWriteFreeYield(t *testing.T) {
+	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	run, err := st.StartSync(source.ID, "full")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject = 'Edited' WHERE source_message_id = 'm1';
+		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at) SELECT source_id, conversation_id, 'm2', message_type, sent_at FROM messages WHERE source_message_id = 'm1'`)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(jobctx.ErrYieldedToWaiter)
+	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, run, context.Canceled, &store.Checkpoint{PageToken: "next", MessagesAdded: 1, MessagesUpdated: 1}))
+	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
+	require.NoError(t, err)
+	for range 2 {
+		run, err = st.StartSync(source.ID, "full")
+		require.NoError(t, err)
+		require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, run, context.Canceled, &store.Checkpoint{PageToken: "next", MessagesAdded: 1, MessagesUpdated: 1}))
+		assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+	}
+	run, err = st.StartSync(source.ID, "full")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: "next", MessagesAdded: 1, MessagesUpdated: 1}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	assert.True(t, cacheNeedsBuild(dbPath, analyticsDir).FullRebuild)
+	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
+	require.NoError(t, err)
+	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+}
+
+func TestCacheNeedsBuild_EmailHeaderOnly(t *testing.T) {
+	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'm1'`).Scan(&id))
+	require.NoError(t, st.RecordEmailHeadersContext(t.Context(), source.ID, id, "", "<parent@example.com>"))
+	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+}
+
+func TestCacheNeedsBuild_ActivityMetadataChange(t *testing.T) {
+	for _, metadata := range []string{`{"all_day":true}`, `{"status":"cancelled"}`, `{"imap_content_origin":"sent"}`} {
+		t.Run(metadata, func(t *testing.T) {
+			dbPath, analyticsDir, st, _, _ := interruptedSyncStoreFixture(t)
+			_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = ? WHERE source_message_id = 'm1'`, metadata)
+			require.NoError(t, err)
+			assert.True(t, cacheNeedsBuild(dbPath, analyticsDir).FullRebuild)
+		})
+	}
+}
