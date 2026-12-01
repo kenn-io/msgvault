@@ -528,6 +528,52 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 	return result, nil
 }
 
+// ResolveMboxKeys finds existing exact or legacy IDs for MBOX message hashes.
+func (s *Store) ResolveMboxKeys(ctx context.Context, sourceID int64, keys []string) (map[string]string, error) {
+	result := make(map[string]string)
+	if len(keys) == 0 {
+		return result, nil
+	}
+	clauses := make([]string, 0, len(keys))
+	args := []any{sourceID}
+	for _, key := range keys {
+		upper := key[:len(key)-1] + string(key[len(key)-1]+1)
+		clauses = append(clauses, "(source_message_id >= ? AND source_message_id < ?)")
+		args = append(args, key, upper)
+	}
+	query := `SELECT id, source_message_id FROM messages WHERE source_id = ? AND (` + strings.Join(clauses, " OR ") + `) ORDER BY id`
+	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("resolve mbox keys: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var stored string
+		if err := rows.Scan(&id, &stored); err != nil {
+			return nil, fmt.Errorf("scan mbox key: %w", err)
+		}
+		const keyLen = len("mbox-") + 64
+		if len(stored) < keyLen {
+			continue
+		}
+		key := stored[:keyLen]
+		if len(stored) > keyLen {
+			suffix := stored[keyLen:]
+			if len(suffix) < 2 || suffix[0] != '-' || strings.Trim(suffix[1:], "0123456789") != "" {
+				continue
+			}
+		}
+		if _, ok := result[key]; !ok || stored == key {
+			result[key] = stored
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read mbox keys: %w", err)
+	}
+	return result, nil
+}
+
 // StoredMessage is the stored output of one message, for importers that
 // compare a freshly derived message before rewriting it.
 type StoredMessage struct {
