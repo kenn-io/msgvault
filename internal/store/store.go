@@ -2372,16 +2372,16 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 				return fmt.Errorf("create deletion timestamp indexes: %w", err)
 			}
 
-			if err := s.ensureFromAddressIndex(ctx); err != nil {
-				return fmt.Errorf("create identity From-envelope index: %w", err)
-			}
-			if err := s.ensureMessageRecipientsNormalizedEmailIndex(ctx); err != nil {
-				return fmt.Errorf("create normalized recipient-envelope index: %w", err)
-			}
 			return nil
 		}
 		if err := runOrDefer(indexes); err != nil {
 			return err
+		}
+		if err := s.ensureFromAddressIndex(ctx); err != nil {
+			return fmt.Errorf("create identity From-envelope index: %w", err)
+		}
+		if err := s.ensureMessageRecipientsNormalizedEmailIndex(ctx); err != nil {
+			return fmt.Errorf("create normalized recipient-envelope index: %w", err)
 		}
 	}
 

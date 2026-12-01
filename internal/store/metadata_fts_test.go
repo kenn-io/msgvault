@@ -147,6 +147,26 @@ func TestMetadataTrigramUpgradeRollsBack(t *testing.T) {
 	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "after rollback"))
 }
 
+func TestPreparedSchemaBuildsRecipientIndexesBeforeDeferredWork(t *testing.T) {
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_message_recipients_email_from;
+ DROP INDEX idx_message_recipients_normalized_email;
+ UPDATE archive_metadata SET value='55' WHERE key='schema_version'`)
+	requirements.NoError(err)
+	finish, err := st.PrepareSchemaForDaemonContext(t.Context())
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	var count int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_message_recipients_email_from', 'idx_message_recipients_normalized_email')`).Scan(&count))
+	assert.Equal(t, 2, count)
+	version, err := st.SchemaVersionContext(t.Context())
+	requirements.NoError(err)
+	assert.Equal(t, 55, version)
+	requirements.NoError(finish(t.Context()))
+}
+
 func TestPreparedSchemaUpgradeRetriesAfterWrites(t *testing.T) {
 	requirements := require.New(t)
 	st := metadataTrigramStore(t)

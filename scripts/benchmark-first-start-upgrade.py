@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure a released archive upgrade using physical copies of a synthetic seed."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -113,15 +114,21 @@ def reads(binary, home, url, log, started):
 
 def probe_write(url, pending):
     req = urllib.request.Request(url + "/api/v1/deletions", data=json.dumps({"message_ids": [1]}).encode(), headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as response:
-            if pending or response.status != 201:
-                raise RuntimeError(f"unexpected write status {response.status}")
-            return response.status
-    except urllib.error.HTTPError as exc:
-        if pending and exc.code == 503 and exc.headers.get("Retry-After"):
-            return exc.code
-        raise
+    deadline = time.monotonic() + 300
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=60) as response:
+                if pending or response.status != 201:
+                    raise RuntimeError(f"unexpected write status {response.status}")
+                return response.status
+        except urllib.error.HTTPError as exc:
+            if exc.code != 503 or not exc.headers.get("Retry-After"):
+                raise
+            if pending:
+                return exc.code
+            if time.monotonic() >= deadline:
+                raise RuntimeError("write stayed busy after upgrade completion") from exc
+            time.sleep(1)
 
 
 def check_freshness(results, pending):
@@ -192,9 +199,11 @@ def run(binary, seed, scratch, name):
             monitor_thread = threading.Thread(target=monitor)
             monitor_thread.start()
             try:
-                if expect_pending:
-                    result["pending_write_status"] = probe_write(url, True)
-                result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending_write = pool.submit(probe_write, url, True) if expect_pending else None
+                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started)
+                    if pending_write:
+                        result["pending_write_status"] = pending_write.result()
                 check_freshness(result["first_reads"], expect_pending)
                 result["first_read_seconds"] = result["first_reads"]["first_read_seconds"]
                 while completion[0] is None:
@@ -207,7 +216,8 @@ def run(binary, seed, scratch, name):
             result["upgrade_complete_seconds"] = completion[0]
             result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic())
             check_freshness(result["completed_reads"], False)
-            result["completed_write_status"] = probe_write(url, False)
+            if expect_pending:
+                result["completed_write_status"] = probe_write(url, False)
             return result
         finally:
             stop(daemon)
