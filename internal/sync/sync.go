@@ -1647,17 +1647,17 @@ func (s *Syncer) full(
 	}
 	firstPage := true
 	pageToken := state.pageToken
-	seen := pageTokens{}
-	seen.Repeated(pageToken)
+	seen := map[string]bool{}
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
+		seen[pageToken] = true
 		// List messages
 		listResp, err := s.listAcquisitionMessages(ctx, pageToken)
 		if err != nil {
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
-		if listResp.NextPageToken != "" && seen.Repeated(listResp.NextPageToken) {
+		if listResp.NextPageToken != "" && seen[listResp.NextPageToken] {
 			err = fmt.Errorf("list messages: page token repeated %q", listResp.NextPageToken)
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
@@ -1859,14 +1859,6 @@ func (s *Syncer) full(
 	return summary, nil
 }
 
-type pageTokens map[string]bool
-
-func (t pageTokens) Repeated(token string) bool {
-	seen := t[token]
-	t[token] = true
-	return seen
-}
-
 func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]struct{}, error) {
 	lister, ok := s.client.(gmail.CompleteMessageSnapshotReader)
 	if !ok {
@@ -1874,9 +1866,10 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 	}
 
 	present := make(map[string]struct{})
-	seen := pageTokens{}
+	seen := map[string]bool{}
 	pageToken := ""
 	for {
+		seen[pageToken] = true
 		response, err := lister.ListCompleteMessageSnapshot(ctx, pageToken)
 		if err != nil {
 			return nil, fmt.Errorf("list complete Gmail message snapshot: %w", err)
@@ -1888,7 +1881,7 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 		if next == "" {
 			return present, nil
 		}
-		if seen.Repeated(next) {
+		if seen[next] {
 			return nil, fmt.Errorf("list complete Gmail message snapshot: page token repeated %q", next)
 		}
 		pageToken = next
