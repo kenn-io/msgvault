@@ -38,7 +38,8 @@ type SlackdumpImportOptions struct {
 	Progress func(string)
 }
 
-// SlackdumpImportSummary adds missing export files and folders to the live Slack counters.
+// SlackdumpImportSummary uses the live Slack counters and adds the number of
+// exported file records whose bytes were absent from the snapshot.
 type SlackdumpImportSummary struct {
 	ImportSummary
 

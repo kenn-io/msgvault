@@ -39,6 +39,7 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 		SELECT status FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`),
 		summary.SourceID).Scan(&syncStatus))
 	assert.Equal("completed", syncStatus)
+
 	assertSlackdumpConversation(t, st, "C001", "#general", "channel")
 	assertSlackdumpConversation(t, st, "D001", "Bob Test", "direct_chat")
 	assertSlackdumpConversation(t, st, "G002", "mpdm-alice--bob-1", "group_chat")
