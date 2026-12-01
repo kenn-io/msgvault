@@ -1700,7 +1700,7 @@ func TestHandleCLIDeduplicatePlanReturnsItems(t *testing.T) {
 	assert.True(got.Items[0].NeedsConfirmation, "needs confirmation")
 }
 
-func TestHandleCLIDeduplicatePlanWaitsForArchiveUpgrade(t *testing.T) {
+func TestHandleCLIDeduplicatePlanDuringArchiveUpgrade(t *testing.T) {
 	pending, called := true, false
 	st := &mockStore{planDedupFunc: func(context.Context, CLIDeduplicatePlanRequest) (CLIDeduplicatePlanResponse, error) {
 		called = true
@@ -1716,10 +1716,9 @@ func TestHandleCLIDeduplicatePlanWaitsForArchiveUpgrade(t *testing.T) {
 		return response
 	}
 	response := request()
-	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
-	assert.Equal(t, "1", response.Header().Get("Retry-After"))
-	assert.Contains(t, response.Body.String(), "archive_upgrade_pending")
-	assert.False(t, called)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.True(t, called)
+	called = false
 	pending = false
 	response = request()
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())

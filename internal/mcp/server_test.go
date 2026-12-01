@@ -51,25 +51,34 @@ func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 	for _, transport := range []string{"stdio", "http"} {
 		t.Run(transport, func(t *testing.T) {
 			requirements := require.New(t)
-			pending, fail := false, true
-			engine := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-				42: testutil.NewMessageDetail(42).WithBodyText("Message").BuildPtr(),
-			}}
-			opts := ServeOptions{Engine: engine, ArchiveUpgradePending: func(context.Context) (bool, error) {
-				if fail {
-					return false, errors.New("health unavailable")
+			var pending atomic.Bool
+			var calls atomic.Int32
+			pending.Store(true)
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/api/v1/messages/42" {
+					http.Error(w, "unexpected request", http.StatusNotFound)
+					return
 				}
-				return pending, nil
-			}}
+				w.Header().Set("Content-Type", "application/json")
+				if pending.Swap(false) {
+					w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+				}
+				_, _ = w.Write([]byte(`{"id":42,"body":"Message","body_text":"Message","from":"","sent_at":"","snippet":"","subject":"","labels":[]}`))
+			}))
+			t.Cleanup(backend.Close)
+			client, err := daemonclient.New(daemonclient.Config{URL: backend.URL, AllowInsecure: true})
+			requirements.NoError(err)
+			t.Cleanup(func() { _ = client.Close() })
+			opts := ServeOptions{Engine: daemonclient.NewEngineAdapter(client)}
 			var session *sdkmcp.ClientSession
 			if transport == "stdio" {
 				session = task5ConnectClient(t, opts, false)
 			} else {
 				server := httptest.NewServer(newMCPHTTPServer(opts, HTTPOptions{}).Handler)
 				t.Cleanup(server.Close)
-				client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "upgrade-test", Version: "1"}, nil)
-				var err error
-				session, err = client.Connect(t.Context(), &sdkmcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
+				mcpClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "upgrade-test", Version: "1"}, nil)
+				session, err = mcpClient.Connect(t.Context(), &sdkmcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
 				requirements.NoError(err)
 				t.Cleanup(func() { _ = session.Close() })
 			}
@@ -83,27 +92,10 @@ func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 			result := call()
 			requirements.Len(result.Content, 2)
 			assert.Contains(t, result.Content[1].(*sdkmcp.TextContent).Text, "archive upgrade finishes")
-			fail, pending = false, true
-			requirements.Len(call().Content, 2)
-			fail, pending = false, false
 			requirements.Len(call().Content, 1)
+			assert.Equal(t, int32(2), calls.Load(), "each tool call makes only its message request")
 		})
 	}
-}
-
-func TestToolWarningSurvivesUpgradeCompletionDuringRead(t *testing.T) {
-	requirements := require.New(t)
-	var probes atomic.Int32
-	engine := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-		42: testutil.NewMessageDetail(42).WithBodyText("Message").BuildPtr(),
-	}}
-	session := task5ConnectClient(t, ServeOptions{Engine: engine, ArchiveUpgradePending: func(context.Context) (bool, error) {
-		return probes.Add(1) == 1, nil
-	}}, false)
-	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": 42}})
-	requirements.NoError(err)
-	requirements.Len(result.Content, 2)
-	assert.Contains(t, result.Content[1].(*sdkmcp.TextContent).Text, "archive upgrade finishes")
 }
 
 func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {

@@ -5,6 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"sync/atomic"
+
+	"go.kenn.io/msgvault/internal/daemonclient"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,30 +17,18 @@ import (
 	"golang.org/x/time/rate"
 )
 
-type archiveUpgradeState struct {
-	read func(context.Context) (bool, error)
-}
-
-func (s *archiveUpgradeState) current(ctx context.Context) bool {
-	value, err := s.read(ctx)
-	return err != nil || value
-}
-
-func archiveUpgradeMiddleware(state *archiveUpgradeState) sdkmcp.Middleware {
-	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
-		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
-			if method != "tools/call" || state.read == nil {
-				return next(ctx, method, req)
-			}
-			pendingBefore := state.current(ctx)
-			result, err := next(ctx, method, req)
-			pendingAfter := state.current(ctx)
-			warn := pendingBefore || pendingAfter
-			if typed, ok := result.(*sdkmcp.CallToolResult); ok && warn {
-				typed.Content = append(typed.Content, &sdkmcp.TextContent{Text: "Saved results may be out of date until the archive upgrade finishes."})
-			}
-			return result, err
+func archiveUpgradeMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
 		}
+		var pending atomic.Bool
+		ctx = daemonclient.WithArchiveUpgradeObserver(ctx, func() { pending.Store(true) })
+		result, err := next(ctx, method, req)
+		if typed, ok := result.(*sdkmcp.CallToolResult); ok && pending.Load() {
+			typed.Content = append(typed.Content, &sdkmcp.TextContent{Text: "Saved results may be out of date until the archive upgrade finishes."})
+		}
+		return result, err
 	}
 }
 

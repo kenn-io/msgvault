@@ -56,7 +56,8 @@ func (s *Server) handleSearchChats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "chat_discovery_unavailable", "Chat discovery is unavailable")
 		return
 	}
-	if !s.archiveUpgradePending() {
+	q.LiveMembership = s.archiveUpgradePending()
+	if !q.LiveMembership {
 		done := func() {}
 		if s.operationGate != nil {
 			done, ok = beginGateWorkBounded(r.Context(), s.operationGate, "chat membership refresh")

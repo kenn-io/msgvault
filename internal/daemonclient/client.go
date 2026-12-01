@@ -61,11 +61,24 @@ type Client struct {
 	localDaemonToken string
 }
 
+type archiveUpgradeObserverKey struct{}
+
+// WithArchiveUpgradeObserver observes pending headers for requests made with ctx.
+func WithArchiveUpgradeObserver(ctx context.Context, notify func()) context.Context {
+	return context.WithValue(ctx, archiveUpgradeObserverKey{}, notify)
+}
+
 // SetArchiveUpgradeNotifier observes pending-upgrade responses.
 func (c *Client) SetArchiveUpgradeNotifier(f func()) { c.upgradeNotify = f }
 
-func (c *Client) observeArchiveUpgrade(resp *http.Response) {
-	if resp != nil && resp.Header.Get("X-Msgvault-Archive-Upgrade") == "pending" && c.upgradeNotify != nil {
+func (c *Client) observeArchiveUpgrade(ctx context.Context, resp *http.Response) {
+	if resp == nil || resp.Header.Get("X-Msgvault-Archive-Upgrade") != "pending" {
+		return
+	}
+	if notify, ok := ctx.Value(archiveUpgradeObserverKey{}).(func()); ok {
+		notify()
+	}
+	if c.upgradeNotify != nil {
 		c.upgradeNotify()
 	}
 }
@@ -310,7 +323,7 @@ func (c *Client) doGeneratedRequestWithHTTPClient(
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
-	c.observeArchiveUpgrade(resp)
+	c.observeArchiveUpgrade(req.Context(), resp)
 	return resp, nil
 }
 
@@ -326,7 +339,7 @@ func httpClientWithoutTimeout(client *http.Client) *http.Client {
 type httpDoer struct {
 	client      *http.Client
 	rootContext context.Context
-	observe     func(*http.Response)
+	observe     func(context.Context, *http.Response)
 }
 
 func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
@@ -339,7 +352,7 @@ func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, er
 	}
 	resp, err := doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
 	if d.observe != nil {
-		d.observe(resp)
+		d.observe(req.Context(), resp)
 	}
 	return resp, err
 }
@@ -354,8 +367,6 @@ func doRequestWithRootContext(
 	switch {
 	case rootContext == nil || rootContext.Done() == nil:
 		// The per-call context remains the only cancellation source.
-	case requestContext.Done() == nil:
-		req = req.WithContext(rootContext)
 	default:
 		mergedContext, cancel := context.WithCancelCause(requestContext)
 		stopRootCancellation := context.AfterFunc(rootContext, func() {

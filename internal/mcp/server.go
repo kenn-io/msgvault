@@ -124,8 +124,6 @@ const ToolGetEmbeddingStatus = "get_embeddings_status"
 // the search_message_bodies tool, and Backend additionally enables the
 // find_similar_messages tool.
 type ServeOptions struct {
-	ArchiveUpgradePending func(context.Context) (bool, error)
-	archiveUpgradeState   *archiveUpgradeState
 	// DiscoverFamilies reads current archive inventory when a catalog is requested.
 	DiscoverFamilies func(context.Context) *ArchiveFamilies
 	Families         *ArchiveFamilies
@@ -450,9 +448,6 @@ func newMCPServerWithPolicy(
 	policy *invocationPolicy,
 	confirmationConfigs ...confirmationConfig,
 ) *sdkmcp.Server {
-	if opts.archiveUpgradeState == nil {
-		opts.archiveUpgradeState = &archiveUpgradeState{read: opts.ArchiveUpgradePending}
-	}
 	confirmation := confirmationConfig{manager: newConfirmationChallenges()}
 	if len(confirmationConfigs) > 0 && confirmationConfigs[0].manager != nil {
 		confirmation = confirmationConfigs[0]
@@ -475,7 +470,7 @@ func newMCPServerWithPolicy(
 	)
 	s.AddReceivingMiddleware(
 		errorIsolationMiddleware,
-		archiveUpgradeMiddleware(opts.archiveUpgradeState),
+		archiveUpgradeMiddleware,
 		traceMiddleware,
 		invocationPolicyMiddleware(policy),
 		cachePolicyMiddleware,
@@ -644,9 +639,6 @@ func NewHTTPHandler(opts ServeOptions, httpOpts HTTPOptions) (http.Handler, func
 }
 
 func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *invocationPolicy, daemonAuthenticated bool) (http.Handler, func()) {
-	if opts.archiveUpgradeState == nil {
-		opts.archiveUpgradeState = &archiveUpgradeState{read: opts.ArchiveUpgradePending}
-	}
 	if opts.downloads == nil {
 		opts.downloads = &downloadCache{}
 	}

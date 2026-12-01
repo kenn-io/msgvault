@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,6 +87,51 @@ func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
+}
+
+func TestChatDiscoveryPendingFindsMessageMembersAcrossRetries(t *testing.T) {
+	requirements := require.New(t)
+	srv, _, _ := seedConversation(t, "beeper", 1)
+	st := srv.store.(*store.Store)
+	source, err := st.GetOrCreateSource("beeper", "pending@example.test")
+	requirements.NoError(err)
+	sender, err := st.EnsureParticipant("sender@example.test", "SenderUnique", "example.test")
+	requirements.NoError(err)
+	recipient, err := st.EnsureParticipant("recipient@example.test", "MemberUnique", "example.test")
+	requirements.NoError(err)
+	for i := range 3 {
+		conversation, err := st.EnsureConversationWithType(source.ID, fmt.Sprintf("pending-%d", i), "group_chat", "")
+		requirements.NoError(err)
+		message, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: fmt.Sprintf("msg-%d", i), MessageType: "beeper", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		requirements.NoError(err)
+		requirements.NoError(st.ReplaceMessageRecipients(message, "to", []int64{recipient}, []string{"RecipientUnique"}))
+	}
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM chat_members; DELETE FROM chat_members_dirty; DELETE FROM chat_anchors`)
+	requirements.NoError(err)
+	gate := NewSerialOperationGate()
+	srv.operationGate = gate
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	srv.router = srv.setupRouter()
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	requirements.True(ok)
+	search := func(name string, count int) {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q="+name, nil))
+		requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+		var page store.ChatDiscoveryPage
+		requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
+		requirements.Len(page.Results, count)
+	}
+	search("SenderUnique", 3)
+	search("RecipientUnique", 3)
+	release()
+	conversation, err := st.EnsureConversationWithType(source.ID, "pending-new", "group_chat", "")
+	requirements.NoError(err)
+	message, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "new", MessageType: "beeper", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(message, "to", []int64{recipient}, []string{"RecipientUnique"}))
+	search("SenderUnique", 4)
+	search("RecipientUnique", 4)
 }
 
 func TestChatDiscoveryHTTPDirtyMembershipCannotWriteDuringBackupFreeze(t *testing.T) {
