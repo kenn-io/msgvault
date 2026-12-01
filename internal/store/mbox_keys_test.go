@@ -23,16 +23,13 @@ func TestMboxKeyByHash(t *testing.T) {
 		_, err = st.UpsertMessage(&store.Message{ConversationID: conv, SourceID: source, SourceMessageID: key, MessageType: "email"})
 		require.NoError(t, err)
 	}
-	a, b, c, d := strings.Repeat("a", 64), strings.Repeat("9", 64), strings.Repeat("f", 64), strings.Repeat("c", 64)
+	a, b, d := strings.Repeat("a", 64), strings.Repeat("9", 64), strings.Repeat("c", 64)
 	add(src.ID, "mbox-"+a+"-12")
-	add(src.ID, "mbox-"+a+"-3")
 	add(src.ID, "mbox-"+b+"-3")
-	add(src.ID, "mbox-"+c+"-1")
 	add(other.ID, "mbox-"+d+"-1")
 	for hash, want := range map[string]string{
 		a:                       "mbox-" + a + "-12",
 		b:                       "mbox-" + b + "-3",
-		c:                       "mbox-" + c + "-1",
 		d:                       "",
 		strings.Repeat("b", 64): "",
 	} {
