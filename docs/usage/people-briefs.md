@@ -137,6 +137,9 @@ retires the current paragraph. Provider, parse, budget, and operational read
 failures leave the current version intact for retry. After partial source loss,
 a failed rebuild leaves the previous brief current until a retry succeeds; deleted
 sources are flagged as unsupported when their status has been projected.
+A successful replacement keeps only supported events. Restoring an excluded
+source afterward does not restore an event that replacement discarded: its old
+announcement remains at or before the admission date, even with forced generation.
 Rejecting a brief clears that version's carried event memory and requests
 regeneration. The admission date stays in place, so replaying an old
 announcement cannot restore it. There is no individual event dismissal command.
@@ -150,8 +153,10 @@ either a brief at least seven days old or a planned contact date within three
 days. Retained temporary events also refresh when their date becomes due, or
 when new activity may update their outcome. Event source revalidation can
 retire a paragraph even without a new message. When allowed sources return,
-a scheduled sweep can restore the brief without waiting for new activity. The sweep checks these conditions even when profile extraction has
-already caught up with the archive.
+a scheduled sweep can restore a retired brief from its retained event memory
+without waiting for new activity. This does not restore events discarded by a
+successful replacement. The sweep checks these conditions even when profile
+extraction has already caught up with the archive.
 
 Running `generate` bypasses those timing and new-activity checks, though it
 still requires enrollment, an enabled provider with consent, eligible messages,
