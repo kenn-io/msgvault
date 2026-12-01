@@ -3573,16 +3573,6 @@ components:
         - canonical_state
         - schema_version
       type: object
-    DaemonRestartResponse:
-      additionalProperties: true
-      properties:
-        status:
-          enum:
-            - restarting
-          type: string
-      required:
-        - status
-      type: object
     DailyNoteEntriesResponse:
       additionalProperties: true
       properties:
@@ -22103,16 +22093,8 @@ paths:
       operationId: restartDaemon
       responses:
         "202":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DaemonRestartResponse"
           description: Accepted
         default:
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
           description: Error
       security:
         - apiKey: []

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,14 +27,6 @@ import (
 )
 
 var rootCmd = newRootCommand()
-
-func validatedLogLevel(options invocationOptions, cfg *config.Config) (string, error) {
-	level := options.logLevel
-	if level == "" {
-		level = cfg.Log.Level
-	}
-	return level, logging.ValidateLevel(level)
-}
 
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
@@ -152,8 +146,8 @@ Output:
 				lv := slog.LevelDebug
 				levelOverride = &lv
 			}
-			levelString, err := validatedLogLevel(inv.options, inv.cfg)
-			if err != nil {
+			levelString := cmp.Or(inv.options.logLevel, inv.cfg.Log.Level)
+			if err := logging.ValidateLevel(levelString); err != nil {
 				return err
 			}
 			logsDir := inv.cfg.LogsDir()
@@ -437,7 +431,11 @@ func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
 	var restart *restartRequest
 	if errors.As(err, &restart) {
-		return reexecServe(ctx, restart.executable, os.Args, restart.env())
+		args := append([]string(nil), os.Args...)
+		if restart.port != 0 {
+			args = append(args, "--port", strconv.Itoa(restart.port))
+		}
+		return reexecServe(ctx, args, os.Environ())
 	}
 	return err
 }

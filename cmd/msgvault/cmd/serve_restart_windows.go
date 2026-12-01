@@ -9,7 +9,11 @@ import (
 	"go.kenn.io/kit/daemon"
 )
 
-var reexecServe = func(ctx context.Context, executable string, args, env []string) error {
+var reexecServe = func(ctx context.Context, args, env []string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
 	return daemon.StartDetached(ctx, daemon.StartDetachedOptions{
 		Executable: executable,
 		Args:       args[1:],

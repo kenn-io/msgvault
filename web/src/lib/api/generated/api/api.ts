@@ -95,7 +95,6 @@ import type {
   CreatePersonRequest,
   CreateRelationshipTypeRequest,
   CreateSavedViewRequest,
-  DaemonRestartResponse,
   DailyNoteEntriesResponse,
   DailyNoteEntry,
   DayPage,
@@ -1509,9 +1508,9 @@ export const getConversation = (
  * @summary Restart the daemon
  */
 export const restartDaemon = (
-  options?: SecondParameter<typeof orvalFetch<DaemonRestartResponse>>,
+  options?: SecondParameter<typeof orvalFetch<void>>,
 ) => {
-  return orvalFetch<DaemonRestartResponse>(
+  return orvalFetch<void>(
     { url: `/api/v1/daemon/restart`, method: "POST" },
     options,
   );

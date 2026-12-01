@@ -1584,10 +1584,6 @@ func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 	)
 }
 
-type DaemonRestartResponse struct {
-	Status string `json:"status" enum:"restarting"`
-}
-
 func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 	if s.restartFunc == nil || s.shutdownFunc == nil {
 		writeError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
@@ -1597,9 +1593,7 @@ func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", applicationJSONMediaType)
 	w.WriteHeader(http.StatusAccepted)
-	_, _ = w.Write([]byte(`{"status":"restarting"}`))
 	go s.shutdownFunc()
 }
 

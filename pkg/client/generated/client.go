@@ -392,7 +392,7 @@ type ClientInterface interface {
 	GetConversationWithResponse(ctx context.Context, options *GetConversationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetConversationResp, error)
 
 	// RestartDaemon Restart the daemon
-	RestartDaemon(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RestartDaemonResponse, error)
+	RestartDaemon(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
 	RestartDaemonWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RestartDaemonResp, error)
 
 	// DeleteDayEntry Delete an authored daily entry
@@ -6753,7 +6753,7 @@ func (c *Client) GetConversation(ctx context.Context, options *GetConversationRe
 }
 
 // RestartDaemon Restart the daemon
-func (c *Client) RestartDaemon(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RestartDaemonResponse, error) {
+func (c *Client) RestartDaemon(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/daemon/restart",
@@ -6765,31 +6765,13 @@ func (c *Client) RestartDaemon(ctx context.Context, reqEditors ...runtime.Reques
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(ctx context.Context, resp *runtime.Response) (*RestartDaemonResponse, error) {
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*struct{}, error) {
 		bodyBytes := resp.Content
 		if resp.StatusCode != 202 {
-			target := new(RestartDaemonErrorResponse)
-			// Handle empty error response body gracefully - skip unmarshal if no content
-			if len(bodyBytes) > 0 {
-				if err = json.Unmarshal(bodyBytes, target); err != nil {
-					return nil, &runtime.ResponseDecodeError{
-						StatusCode:    resp.StatusCode,
-						ContentType:   resp.Headers.Get("Content-Type"),
-						ContentLength: len(bodyBytes),
-						TargetType:    "RestartDaemonErrorResponse",
-						Body:          bodyBytes,
-						Err:           err,
-					}
-				}
-			}
-			// Return error with (possibly empty) target
-			if errTarget, ok := any(*target).(error); ok {
-				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
-			}
-			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+			return nil, runtime.NewClientAPIError(fmt.Errorf("unexpected status code: %d", resp.StatusCode),
 				runtime.WithStatusCode(resp.StatusCode))
 		}
-		target := new(RestartDaemonResponse)
+		target := new(struct{})
 		// Handle empty response body gracefully
 		if len(bodyBytes) == 0 {
 			return target, nil
@@ -6799,7 +6781,7 @@ func (c *Client) RestartDaemon(ctx context.Context, reqEditors ...runtime.Reques
 				StatusCode:    resp.StatusCode,
 				ContentType:   resp.Headers.Get("Content-Type"),
 				ContentLength: len(bodyBytes),
-				TargetType:    "RestartDaemonResponse",
+				TargetType:    "struct{}",
 				Body:          bodyBytes,
 				Err:           err,
 			}

@@ -203,8 +203,6 @@ export * from "./createPersonRequest";
 export * from "./createRelationshipTypeRequest";
 export * from "./createRequest";
 export * from "./createSavedViewRequest";
-export * from "./daemonRestartResponse";
-export * from "./daemonRestartResponseStatus";
 export * from "./dailyNoteEntriesResponse";
 export * from "./dailyNoteEntry";
 export * from "./dayPage";

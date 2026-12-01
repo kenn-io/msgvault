@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SettingsWorkspace from './SettingsWorkspace.svelte';
-import { createAPIClient } from '../../api/client';
+import { createAPIClient, createSessionAwareAPIClient } from '../../api/client';
 import { OperationsController } from '../../operations/controller.svelte';
 import { embeddingStatus, lane, lanes, visualStatus } from '../../../test/operations';
 import { chooseSelectOption } from '../../../test/kit-ui';
@@ -221,28 +221,30 @@ it('reconnects after restarting and clears the pending notice', async () => {
     if (path === '/api/session') return Response.json({ auth_mode: 'session' });
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+  const field = await screen.findByLabelText('Stop when idle after');
+  await fireEvent.input(field, { target: { value: '15m' } });
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull(), { timeout: 5000 });
+  expect((field as HTMLInputElement).value).toBe('15m');
 });
 
-it('keeps polling while the old server reports pending changes', async () => {
+it('keeps polling beyond two minutes while the old server reports pending changes', async () => {
   const doc = settingsDoc({ pending_restart: true });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') return Response.json({ status: 'restarting' }, { status: 202 });
-    if (path === '/api/session') return Response.json({ auth_mode: 'loopback' });
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
-  await waitFor(() => expect(seen.filter(request => request.path === '/api/session')).toHaveLength(1), { timeout: 5000 });
-  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(2));
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
   expect(screen.getByText('Restarting…')).toBeDefined();
-  await waitFor(() => expect(seen.filter(request => request.path === '/api/session')).toHaveLength(2), { timeout: 5000 });
+  expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
   doc.pending_restart = false;
-  await waitFor(() => expect(screen.queryByText('Restarting…')).toBeNull(), { timeout: 5000 });
-  const probes = seen.filter(request => request.path === '/api/session').length;
-  expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(probes + 1);
-  expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(probes + 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.queryByText('Restarting…')).toBeNull();
+  expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(2);
 });
 
 it('shows a restart failure and allows retry', async () => {
@@ -257,22 +259,18 @@ it('shows a restart failure and allows retry', async () => {
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
 });
 
-it.each(['restart', 'session', 'settings', 'people'])('times out a stalled %s request and retries', async phase => {
-  let attempts = 0;
+it('continues polling after a stalled settings probe times out', async () => {
+  let started = false;
+  let probes = 0;
   const doc = settingsDoc({ pending_restart: true });
   const { client, operationsController, onStatusChange } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
-    const restart = path === '/api/v1/daemon/restart';
-    if (restart) attempts += 1;
-    const stalled = attempts === 1 && (
-      (phase === 'restart' && restart) ||
-      (phase === 'session' && path === '/api/session') ||
-      (phase === 'settings' && path === '/api/v1/settings' && request.method === 'GET') ||
-      (phase === 'people' && path.includes('/settings/people-inference'))
-    );
-    if (stalled) return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
-    if (restart) { if (attempts > 1) doc.pending_restart = false; return Response.json({ status: 'restarting' }, { status: 202 }); }
-    if (path === '/api/session') return Response.json({ auth_mode: 'loopback' });
+    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (started && path === '/api/v1/settings' && request.method === 'GET') {
+      probes += 1;
+      if (probes === 1) return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+      doc.pending_restart = false;
+    }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Restart now' });
@@ -283,10 +281,8 @@ it.each(['restart', 'session', 'settings', 'people'])('times out a stalled %s re
     return controller.signal;
   });
   await fireEvent.click(button);
-  await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
-  expect(screen.getByText("Couldn't reconnect to msgvault.")).toBeDefined();
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  expect(probes).toBeGreaterThan(1);
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
 });
 
@@ -304,6 +300,26 @@ it('cancels a pending restart when leaving Settings', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
   unmount();
   await waitFor(() => expect(aborted).toBe(true));
+});
+
+it('stops polling when the restarted server requires login', async () => {
+  let started = false;
+  let polls = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (started && path === '/api/v1/settings') { polls += 1; return Response.json({ error: 'unauthorized' }, { status: 401 }); }
+  });
+  let unmount = () => {};
+  const onUnauthorized = vi.fn(() => unmount());
+  const sessionClient = createSessionAwareAPIClient(client.fetch, () => undefined, onUnauthorized);
+  ({ unmount } = render(SettingsWorkspace, { client: sessionClient, operationsController, onStatusChange }));
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(onUnauthorized).toHaveBeenCalledOnce();
+  expect(polls).toBe(1);
 });
 
 it('warns before leaving with drafts, keeps them on Stay, and discards before continuing', async () => {

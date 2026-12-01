@@ -630,22 +630,6 @@ func (c CreateCommunicationServiceRequestScopePolicy) Validate() error {
 	}
 }
 
-type DaemonRestartResponseStatus string
-
-const (
-	Restarting DaemonRestartResponseStatus = "restarting"
-)
-
-// Validate checks if the DaemonRestartResponseStatus value is valid
-func (d DaemonRestartResponseStatus) Validate() error {
-	switch d {
-	case Restarting:
-		return nil
-	default:
-		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DaemonRestartResponseStatus value, got: %v", d))
-	}
-}
-
 type DecidePersonMergeCandidateRequestDecision string
 
 const (

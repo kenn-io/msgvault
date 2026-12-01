@@ -9,7 +9,6 @@
     patchSettings as generatedPatchSettings,
     restartDaemon as generatedRestartDaemon,
   } from '../../api/generated/api/api';
-  import { getSession } from '../../api/generated/session/session';
   import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
@@ -108,7 +107,7 @@
   let credentialETag = $state('');
   let drafts = $state<Record<string, unknown>>({});
   let secretUpdates = $state<Record<string, SecretUpdate>>({});
-  const inference = new PeopleInferenceController(untrack(() => client), async () => { await loadSettings(true); });
+  const inference = new PeopleInferenceController(untrack(() => client), () => loadSettings(true));
   onDestroy(() => inference.destroy());
   let pendingRestart = $state(false);
   let restarting = $state(false);
@@ -119,9 +118,9 @@
   async function restartDaemon() {
     restarting = true;
     restartError = '';
-    const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(120_000)]);
+    const signal = restartController.signal;
     try {
-      const result = await generatedRestartDaemon({ ...client, signal });
+      const result = await generatedRestartDaemon({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
       if (!result.response.ok) throw new Error(apiErrorMessage(result.error, "Couldn't restart msgvault."));
       while (!signal.aborted) {
         await new Promise<void>((resolve, reject) => {
@@ -130,19 +129,17 @@
           signal.addEventListener('abort', abort, { once: true });
         });
         try {
-          const session = await getSession({ ...client, signal });
-          if (!session.data) continue;
-          if (await loadSettings(true, signal)) {
-            onStatusChange();
-            return;
-          }
+          const settings = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+          if (!settings.data || settings.data.pending_restart) continue;
+          await loadSettings(true);
+          onStatusChange();
+          return;
         } catch {
           // The daemon is draining or starting.
         }
       }
-      if (signal.aborted) throw signal.reason;
     } catch (cause) {
-      if (!restartController.signal.aborted) restartError = signal.aborted ? "Couldn't reconnect to msgvault." : cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
+      if (!signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {
       restarting = false;
     }
@@ -354,10 +351,10 @@
     }
   });
 
-  async function loadSettings(retainDrafts: boolean, signal?: AbortSignal) {
+  async function loadSettings(retainDrafts: boolean) {
     if (!retainDrafts) loading = true;
     try {
-      const [{ data: document, error: responseError, response }, people] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
+      const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings(client), inference.load()]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
       settings = document.settings;
@@ -369,11 +366,8 @@
       if (retainDrafts) pruneSettledDrafts();
       else discardChanges();
       error = '';
-      return !document.pending_restart && people !== undefined && !people.pending_restart;
     } catch (cause) {
-      if (signal) throw cause;
       error = cause instanceof Error ? cause.message : "Can't load settings.";
-      return false;
     } finally {
       loading = false;
     }
@@ -594,7 +588,7 @@
               disabledReason={credentialDisabledReason(setting.credential_id)}
               restartRequired={Boolean(setting.restart_required)}
               onSaved={credentialSaved}
-              onConflict={async () => { await loadSettings(true); }}
+              onConflict={() => loadSettings(true)}
             />
           {:else}
           <SecretField
@@ -677,7 +671,7 @@
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
-          {#if pendingRestart || inference.status?.pending_restart || restarting || restartError}
+          {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={restartError || (restarting ? 'Restarting…' : 'Restart pending.')} actions={[{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon(), disabled: restarting }]} /></div>
           {/if}
         </div>
@@ -728,9 +722,9 @@
                     configETag={etag}
                     {credentialETag}
                     onSaved={providerSaved}
-                    onConfigConflict={async () => { await loadSettings(true); }}
+                    onConfigConflict={() => loadSettings(true)}
                     onCredentialSaved={credentialSaved}
-                    onCredentialConflict={async () => { await loadSettings(true); }}
+                    onCredentialConflict={() => loadSettings(true)}
                   />
                 {/each}
                 <div class="provider-add">
@@ -741,7 +735,7 @@
                       existingNames={providers.map((provider) => provider.name)}
                       configETag={etag}
                       onSaved={providerSaved}
-                      onConflict={async () => { await loadSettings(true); }}
+                      onConflict={() => loadSettings(true)}
                     />
                   {/each}
                 </div>

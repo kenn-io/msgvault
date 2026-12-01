@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -40,6 +41,7 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -246,8 +248,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	port := restartPort(cfg.Server.APIPort)
-	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, port)
+	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, cfg.Server.APIPort)
 	if err != nil {
 		return err
 	}
@@ -1162,14 +1163,27 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err := prepareServeConfig(fresh); err != nil {
 				return err
 			}
-			if _, err := validatedLogLevel(state.options, fresh); err != nil {
+			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
 				return err
 			}
-			executable, err := os.Executable()
+			runningHost, err := resolveServeBind(bindAddr)
 			if err != nil {
 				return err
 			}
-			restart := &restartRequest{executable: executable}
+			freshHost, err := resolveServeBind(cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr))
+			if err != nil {
+				return err
+			}
+			if freshHost != runningHost {
+				return errors.New("server.bind_addr changed; msgvault is still running. Restore the listener in config.toml before restarting")
+			}
+			if fresh.Server.APIPort != 0 && fresh.Server.APIPort != boundPort {
+				return errors.New("server.api_port changed; msgvault is still running. Restore the listener in config.toml before restarting")
+			}
+			if _, err := os.Executable(); err != nil {
+				return err
+			}
+			restart := &restartRequest{}
 			if fresh.Server.APIPort == 0 {
 				restart.port = boundPort
 			}

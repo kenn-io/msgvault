@@ -41,6 +41,7 @@ func TestDaemonRestart(t *testing.T) {
 			response := performSessionRequest(t, srv, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
 			assert.Equal(t, tc.status, response.Code, response.Body.String())
 			if tc.shutdown {
+				assert.Empty(t, response.Body.String())
 				require.Eventually(t, func() bool { return len(stopped) > 0 }, 5*time.Second, 10*time.Millisecond)
 			} else {
 				assert.Empty(t, stopped)
