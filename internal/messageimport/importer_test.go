@@ -358,6 +358,48 @@ func TestImporterResolvesSenders(t *testing.T) {
 	})
 }
 
+func TestImporterRetryRepairsOldConversationAfterLaterImport(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, Hooks{})
+	first, err := importer.Import(t.Context(), validRequest(t))
+	require.NoError(t, err)
+	other := validRequest(t)
+	other.Message.ExternalID = "entry-43"
+	_, err = importer.Import(t.Context(), other)
+	require.NoError(t, err)
+	moved := validRequest(t)
+	moved.Message.Conversation.ExternalID = "feed-8"
+	_, err = importer.Import(t.Context(), moved)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		UPDATE conversations SET message_count = 2 WHERE source_id = ? AND source_conversation_id = 'feed-7'
+	`), first.SourceID)
+	require.NoError(t, err)
+	failedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, st.FailSyncContext(t.Context(), failedID, "interrupted"))
+	completedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSyncContext(t.Context(), completedID, ""))
+	var runsBefore int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
+	retry, err := importer.Import(t.Context(), moved)
+	require.NoError(t, err)
+	assert.Equal(t, first.MessageID, retry.MessageID)
+	assert.Equal(t, StatusUpdated, retry.Status)
+	var oldCount, newCount, runsAfter int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-7'
+	`), first.SourceID).Scan(&oldCount))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-8'
+	`), first.SourceID).Scan(&newCount))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
+	assert.Equal(t, 1, oldCount)
+	assert.Equal(t, 1, newCount)
+	assert.Equal(t, runsBefore, runsAfter)
+}
+
 func TestImporterMovesMessageBetweenConversations(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -1,3 +1,3 @@
 ### Improvements
 
-- Retrying an unchanged API message no longer adds sync history; a retry after an interrupted import still repairs conversation counts.
+- Retrying an unchanged API message no longer adds sync history and repairs stale conversation counts in the source.

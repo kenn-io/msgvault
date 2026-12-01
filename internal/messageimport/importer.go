@@ -75,7 +75,7 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 			}
 			prior, ok := existing[snapshot.SourceMessageID]
 			if ok && storedMatches(ctx, st, prior, snapshot) {
-				return prior.ID, true, recomputeStats(ctx, st, prior.ID, 0)
+				return prior.ID, true, st.RecomputeConversationStatsContext(ctx, sourceID)
 			}
 			return prior.ID, false, nil
 		},
