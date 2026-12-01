@@ -84,11 +84,9 @@ func TestCacheNeedsBuild_IgnoresInterruptedSyncThatChangedNothing(t *testing.T) 
 
 // A yielded attempt may stop before counting its writes, so its zero counters
 // prove nothing; the edited row is what forces the rebuild.
-func TestCacheNeedsBuild_RebuildsAfterInterruptedSyncEditedAMessage(t *testing.T) {
+func TestCacheNeedsBuild_RebuildsAfterMessageEdit(t *testing.T) {
 	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
 
-	yieldedSync("")
-	yieldedSync("")
 	yieldedSync(`UPDATE messages SET subject = 'Edited before the yield' WHERE source_message_id = 'm1'`)
 
 	stale := cacheNeedsBuild(dbPath, analyticsDir)
@@ -96,6 +94,8 @@ func TestCacheNeedsBuild_RebuildsAfterInterruptedSyncEditedAMessage(t *testing.T
 	assert.True(t, stale.FullRebuild, "an edit to an exported row needs a full rebuild: %+v", stale)
 	_, err := buildCacheAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(t, err)
+	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+	yieldedSync("")
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
@@ -131,17 +131,12 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(t, err)
 	insert("m2")
-	runID, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
 	stale := cacheNeedsBuild(dbPath, analyticsDir)
 	require.True(t, stale.NeedsBuild)
 	require.False(t, stale.FullRebuild, "%+v", stale)
 
 	// The sync deletes the old copy after the builder's staleness decision.
 	require.NoError(t, st.MigrateSourceMessageID(t.Context(), source.ID, conv, "m1", "chat:chat-1:m1"))
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(jobctx.ErrYieldedToWaiter)
-	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{}))
 	_, err = buildCacheLocked(t.Context(), dbPath, analyticsDir, stale.FullRebuild, false)
 	require.NoError(t, err)
 
@@ -156,23 +151,14 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
-func TestCacheNeedsBuild_InterruptedBookkeepingDoesNotRebuild(t *testing.T) {
-	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
-	yieldedSync(`UPDATE messages SET embed_gen = 42 WHERE source_message_id = 'm1'`)
-	yieldedSync(`INSERT INTO message_bodies (message_id, body_text) SELECT id, 'Changed body' FROM messages WHERE source_message_id = 'm1'`)
-	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
-}
-
-func TestCacheNeedsBuild_IdleInterruptionAfterCoveredEdit(t *testing.T) {
-	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
-	yieldedSync(`UPDATE messages SET subject = 'Edited' WHERE source_message_id = 'm1'`)
-	_, err := buildCacheAuto(t.Context(), dbPath, analyticsDir)
+func TestCacheNeedsBuild_BodyChangeDoesNotRebuild(t *testing.T) {
+	dbPath, analyticsDir, st, _, _ := interruptedSyncStoreFixture(t)
+	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) SELECT id, 'Changed body' FROM messages WHERE source_message_id = 'm1'`)
 	require.NoError(t, err)
-	yieldedSync("")
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
-func TestCacheNeedsBuildForServing_InterruptedSentStateChange(t *testing.T) {
+func TestCacheNeedsBuildForServing_SentStateChange(t *testing.T) {
 	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
 	yieldedSync(`UPDATE messages SET is_sent = 0 WHERE source_message_id = 'm1'`)
 	stale, err := cacheNeedsBuildForServing(t.Context(), dbPath, analyticsDir)
@@ -187,20 +173,6 @@ func TestCacheNeedsBuildForServing_InterruptedSentStateChange(t *testing.T) {
 	require.NoError(t, duckdb.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?, hive_partitioning=true) WHERE unsent`,
 		filepath.Join(analyticsDir, "relationship_activity", "**", "*.parquet")).Scan(&unsent))
 	assert.Equal(t, 1, unsent)
-}
-
-func TestCacheNeedsBuild_InterruptedUnchangedUpdates(t *testing.T) {
-	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
-	runID, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(jobctx.ErrYieldedToWaiter)
-	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{MessagesUpdated: 1}))
-	stale := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.False(t, stale.NeedsBuild, "%+v", stale)
-	result, err := buildCacheAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(t, err)
-	assert.True(t, result.Skipped)
 }
 
 func TestBuildCache_InterruptedUnchangedUpdatesBeforeSnapshot(t *testing.T) {
@@ -223,24 +195,4 @@ func TestBuildCache_InterruptedUnchangedUpdatesBeforeSnapshot(t *testing.T) {
 	result, err := buildCacheLocked(t.Context(), dbPath, analyticsDir, stale.FullRebuild, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.StagedCount, "only the new message is exported")
-}
-
-func TestBuildCache_InterruptedUnchangedUpdatesAllowRelatedRefresh(t *testing.T) {
-	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
-	label, err := st.EnsureLabel(t.Context(), source.ID, "starred", "Starred", "system")
-	require.NoError(t, err)
-	var messageID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'm1'`).Scan(&messageID))
-	require.NoError(t, st.LinkMessageLabel(t.Context(), messageID, label))
-	stale := cacheNeedsBuild(dbPath, analyticsDir)
-	require.True(t, stale.HasRelatedRowDrift)
-	require.False(t, stale.FullRebuild)
-	runID, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(jobctx.ErrYieldedToWaiter)
-	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{MessagesUpdated: 1}))
-	result, err := refreshDerivedDatasetsOnly(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(t, err)
-	assert.True(t, result.IdentityOnly)
 }

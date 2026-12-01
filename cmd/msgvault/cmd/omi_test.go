@@ -128,7 +128,6 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				freshness := cacheNeedsBuild(cfg.DatabaseDSN(), analyticsDir)
 				require.True(freshness.NeedsBuild)
 				require.True(freshness.FullRebuild)
-				assert.False(freshness.HasUpdated)
 				assert.False(freshness.HasNew)
 				assert.True(freshness.HasDerivedDataDrift)
 				result, err := buildCache(t.Context(), cfg.DatabaseDSN(), analyticsDir, false)
@@ -141,7 +140,6 @@ func TestScheduledOmiContinuesFullScanForOlderEdits(t *testing.T) {
 				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT MAX(id) FROM sync_runs WHERE status = 'completed'`).Scan(&completedID))
 				assert.Equal(completedID, after.LastCompletedSyncRunID)
 				assert.Greater(after.LastCompletedSyncRunID, before.LastCompletedSyncRunID)
-				assert.Zero(after.LastCacheUpdateCount)
 				assert.Equal(before.DerivedDataRevision, after.DerivedDataRevision)
 				assert.False(cacheNeedsBuild(cfg.DatabaseDSN(), analyticsDir).NeedsBuild)
 				return

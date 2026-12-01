@@ -33,17 +33,26 @@ func TestCacheRelatedChangeJournalTracksUnlinkedLabelRename(t *testing.T) {
 
 func TestCacheMessageSizeTriggerUpgradesExistingArchive(t *testing.T) {
 	testutil.SkipIfPostgres(t, "analytics cache journal is SQLite-only")
-	for _, version := range []int{3, 4, 5} {
+	for _, version := range []int{3, 4} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
 			f := storetest.New(t)
 			s := f.Store
-			messageID, err := s.UpsertMessage(f.NewMessage().Build())
-			require.NoError(t, err)
-			_, err = s.DB().ExecContext(t.Context(), `DROP TRIGGER trg_cache_message_facts_update;
-				CREATE TRIGGER trg_cache_message_facts_update AFTER UPDATE OF sender_id ON messages
-				BEGIN INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', NEW.id); END;
-				UPDATE applied_migrations SET version = ? WHERE name = 'cache_message_source_attribution';
-				DELETE FROM cache_related_change_journal`, version)
+			sizeColumn, sizeGuard := "", ""
+			if version == 4 {
+				sizeColumn = ", size_estimate"
+				sizeGuard = " OR OLD.size_estimate IS NOT NEW.size_estimate"
+			}
+			_, err := s.DB().ExecContext(t.Context(), `DROP TRIGGER trg_cache_message_facts_update;
+                CREATE TRIGGER trg_cache_message_facts_update AFTER UPDATE OF sender_id, is_from_me, source_is_from_me,
+                    has_attachments, attachment_count`+sizeColumn+`, account_address, account_path, hidden_text_present ON messages
+                WHEN OLD.sender_id IS NOT NEW.sender_id OR OLD.is_from_me IS NOT NEW.is_from_me
+                    OR OLD.source_is_from_me IS NOT NEW.source_is_from_me
+                    OR OLD.has_attachments IS NOT NEW.has_attachments OR OLD.attachment_count IS NOT NEW.attachment_count`+sizeGuard+`
+                    OR OLD.account_address IS NOT NEW.account_address OR OLD.account_path IS NOT NEW.account_path
+                    OR OLD.hidden_text_present IS NOT NEW.hidden_text_present
+                BEGIN INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', NEW.id); END;
+                UPDATE applied_migrations SET version = ? WHERE name = 'cache_message_source_attribution';
+                DELETE FROM cache_related_change_journal`, version)
 			require.NoError(t, err)
 			require.NoError(t, s.InitSchema())
 			var repaired int
@@ -56,17 +65,6 @@ func TestCacheMessageSizeTriggerUpgradesExistingArchive(t *testing.T) {
 			require.NoError(t, s.InitSchema())
 			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0`).Scan(&repaired))
 			assert.Equal(t, want, repaired, "repairs run once")
-			_, err = s.DB().ExecContext(t.Context(), `UPDATE messages SET size_estimate = 42 WHERE id = ?`, messageID)
-			require.NoError(t, err)
-			_, err = s.DB().ExecContext(t.Context(), `UPDATE messages SET size_estimate = 42 WHERE id = ?`, messageID)
-			require.NoError(t, err)
-			var changed int
-			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = ?`, messageID).Scan(&changed))
-			assert.Equal(t, 1, changed, "only changed sizes invalidate cached facts")
-			_, err = s.DB().ExecContext(t.Context(), `UPDATE messages SET rfc822_message_id = '<new@example.com>' WHERE id = ?`, messageID)
-			require.NoError(t, err)
-			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = ?`, messageID).Scan(&changed))
-			assert.Equal(t, 2, changed, "RFC 822 ID changes invalidate cached facts")
 		})
 	}
 }

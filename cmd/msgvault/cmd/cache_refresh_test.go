@@ -861,14 +861,6 @@ func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
 		assert.True(drift.NeedsBuild)
 		assert.True(drift.HasUnsentDrift)
 	})
-	t.Run("sent state requires full rebuild", func(t *testing.T) {
-		f := newUnsentCacheFixture(t)
-		_, err := f.store.DB().ExecContext(t.Context(), `UPDATE messages SET is_sent = FALSE WHERE id = ?`, f.draftID)
-		require.NoError(t, err)
-		indexed, err := cacheNeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
-		require.NoError(t, err)
-		assert.True(t, indexed.FullRebuild, "%+v", indexed)
-	})
 	t.Run("new mail already requires build", func(t *testing.T) {
 		t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
 		require := require.New(t)

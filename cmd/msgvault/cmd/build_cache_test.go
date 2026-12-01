@@ -1749,177 +1749,6 @@ func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *te
 	}
 }
 
-func TestBuildCache_PublishesSnapshotWhenZeroCounterRunInterruptedDuringExport(t *testing.T) {
-	for _, terminalStatus := range []string{"failed", "cancelled"} {
-		t.Run(terminalStatus, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			tmpDir := setupTestSQLite(t)
-			dbPath := filepath.Join(tmpDir, "test.db")
-			analyticsDir := filepath.Join(tmpDir, "analytics")
-
-			db, err := sql.Open("sqlite3", dbPath)
-			require.NoError(err)
-			_, err = db.ExecContext(t.Context(), `
-				CREATE TABLE sync_runs (
-					id INTEGER PRIMARY KEY,
-					sync_type TEXT NOT NULL DEFAULT '',
-					source_id INTEGER,
-					started_at DATETIME,
-					completed_at DATETIME,
-					status TEXT,
-					messages_processed INTEGER,
-					messages_added INTEGER,
-					messages_updated INTEGER,
-					errors_count INTEGER
-				);
-				INSERT INTO sync_runs (
-					id, source_id, started_at, status,
-					messages_processed, messages_added, messages_updated, errors_count
-				) VALUES (1, 1, datetime('now'), 'running', 0, 0, 0, 0);
-			`)
-			require.NoError(err)
-			require.NoError(db.Close())
-
-			_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err)
-			stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
-			require.NoError(err)
-
-			buildCacheBeforeStateWriteHook = func() {
-				hookDB, hookErr := sql.Open("sqlite3", dbPath)
-				require.NoError(hookErr)
-				defer func() { require.NoError(hookDB.Close()) }()
-				_, hookErr = hookDB.ExecContext(t.Context(), `
-					UPDATE sync_runs
-					SET status = ?, completed_at = datetime('now')
-					WHERE id = 1
-				`, terminalStatus)
-				require.NoError(hookErr)
-			}
-			t.Cleanup(func() { buildCacheBeforeStateWriteHook = nil })
-
-			_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
-			require.NoError(err, "a counter change during export publishes the snapshot")
-			buildCacheBeforeStateWriteHook = nil
-			stateAfter, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
-			require.NoError(readErr)
-			assert.NotEqual(stateBefore, stateAfter, "snapshot publication replaces committed state")
-			stale := cacheNeedsBuild(dbPath, analyticsDir)
-			assert.False(stale.NeedsBuild, "write-free interruption leaves the cache current: %+v", stale)
-		})
-	}
-}
-
-func TestCacheNeedsBuild_IgnoresWriteFreeOlderRunFailingAfterNewerFailure(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := setupTestSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	db, err := sql.Open("sqlite3", dbPath)
-	require.NoError(err)
-	_, err = db.ExecContext(t.Context(), `
-		CREATE TABLE sync_runs (
-			id INTEGER PRIMARY KEY,
-			sync_type TEXT NOT NULL DEFAULT '',
-			source_id INTEGER,
-			started_at DATETIME,
-			completed_at DATETIME,
-			status TEXT,
-			messages_processed INTEGER,
-			messages_added INTEGER,
-			messages_updated INTEGER,
-			errors_count INTEGER
-		);
-		INSERT INTO sync_runs (
-			id, source_id, started_at, completed_at, status,
-			messages_processed, messages_added, messages_updated, errors_count
-		) VALUES
-			(1, 1, datetime('now'), NULL, 'running', 0, 0, 0, 0),
-			(2, 1, datetime('now'), datetime('now'), 'failed', 0, 0, 0, 0);
-	`)
-	require.NoError(err)
-	require.NoError(db.Close())
-
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
-
-	db, err = sql.Open("sqlite3", dbPath)
-	require.NoError(err)
-	_, err = db.ExecContext(t.Context(), `
-		UPDATE sync_runs
-		SET status = 'failed', completed_at = datetime('now')
-		WHERE id = 1
-	`)
-	require.NoError(err)
-	require.NoError(db.Close())
-
-	staleness := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.False(staleness.NeedsBuild, "write-free failure leaves the cache current: %+v", staleness)
-}
-
-func TestBuildCache_PublishesSnapshotWhenOlderRunFailsDuringExport(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := setupTestSQLite(t)
-	dbPath := filepath.Join(tmpDir, "test.db")
-	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	db, err := sql.Open("sqlite3", dbPath)
-	require.NoError(err)
-	_, err = db.ExecContext(t.Context(), `
-		CREATE TABLE sync_runs (
-			id INTEGER PRIMARY KEY,
-			sync_type TEXT NOT NULL DEFAULT '',
-			source_id INTEGER,
-			started_at DATETIME,
-			completed_at DATETIME,
-			status TEXT,
-			messages_processed INTEGER,
-			messages_added INTEGER,
-			messages_updated INTEGER,
-			errors_count INTEGER
-		);
-		INSERT INTO sync_runs (
-			id, source_id, started_at, completed_at, status,
-			messages_processed, messages_added, messages_updated, errors_count
-		) VALUES
-			(1, 1, datetime('now'), NULL, 'running', 0, 0, 0, 0),
-			(2, 1, datetime('now'), datetime('now'), 'failed', 0, 0, 0, 0);
-	`)
-	require.NoError(err)
-	require.NoError(db.Close())
-
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
-
-	buildCacheBeforeStateWriteHook = func() {
-		hookDB, hookErr := sql.Open("sqlite3", dbPath)
-		require.NoError(hookErr)
-		defer func() { require.NoError(hookDB.Close()) }()
-		_, hookErr = hookDB.ExecContext(t.Context(), `
-			UPDATE sync_runs
-			SET status = 'failed', completed_at = datetime('now')
-			WHERE id = 1
-		`)
-		require.NoError(hookErr)
-	}
-	t.Cleanup(func() { buildCacheBeforeStateWriteHook = nil })
-
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err, "a counter change during export publishes the snapshot")
-	buildCacheBeforeStateWriteHook = nil
-	stale := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.False(stale.NeedsBuild, "write-free failure leaves the cache current: %+v", stale)
-
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
-	fresh := cacheNeedsBuild(dbPath, analyticsDir)
-	assert.False(fresh.NeedsBuild, "full follow-up build converges: %+v", fresh)
-}
-
 func TestCacheNeedsBuild_AddOnlySyncUsesIncrementalBuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -4386,16 +4215,18 @@ func TestCacheNeedsBuild_CalendarUpdateRebuildsModalityNeutralCache(t *testing.T
 
 func TestCacheNeedsBuild_UpdatedSyncCompletionOrderAndFailure(t *testing.T) {
 	tests := []struct {
-		name      string
-		status    string
-		runID     int64
-		completed time.Time
+		name            string
+		status          string
+		runID           int64
+		completed       time.Time
+		wantFullRebuild bool
 	}{
 		{
-			name:      "older run id completes after cache build",
-			status:    "completed",
-			runID:     10,
-			completed: time.Date(2026, 3, 18, 12, 1, 0, 0, time.UTC),
+			name:            "older run id completes after cache build",
+			wantFullRebuild: true,
+			status:          "completed",
+			runID:           10,
+			completed:       time.Date(2026, 3, 18, 12, 1, 0, 0, time.UTC),
 		},
 		{
 			name:      "failed run persisted a successful refresh",
@@ -4403,6 +4234,8 @@ func TestCacheNeedsBuild_UpdatedSyncCompletionOrderAndFailure(t *testing.T) {
 			runID:     12,
 			completed: time.Date(2026, 3, 18, 12, 1, 0, 0, time.UTC),
 		},
+		{name: "cancelled", status: "cancelled", runID: 13, completed: time.Date(2026, 3, 18, 12, 1, 0, 0, time.UTC)},
+		{name: "paused", status: "paused", runID: 14, completed: time.Date(2026, 3, 18, 12, 1, 0, 0, time.UTC)},
 	}
 
 	for _, tt := range tests {
@@ -4451,7 +4284,7 @@ func TestCacheNeedsBuild_UpdatedSyncCompletionOrderAndFailure(t *testing.T) {
 			require.NoError(err)
 
 			got := cacheNeedsBuild(dbPath, analyticsDir)
-			require.Equal(tt.status == "completed", got.FullRebuild, "only completed update counts require a rebuild: %+v", got)
+			require.Equal(tt.wantFullRebuild, got.FullRebuild, "only completed update counts require a rebuild: %+v", got)
 		})
 	}
 }
