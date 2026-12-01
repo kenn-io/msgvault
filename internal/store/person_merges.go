@@ -2605,10 +2605,6 @@ func listPersonMergeReviewCandidatesTx(
 	return result, nil
 }
 
-func instructionLive(i PersonInstruction) bool {
-	return i.Status == personfacts.InstructionStatusActive
-}
-
 type personInstructionOwnerDecisionOrder struct {
 	decidedAt time.Time
 	eventID   int64
@@ -2739,35 +2735,12 @@ func personInstructionOwnerDecisionOrderTx(
 	return order, nil
 }
 
-func expirePersonInstructionsBeforeMergeTx(
-	ctx context.Context, tx *loggedTx, personID int64, now time.Time,
-) error {
-	expired, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+
-		` WHERE i.person_id=? AND i.status='active' AND i.valid_until<=? ORDER BY i.id`,
-		personID, now,
-	)
-	if err != nil {
-		return err
-	}
-	seen := make(map[string]struct{}, len(expired))
-	for _, row := range expired {
-		if _, ok := seen[row.InstructionKey]; ok {
-			continue
-		}
-		seen[row.InstructionKey] = struct{}{}
-		if err := expirePersonInstructionKeyTx(ctx, tx, personID, row.InstructionKey, 0, now); err != nil {
-			return fmt.Errorf("expire elapsed instruction before merge: %w", err)
-		}
-	}
-	return nil
-}
-
 func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, mergeID, survivorID, absorbedID int64) error {
 	now := personFactPortableTime(time.Now().UTC())
-	if err := expirePersonInstructionsBeforeMergeTx(ctx, tx, survivorID, now); err != nil {
+	if err := expirePersonInstructionsTx(ctx, tx, survivorID, "", 0, now); err != nil {
 		return err
 	}
-	if err := expirePersonInstructionsBeforeMergeTx(ctx, tx, absorbedID, now); err != nil {
+	if err := expirePersonInstructionsTx(ctx, tx, absorbedID, "", 0, now); err != nil {
 		return err
 	}
 	absorbed, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, absorbedID)
@@ -2780,7 +2753,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 	}
 	live := make(map[string]PersonInstruction)
 	for _, row := range survivor {
-		if instructionLive(row) {
+		if row.Status == personfacts.InstructionStatusActive {
 			live[row.InstructionKey] = row
 		}
 	}
@@ -2788,7 +2761,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 	for _, row := range absorbed {
 		destination := row
 		detail := map[string]any{"version": personInstructionMoveDetailVersion, "absorbed_instruction_id": row.ID, "collision": false}
-		if existing, ok := live[row.InstructionKey]; ok && instructionLive(row) {
+		if existing, ok := live[row.InstructionKey]; ok && row.Status == personfacts.InstructionStatusActive {
 			source, sourceName := existing, "survivor"
 			absorbedDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, row)
 			if err != nil {
@@ -2892,7 +2865,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 			detail["collision"], detail["lifecycle_source"] = true, sourceName
 		} else {
 			reviewState := personfacts.InstructionReviewNone
-			if instructionLive(row) {
+			if row.Status == personfacts.InstructionStatusActive {
 				reviewState = personfacts.InstructionReviewMerged
 				if row.ReviewState == personfacts.InstructionReviewUnsure {
 					reviewState = personfacts.InstructionReviewUnsure

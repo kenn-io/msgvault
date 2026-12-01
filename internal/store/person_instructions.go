@@ -142,7 +142,7 @@ func (s *Store) ListPersonInstructionsContext(ctx context.Context, personID int6
 		args = append(args, f.AsOf)
 	}
 	if !f.IncludeExpired {
-		query += ` AND (i.valid_until IS NULL OR i.valid_until>?)`
+		query += ` AND (i.status='expired' OR i.valid_until IS NULL OR i.valid_until>?)`
 		args = append(args, f.AsOf)
 	}
 	return listPersonInstructionRows(ctx, s.db, query+` ORDER BY i.kind,i.scope_key,i.id`, args...)
@@ -239,8 +239,8 @@ func instructionLiveKeyExistsTx(ctx context.Context, tx *loggedTx, personID int6
 	}
 	return exists, nil
 }
-func expirePersonInstructionKeyTx(ctx context.Context, tx *loggedTx, personID int64, key string, exceptID int64, now time.Time) error {
-	rows, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.instruction_key=? AND i.id<>? AND i.status='active' AND i.valid_until<=? ORDER BY i.id`, personID, key, exceptID, now)
+func expirePersonInstructionsTx(ctx context.Context, tx *loggedTx, personID int64, key string, exceptID int64, now time.Time) error {
+	rows, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND (?='' OR i.instruction_key=?) AND i.id<>? AND i.status='active' AND i.valid_until<=? ORDER BY i.id`, personID, key, key, exceptID, now)
 	if err != nil {
 		return err
 	}
@@ -284,7 +284,7 @@ func (s *Store) AddPersonInstructionContext(ctx context.Context, in PersonInstru
 				return fmt.Errorf("%w: %w", ErrInstructionInvalid, failure)
 			}
 			key := personfacts.InstructionKey(in.Kind, scope, in.ValueText, in.Text)
-			if err := expirePersonInstructionKeyTx(ctx, tx, in.PersonID, key, 0, now); err != nil {
+			if err := expirePersonInstructionsTx(ctx, tx, in.PersonID, "", 0, now); err != nil {
 				return err
 			}
 			duplicate, err := instructionLiveKeyExistsTx(ctx, tx, in.PersonID, key, 0)
@@ -389,7 +389,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 				}
 				current.NormalizedText = personfacts.NormalizeInstructionText(current.Text)
 				current.InstructionKey = personfacts.InstructionKey(current.Kind, current.ScopeKey, current.ValueText, current.Text)
-				if err := expirePersonInstructionKeyTx(ctx, tx, personID, current.InstructionKey, current.ID, now); err != nil {
+				if err := expirePersonInstructionsTx(ctx, tx, personID, current.InstructionKey, current.ID, now); err != nil {
 					return err
 				}
 				exists, err := instructionLiveKeyExistsTx(ctx, tx, personID, current.InstructionKey, current.ID)
@@ -450,6 +450,11 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			if count != 1 {
 				return ErrInstructionRevisionConflict
 			}
+			if next.Status != personfacts.InstructionStatusActive {
+				if err := s.reconcilePersonInstructionConflictsTx(ctx, tx, personID, personID, personfacts.InstructionReviewNone); err != nil {
+					return err
+				}
+			}
 			current, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, current.ID))
 			if err != nil {
 				return err
@@ -457,18 +462,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			if err := appendPersonInstructionEventTx(ctx, tx, current, d.Action, d.Actor, now, map[string]string{"reason": strings.TrimSpace(d.Reason)}); err != nil {
 				return err
 			}
-			followOns := []PersonInstructionFollowOn{}
-			if d.Action == personfacts.InstructionActionConfirm {
-				switch current.Kind {
-				case personfacts.InstructionKindAddressAs:
-					followOns = append(followOns, PersonInstructionFollowOn{Kind: "save_nickname", Value: current.ValueText})
-				case personfacts.InstructionKindPreferChannel:
-					followOns = append(followOns, PersonInstructionFollowOn{Kind: "set_primary_channel", Value: current.ValueText})
-				default:
-					// Other instruction kinds have no v1 follow-on.
-				}
-			}
-			result = &PersonInstructionDecisionResult{Instruction: *current, FollowOns: followOns}
+			result = &PersonInstructionDecisionResult{Instruction: *current, FollowOns: personInstructionFollowOns(current, d.Action)}
 			return nil
 		})
 		return result, err
@@ -478,7 +472,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 // PersonInstructionScopeLabel renders the same identity used to validate scoped instructions.
 func PersonInstructionScopeLabel(scopeKey string) string {
 	if scopeKey == "" {
-		return "person"
+		return string(AttributeObjectPerson)
 	}
 	var scope personInstructionScopeIdentity
 	if err := json.Unmarshal([]byte(scopeKey), &scope); err != nil || scope.AddressKind == "" || scope.NormalizedValue == "" {
@@ -492,4 +486,59 @@ func PersonInstructionScopeLabel(scopeKey string) string {
 		label += " (" + *scope.ScopeKind + " " + *scope.ScopeValue + ")"
 	}
 	return label
+}
+
+func personInstructionFollowOns(current *PersonInstruction, action personfacts.InstructionAction) []PersonInstructionFollowOn {
+	followOns := []PersonInstructionFollowOn{}
+	if action == personfacts.InstructionActionConfirm {
+		switch current.Kind {
+		case personfacts.InstructionKindAddressAs:
+			followOns = append(followOns, PersonInstructionFollowOn{Kind: "save_nickname", Value: current.ValueText})
+		case personfacts.InstructionKindPreferChannel:
+			followOns = append(followOns, PersonInstructionFollowOn{Kind: "set_primary_channel", Value: current.ValueText})
+		default:
+			// Other instruction kinds have no v1 follow-on.
+		}
+	}
+	return followOns
+}
+
+func (s *Store) reconcilePersonInstructionConflictsTx(
+	ctx context.Context, tx *loggedTx, sourceID, newPersonID int64, resolvedReview personfacts.InstructionReviewState,
+) error {
+	now := personFactPortableTime(time.Now().UTC())
+	_, err := tx.ExecContext(ctx, `UPDATE person_instructions
+		SET review_state = CASE WHEN EXISTS (
+			SELECT 1 FROM person_instructions other
+			WHERE other.person_id = person_instructions.person_id
+			  AND other.kind = person_instructions.kind
+			  AND other.scope_key = person_instructions.scope_key
+			  AND other.status = 'active'
+			  AND other.instruction_key <> person_instructions.instruction_key
+		) THEN 'conflict' ELSE ? END,
+		revision = revision + 1, updated_at = ?
+		WHERE person_id IN (?, ?) AND status = 'active'
+		  AND kind IN ('address_as', 'prefer_channel')
+		  AND (
+			(review_state = 'conflict' AND NOT EXISTS (
+				SELECT 1 FROM person_instructions other
+				WHERE other.person_id = person_instructions.person_id
+				  AND other.kind = person_instructions.kind
+				  AND other.scope_key = person_instructions.scope_key
+				  AND other.status = 'active'
+				  AND other.instruction_key <> person_instructions.instruction_key
+			)) OR
+			(review_state NOT IN ('conflict','unsure') AND EXISTS (
+				SELECT 1 FROM person_instructions other
+				WHERE other.person_id = person_instructions.person_id
+				  AND other.kind = person_instructions.kind
+				  AND other.scope_key = person_instructions.scope_key
+				  AND other.status = 'active'
+				  AND other.instruction_key <> person_instructions.instruction_key
+			))
+		)`, resolvedReview, now, sourceID, newPersonID)
+	if err != nil {
+		return fmt.Errorf("reconcile instruction conflicts: %w", err)
+	}
+	return nil
 }

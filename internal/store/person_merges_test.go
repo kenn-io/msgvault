@@ -162,7 +162,7 @@ func TestMergePersons_PreservesAbsorbedInstructionHistory(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	survivor := mustPromotedPerson(t.Context(), t, f.Store, "merge-instruction-survivor@example.com", "Survivor")
 	absorbed := mustPromotedPerson(t.Context(), t, f.Store, "merge-instruction-absorbed@example.com", "Absorbed")
 	instruction := addTestInstruction(t, f.Store, absorbed.ID, "Vee")
@@ -194,7 +194,7 @@ func TestMergePersons_PrefersLaterOwnerProposalAfterFractionalConfirmation(t *te
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	survivor := mustPromotedPerson(t.Context(), t, f.Store, "merge-decision-survivor@example.com", "Survivor")
 	absorbed := mustPromotedPerson(t.Context(), t, f.Store, "merge-decision-absorbed@example.com", "Absorbed")
 

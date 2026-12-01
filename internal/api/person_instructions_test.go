@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,7 +78,6 @@ func TestPersonInstructionsHTTPOwnerRoundTrip(t *testing.T) {
 	assert.Empty(clientRow.ScopeKey)
 	assert.Empty(clientRow.ValueText)
 	require.NoError(clientRow.Validate())
-
 }
 func TestPersonInstructionsHTTPMapsErrors(t *testing.T) {
 	assert := assert.New(t)
@@ -96,4 +96,51 @@ func TestPersonInstructionsHTTPMapsErrors(t *testing.T) {
 	unavailable, _ := newTestServerWithMockStore(t)
 	response := doRequest(t, unavailable.Router(), http.MethodGet, "/api/v1/person-instructions/review", nil, nil)
 	assert.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
+}
+
+func TestPersonInstructionsHTTPExplicitExpiredStatus(t *testing.T) {
+	srv, st, person := newInstructionAPIFixture(t)
+	path := fmt.Sprintf("/api/v1/people/%d/instructions", person.ID)
+	input := []byte(`{"kind":"timing","text":"No morning calls"}`)
+	added := doRequest(t, srv.Router(), http.MethodPost, path, input, nil)
+	require.Equal(t, http.StatusCreated, added.Code, added.Body.String())
+	var first store.PersonInstruction
+	require.NoError(t, json.Unmarshal(added.Body.Bytes(), &first))
+	// Advance the stored deadline to model time passing without a real-time wait.
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), first.ID)
+	require.NoError(t, err)
+	// Reusing the key invokes the normal lazy-expiry transition.
+	added = doRequest(t, srv.Router(), http.MethodPost, path, input, nil)
+	require.Equal(t, http.StatusCreated, added.Code, added.Body.String())
+	var elapsed store.PersonInstruction
+	require.NoError(t, json.Unmarshal(added.Body.Bytes(), &elapsed))
+	added = doRequest(t, srv.Router(), http.MethodPost, path, []byte(`{"kind":"timing","text":"No evening calls"}`), nil)
+	require.Equal(t, http.StatusCreated, added.Code, added.Body.String())
+	var live store.PersonInstruction
+	require.NoError(t, json.Unmarshal(added.Body.Bytes(), &live))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), elapsed.ID)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		query string
+		ids   []int64
+	}{
+		{"status=expired", []int64{first.ID}},
+		{"status=active", []int64{live.ID}},
+		{"status=active,expired", []int64{first.ID, live.ID}},
+		{"status=active&include_expired=true", []int64{elapsed.ID, live.ID}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			listed := doRequest(t, srv.Router(), http.MethodGet, path+"?"+tc.query, nil, nil)
+			require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+			var list struct {
+				Instructions []store.PersonInstruction `json:"instructions"`
+			}
+			require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &list))
+			ids := make([]int64, 0, len(list.Instructions))
+			for _, row := range list.Instructions {
+				ids = append(ids, row.ID)
+			}
+			assert.Equal(t, tc.ids, ids)
+		})
+	}
 }
