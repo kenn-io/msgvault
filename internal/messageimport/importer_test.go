@@ -141,6 +141,13 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT CAST(last_modified AS TEXT) FROM messages WHERE id = ?
 	`), first.MessageID).Scan(&watermarkBefore))
+	var runsBefore, publicationsBefore int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsBefore))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		UPDATE conversations SET message_count = 9 WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)
+	`), first.MessageID)
+	require.NoError(err)
 
 	retry, err := importer.Import(t.Context(), validRequest(t))
 	require.NoError(err)
@@ -158,12 +165,15 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	assert.Equal(watermarkBefore, watermarkAfter, "an unchanged retry writes nothing")
 	assert.Equal(1, count)
 
-	latest, err := st.GetLatestSync(first.SourceID)
-	require.NoError(err)
-	assert.Equal(store.SyncStatusCompleted, latest.Status)
-	assert.Equal(int64(1), latest.MessagesProcessed)
-	assert.Equal(int64(0), latest.MessagesAdded)
-	assert.Equal(int64(0), latest.MessagesUpdated)
+	var runsAfter, publicationsAfter, messageCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsAfter))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT message_count FROM conversations WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)
+	`), first.MessageID).Scan(&messageCount))
+	assert.Equal(runsBefore, runsAfter)
+	assert.Equal(publicationsBefore, publicationsAfter)
+	assert.Equal(1, messageCount)
 	assert.Equal(2, cacheCalls)
 }
 
