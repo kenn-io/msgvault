@@ -124,3 +124,76 @@ func TestInstructionSplitRejectsUnsupportedRecoveryEventVersion(t *testing.T) {
 	current := testInstruction(t, st, first.ID)
 	assert.Equal(t, merged.Person.ID, current.PersonID)
 }
+
+func TestInstructionUnsureSurvivesConflictAndSplit(t *testing.T) {
+	for _, unsureAbsorbed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unsure_absorbed=%v", unsureAbsorbed), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+			bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+			first := addTestInstruction(t, st, alice.ID, "Vee")
+			second := addTestInstruction(t, st, bob.ID, "Vale")
+			unsure, other := first, second
+			if unsureAbsorbed {
+				unsure, other = second, first
+			}
+			_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
+				InstructionID: unsure.ID, ExpectedRevision: unsure.Revision, Action: personfacts.InstructionActionUnsure, Actor: "owner",
+			})
+			require.NoError(t, err)
+			merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+			require.NoError(t, err)
+			current := testInstruction(t, st, unsure.ID)
+			assert.Equal(t, personfacts.InstructionReviewUnsure, current.ReviewState)
+			alternative := testInstruction(t, st, other.ID)
+			_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
+				InstructionID: alternative.ID, ExpectedRevision: alternative.Revision, Action: personfacts.InstructionActionReject, Actor: "owner",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, personfacts.InstructionReviewUnsure, testInstruction(t, st, unsure.ID).ReviewState)
+			splitInstructionMerge(t, st, merged, bob.ParticipantIDs)
+			after := testInstruction(t, st, unsure.ID)
+			assert.Equal(t, personfacts.InstructionStatusActive, after.Status)
+			assert.Equal(t, personfacts.InstructionReviewUnsure, after.ReviewState)
+			assert.Greater(t, after.Revision, unsure.Revision)
+		})
+	}
+}
+
+func TestInstructionPersonReadPlans(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	if st.IsPostgreSQL() {
+		// Tiny synthetic fixtures otherwise prefer a sequential scan regardless of indexes.
+		_, err = tx.ExecContext(t.Context(), "SET LOCAL enable_seqscan = off")
+		require.NoError(t, err)
+	}
+	for _, query := range []struct{ sql, index string }{
+		{"SELECT id FROM person_instructions WHERE person_id=123 ORDER BY kind,scope_key,id", "idx_person_instructions_person"},
+		{"SELECT id FROM person_instruction_events WHERE person_id=123 AND action='merge_moved' ORDER BY id DESC", "idx_person_instruction_events_person"},
+	} {
+		prefix := "EXPLAIN QUERY PLAN "
+		if st.IsPostgreSQL() {
+			prefix = "EXPLAIN "
+		}
+		rows, err := tx.QueryContext(t.Context(), prefix+query.sql)
+		require.NoError(t, err)
+		var plan string
+		for rows.Next() {
+			var line string
+			if st.IsPostgreSQL() {
+				require.NoError(t, rows.Scan(&line))
+			} else {
+				var id, parent, unused int
+				require.NoError(t, rows.Scan(&id, &parent, &unused, &line))
+			}
+			plan += line + "\n"
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		assert.Contains(t, plan, query.index)
+		t.Log(plan)
+	}
+}

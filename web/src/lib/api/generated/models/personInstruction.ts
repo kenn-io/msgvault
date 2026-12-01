@@ -6,16 +6,12 @@ export interface PersonInstruction {
   /** @nullable */
   confirmed_at?: string | null;
   /** @nullable */
-  confirmed_by?: string | null;
-  /** @nullable */
   contact_point_id?: number | null;
-  content_trust: string;
   created_at: string;
   id: number;
   instruction_key: string;
   kind: string;
   normalized_text: string;
-  origin: string;
   person_id: number;
   review_state: string;
   revision: number;
@@ -30,6 +26,5 @@ export interface PersonInstruction {
   /** @nullable */
   valid_until?: string | null;
   value_text: string;
-  visible_to_agents: boolean;
   [key: string]: unknown;
 }

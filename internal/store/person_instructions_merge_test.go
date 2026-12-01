@@ -112,10 +112,8 @@ func testInstructionCollision(t *testing.T, mode string) {
 	require.NoError(t, err)
 	require.Len(t, live, 1)
 	got := testInstruction(t, st, survivor.ID)
-	assert.Equal(t, source.Origin, got.Origin)
 	assert.Equal(t, source.Status, got.Status)
 	assert.Equal(t, source.ConfirmedAt, got.ConfirmedAt)
-	assert.Equal(t, source.ConfirmedBy, got.ConfirmedBy)
 	assert.Equal(t, source.ValidFrom, got.ValidFrom)
 	assert.Equal(t, source.ValidUntil, got.ValidUntil)
 	assert.Equal(t, survivor.InstructionKey, got.InstructionKey)
@@ -133,7 +131,6 @@ func testInstructionCollision(t *testing.T, mode string) {
 	split := splitInstructionMerge(t, st, merged, bob.ParticipantIDs)
 	require.True(t, split.ExactReversal)
 	restoredSurvivor := testInstruction(t, st, survivor.ID)
-	assert.Equal(t, survivor.Origin, restoredSurvivor.Origin)
 	assert.Equal(t, survivor.Status, restoredSurvivor.Status)
 	assert.Equal(t, survivor.ConfirmedAt, restoredSurvivor.ConfirmedAt)
 	assert.Equal(t, survivor.ReviewState, restoredSurvivor.ReviewState)
@@ -205,7 +202,6 @@ func TestMergeFlagsSingleValuedConflict(t *testing.T) {
 	require.Len(rows, 2)
 	for _, row := range rows {
 		assert.Equal(personfacts.InstructionReviewConflict, row.ReviewState)
-		assert.True(row.VisibleToAgents)
 	}
 	assert.Equal(personfacts.InstructionStatusActive, testInstruction(t, st, first.ID).Status)
 	assert.Equal(personfacts.InstructionStatusActive, testInstruction(t, st, second.ID).Status)
@@ -980,7 +976,6 @@ func TestExactSplitListsRestoredDeduplicatedInstruction(t *testing.T) {
 	require.NoError(err)
 	require.Len(rows, 1)
 	assert.Equal(absorbed.ID, rows[0].ID)
-	assert.True(rows[0].VisibleToAgents)
 }
 
 func TestExactSplitRestoresSameDayInstructionTimestamps(t *testing.T) {
@@ -1018,7 +1013,6 @@ func TestExactSplitRestoresSameDayInstructionTimestamps(t *testing.T) {
 	require.NoError(err)
 	require.Len(rows, 1)
 	assert.Equal(aliceInstruction.ID, rows[0].ID)
-	assert.True(rows[0].VisibleToAgents)
 	assert.Equal(aliceValidFrom, rows[0].ValidFrom.UTC())
 	require.NotNil(rows[0].ValidUntil)
 	assert.Equal(aliceValidUntil, rows[0].ValidUntil.UTC())
@@ -1383,7 +1377,6 @@ func TestMergeExpiresElapsedOwnerBeforeResolvingCollision(t *testing.T) {
 
 	got := testInstruction(t, st, valid.ID)
 	assert.Equal(personfacts.InstructionStatusActive, got.Status)
-	assert.True(got.VisibleToAgents)
 	expiredAfter, err := st.GetPersonInstructionContext(t.Context(), expired.ID)
 	require.NoError(err)
 	assert.Equal(personfacts.InstructionStatusExpired, expiredAfter.Status)
@@ -1511,7 +1504,7 @@ func TestMergeCollisionUsesLatestEventIDWhenDecisionTimesTie(t *testing.T) {
 		createdAt time.Time
 	}{{survivor.ID, survivorCreatedAt}, {absorbed.ID, absorbedCreatedAt}} {
 		_, err := st.DB().ExecContext(t.Context(), st.Rebind(
-			"UPDATE person_instructions SET created_at=?,confirmed_at=?,confirmed_by='owner' WHERE id=?",
+			"UPDATE person_instructions SET created_at=?,confirmed_at=? WHERE id=?",
 		), row.createdAt, decisionAt, row.id)
 		require.NoError(err)
 	}

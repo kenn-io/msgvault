@@ -470,7 +470,7 @@ func TestCardDAVSetBookRolesUnsubscribePreservesOwnerInstructions(t *testing.T) 
 	require.NoError(err, "owner instruction must preserve its imported person")
 	gotInstruction, err := st.GetPersonInstructionContext(t.Context(), instruction.ID)
 	require.NoError(err, "owner instruction must survive CardDAV cleanup")
-	assert.Equal("owner_entered", gotInstruction.ContentTrust)
+	assert.Equal(instruction.Text, gotInstruction.Text)
 	assert.Equal(1, instructionEventCount(t, st, instruction.ID, "propose"),
 		"instruction history must survive CardDAV cleanup")
 

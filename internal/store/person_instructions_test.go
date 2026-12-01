@@ -71,21 +71,19 @@ func TestPersonInstructionIDsNeverReused(t *testing.T) {
 	second := addTestInstruction(t, st, alice.ID, "Val")
 	assert.Greater(t, second.ID, first.ID)
 }
-func TestAddInstructionOwnerRowIsVisible(t *testing.T) {
+func TestAddInstructionOwnerRowIsActive(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
 	row := addTestInstruction(t, st, alice.ID, "Vee")
-	assert.Equal("owner_entered", row.ContentTrust)
-	assert.True(row.VisibleToAgents)
+	assert.Equal(personfacts.InstructionStatusActive, row.Status)
 	assert.Equal(int64(1), row.Revision)
 	assert.Equal(1, instructionEventCount(t, st, row.ID, "propose"))
 	// Removing participants leaves the independent person profile intact.
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), alice.ID)
 	require.NoError(err)
 	row = addTestInstruction(t, st, alice.ID, "Val")
-	assert.True(row.VisibleToAgents)
 	_, err = st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindAddressAs, ValueText: "Val", Text: "call me Val", Actor: "owner"})
 	require.ErrorIs(err, store.ErrInstructionDuplicate)
 }
@@ -280,7 +278,6 @@ func TestListInstructionsHidesExpiredWithoutWorker(t *testing.T) {
 	rows, err = st.ListPersonInstructionsContext(t.Context(), alice.ID, store.PersonInstructionFilter{AsOf: until.Add(time.Hour), IncludeExpired: true})
 	require.NoError(err)
 	require.Len(rows, 1)
-	assert.False(rows[0].VisibleToAgents)
 }
 func TestInstructionConfirmDoesNotReviveTerminalReviewedRows(t *testing.T) {
 	for _, status := range []personfacts.InstructionStatus{personfacts.InstructionStatusRevoked, personfacts.InstructionStatusRejected, personfacts.InstructionStatusSuperseded, personfacts.InstructionStatusExpired} {

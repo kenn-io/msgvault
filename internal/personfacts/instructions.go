@@ -45,12 +45,6 @@ const (
 	InstructionReviewSplit    InstructionReviewState = "split"
 )
 
-type InstructionOrigin string
-
-const (
-	InstructionOriginOwner InstructionOrigin = "owner"
-)
-
 type InstructionAction string
 
 const (
@@ -163,21 +157,18 @@ func ValidateInstructionText(in InstructionText) *InstructionValidationError {
 type InstructionState struct {
 	Status      InstructionStatus
 	ReviewState InstructionReviewState
-	Origin      InstructionOrigin
-	Confirmed   bool
 }
 
 var ErrInstructionTransition = errors.New("instruction transition is not allowed")
 
-func NextInstructionState(cur InstructionState, action InstructionAction, owner bool) (InstructionState, error) {
-	if !owner || cur.Status != InstructionStatusActive {
+func NextInstructionState(cur InstructionState, action InstructionAction) (InstructionState, error) {
+	if cur.Status != InstructionStatusActive {
 		return cur, ErrInstructionTransition
 	}
 	next := cur
 	switch action {
 	case InstructionActionConfirm:
 		next.ReviewState = InstructionReviewNone
-		next.Confirmed = true
 	case InstructionActionReject:
 		next.Status = InstructionStatusRejected
 		next.ReviewState = InstructionReviewNone
