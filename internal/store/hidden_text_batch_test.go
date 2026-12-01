@@ -16,6 +16,7 @@ import (
 
 type hiddenTextCountingConnector struct {
 	driver.Connector
+
 	count *atomic.Int64
 }
 
