@@ -1786,7 +1786,16 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 	}})
 	require.NoError(err)
 
+	var baseline int64
+	if !st.IsPostgreSQL() {
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
+	}
 	require.NoError(st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1"))
+	if !st.IsPostgreSQL() {
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`, baseline, legacyID).Scan(&count))
+		assert.Equal(1, count)
+	}
 	var state string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state
 		FROM loop_decisions WHERE message_id = ?`), scopedID).Scan(&state))

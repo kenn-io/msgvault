@@ -162,6 +162,7 @@ func TestInitSchemaMigratesListIDColumn(t *testing.T) {
 	for _, trigger := range []string{
 		"trg_messages_content_changed_at",
 		"trg_person_sweep_messages_update",
+		"trg_cache_message_facts_update",
 	} {
 		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS `+trigger)
 		require.NoErrorf(err, "remove trigger that references the legacy column: %s", trigger)

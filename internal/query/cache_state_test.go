@@ -212,8 +212,6 @@ func TestCacheRevisionUsesOnlyCommittedStateWatermarks(t *testing.T) {
 		LastCompletedSyncRunID:         5,
 		LastCacheAdditionCount:         37,
 		LastCacheUpdateCount:           3,
-		LastFailedSyncRunCount:         2,
-		LastFailedSyncRunIDSum:         19,
 		IdentityRevision:               7,
 		ParticipantIdentifierRevision:  11,
 		ParticipantDisplayNameRevision: 13,
@@ -224,9 +222,6 @@ func TestCacheRevisionUsesOnlyCommittedStateWatermarks(t *testing.T) {
 
 	changed := state
 	changed.LastCacheUpdateCount++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.LastFailedSyncRunIDSum++
 	assert.NotEqual(revision, changed.Revision())
 	changed = state
 	changed.LastRelatedChangeSeq++

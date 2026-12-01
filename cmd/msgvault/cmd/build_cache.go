@@ -271,10 +271,8 @@ func cacheLiveMessageWhere(alias string) string {
 type syncState = query.CacheSyncState
 
 type cacheSyncCounters struct {
-	additions      int64
-	updates        int64
-	failedRunCount int64
-	failedRunIDSum int64
+	additions int64
+	updates   int64
 }
 
 type sqlRowQuerier interface {
@@ -304,8 +302,6 @@ func readCacheSyncCountersContext(ctx context.Context, db contextSQLRowQuerier) 
 	})
 }
 
-// Cancelled attempts can commit messages before yielding. Like failed runs,
-// they may stop before counting every write, so track interruptions as well.
 // Not-started runs wrote nothing, so they do not count. The sync type is
 // inlined because callers may pass a raw PostgreSQL *sql.DB, which rejects '?'.
 func readCacheSyncCountersWithRow(queryRow func(string, ...any) *sql.Row) (cacheSyncCounters, error) {
@@ -313,9 +309,7 @@ func readCacheSyncCountersWithRow(queryRow func(string, ...any) *sql.Row) (cache
 	err := queryRow(`
 		SELECT
 			COALESCE(SUM(COALESCE(sr.messages_added, 0)), 0),
-			COALESCE(SUM(COALESCE(sr.messages_updated, 0)), 0),
-			COALESCE(SUM(CASE WHEN sr.status IN ('failed', 'cancelled') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN sr.status IN ('failed', 'cancelled') THEN sr.id ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN sr.status = 'completed' THEN COALESCE(sr.messages_updated, 0) ELSE 0 END), 0)
 		FROM sync_runs sr
 		JOIN sources src ON src.id = sr.source_id
 		WHERE sr.status IN ('completed', 'failed', 'cancelled', 'paused')
@@ -324,8 +318,6 @@ func readCacheSyncCountersWithRow(queryRow func(string, ...any) *sql.Row) (cache
 	`).Scan(
 		&counters.additions,
 		&counters.updates,
-		&counters.failedRunCount,
-		&counters.failedRunIDSum,
 	)
 	return counters, err
 }
@@ -1280,9 +1272,9 @@ func buildCacheLockedAttempt(
 	coveredCounted := false
 	if !fullRebuild && hasPreviousState && hasSyncRunsTable > 0 {
 		updatesChanged := syncCounters.updates != previousState.LastCacheUpdateCount
-		additionsRegressed := syncCounters.additions < previousState.LastCacheAdditionCount
+		additionsRegressed := hasRelatedChangeJournal == 0 && syncCounters.additions < previousState.LastCacheAdditionCount
 		populationChanged := false
-		if syncCounters.additions != previousState.LastCacheAdditionCount {
+		if hasRelatedChangeJournal == 0 && syncCounters.additions != previousState.LastCacheAdditionCount {
 			if err := sourceSnapshot.QueryRowContext(ctx, coveredCacheMessageCountSQL(), previousState.LastMessageID).
 				Scan(&coveredCount); err != nil {
 				return nil, fmt.Errorf("check cached message population: %w", err)
@@ -1290,9 +1282,7 @@ func buildCacheLockedAttempt(
 			coveredCounted = true
 			populationChanged = coveredCount != previousState.ArchivedMessageCount
 		}
-		failedSyncChanged := syncCounters.failedRunCount != previousState.LastFailedSyncRunCount ||
-			syncCounters.failedRunIDSum != previousState.LastFailedSyncRunIDSum
-		if updatesChanged || additionsRegressed || failedSyncChanged || populationChanged {
+		if updatesChanged || additionsRegressed || populationChanged {
 			fmt.Println("Existing cached messages changed. Forcing full rebuild...")
 			fullRebuild = true
 			lastMessageID = 0
@@ -1319,7 +1309,7 @@ func buildCacheLockedAttempt(
 		relatedKinds.recipients = true
 	}
 	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments
-	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 &&
+	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 && hasRelatedChangeJournal == 0 &&
 		syncCounters.additions != previousState.LastCacheAdditionCount &&
 		maxID <= previousState.LastMessageID && !repairRelated {
 		// Without journaled child changes there is no bounded repair for an
@@ -1697,8 +1687,6 @@ func buildCacheLockedAttempt(
 				"full_rebuild_required", partialSnapshot,
 				"additions", fmt.Sprintf("%d→%d", syncCounters.additions, currentCounters.additions),
 				"updates", fmt.Sprintf("%d→%d", syncCounters.updates, currentCounters.updates),
-				"failed_runs", fmt.Sprintf("%d→%d", syncCounters.failedRunCount, currentCounters.failedRunCount),
-				"failed_run_id_sum", fmt.Sprintf("%d→%d", syncCounters.failedRunIDSum, currentCounters.failedRunIDSum),
 				"elapsed", time.Since(exportStarted).Round(time.Second))
 		}
 	}
@@ -1715,8 +1703,6 @@ func buildCacheLockedAttempt(
 		LastCacheAdditionCount:              syncCounters.additions,
 		LastCacheUpdateCount:                syncCounters.updates,
 		LastRelatedChangeSeq:                relatedChangeSeq,
-		LastFailedSyncRunCount:              syncCounters.failedRunCount,
-		LastFailedSyncRunIDSum:              syncCounters.failedRunIDSum,
 		IdentityRevision:                    identityRevision,
 		DerivedDataRevision:                 derivedDataRevision,
 		AccountIdentityRevision:             accountIdentityRevision,

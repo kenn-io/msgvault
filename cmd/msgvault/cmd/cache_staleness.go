@@ -356,6 +356,17 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	}
 
 	var hasSyncRunsTable int
+	var hasRelatedChangeJournal int
+	err = db.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'table' AND name = 'cache_related_change_journal'
+	`).Scan(&hasRelatedChangeJournal)
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot inspect related-change journal")
+	}
+	if hasRelatedChangeJournal == 0 && state.LastRelatedChangeSeq != 0 {
+		return cacheStalenessFailure(ctx, "related-change journal is missing")
+	}
 	var coveredAdditionReason string
 	if ctx.Err() != nil {
 		return cacheStaleness{}
@@ -388,16 +399,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 					state.LastCacheUpdateCount, counters.updates))
 			}
 		}
-		if counters.failedRunCount != state.LastFailedSyncRunCount ||
-			counters.failedRunIDSum != state.LastFailedSyncRunIDSum {
-			result.HasUpdated = true
-			result.FullRebuild = true
-			reasons = append(reasons, fmt.Sprintf(
-				"interrupted sync watermark changed from count=%d,sum=%d to count=%d,sum=%d",
-				state.LastFailedSyncRunCount, state.LastFailedSyncRunIDSum,
-				counters.failedRunCount, counters.failedRunIDSum))
-		}
-		if counters.additions != state.LastCacheAdditionCount {
+		if hasRelatedChangeJournal == 0 && counters.additions != state.LastCacheAdditionCount {
 			if delta := counters.additions - state.LastCacheAdditionCount; delta > 0 {
 				result.PendingAdditions = delta
 			}
@@ -422,17 +424,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	}
 	if ctx.Err() != nil {
 		return cacheStaleness{}
-	}
-	var hasRelatedChangeJournal int
-	err = db.DB().QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM sqlite_master
-		WHERE type = 'table' AND name = 'cache_related_change_journal'
-	`).Scan(&hasRelatedChangeJournal)
-	if err != nil {
-		return cacheStalenessFailure(ctx, "cannot inspect related-change journal")
-	}
-	if hasRelatedChangeJournal == 0 && state.LastRelatedChangeSeq != 0 {
-		return cacheStalenessFailure(ctx, "related-change journal is missing")
 	}
 	if hasRelatedChangeJournal > 0 {
 		var latestSeq int64

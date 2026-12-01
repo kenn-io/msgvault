@@ -72,10 +72,6 @@ type CacheSyncState struct {
 	// by this committed publication. The journal is written transactionally
 	// with SQLite mutations and advances only after marker-last publication.
 	LastRelatedChangeSeq int64 `json:"last_related_change_seq,omitzero"`
-	// These interruption watermarks include failed and cancelled attempts.
-	// The field names predate resumable scheduler cancellations.
-	LastFailedSyncRunCount int64 `json:"last_failed_sync_run_count,omitzero"`
-	LastFailedSyncRunIDSum int64 `json:"last_failed_sync_run_id_sum,omitzero"`
 	// ConversationPolicyRevision identifies the Full/Cold eligibility snapshot.
 	ConversationPolicyRevision int64 `json:"conversation_policy_revision,omitzero"`
 	IdentityRevision           int64 `json:"identity_revision,omitzero"`
@@ -155,7 +151,7 @@ func (e *CacheUnavailableError) Unwrap() error { return ErrCacheUnavailable }
 // Revision identifies one committed cache publication. It intentionally uses
 // only commit-marker fields, never ambient filesystem state.
 func (s CacheSyncState) Revision() string {
-	payload := fmt.Sprintf("v=%d|message=%d|watermark=%s|run=%d|add=%d|update=%d|related=%d|fail_count=%d|fail_sum=%d|identity=%d|derived_data=%d|account_identity=%d|participant_identifier=%d|participant_display_name=%d|person_display_name=%d|conversation_policy=%d|published=%s",
+	payload := fmt.Sprintf("v=%d|message=%d|watermark=%s|run=%d|add=%d|update=%d|related=%d|identity=%d|derived_data=%d|account_identity=%d|participant_identifier=%d|participant_display_name=%d|person_display_name=%d|conversation_policy=%d|published=%s",
 		s.SchemaVersion,
 		s.LastMessageID,
 		s.LastSyncAt.UTC().Format(time.RFC3339Nano),
@@ -163,8 +159,6 @@ func (s CacheSyncState) Revision() string {
 		s.LastCacheAdditionCount,
 		s.LastCacheUpdateCount,
 		s.LastRelatedChangeSeq,
-		s.LastFailedSyncRunCount,
-		s.LastFailedSyncRunIDSum,
 		s.IdentityRevision,
 		s.DerivedDataRevision,
 		s.AccountIdentityRevision,

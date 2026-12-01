@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,31 +33,40 @@ func TestCacheRelatedChangeJournalTracksUnlinkedLabelRename(t *testing.T) {
 
 func TestCacheMessageSizeTriggerUpgradesExistingArchive(t *testing.T) {
 	testutil.SkipIfPostgres(t, "analytics cache journal is SQLite-only")
-	req := require.New(t)
-	f := storetest.New(t)
-	s := f.Store
-	messageID, err := s.UpsertMessage(f.NewMessage().Build())
-	req.NoError(err)
-	_, err = s.DB().ExecContext(t.Context(), `DROP TRIGGER trg_cache_message_facts_update;
-		CREATE TRIGGER trg_cache_message_facts_update AFTER UPDATE OF sender_id ON messages
-		BEGIN INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', NEW.id); END;
-		UPDATE applied_migrations SET version = 3 WHERE name = 'cache_message_source_attribution';
-		DELETE FROM cache_related_change_journal`)
-	req.NoError(err)
-	req.NoError(s.InitSchema())
-	var repaired int
-	req.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0`).Scan(&repaired))
-	assert.Equal(t, 1, repaired, "upgrade repairs facts missed by the old trigger")
-	req.NoError(s.InitSchema())
-	req.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0`).Scan(&repaired))
-	assert.Equal(t, 1, repaired, "repair runs once")
-	_, err = s.DB().ExecContext(t.Context(), `UPDATE messages SET size_estimate = 42 WHERE id = ?`, messageID)
-	req.NoError(err)
-	_, err = s.DB().ExecContext(t.Context(), `UPDATE messages SET size_estimate = 42 WHERE id = ?`, messageID)
-	req.NoError(err)
-	var changed int
-	req.NoError(s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = ?`, messageID).Scan(&changed))
-	assert.Equal(t, 1, changed, "only changed sizes invalidate cached facts")
+	for _, version := range []int{3, 4} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			f := storetest.New(t)
+			s := f.Store
+			sizeColumn, sizeGuard := "", ""
+			if version == 4 {
+				sizeColumn = ", size_estimate"
+				sizeGuard = " OR OLD.size_estimate IS NOT NEW.size_estimate"
+			}
+			_, err := s.DB().ExecContext(t.Context(), `DROP TRIGGER trg_cache_message_facts_update;
+                CREATE TRIGGER trg_cache_message_facts_update AFTER UPDATE OF sender_id, is_from_me, source_is_from_me,
+                    has_attachments, attachment_count`+sizeColumn+`, account_address, account_path, hidden_text_present ON messages
+                WHEN OLD.sender_id IS NOT NEW.sender_id OR OLD.is_from_me IS NOT NEW.is_from_me
+                    OR OLD.source_is_from_me IS NOT NEW.source_is_from_me
+                    OR OLD.has_attachments IS NOT NEW.has_attachments OR OLD.attachment_count IS NOT NEW.attachment_count`+sizeGuard+`
+                    OR OLD.account_address IS NOT NEW.account_address OR OLD.account_path IS NOT NEW.account_path
+                    OR OLD.hidden_text_present IS NOT NEW.hidden_text_present
+                BEGIN INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', NEW.id); END;
+                UPDATE applied_migrations SET version = ? WHERE name = 'cache_message_source_attribution';
+                DELETE FROM cache_related_change_journal`, version)
+			require.NoError(t, err)
+			require.NoError(t, s.InitSchema())
+			var repaired int
+			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0`).Scan(&repaired))
+			want := 1
+			if version == 3 {
+				want = 2
+			}
+			assert.Equal(t, want, repaired)
+			require.NoError(t, s.InitSchema())
+			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0`).Scan(&repaired))
+			assert.Equal(t, want, repaired, "repairs run once")
+		})
+	}
 }
 
 func TestCacheRelatedChangeJournalTracksChildMutations(t *testing.T) {
@@ -183,4 +193,53 @@ func TestCacheRelatedChangeJournalTracksHiddenTextFlag(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal
 		WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`, baseline, messageID).Scan(&count))
 	assert.Equal(t, 1, count)
+}
+
+func TestCacheMessageFactsJournalColumns(t *testing.T) {
+	testutil.SkipIfPostgres(t, "analytics cache journal is SQLite-only")
+	f := storetest.New(t)
+	s := f.Store
+	id, err := s.UpsertMessage(f.NewMessage().Build())
+	require.NoError(t, err)
+	other, err := s.GetOrCreateSource("teams", "other@example.com")
+	require.NoError(t, err)
+	conversation, err := s.EnsureConversation(t.Context(), f.Source.ID, "other-thread", "Other")
+	require.NoError(t, err)
+	sender := f.EnsureParticipant("sender@example.com", "Sender", "example.com")
+	cases := []struct {
+		column string
+		value  any
+		facts  bool
+	}{
+		{"source_id", other.ID, true}, {"source_message_id", "new-id", true},
+		{"rfc822_message_id", "<new@example.com>", true}, {"conversation_id", conversation, true},
+		{"subject", "changed subject", true}, {"snippet", "changed snippet", true},
+		{"sent_at", "2020-01-01 00:00:00", true}, {"received_at", "2020-01-02 00:00:00", true},
+		{"internal_date", "2020-01-03 00:00:00", true}, {"size_estimate", 42, true},
+		{"has_attachments", 1, true}, {"attachment_count", 2, true},
+		{"hidden_text_present", 1, true}, {"deleted_at", "2020-01-01 00:00:00", true},
+		{"deleted_from_source_at", "2020-01-01 00:00:00", true}, {"sender_id", sender, true},
+		{"message_type", "teams", true}, {"list_id", "list.example", true}, {"is_sent", 0, true},
+		{"is_from_me", 1, true}, {"source_is_from_me", 1, true},
+		{"account_address", "account@example.com", true}, {"account_path", "Inbox", true},
+		{"metadata", `{"imap_content_origin":"sent"}`, true}, {"embed_gen", 42, false},
+		{"last_modified", "2000-01-01 00:00:00", false}, {"indexing_version", 42, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.column, func(t *testing.T) {
+			var before int64
+			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&before))
+			_, err := s.DB().ExecContext(t.Context(), `UPDATE messages SET `+tc.column+` = ? WHERE id = ?`, tc.value, id)
+			require.NoError(t, err)
+			_, err = s.DB().ExecContext(t.Context(), `UPDATE messages SET `+tc.column+` = ? WHERE id = ?`, tc.value, id)
+			require.NoError(t, err)
+			var count int
+			require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`, before, id).Scan(&count))
+			if tc.facts {
+				assert.Equal(t, 1, count)
+			} else {
+				assert.Zero(t, count)
+			}
+		})
+	}
 }

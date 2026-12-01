@@ -1130,9 +1130,9 @@ func insertMessagesTriggerPrograms(t *testing.T, st *store.Store, insert string,
 // stamps fresh databases instead, and EnsureTriggers omits the INSERT trigger
 // entirely when that DEFAULT is present.
 //
-// Metadata indexing and per-source message counts intentionally add their own
-// INSERT triggers and writes. Remove those maintenance triggers in this private
-// fixture to isolate the watermark's cost; each is covered separately.
+// Metadata indexing, per-source message counts, and the cache journal add their
+// own INSERT triggers. Remove them in this fixture to isolate the watermark's
+// cost; each is covered separately.
 //
 // total_changes() is SQLite's per-connection count of rows written, and unlike
 // changes() it does include rows written by trigger programs — which is exactly
@@ -1150,6 +1150,8 @@ func TestContentChangedAt_InsertNeedsNoWatermarkTrigger(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS messages_metadata_fts_insert`)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_source_message_counts_insert`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER IF EXISTS trg_cache_message_facts_insert`)
 	require.NoError(err)
 
 	const insert = `INSERT INTO messages (source_id, source_message_id, conversation_id, message_type, subject)

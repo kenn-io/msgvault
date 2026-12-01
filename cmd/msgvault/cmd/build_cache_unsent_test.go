@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -18,6 +20,24 @@ type unsentCacheFixture struct {
 	dbPath, analytics                                                string
 	sourceID, conversationID, ownerID, aliceID, draftID, sentLabelID int64
 	sentAt                                                           time.Time
+}
+
+func TestBuildCache_InterruptedMetadataChangeRefreshesUnsentActivity(t *testing.T) {
+	f := newUnsentCacheFixture(t)
+	require.Positive(t, f.unsentCount(t))
+	runID, err := f.store.StartSync(f.sourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.store.SetMessageMetadataContext(t.Context(), f.draftID,
+		sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}))
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(jobctx.ErrYieldedToWaiter)
+	require.NoError(t, f.store.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{}))
+	stale, err := cacheNeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
+	require.NoError(t, err)
+	require.True(t, stale.FullRebuild, "%+v", stale)
+	_, err = buildCacheAuto(t.Context(), f.dbPath, f.analytics)
+	require.NoError(t, err)
+	assert.Zero(t, f.unsentCount(t))
 }
 
 func newUnsentCacheFixture(t *testing.T) unsentCacheFixture {
