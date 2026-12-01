@@ -4163,8 +4163,9 @@ separately. Every operation is owner-only, including reads.
 | `person instructions confirm <id> --revision N [--kind K] [--text T] [--value V]` | Confirm an instruction, optionally editing it |
 | `person instructions <action> <id> --revision N [--reason R]` | Record `reject`, `unsure`, or `revoke` |
 
-All commands accept `--json`. Decision commands read the current revision before
-posting; a concurrent change returns a conflict. Follow-on suggestions are
+All commands accept `--json`. Run `person instructions get <id>` to obtain the
+current revision, then pass it with `--revision N` to the decision command.
+A concurrent change returns a conflict. Follow-on suggestions are
 printed as hints and never applied. `--until` means midnight UTC, must be in the
 future, and may be no more than 183 days away.
 
