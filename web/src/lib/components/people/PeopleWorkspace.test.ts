@@ -1157,3 +1157,26 @@ it('keeps an in-flight cache build across People remounts', async () => {
     await waitFor(() => expect(controller.buildingCache).toBe(false));
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
+
+
+it('shows saved people while the analytics cache builds', async () => {
+  let release!: (response: Response) => void;
+  const client = clientFor({
+    '/api/v1/relationships': () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
+    '/api/v1/cli/build-cache': () => new Promise(resolve => { release = resolve; }),
+    '/api/v1/people/directory': () => Response.json({ people: [{ ...profile(7, 1, []), organizations: [], categories: [], contact_state: 'active' }] }),
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const props = { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() };
+  const view = render(PeopleWorkspace, { props });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
+    await view.rerender({ urlState: { ...state.current, relationshipSaved: true } });
+    await screen.findByText('Synthetic One');
+    expect(screen.queryByText('Preparing the people list…')).toBeNull();
+    await view.rerender({ urlState: state.current });
+    await screen.findByText('Preparing the people list…');
+    release(new Response('{"type":"complete"}\n'));
+    await waitFor(() => expect(controller.buildingCache).toBe(false));
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
