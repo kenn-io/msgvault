@@ -166,7 +166,7 @@
           {@const count = unresolved.total}
           {#if count > 0}
             <Disclosure variant="plain" class="item-errors">
-              {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} failed{/snippet}
+              {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} still unresolved after the latest run{/snippet}
               {#snippet meta()}{#if offset > 0 || unresolved?.next_before_id}<span class="range">{offset + 1}–{offset + (unresolved?.items.length ?? 0)} of {count.toLocaleString()}</span>{/if}{/snippet}
               <ul>
                 {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id} · <time datetime={item.created_at} title={formatDateTime(item.created_at, 'long')}>{formatDateTime(item.created_at)}</time></span></li>{/each}
