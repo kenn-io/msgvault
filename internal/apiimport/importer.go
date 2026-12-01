@@ -55,6 +55,8 @@ type Item struct {
 	// re-attribution that a newly confirmed account address runs, for a
 	// writer that derives its attribution itself.
 	ExcludeFromReattribution bool
+	// Unchanged checks for a stored item before starting a sync run.
+	Unchanged func(ctx context.Context, st *store.Store, sourceID int64) (messageID int64, ok bool, err error)
 	// Write persists the item through st, which is scoped to the import's
 	// sync run.
 	Write func(ctx context.Context, st *store.Store, sourceID int64) (Write, error)
@@ -134,8 +136,40 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 			return result, fmt.Errorf("run post-source setup: %w", err)
 		}
 	}
+	execution, err := i.store.AcquireSyncExecutionContext(ctx, source.ID)
+	if err != nil {
+		return result, fmt.Errorf("acquire %s source: %w", i.kind, err)
+	}
+	defer func() {
+		if err := execution.Release(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("release %s source: %w", i.kind, err))
+		}
+	}()
+	dirty := false
+	if item.Unchanged != nil {
+		latest, err := i.store.GetLatestSyncContext(ctx, source.ID, 0)
+		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+			return result, fmt.Errorf("lookup latest %s sync: %w", i.kind, err)
+		}
+		dirty = err == nil && latest.Status != store.SyncStatusCompleted
+	}
+	if item.Unchanged != nil && !dirty {
+		messageID, ok, err := item.Unchanged(ctx, i.store, source.ID)
+		if err != nil {
+			return result, err
+		}
+		if ok {
+			result.MessageID = messageID
+			result.Status = StatusUpdated
+			if err := execution.Release(); err != nil {
+				return result, fmt.Errorf("release %s source: %w", i.kind, err)
+			}
+			i.refreshCache(ctx, src.Type+":"+src.Identifier, source.ID, item.SourceMessageID)
+			return result, nil
+		}
+	}
 
-	syncID, err := i.store.StartSyncContext(ctx, source.ID, src.Type)
+	syncID, err := execution.StartSyncContext(ctx, src.Type, "")
 	if err != nil {
 		return result, fmt.Errorf("start %s sync: %w", i.kind, err)
 	}
@@ -173,7 +207,15 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 		}
 		return result, writeErr
 	}
-
+	if dirty {
+		if err := st.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
+			if write.Changed {
+				// The committed item must reach analytics even if repair is canceled.
+				i.refreshCache(context.WithoutCancel(ctx), label, source.ID, item.SourceMessageID)
+			}
+			return result, fmt.Errorf("repair %s conversation stats: %w", i.kind, err)
+		}
+	}
 	if i.beforeCheckpoint != nil {
 		i.beforeCheckpoint()
 	}
@@ -182,6 +224,9 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 	}
 	if err := st.CompleteSyncContext(ctx, syncID, ""); err != nil {
 		return result, fmt.Errorf("complete %s sync: %w", i.kind, err)
+	}
+	if err := execution.Release(); err != nil {
+		return result, fmt.Errorf("release %s source: %w", i.kind, err)
 	}
 	// Even an unchanged item can follow an account identity that
 	// re-attributed earlier messages; the refresh's own staleness check

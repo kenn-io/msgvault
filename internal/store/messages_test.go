@@ -1658,6 +1658,16 @@ func TestRecomputeConversationStats(t *testing.T) {
 		st.Rebind(`SELECT message_count FROM conversations WHERE id = ?`), convID,
 	).Scan(&count), "idempotency scan")
 	assert.Equal(3, count, "idempotency message_count")
+
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM messages WHERE conversation_id = ?`), convID)
+	require.NoError(err)
+	require.NoError(st.RecomputeConversationStats(source.ID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT message_count, last_message_at, last_message_preview FROM conversations WHERE id = ?
+	`), convID).Scan(&count, &lastMsgAt, &preview))
+	assert.Zero(count)
+	assert.False(lastMsgAt.Valid)
+	assert.False(preview.Valid)
 }
 
 // TestEmbedGen_OrphanImpossibleAndCoverage pins the scan-and-fill

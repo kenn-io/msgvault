@@ -3,6 +3,7 @@ package apiimport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -23,6 +24,32 @@ func TestImporterRefreshCacheDoesNotLogShutdownCancellation(t *testing.T) {
 
 	importer.refreshCache(t.Context(), "test_import:local", 1, "item:42")
 	assert.Empty(t, logs.String())
+}
+
+func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, "test import", Hooks{})
+	checkErr := errors.New("check failed")
+	item := Item{
+		Source: Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
+		Unchanged: func(context.Context, *store.Store, int64) (int64, bool, error) {
+			return 0, false, checkErr
+		},
+	}
+	_, err := importer.Import(t.Context(), item)
+	require.ErrorIs(t, err, checkErr)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
+	assert.Zero(t, count)
+
+	item.Unchanged = func(context.Context, *store.Store, int64) (int64, bool, error) {
+		return 0, false, nil
+	}
+	item.Write = func(context.Context, *store.Store, int64) (Write, error) {
+		return Write{MessageID: 1, Created: true, Changed: true}, nil
+	}
+	_, err = importer.Import(t.Context(), item)
+	require.NoError(t, err)
 }
 
 func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {

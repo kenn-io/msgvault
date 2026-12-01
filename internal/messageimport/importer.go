@@ -68,6 +68,17 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 			AccountEmail: snapshot.AccountEmail,
 		},
 		SourceMessageID: snapshot.SourceMessageID,
+		Unchanged: func(ctx context.Context, st *store.Store, sourceID int64) (int64, bool, error) {
+			existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{snapshot.SourceMessageID})
+			if err != nil {
+				return 0, false, fmt.Errorf("lookup existing message: %w", err)
+			}
+			prior, ok := existing[snapshot.SourceMessageID]
+			if ok && storedMatches(ctx, st, prior, snapshot) {
+				return prior.ID, true, recomputeStats(ctx, st, prior.ID, 0)
+			}
+			return prior.ID, false, nil
+		},
 		Write: func(ctx context.Context, st *store.Store, sourceID int64) (apiimport.Write, error) {
 			return persist(ctx, st, sourceID, snapshot)
 		},
