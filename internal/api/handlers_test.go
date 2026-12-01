@@ -9751,6 +9751,20 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	var imapResult UnresolvedSyncItemsResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&imapResult))
 	assert.Nil(t, imapResult.Total)
+	for _, tc := range []struct {
+		typeName string
+		mail     bool
+	}{{"msmail", true}, {"pst", true}, {"eml", true}, {"maildir", true}, {"hey", false}, {"apple-mail", false}} {
+		t.Run(tc.typeName, func(t *testing.T) {
+			source, err := st.GetOrCreateSource(tc.typeName, tc.typeName+"@example.com")
+			require.NoError(t, err)
+			response := get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID))
+			require.Equal(t, http.StatusOK, response.Code)
+			var result UnresolvedSyncItemsResponse
+			require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+			assert.Equal(t, tc.mail, result.Total != nil)
+		})
+	}
 	assert.Equal(t, http.StatusBadRequest, get(path+"?before_id=no").Code)
 	assert.Equal(t, http.StatusNotFound, get("/api/v1/sources/999999/unresolved-items").Code)
 }

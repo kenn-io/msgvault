@@ -254,7 +254,7 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	otherRun, err := f.Store.StartSyncContext(t.Context(), other.ID, "full")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "other-item", Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
-	clean, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
+	clean, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-mbox")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), clean, ""))
 	total, first, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 10)
@@ -265,6 +265,9 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, second, 11)
 	assert.Less(t, second[0].ID, first[9].ID)
+	_, third, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, second[9].ID, 10)
+	require.NoError(t, err)
+	assert.Len(t, third, 5)
 	retry, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-0", Phase: "ingest", Status: "resolved", ErrorKind: "acquired"}))
@@ -284,4 +287,14 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(24), total)
+	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: kind, Phase: "fetch", Status: "skipped", ErrorKind: kind}))
+	}
+	for range 2 {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "missing"}))
+	}
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_failed"}))
+	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(27), total)
 }

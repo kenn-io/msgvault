@@ -1185,13 +1185,9 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 // each source message since the latest completed incremental run, keeping only
 // errors. That run supersedes older debt by recording anything still failing.
 func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
-	var lowerBound int64
-	last, err := s.getLastSuccessfulSyncContext(ctx, sourceID, "=", "incremental")
-	if err != nil && !errors.Is(err, ErrSyncRunNotFound) {
-		return nil, fmt.Errorf("find latest completed incremental: %w", err)
-	}
-	if last != nil {
-		lowerBound = last.ID
+	lowerBound, err := s.unresolvedSyncBoundary(ctx, sourceID)
+	if err != nil {
+		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sync_run_id, source_message_id, phase, status,
@@ -1207,38 +1203,54 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
+func (s *Store) unresolvedSyncBoundary(ctx context.Context, sourceID int64) (int64, error) {
+	var lowerBound int64
+	last, err := s.getLastSuccessfulSyncContext(ctx, sourceID, "=", "incremental")
+	if err != nil && !errors.Is(err, ErrSyncRunNotFound) {
+		return 0, fmt.Errorf("find latest completed incremental: %w", err)
+	}
+	if last != nil {
+		lowerBound = last.ID
+	}
+	return lowerBound, nil
+}
+
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
 func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []SyncRunItem, error) {
-	where := ` FROM sync_run_items WHERE id IN (` + latestSyncItemIDsQuery(false) + `) AND status IN ('error', 'skipped')`
-	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where, sourceID, 0).Scan(&total); err != nil {
-		return 0, nil, fmt.Errorf("count unresolved sync items: %w", err)
+	lowerBound, err := s.unresolvedSyncBoundary(ctx, sourceID)
+	if err != nil {
+		return 0, nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at`+where+` AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`, sourceID, 0, beforeID, beforeID, limit+1)
+	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
+		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`)
+		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN ('gmail_not_found', 'message_gone', 'excluded_gmail_label')))
+		UNION ALL
+		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
+		FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
+		AND phase NOT IN ('fetch', 'ingest') AND status = 'error'
+	), counted AS (SELECT *, COUNT(*) OVER () AS total FROM unresolved)
+	SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at, total
+	FROM counted WHERE (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`, sourceID, lowerBound, sourceID, beforeID, beforeID, limit+1)
 	if err != nil {
 		return 0, nil, fmt.Errorf("list unresolved sync items: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	items, err := scanSyncRunItems(rows)
-	return total, items, err
-}
-
-// UnresolvedSyncItemIDs returns identities that need a later success recorded.
-func (s *Store) UnresolvedSyncItemIDs(ctx context.Context, sourceID int64) (map[string]struct{}, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_message_id FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status IN ('error', 'skipped')`, sourceID, 0)
-	if err != nil {
-		return nil, fmt.Errorf("list unresolved sync item identities: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	ids := make(map[string]struct{})
+	var total int64
+	items := make([]SyncRunItem, 0)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		var item SyncRunItem
+		var createdAt sql.NullTime
+		if err := rows.Scan(&item.ID, &item.SyncRunID, &item.SourceMessageID, &item.Phase, &item.Status, &item.ErrorKind, &item.ErrorMessage, &createdAt, &total); err != nil {
+			return 0, nil, fmt.Errorf("scan sync item: %w", err)
 		}
-		ids[id] = struct{}{}
+		item.CreatedAt, err = requireNullTime(createdAt, "created_at")
+		if err != nil {
+			return 0, nil, err
+		}
+		items = append(items, item)
 	}
-	return ids, rows.Err()
+	return total, items, rows.Err()
 }
 
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest

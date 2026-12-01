@@ -13,7 +13,7 @@ func latestSyncItemIDsQuery(forMessage bool) string {
 	selection := "SELECT MAX(i.id)"
 	identity := ""
 	lowerBound := "?"
-	latest := " GROUP BY i.source_message_id"
+	latest := " GROUP BY i.source_message_id, CASE WHEN i.source_message_id = '(unknown)' THEN i.id END"
 	if forMessage {
 		// Keep the unit lookup's early-stop plan instead of grouping the source.
 		selection = "SELECT i.id"

@@ -1899,7 +1899,7 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result := UnresolvedSyncItemsResponse{Items: []SyncRunItemStatus{}}
-	if source.SourceType != "imap" && store.SourceTypeUsesEmailIdentity(source.SourceType) {
+	if sourceListsUnresolvedItems(source.SourceType) {
 		const limit = 100
 		total, items, err := st.ListUnresolvedSyncItems(r.Context(), id, before, limit)
 		if err != nil {
@@ -1916,6 +1916,15 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func sourceListsUnresolvedItems(sourceType string) bool {
+	switch sourceType {
+	case "gmail", "msmail", "mbox", "pst", "eml", "maildir":
+		return true
+	default:
+		return false
+	}
 }
 
 // handleTriggerSync manually triggers a sync for an account.

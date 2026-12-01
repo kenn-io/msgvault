@@ -77,11 +77,11 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     await fireEvent.click(await screen.findByText('200 items failed'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByRole('alert');
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('second');
-    await fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await screen.findAllByText('first');
   });
 
@@ -95,18 +95,17 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('251 items failed'));
-    expect(screen.getByText('Delete failed')).toBeDefined();
+    await fireEvent.click(await screen.findByText('250 items failed'));
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('second');
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('third');
-    await fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await screen.findAllByText('second');
   });
 
-  it('refreshes the current page while a sync runs', async () => {
+  it('does not refetch when a poll leaves run fields unchanged', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const active = run('running', 10);
     let revision = 0;
@@ -121,12 +120,28 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     await fireEvent.click(await screen.findByText('200 items failed'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('page-two-0');
     revision = 1;
     await vi.advanceTimersByTimeAsync(9000);
-    await screen.findAllByText('page-two-1');
-    expect(requested.at(-1)).toBe('100');
+    expect(requested).toEqual(['first', '100']);
+  });
+
+  it('returns to the first page when a later page becomes empty', async () => {
+    const requested: string[] = [];
+    const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => {
+      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
+      const before = url.searchParams.get('before_id');
+      requested.push(before ?? 'first');
+      if (before) return Response.json({ total: 0, items: [], next_before_id: null });
+      return Response.json({ total: 101, items: [{ source_message_id: 'first', phase: 'fetch', error_kind: 'missing', error_message: 'first', created_at: '2026-07-19T10:00:00Z' }], next_before_id: 100 });
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByText('101 items failed'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(requested).toEqual(['first', '100', 'first']));
+    expect(screen.getAllByText('first').length).toBeGreaterThan(0);
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
