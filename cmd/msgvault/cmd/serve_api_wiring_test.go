@@ -423,3 +423,44 @@ func TestStoreAPIAdapterForwardsVerificationBodyLoader(t *testing.T) {
 	assertions.Contains(response.Body.String(), "[verification content masked]")
 	assertions.NotContains(response.Body.String(), "Account")
 }
+
+func TestStoreAPIAdapterServesMailKindWithSerialGate(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Mail.KindClassification.Enabled = true
+	cfg.Mail.KindClassification.RetentionDeclaration = "synthetic retention"
+	cfg.Mail.KindClassification.CredentialEnv = "MSGVAULT_MAIL_ADAPTER_FIXTURE_KEY"
+	t.Setenv(cfg.Mail.KindClassification.CredentialEnv, "synthetic-key")
+	gate := api.NewSerialOperationGate()
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler), OperationGate: gate})
+	d, err := cfg.Mail.KindClassification.Disclosure()
+	require.NoError(t, err)
+	fp, err := d.Fingerprint()
+	require.NoError(t, err)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, method, "/api/v1/mail/kind/"+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		srv.Router().ServeHTTP(out, req)
+		return out
+	}
+	status := call(http.MethodGet, "status", "")
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	consent := call(http.MethodPost, "consent", fmt.Sprintf(`{"disclosure_fingerprint":%q}`, fp))
+	require.Equal(t, http.StatusOK, consent.Code, consent.Body.String())
+	run := call(http.MethodPost, "classify", fmt.Sprintf(`{"disclosure_fingerprint":%q,"limit":1}`, fp))
+	require.Equal(t, http.StatusOK, run.Code, run.Body.String())
+	assert.NotContains(t, run.Body.String(), "blocker")
+	cfg.Mail.KindClassification.Enabled = false
+	status = call(http.MethodGet, "status", "")
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	assert.Contains(t, status.Body.String(), fp)
+	revoke := call(http.MethodPost, "revoke", fmt.Sprintf(`{"disclosure_fingerprint":%q}`, fp))
+	require.Equal(t, http.StatusOK, revoke.Code, revoke.Body.String())
+	active, err := st.HasMailKindConsentContext(t.Context(), fp)
+	require.NoError(t, err)
+	assert.False(t, active)
+}

@@ -116,6 +116,7 @@ var topLevelCommandGroups = map[string]string{
 	"import-imazing-csv":       helpGroupImport,
 	"import-imessage":          helpGroupImport,
 	"import-line":              helpGroupImport,
+	"mail":                     helpGroupSources,
 	"import-maildir":           helpGroupImport,
 	"import-mbox":              helpGroupImport,
 	"import-messages":          helpGroupImport,

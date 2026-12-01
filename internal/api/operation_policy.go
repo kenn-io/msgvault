@@ -212,6 +212,10 @@ var operationPolicies = map[string]OperationPolicy{
 
 	"listPersonIdentities": {},
 
+	"getMailKindStatus":           {},
+	"mailKindConsent":             {},
+	"mailKindRevoke":              {},
+	"classifyMailKind":            {},
 	"getPersonMatchScoringStatus": {},
 	"listPersonMatchJudgments":    {},
 	"personMatchScoringConsent":   {},

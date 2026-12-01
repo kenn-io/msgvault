@@ -33,6 +33,7 @@ var mcpConfirmSensitiveDrafts bool
 var mcpAllowProfileWrites bool
 var mcpAllowIdentityDecisions bool
 var mcpAllowIdentityScoring bool
+var mcpAllowMailKind bool
 var mcpAllowPersonMerges bool
 var mcpAllowCardDAVWrites bool
 var mcpAllowKataWrites bool
@@ -282,6 +283,9 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.MessageTags = st
 	opts.MessageArchive = st
 	opts.IdentityScoring = st
+	if healthErr == nil && health != nil && health.APISchemaVersion != nil && daemonclient.APISchemaVersionAtLeast(*health.APISchemaVersion, "5.81.0") {
+		opts.MailKind = st
+	}
 	opts.DraftCommands = mcpDraftCommands(false)
 	return opts
 }
@@ -565,6 +569,8 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 			"has explicitly authorized profile writes.")
 	flags.BoolVar(bind(&mcpAllowIdentityDecisions), prefix+"allow-identity-decisions", false,
 		"Expose identity match accept/reject tools. Each call requires MCP client confirmation; the client must obtain user approval.")
+	flags.BoolVar(bind(&mcpAllowMailKind), prefix+"allow-mail-kind", false,
+		"Expose manual consented mail classification. Each call requires MCP client confirmation and user approval.")
 	flags.BoolVar(bind(&mcpAllowIdentityScoring), prefix+"allow-identity-scoring", false,
 		"Expose manual identity scoring that sends evidence to the fixed Jev provider. Each call requires MCP client confirmation; the client must obtain user approval.")
 	flags.BoolVar(bind(&mcpAllowPersonMerges), prefix+"allow-person-merges", false,
@@ -596,6 +602,7 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	opts.AllowProfileWrites, _ = cmd.Flags().GetBool(prefix + "allow-profile-writes")
 	opts.AllowIdentityDecisions, _ = cmd.Flags().GetBool(prefix + "allow-identity-decisions")
 	opts.AllowIdentityScoring, _ = cmd.Flags().GetBool(prefix + "allow-identity-scoring")
+	opts.AllowMailKind, _ = cmd.Flags().GetBool(prefix + "allow-mail-kind")
 	opts.AllowPersonMerges, _ = cmd.Flags().GetBool(prefix + "allow-person-merges")
 	opts.AllowKataWrites, _ = cmd.Flags().GetBool(prefix + "allow-kata-writes")
 	opts.AllowCardDAVWrites, _ = cmd.Flags().GetBool(prefix + "allow-carddav-writes")

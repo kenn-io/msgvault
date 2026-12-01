@@ -169,6 +169,7 @@ type handlers struct {
 	personCreator        PersonCreator
 	messageArchive       MessageArchiveBackend
 	identityScoring      IdentityScoringBackend
+	mailKind             MailKindBackend
 	drafts               DraftRunner
 	contactRoutesBackend ContactRoutesBackend
 	chatDiscoveryBackend ChatDiscoveryBackend

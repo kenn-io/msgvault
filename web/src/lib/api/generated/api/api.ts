@@ -300,6 +300,11 @@ import type {
   LoopListResponse,
   MCPCapabilities,
   MailFilesResponse,
+  MailKindConsentRequest,
+  MailKindConsentResponse,
+  MailKindRunRequest,
+  MailKindRunResponse,
+  MailKindStatus,
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
@@ -2506,6 +2511,68 @@ export const startMailSignIn = (
       headers: { "Content-Type": "application/json" },
       data: mailSignInRequest,
     },
+    options,
+  );
+};
+/**
+ * @summary Classify a bounded mail batch and apply local auto labels
+ */
+export const classifyMailKind = (
+  mailKindRunRequest: MailKindRunRequest,
+  options?: SecondParameter<typeof orvalFetch<MailKindRunResponse>>,
+) => {
+  return orvalFetch<MailKindRunResponse>(
+    {
+      url: `/api/v1/mail/kind/classify`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailKindRunRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Record mail kind consent for an exact disclosure
+ */
+export const mailKindConsent = (
+  mailKindConsentRequest: MailKindConsentRequest,
+  options?: SecondParameter<typeof orvalFetch<MailKindConsentResponse>>,
+) => {
+  return orvalFetch<MailKindConsentResponse>(
+    {
+      url: `/api/v1/mail/kind/consent`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailKindConsentRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Record mail kind revoke for an exact disclosure
+ */
+export const mailKindRevoke = (
+  mailKindConsentRequest: MailKindConsentRequest,
+  options?: SecondParameter<typeof orvalFetch<MailKindConsentResponse>>,
+) => {
+  return orvalFetch<MailKindConsentResponse>(
+    {
+      url: `/api/v1/mail/kind/revoke`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailKindConsentRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Get optional mail kind configuration and exact disclosure
+ */
+export const getMailKindStatus = (
+  options?: SecondParameter<typeof orvalFetch<MailKindStatus>>,
+) => {
+  return orvalFetch<MailKindStatus>(
+    { url: `/api/v1/mail/kind/status`, method: "GET" },
     options,
   );
 };

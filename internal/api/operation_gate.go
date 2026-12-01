@@ -418,6 +418,9 @@ var operationGateExemptPaths = map[string]bool{
 	// Calendar control acquires the gate after parsing, authorization, and preview.
 	"/api/v1/calendar/control": true,
 	// Scoring coordinates the gate around local mutations, never provider I/O.
+	"/api/v1/mail/kind/classify":       true,
+	"/api/v1/mail/kind/consent":        true,
+	"/api/v1/mail/kind/revoke":         true,
 	"/api/v1/identity/scoring/run":     true,
 	"/api/v1/identity/scoring/consent": true,
 	"/api/v1/identity/scoring/revoke":  true,

@@ -1470,6 +1470,7 @@ msgvault mcp --http 8080
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-decisions` | `false` | Expose identity match accept/reject tools. Each decision needs client confirmation. HTTP also requires `--http-allow-writes`. |
+| `--allow-mail-kind` | `false` | Expose consented manual mail-kind classification. Each run needs client confirmation; HTTP also requires `--http-allow-writes`. |
 | `--allow-identity-scoring` | `false` | Expose consented manual identity scoring, which sends bounded raw identity data to the fixed provider. Each run needs client confirmation; HTTP also requires `--http-allow-writes`. |
 | `--allow-person-merges` | `false` | Expose local person merge tools. Each merge needs client confirmation; HTTP also requires `--http-allow-writes`. |
 | `--allow-carddav-writes` | `false` | Expose CardDAV publication, sync, book-role, conflict-resolution and unpublication tools. Each write needs client confirmation; HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
@@ -1511,3 +1512,17 @@ The skills teach agents the CLI, while the MCP server exposes structured tool
 calls. You can use them independently or together. See
 [Agent Skills](/docs/guides/agent-skills/) for installation targets, update
 behavior, and uninstall instructions.
+
+### Optional mail kind classification
+
+Not in the latest release yet. With `--allow-mail-kind`, a current daemon
+exposes `get_mail_kind_status` and `classify_mail_kind`. Read the
+[mail classification disclosure](../configuration.md#mail-kind-classification)
+and grant its fingerprint through the operator CLI first. MCP cannot grant
+consent or change provider settings. Each classification call requires client
+confirmation describing the provider and packet. Delegated servers omit these
+tools. HTTP additionally requires `--http-allow-writes`.
+
+Results are counts and untrusted advisory local labels. They do not alter
+`get_message_records` or its deterministic claims. See
+[mail commands](../cli-reference.md#mail-kind) for bounds and retry behavior.

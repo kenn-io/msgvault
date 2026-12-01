@@ -197,7 +197,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.74.0**.
+it is separate from the binary release version. The current schema is **5.81.0**.
+
+Schema 5.81.0 adds owner-only, explicitly consented
+[mail kind classification](#mail-kind-classification) and grant revocation.
 
 Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
 `sender_relationship` to message details and `GET /api/v1/cli/message`; see
@@ -4208,3 +4211,22 @@ draft output can include verification content; these known limits are covered
 by later slices for search confirmation and draft quotes. Grant
 `verification.read` only when the delegated reader should receive verification
 content.
+
+### Mail kind classification
+
+Not in the latest release yet. Owner-only routes expose optional manual
+classification; delegated credentials cannot invoke them:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/mail/kind/status` | Read disclosure, readiness and active grant fingerprints |
+| POST | `/api/v1/mail/kind/consent` | Grant the current exact `disclosure_fingerprint` |
+| POST | `/api/v1/mail/kind/revoke` | Revoke a current or historical `disclosure_fingerprint` |
+| POST | `/api/v1/mail/kind/classify` | Classify a bounded batch under the exact disclosure |
+
+Classification accepts `disclosure_fingerprint`, optional `limit` (1–100,
+within the configured batch size), and optional nonempty `message_ids`.
+Explicit null IDs are rejected. It returns counts, an advisory warning, and a
+blocker if a batch stops. Local mutations use archive admission; provider I/O
+does not hold the archive operation gate. See
+[mail commands](cli-reference.md#mail-kind) for progress and retry behavior.

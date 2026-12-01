@@ -4535,3 +4535,11 @@ CREATE TABLE IF NOT EXISTS participant_contact_observation_conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_participant_observation_conversations_conversation
  ON participant_contact_observation_conversations(conversation_id, observation_id);
+-- Immutable disclosure snapshots for explicitly consented mail classification.
+CREATE TABLE IF NOT EXISTS mail_kind_profiles (
+    fingerprint TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    model TEXT NOT NULL,
+    policy_json TEXT NOT NULL
+);

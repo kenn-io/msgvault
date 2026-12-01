@@ -7878,6 +7878,118 @@ func (m MailFilesResponse) Validate() error {
 	return errors
 }
 
+type MailKindConsentRequest struct {
+	DisclosureFingerprint string `json:"disclosure_fingerprint" validate:"required"`
+}
+
+func (m MailKindConsentRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailKindConsentResponse struct {
+	Changed               bool   `json:"changed"`
+	ConsentActive         bool   `json:"consent_active"`
+	DisclosureFingerprint string `json:"disclosure_fingerprint" validate:"required"`
+}
+
+func (m MailKindConsentResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailKindDisclosure struct {
+	CredentialEnv            string  `json:"credential_env" validate:"required"`
+	DataFields               string  `json:"data_fields" validate:"required"`
+	Endpoint                 string  `json:"endpoint" validate:"required"`
+	MinimumChoiceProbability float64 `json:"minimum_choice_probability"`
+	MinimumTransactional     float64 `json:"minimum_transactional"`
+	ModelID                  string  `json:"model_id" validate:"required"`
+	PacketSchema             string  `json:"packet_schema" validate:"required"`
+	PolicyVersion            string  `json:"policy_version" validate:"required"`
+	Provider                 string  `json:"provider" validate:"required"`
+	QuestionVersion          string  `json:"question_version" validate:"required"`
+	RetentionDeclaration     string  `json:"retention_declaration" validate:"required"`
+}
+
+func (m MailKindDisclosure) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailKindRunRequest struct {
+	DisclosureFingerprint string  `json:"disclosure_fingerprint" validate:"required"`
+	Limit                 *int64  `json:"limit,omitempty" validate:"omitempty,gte=1,lte=100"`
+	MessageIds            []int64 `json:"message_ids,omitempty"`
+}
+
+func (m MailKindRunRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(m.DisclosureFingerprint, "required"); err != nil {
+		errors = errors.Append("DisclosureFingerprint", err)
+	}
+	if m.Limit != nil {
+		if err := typesValidator.Var(m.Limit, "omitempty,gte=1,lte=100"); err != nil {
+			errors = errors.Append("Limit", err)
+		}
+	}
+	if m.MessageIds != nil && len(m.MessageIds) < 1 {
+		errors = errors.Add("MessageIds", fmt.Sprintf("must have at least 1 items, got %d", len(m.MessageIds)))
+	}
+	if len(m.MessageIds) > 100 {
+		errors = errors.Add("MessageIds", fmt.Sprintf("must have at most 100 items, got %d", len(m.MessageIds)))
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type MailKindRunResponse struct {
+	Blocker    *string `json:"blocker,omitzero"`
+	Classified int64   `json:"classified"`
+	Errors     int64   `json:"errors"`
+	Labeled    int64   `json:"labeled"`
+	Requests   int64   `json:"requests"`
+	Undecided  int64   `json:"undecided"`
+	Warning    string  `json:"warning" validate:"required"`
+}
+
+func (m MailKindRunResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailKindStatus struct {
+	ActiveFingerprints    []string            `json:"active_fingerprints" validate:"required"`
+	BatchSize             int64               `json:"batch_size"`
+	Blocker               *string             `json:"blocker,omitzero"`
+	ConsentActive         bool                `json:"consent_active"`
+	CredentialAvailable   bool                `json:"credential_available"`
+	DataFields            string              `json:"data_fields" validate:"required"`
+	Disclosure            *MailKindDisclosure `json:"disclosure,omitempty"`
+	DisclosureFingerprint *string             `json:"disclosure_fingerprint,omitzero"`
+	Enabled               bool                `json:"enabled"`
+	Ready                 bool                `json:"ready"`
+}
+
+func (m MailKindStatus) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(m.ActiveFingerprints, "required"); err != nil {
+		errors = errors.Append("ActiveFingerprints", err)
+	}
+	if err := typesValidator.Var(m.DataFields, "required"); err != nil {
+		errors = errors.Append("DataFields", err)
+	}
+	if m.Disclosure != nil {
+		if v, ok := any(m.Disclosure).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Disclosure", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type MailSignInEvent struct {
 	ErrorData *string `json:"error,omitzero"`
 	Readonly  *bool   `json:"readonly,omitempty"`

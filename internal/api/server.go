@@ -291,6 +291,7 @@ type Server struct {
 	requestTimeout         time.Duration
 	// Empty in production; API tests use a local Jev fixture.
 	personMatchScoringEndpoint string
+	mailKindEndpoint           string
 	// readTimeout is the ordinary connection read ceiling used by http.Server.
 	// Tests shrink it to exercise protective slow-body handling without waiting
 	// for the production timeout.
@@ -1256,7 +1257,7 @@ func (s *Server) timeoutMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if cardDAVRequestNeedsProtectiveCeiling(r) ||
-			(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/identity/scoring/run" || r.URL.Path == "/api/v1/identity/cache-refresh")) {
+			(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/mail/kind/classify" || r.URL.Path == "/api/v1/identity/scoring/run" || r.URL.Path == "/api/v1/identity/cache-refresh")) {
 			serveWithProtectiveRequestDeadline(w, r, next)
 			return
 		}

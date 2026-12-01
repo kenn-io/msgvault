@@ -158,6 +158,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/line \
 	./internal/linkedin \
 	./internal/loops \
+	./internal/mailkindworker \
 	./internal/matrix \
 	./internal/mcp \
 	./internal/meetingarchive \

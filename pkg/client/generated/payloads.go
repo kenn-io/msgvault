@@ -152,6 +152,12 @@ type SnoozeLoopBody = SnoozeLoopRequest
 
 type StartMailSignInBody = MailSignInRequest
 
+type ClassifyMailKindBody = MailKindRunRequest
+
+type MailKindConsentBody = MailKindConsentRequest
+
+type MailKindRevokeBody = MailKindConsentRequest
+
 type ListMeetingActionItemsBody = MeetingActionsRequest
 
 type GetMeetingContextBody = MeetingContextRequest

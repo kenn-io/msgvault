@@ -477,7 +477,8 @@ import (
 // 5.62.0 includes Discord package skips in the source summary.
 // 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 // 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
-const APISchemaVersion = "5.74.0"
+// 5.81.0 adds explicitly consented manual mail classification and revocation status.
+const APISchemaVersion = "5.81.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

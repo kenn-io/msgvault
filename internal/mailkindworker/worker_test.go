@@ -1,0 +1,315 @@
+package mailkindworker_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mailkind"
+	"go.kenn.io/msgvault/internal/mailkindworker"
+	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+const acceptedMailKind = `{"model":"jev-1.13.0","answers":{"transactional":{"type":"noul","noul":0.95},"kind":{"type":"choice","choice":"receipt","confidence":0.2,"probabilities":{"order":0,"shipment":0,"receipt":0.9,"invoice":0.1,"flight":0,"lodging":0,"reservation":0,"event_ticket":0,"subscription":0,"other":0}}}}`
+
+func mailKindFixture(t *testing.T, grant bool) (*store.Store, mailkind.Config, int64, int64) {
+	t.Helper()
+	st := testutil.NewTestStore(t)
+	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "mail-kind-1", "Purchase summary", "Your purchase has been paid.")
+	require.NoError(t, err)
+	cfg := mailkind.Config{Enabled: true, CredentialEnv: "MSGVAULT_TEST_MAIL_KIND_WORKER_KEY", RetentionDeclaration: "synthetic provider policy"}
+	cfg.ApplyDefaults()
+	t.Setenv(cfg.CredentialEnv, "synthetic-key")
+	if grant {
+		d, err := cfg.Disclosure()
+		require.NoError(t, err)
+		_, _, err = st.GrantMailKindConsentContext(t.Context(), d, "fixture", nil)
+		require.NoError(t, err)
+	}
+	return st, cfg, source.ID, id
+}
+
+func fingerprint(t *testing.T, cfg mailkind.Config) string {
+	t.Helper()
+	d, err := cfg.Disclosure()
+	require.NoError(t, err)
+	fp, err := d.Fingerprint()
+	require.NoError(t, err)
+	return fp
+}
+
+func labelCount(t *testing.T, st *store.Store, id int64) int {
+	t.Helper()
+	var n int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT count(*) FROM message_labels ml JOIN labels l ON l.id=ml.label_id WHERE ml.message_id=? AND l.source_id IS NULL AND l.label_type='auto' AND l.name='mv:kind/receipt'`), id).Scan(&n))
+	return n
+}
+
+func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
+	st, cfg, sourceID, id := mailKindFixture(t, true)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			State mailkind.Packet `json:"state"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		assert.Equal(t, "Your purchase has been paid.", request.State.Excerpt)
+		_, _ = w.Write([]byte(acceptedMailKind))
+	}))
+	defer provider.Close()
+	worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}
+	counts, err := worker.Run(t.Context(), 1, []int64{id})
+	require.NoError(t, err)
+	assert.Equal(t, mailkindworker.Counts{Classified: 1, Labeled: 1, Requests: 1}, counts)
+	assert.Equal(t, 1, labelCount(t, st, id))
+	messages, _, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("label:mv:kind/receipt"), 0, 10)
+	require.NoError(t, err)
+	require.Len(t, messages, 1)
+	assert.Equal(t, id, messages[0].ID)
+	counts, err = worker.Run(t.Context(), 1, []int64{id})
+	require.NoError(t, err)
+	assert.Zero(t, counts.Requests)
+	_, token, err := st.MailKindInputContext(t.Context(), id)
+	require.NoError(t, err)
+	changed, err := st.ApplyMailKindLabelContext(t.Context(), fingerprint(t, cfg), id, token, "invoice", nil)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	denied := sourcescope.WithSourceIDs(t.Context(), []int64{sourceID + 10000})
+	ids, err := st.ListMailKindCandidatesContext(denied, 1, []int64{id})
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+	// Both replacement and reconciliation retain local classifier output.
+	require.NoError(t, st.ReplaceMessageLabels(id, nil))
+	assert.Equal(t, 1, labelCount(t, st, id))
+	changed, err = st.ReconcileMessageLabels(t.Context(), id, nil, true)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, 1, labelCount(t, st, id))
+}
+
+func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
+	for _, mode := range []string{"disabled", "no consent", "no key", "changed disclosure"} {
+		t.Run(mode, func(t *testing.T) {
+			st, cfg, _, id := mailKindFixture(t, mode != "no consent")
+			switch mode {
+			case "disabled":
+				cfg.Enabled = false
+			case "no key":
+				t.Setenv(cfg.CredentialEnv, "")
+			case "changed disclosure":
+				cfg.RetentionDeclaration += " changed"
+			}
+			_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: "http://127.0.0.1:1"}).Run(t.Context(), 1, []int64{id})
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
+	for _, failure := range []string{"HTTP 500", "HTTP 401", "HTTP 403", "cancel"} {
+		t.Run(failure, func(t *testing.T) {
+			st, cfg, _, first := mailKindFixture(t, true)
+			_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Purchase B", "Second paid notice")
+			require.NoError(t, err)
+			_, third, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "third", "Purchase C", "Third paid notice")
+			require.NoError(t, err)
+			_, fourth, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "fourth", "Purchase D", "Fourth paid notice")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			seen := []string{}
+			fail := true
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					State mailkind.Packet `json:"state"`
+				}
+				if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				seen = append(seen, request.State.Subject)
+				if fail && request.State.Subject == "Purchase B" {
+					switch failure {
+					case "HTTP 500":
+						w.WriteHeader(http.StatusInternalServerError)
+					case "HTTP 401":
+						w.WriteHeader(http.StatusUnauthorized)
+					case "HTTP 403":
+						w.WriteHeader(http.StatusForbidden)
+					case "cancel":
+						cancel()
+						<-r.Context().Done()
+					}
+					return
+				}
+				_, _ = w.Write([]byte(acceptedMailKind))
+			}))
+			defer provider.Close()
+			worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}
+			counts, err := worker.Run(ctx, 3, nil)
+			require.Error(t, err)
+			assert.Equal(t, 1, counts.Labeled)
+			assert.Equal(t, []string{"Purchase summary", "Purchase B"}, seen)
+			assert.Equal(t, 1, labelCount(t, st, first))
+			assert.Zero(t, labelCount(t, st, second))
+			assert.Zero(t, labelCount(t, st, third))
+			assert.Zero(t, labelCount(t, st, fourth))
+			fail = false
+			seen = nil
+			counts, err = worker.Run(t.Context(), 2, nil)
+			require.NoError(t, err)
+			assert.Equal(t, 2, counts.Labeled)
+			assert.Equal(t, []string{"Purchase B", "Purchase C"}, seen)
+			assert.Zero(t, labelCount(t, st, fourth), "retry remains bounded")
+			seen = nil
+			counts, err = worker.Run(t.Context(), 1, nil)
+			require.NoError(t, err)
+			assert.Equal(t, 1, counts.Labeled)
+			assert.Equal(t, []string{"Purchase D"}, seen)
+			counts, err = worker.Run(t.Context(), 3, nil)
+			require.NoError(t, err)
+			assert.Zero(t, counts.Requests)
+		})
+	}
+}
+
+func TestMailKindWorkerDurableUndecidedAndExplicitProgress(t *testing.T) {
+	st, cfg, _, first := mailKindFixture(t, true)
+	_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Notice B", "Second notice")
+	require.NoError(t, err)
+	requests := 0
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(strings.Replace(acceptedMailKind, `"noul":0.95`, `"noul":0.5`, 1)))
+	}))
+	defer provider.Close()
+	worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}
+	counts, err := worker.Run(t.Context(), 1, []int64{second})
+	require.NoError(t, err)
+	assert.Equal(t, 1, counts.Undecided)
+	ids, err := st.NextMailKindCandidatesContext(t.Context(), fingerprint(t, cfg), 2)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{first, second}, ids)
+	counts, err = worker.Run(t.Context(), 1, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, counts.Undecided)
+	counts, err = worker.Run(t.Context(), 1, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, counts.Undecided)
+	counts, err = worker.Run(t.Context(), 1, nil)
+	require.NoError(t, err)
+	assert.Zero(t, counts.Requests)
+	assert.Equal(t, 3, requests)
+}
+
+func TestMailKindWorkerSkipsExcludedOrUnavailableEvidence(t *testing.T) {
+	for _, mode := range []string{"credentials", "deterministic", "raw only", "empty body"} {
+		t.Run(mode, func(t *testing.T) {
+			st, cfg, _, id := mailKindFixture(t, true)
+			text, html := "", ""
+			switch mode {
+			case "credentials":
+				text = "Your sign-in code is 654321."
+			case "deterministic":
+				html = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"ORD-B"}</script>`
+			case "raw only":
+				require.NoError(t, st.UpsertMessageRaw(id, []byte("From: sender@example.test\r\nSubject: Purchase summary\r\n\r\nYour sign-in code is 654321.")))
+				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_bodies WHERE message_id=?`), id)
+				require.NoError(t, err)
+			}
+			if mode != "raw only" {
+				require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: text, Valid: true}, sql.NullString{String: html, Valid: true}))
+			}
+			requests := 0
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests++; _, _ = w.Write([]byte(acceptedMailKind)) }))
+			defer provider.Close()
+			counts, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
+			require.NoError(t, err)
+			if mode == "empty body" {
+				assert.Equal(t, 1, requests)
+				assert.Equal(t, 1, counts.Labeled)
+			} else {
+				assert.Zero(t, requests)
+				assert.Equal(t, 1, counts.Undecided)
+			}
+		})
+	}
+}
+
+func TestMailKindWorkerRejectsChangedEvidenceBeforeLabel(t *testing.T) {
+	st, cfg, _, id := mailKindFixture(t, true)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Changed body", Valid: true}, sql.NullString{}))
+		_, _ = w.Write([]byte(acceptedMailKind))
+	}))
+	defer provider.Close()
+	_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
+	require.ErrorIs(t, err, store.ErrMailKindStale)
+	assert.Zero(t, labelCount(t, st, id))
+	ids, err := st.NextMailKindCandidatesContext(t.Context(), fingerprint(t, cfg), 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, ids)
+}
+
+type revokeAfterRequest struct {
+	*store.Store
+
+	fingerprint string
+}
+
+func (s revokeAfterRequest) MailKindConsentEgressContext(ctx context.Context, fp string, dispatch func() error) (bool, error) {
+	allowed, err := s.Store.MailKindConsentEgressContext(ctx, fp, dispatch)
+	if err == nil && allowed {
+		_, err = s.RevokeMailKindConsentContext(ctx, s.fingerprint, "fixture", nil)
+	}
+	return allowed, err
+}
+func TestMailKindWorkerRevocationBlocksLabelAndRetry(t *testing.T) {
+	st, cfg, _, id := mailKindFixture(t, true)
+	fp := fingerprint(t, cfg)
+	for _, retry := range []bool{false, true} {
+		d, err := cfg.Disclosure()
+		require.NoError(t, err)
+		_, _, err = st.GrantMailKindConsentContext(t.Context(), d, "fixture", nil)
+		require.NoError(t, err)
+		requests := 0
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests++
+			if retry {
+				w.WriteHeader(http.StatusTooManyRequests)
+			} else {
+				_, _ = w.Write([]byte(acceptedMailKind))
+			}
+		}))
+		counts, err := (mailkindworker.Worker{Store: revokeAfterRequest{st, fp}, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
+		provider.Close()
+		require.ErrorIs(t, err, mailkindworker.ErrConsentRequired)
+		assert.Equal(t, 1, requests)
+		assert.Zero(t, counts.Labeled)
+		assert.Zero(t, labelCount(t, st, id))
+	}
+}
+
+func TestMailKindWorkerWriteAdmissionFailureLeavesProgress(t *testing.T) {
+	st, cfg, _, id := mailKindFixture(t, true)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(acceptedMailKind)) }))
+	defer provider.Close()
+	worker := mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL, BeginMutation: func(context.Context) (func(), error) { return nil, errors.New("fixture busy") }}
+	_, err := worker.Run(t.Context(), 1, nil)
+	require.ErrorContains(t, err, "fixture busy")
+	ids, err := st.NextMailKindCandidatesContext(t.Context(), fingerprint(t, cfg), 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, ids)
+}

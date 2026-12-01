@@ -3917,7 +3917,10 @@ func (s *Store) reconcileMessageLabelsTxContext(
 	ctx context.Context, tx *loggedTx, messageID int64, labelIDs []int64, replace bool,
 ) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT label_id FROM message_labels WHERE message_id = ?
+		SELECT ml.label_id, EXISTS (
+            SELECT 1 FROM labels l WHERE l.id = ml.label_id
+            AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%'
+        ) FROM message_labels ml WHERE ml.message_id = ?
 	`, messageID)
 	if err != nil {
 		return false, err
@@ -3925,14 +3928,19 @@ func (s *Store) reconcileMessageLabelsTxContext(
 
 	existing := make(map[int64]struct{})
 	var existingIDs []int64
+	preserved := make(map[int64]struct{})
 	for rows.Next() {
 		var labelID int64
-		if err := rows.Scan(&labelID); err != nil {
+		var localKind bool
+		if err := rows.Scan(&labelID, &localKind); err != nil {
 			_ = rows.Close()
 			return false, err
 		}
 		existing[labelID] = struct{}{}
 		existingIDs = append(existingIDs, labelID)
+		if replace && localKind {
+			preserved[labelID] = struct{}{}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -3942,7 +3950,7 @@ func (s *Store) reconcileMessageLabelsTxContext(
 		return false, err
 	}
 
-	desired := make(map[int64]struct{}, len(labelIDs))
+	desired := preserved
 	for _, labelID := range labelIDs {
 		desired[labelID] = struct{}{}
 	}
@@ -3982,7 +3990,9 @@ func (s *Store) reconcileMessageLabelsTxContext(
 
 func replaceMessageLabelsTx(tx querier, messageID int64, labelIDs []int64) error {
 	_, err := tx.Exec(`
-		DELETE FROM message_labels WHERE message_id = ?
+		DELETE FROM message_labels WHERE message_id = ? AND NOT EXISTS (
+ SELECT 1 FROM labels l WHERE l.id = message_labels.label_id
+ AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')
 	`, messageID)
 	if err != nil {
 		return err
@@ -3996,6 +4006,7 @@ func replaceMessageLabelsTx(tx querier, messageID int64, labelIDs []int64) error
 		totalRows:    len(labelIDs),
 		valuesPerRow: 2,
 		prefix:       "INSERT INTO message_labels (message_id, label_id) VALUES ",
+		suffix:       " ON CONFLICT (message_id, label_id) DO NOTHING",
 	}, func(start, end int) ([]string, []any) {
 		values := make([]string, end-start)
 		args := make([]any, 0, (end-start)*2)

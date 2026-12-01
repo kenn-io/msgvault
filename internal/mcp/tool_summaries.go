@@ -23,6 +23,8 @@ func securityPolicyFor(class toolSecurityClass, opts ServeOptions) securityPolic
 		return securityPolicy{"profile_write", "--allow-profile-writes", opts.AllowProfileWrites}
 	case toolSecurityIdentityDecision:
 		return securityPolicy{"identity_decision", "--allow-identity-decisions", opts.AllowIdentityDecisions}
+	case toolSecurityMailKind:
+		return securityPolicy{"mail_kind", "--allow-mail-kind", opts.AllowMailKind}
 	case toolSecurityIdentityScoring:
 		return securityPolicy{"identity_scoring", "--allow-identity-scoring", opts.AllowIdentityScoring}
 	case toolSecurityPersonMerge:

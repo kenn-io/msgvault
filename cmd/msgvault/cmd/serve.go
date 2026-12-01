@@ -45,6 +45,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/mailkind"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -5211,4 +5212,48 @@ func (a *storeAPIAdapter) BeginChangedMessagesReadSnapshotContext(ctx context.Co
 
 func (a *storeAPIAdapter) PersonInSources(ctx context.Context, participants, sources []int64) (bool, error) {
 	return a.store.PersonInSources(ctx, participants, sources)
+}
+
+func (a *storeAPIAdapter) GrantMailKindConsentContext(ctx context.Context, disclosure mailkind.Disclosure, actor string, gate func(context.Context) (func(), error)) (*store.ProviderConsent, bool, error) {
+	return a.store.GrantMailKindConsentContext(ctx, disclosure, actor, gate)
+}
+
+func (a *storeAPIAdapter) RevokeMailKindConsentContext(ctx context.Context, fingerprint, actor string, gate func(context.Context) (func(), error)) (bool, error) {
+	return a.store.RevokeMailKindConsentContext(ctx, fingerprint, actor, gate)
+}
+
+func (a *storeAPIAdapter) HasMailKindConsentContext(ctx context.Context, fingerprint string) (bool, error) {
+	return a.store.HasMailKindConsentContext(ctx, fingerprint)
+}
+
+func (a *storeAPIAdapter) ListActiveMailKindConsentsContext(ctx context.Context) ([]string, error) {
+	return a.store.ListActiveMailKindConsentsContext(ctx)
+}
+
+func (a *storeAPIAdapter) MailKindConsentEgressContext(ctx context.Context, fingerprint string, dispatch func() error) (bool, error) {
+	return a.store.MailKindConsentEgressContext(ctx, fingerprint, dispatch)
+}
+
+func (a *storeAPIAdapter) BeginMailKindBatchContext(ctx context.Context) (func(), error) {
+	return a.store.BeginMailKindBatchContext(ctx)
+}
+
+func (a *storeAPIAdapter) CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, gate func(context.Context) (func(), error)) error {
+	return a.store.CompleteMailKindCandidateContext(ctx, fingerprint, id, gate)
+}
+
+func (a *storeAPIAdapter) ListMailKindCandidatesContext(ctx context.Context, limit int, ids []int64) ([]int64, error) {
+	return a.store.ListMailKindCandidatesContext(ctx, limit, ids)
+}
+
+func (a *storeAPIAdapter) NextMailKindCandidatesContext(ctx context.Context, fingerprint string, limit int) ([]int64, error) {
+	return a.store.NextMailKindCandidatesContext(ctx, fingerprint, limit)
+}
+
+func (a *storeAPIAdapter) MailKindInputContext(ctx context.Context, id int64) (mailkind.Input, string, error) {
+	return a.store.MailKindInputContext(ctx, id)
+}
+
+func (a *storeAPIAdapter) ApplyMailKindLabelContext(ctx context.Context, fingerprint string, id int64, token, kind string, gate func(context.Context) (func(), error)) (bool, error) {
+	return a.store.ApplyMailKindLabelContext(ctx, fingerprint, id, token, kind, gate)
 }

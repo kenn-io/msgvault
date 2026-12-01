@@ -79,6 +79,8 @@ type Store struct {
 	// The daemon owns one Store. Consent changes wait for in-flight provider
 	// requests, without holding an archive transaction during network I/O.
 	personMatchConsentMu       sync.RWMutex
+	mailKindConsentMu          sync.RWMutex
+	mailKindRunMu              sync.Mutex
 	conversationPolicyMu       sync.RWMutex
 	conversationPolicyLockPath string
 

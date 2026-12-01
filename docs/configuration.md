@@ -85,6 +85,45 @@ provider keys alone never turns on processing.
   exact consent, request limits, and the persistent suppression key.
 - [Vector search](usage/vector-search.md): text, person, and visual indexes.
 
+## Mail kind classification
+
+Not in the latest release yet. Classification is disabled by default and runs
+only when you explicitly request a batch. The daemon sends the sender domain,
+a subject of at most 256 characters, an authored text excerpt of at most 1500
+characters, and attachment counts by MIME type to the fixed Jev endpoint.
+URLs, email local parts, and digit runs of four or more are masked before
+truncation. Recipients, attachment names and bytes, and raw HTML are excluded.
+Detected credentials and deterministic transactional records are skipped.
+
+```toml
+[mail.kind_classification]
+enabled = true
+provider = "jev"
+credential_env = "TYPESAFE_API_KEY"
+retention_declaration = "Your reviewed provider retention terms"
+batch_size = 20
+minimum_transactional = 0.9
+minimum_choice_probability = 0.8
+```
+
+The endpoint is `https://api.typesafe.ai/v1/systemone`, and the pinned model is
+`jev-1.13.0`. Keep its credential in the daemon's environment. The retention
+declaration records the terms you reviewed; msgvault cannot enforce a remote
+provider's retention policy. Batch size is 1–100. Thresholds can be raised up
+to 1, but cannot be lowered below the defaults.
+
+Run `msgvault mail kind status` and review the disclosure before granting its
+exact fingerprint with `msgvault mail kind consent <disclosure-fingerprint>`.
+Changing the packet policy, provider, model, credential reference, retention
+terms, questions, or thresholds requires new consent. Each provider attempt,
+including retries, checks consent again. Status lists active grant fingerprints
+even after configuration changes or classification is disabled; use
+`msgvault mail kind revoke <disclosure-fingerprint>` to withdraw each one.
+
+See the [mail commands](cli-reference.md#mail-kind) for classification and
+retry behavior. Labels are advisory local guesses and never verify a sender,
+payment, purchase, or extracted record. Nothing runs during sync or on a schedule.
+
 ## People identity scoring
 
 Identity scoring is disabled by default. You start each batch manually and

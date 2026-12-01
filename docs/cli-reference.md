@@ -7313,3 +7313,38 @@ sessions bill per request. Check current
 [Google pricing](https://developers.google.com/maps/billing-and-pricing/pricing)
 and
 [session pricing](https://developers.google.com/maps/documentation/places/web-service/session-pricing).
+
+## mail kind
+
+Not in the latest release yet. These commands manage optional, consented
+transactional-mail classification through the daemon:
+
+```bash
+msgvault mail kind status [--json]
+msgvault mail kind consent <disclosure-fingerprint> [--json]
+msgvault mail kind classify [--limit 20] [--message-id 101,102] [--json]
+msgvault mail kind revoke <disclosure-fingerprint> [--json]
+```
+
+[Configure the provider and disclosure](configuration.md#mail-kind-classification)
+before granting consent. Status shows all active grant fingerprints, including
+older policies that can still be revoked. Granting the same active disclosure
+again is idempotent. Revocation preserves audit history and existing labels.
+
+Classification applies `mv:kind/<kind>` local `auto` labels only when the
+transactional and chosen-kind probabilities both pass their configured
+thresholds. Search them with `msgvault search "label:mv:kind/receipt"`. Existing
+kind labels are retained, including across provider tag reconciliation.
+
+The default batch size is 20; `--limit` must be positive and no greater than
+the configured batch size (at most 100). Without explicit IDs, batches walk
+archive message IDs in ascending order. Completed skips and below-threshold
+decisions advance the scan. The first failed or interrupted candidate stops
+the batch; an ordinary retry resumes with that candidate and the remaining
+mail. Successful labels remain durable. A changed existing message can be
+retried with `--message-id`; explicit IDs do not advance automatic progress.
+Only one classification batch runs at a time in the daemon.
+
+Output contains counts and an advisory warning, without message content or
+provider prose. A stopped batch reports a blocker and exits unsuccessfully.
+Classification never changes archived message content or provider tags.

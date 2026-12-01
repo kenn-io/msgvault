@@ -2441,3 +2441,14 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 	requirements.NoError(err)
 	checkRelated(&target)
 }
+
+func TestStore_ReplaceMessageLabelsPreservesLocalMailKind(t *testing.T) {
+	f := storetest.New(t)
+	messageID := f.CreateMessage("mail-kind-sync")
+	labels := f.EnsureLabels(map[string]string{"INBOX": "Inbox"}, "system")
+	addLocalMailKindLabelForTest(t, f.Store, messageID, "receipt")
+
+	require.NoError(t, f.Store.ReplaceMessageLabels(messageID, []int64{labels["INBOX"]}))
+	assertLocalMailKindLabel(t, f.Store, messageID)
+	f.AssertMessageHasLabel(messageID, labels["INBOX"])
+}
