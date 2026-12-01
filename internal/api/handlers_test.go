@@ -1674,6 +1674,7 @@ func TestHandleCLIDeduplicatePlanReturnsItems(t *testing.T) {
 		},
 	}
 	srv := newCLIHandlerTestServer(st)
+	srv.archiveUpgradePendingFunc = func() bool { return true }
 
 	body := strings.NewReader(`{"plan_protocol":"explicit-backfill-v1","account":"alice@example.com","prefer":"gmail,mbox","content_hash":true,"delete_dups_from_source_server":true}`)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/deduplicate/plan", body)
@@ -1682,6 +1683,7 @@ func TestHandleCLIDeduplicatePlanReturnsItems(t *testing.T) {
 	srv.Router().ServeHTTP(resp, req)
 
 	require.Equal(http.StatusOK, resp.Code, "status: %s", resp.Body.String())
+	assert.Equal("pending", resp.Header().Get("X-Msgvault-Archive-Upgrade"))
 	assert.Equal(CLIDeduplicatePlanRequest{
 		PlanProtocol:               "explicit-backfill-v1",
 		Account:                    "alice@example.com",
