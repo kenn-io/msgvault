@@ -319,12 +319,12 @@ func ImportMbox(
 
 	var runErr error
 
-	stopCancelled := func() bool {
+	stopCancelled := func() {
 		summary.FinalOffset = lastCheckpointOffset
 		summary.Duration = time.Since(start)
 		if syncID == 0 && lastCheckpointOffset > offset {
 			if runErr = startRun(); runErr != nil {
-				return true
+				return
 			}
 		}
 		if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
@@ -332,7 +332,6 @@ func ImportMbox(
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
 		}
-		return true
 	}
 
 	// flushPending writes the buffered batch and returns true when the
@@ -378,7 +377,8 @@ func ImportMbox(
 
 		for _, p := range pending {
 			if ctx.Err() != nil {
-				return stopCancelled()
+				stopCancelled()
+				return true
 			}
 
 			cp.MessagesProcessed++
@@ -445,7 +445,8 @@ func ImportMbox(
 								// A cancelled label write must not move the offset
 								// past this message; the next run retries it.
 								if ctx.Err() != nil {
-									return stopCancelled()
+									stopCancelled()
+									return true
 								}
 								log.Warn("failed to add labels to existing message",
 									"source_message_id", p.SourceMsg, "error", err)

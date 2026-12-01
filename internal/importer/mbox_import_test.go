@@ -261,7 +261,7 @@ func TestImportMbox_UnchangedAndChangedLabels(t *testing.T) {
 			assert.Equal(t, 2, runs)
 			var labels int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&labels))
-			assert.Greater(t, labels, 0)
+			assert.Positive(t, labels)
 
 			opts.Labels = append(opts.Labels, "later")
 			_, err = ImportMbox(t.Context(), st, path, opts)
@@ -306,7 +306,7 @@ func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
 	assert.False(t, summary.WasResumed)
 	assert.Equal(t, int64(1), summary.MessagesSkipped)
 	_, err = st.GetLatestCheckpointedSyncByType(t.Context(), summary.SourceID, "import-mbox")
-	assert.ErrorIs(t, err, store.ErrSyncRunNotFound)
+	require.ErrorIs(t, err, store.ErrSyncRunNotFound)
 	var runs int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 	assert.Equal(t, 3, runs)
