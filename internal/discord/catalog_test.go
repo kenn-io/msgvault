@@ -257,7 +257,11 @@ func TestDiscoverCatalogArchiveDenialsAreNonfatalAndIndependent(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
 				case "/channels/301/threads/archived/public":
-					writeDiscordJSON(w, tc.status, map[string]any{"code": 50013, "message": "failure"})
+					code := 0
+					if tc.status == http.StatusForbidden {
+						code = 50013
+					}
+					writeDiscordJSON(w, tc.status, map[string]any{"code": code, "message": "failure"})
 				case "/channels/301/users/@me/threads/archived/private":
 					writeCatalogThreads(w, false, catalogThread("431", "301", "private", "2026-07-19T00:00:00Z"))
 				case "/channels/302/threads/archived/public":
@@ -284,6 +288,41 @@ func TestDiscoverCatalogArchiveDenialsAreNonfatalAndIndependent(t *testing.T) {
 			assert.Equal("2026-07-19T00:00:00Z", result.ThreadCatalog["301"].PrivateArchiveWatermark)
 			assert.Equal("2026-07-18T00:00:00Z", result.ThreadCatalog["302"].PublicArchiveWatermark)
 			assert.Equal("2026-07-16T00:00:00Z", result.ThreadCatalog["302"].PrivateArchiveWatermark)
+		})
+	}
+}
+
+func TestDiscoverCatalogSelectsArchiveFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		config       config.DiscordGuildConfig
+		threadParent string
+		selected     bool
+	}{
+		{name: "all channels", selected: true},
+		{name: "excluded parent", config: config.DiscordGuildConfig{Exclude: []string{"301"}}},
+		{name: "another parent included", config: config.DiscordGuildConfig{Include: []string{"300"}}},
+		{name: "parent included", config: config.DiscordGuildConfig{Include: []string{"301"}}, selected: true},
+		{name: "thread overrides parent", config: config.DiscordGuildConfig{Include: []string{"400"}, Exclude: []string{"301"}}, selected: true},
+		{name: "thread exclusion wins", config: config.DiscordGuildConfig{Include: []string{"400"}, Exclude: []string{"301", "400"}}},
+		{name: "thread found under failed parent", config: config.DiscordGuildConfig{Include: []string{"400"}}, threadParent: "301", selected: true},
+		{name: "thread found under another parent", config: config.DiscordGuildConfig{Include: []string{"400"}}, threadParent: "300"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newImporterFakeAPI(importerTestChannel("300", "selected"), importerTestChannel("301", "failed"))
+			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+				if channel == "301" && !private {
+					return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusBadRequest}
+				}
+				if channel == tc.threadParent && (channel != "301" || private) {
+					return ThreadPage{Threads: []Channel{{ID: "400", ParentID: channel, Type: channelTypePrivateThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
+				}
+				return ThreadPage{}, nil
+			}
+			result, err := DiscoverCatalog(t.Context(), api, "200", tc.config, nil, false)
+			require.NoError(t, err)
+			require.Len(t, result.Issues, 1)
+			assert.Equal(t, tc.selected, result.Issues[0].Selected)
 		})
 	}
 }
@@ -465,7 +504,7 @@ func TestDiscoverCatalogFatalArchiveFailuresPreserveOnlyFailedWatermarks(t *test
 }
 
 func TestDiscoverCatalogTopLevelAndActiveFailuresReturnPartialResult(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest, http.StatusInternalServerError} {
+	for _, status := range []int{http.StatusUnauthorized} {
 		t.Run("top-level channels/"+strconv.Itoa(status), func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)

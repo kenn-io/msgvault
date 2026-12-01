@@ -3901,7 +3901,7 @@ func TestHandleSourceStatus(t *testing.T) {
 	assert.NotEmpty(got.LastSuccessfulSync.ItemErrors[0].CreatedAt, "LastSuccessfulSync.ItemErrors[0].CreatedAt")
 }
 
-func TestHandleSourceStatusPartialRunIsNotLastGood(t *testing.T) {
+func TestHandleSourceStatusUsesLastErrorFreeRun(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 	source, err := st.GetOrCreateSource("discord", "200")

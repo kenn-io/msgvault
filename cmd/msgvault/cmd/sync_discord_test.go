@@ -190,7 +190,7 @@ func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T
 		warnings []string
 		errors   bool
 	}{
-		{name: "forbidden", paths: []string{"/users/@me/threads/archived/private", "/messages"}, status: http.StatusForbidden, warnings: []string{"Private archived threads unavailable", "Container inaccessible"}},
+		{name: "forbidden", paths: []string{"/users/@me/threads/archived/private", "/messages"}, status: http.StatusForbidden, warnings: []string{"Private archived threads unavailable", "Container inaccessible", testDiscordChannel}},
 		{name: "messages", paths: []string{"/messages"}, status: http.StatusBadRequest, warnings: []string{"Container sync failed", "general (" + testDiscordChannel + ")"}, errors: true},
 		{name: "archive", paths: []string{"/threads/archived/public"}, status: http.StatusBadRequest, warnings: []string{"Public archived threads unavailable", "general (" + testDiscordChannel + ")"}, errors: true},
 	} {
@@ -213,7 +213,6 @@ func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T
 			for _, warning := range tc.warnings {
 				assert.Contains(t, output.String(), warning)
 			}
-			assert.Contains(t, output.String(), testDiscordChannel)
 			assert.Contains(t, output.String(), fmt.Sprintf("HTTP %d", tc.status))
 			if tc.errors {
 				assert.Contains(t, output.String(), "Errors: 1")
