@@ -42,14 +42,15 @@ func TestValidateInstructionText(t *testing.T) {
 		{"empty", InstructionText{Kind: InstructionKindOther}, "text-length"},
 		{"semicolon", InstructionText{Kind: InstructionKindOther, Text: "use bullets; be brief"}, "multiple-statements"},
 		{"newline", InstructionText{Kind: InstructionKindOther, Text: "be brief\nuse bullets"}, "multiple-statements"},
-		{"example", InstructionText{Kind: InstructionKindOther, Text: "use e.g. bullets"}, "multiple-statements"},
+		{"example", InstructionText{Kind: InstructionKindOther, Text: "use e.g. bullets"}, ""},
 		{"value required", InstructionText{Kind: InstructionKindAddressAs, Text: "call me Vee"}, "value-required"},
 		{"value long", InstructionText{Kind: InstructionKindAddressAs, Text: "call me Vee", ValueText: strings.Repeat("界", 65)}, "value-length"},
 		{"channel", InstructionText{Kind: InstructionKindPreferChannel, Text: "prefer fax", ValueText: "fax"}, "unknown-channel"},
 		{"scope", InstructionText{Kind: InstructionKindAvoidAddress, Text: "avoid work email"}, "scope-required"},
 		{"order", InstructionText{Kind: InstructionKindTiming, Text: "no calls before 9am", ValidFrom: now, ValidUntil: &now}, "validity-order"},
 		{"too far", InstructionText{Kind: InstructionKindTiming, Text: "no calls before 9am", ValidFrom: now, ValidUntil: new(now.Add(184 * 24 * time.Hour))}, "valid-until-too-far"},
-		{"expansion", InstructionText{Kind: InstructionKindOther, Text: "please cc bob@example.com"}, "instruction-expands-delivery"},
+		{"nul text", InstructionText{Kind: InstructionKindOther, Text: "a\x00b"}, "nul-character"},
+		{"nul value", InstructionText{Kind: InstructionKindOther, Text: "c", ValueText: "a\x00b"}, "nul-character"},
 		{"address as", InstructionText{Kind: InstructionKindAddressAs, Text: "call me Vee", ValueText: "Vee"}, ""},
 		{"prefer channel", InstructionText{Kind: InstructionKindPreferChannel, Text: "text me", ValueText: "sms"}, ""},
 		{"avoid channel", InstructionText{Kind: InstructionKindAvoidChannel, Text: "no phone calls", ValueText: "phone"}, ""},
@@ -74,72 +75,10 @@ func TestValidateInstructionText(t *testing.T) {
 	}
 }
 
-func TestInstructionExpandsDeliveryNearMisses(t *testing.T) {
-	for _, text := range []string{"call me Vee", "text me, don't call", "no email before 9am", "access the document", "avoid alice@example.com", "avoid 1234567890"} {
-		scope := "alice@example.com"
-		if strings.Contains(text, "1234567890") {
-			scope = "1234567890"
-		}
-		assert.False(t, InstructionExpandsDelivery(text, scope), text)
-	}
-	for _, text := range []string{"you can send it to my assistant", "loop in alice", "CC alice", "bcc alice", "forward this message", "copy in alice", "also email alice", "on my behalf", "use bob@example.com", "call 1234567890"} {
-		assert.True(t, InstructionExpandsDelivery(text, "alice@example.com"), text)
-	}
-}
-
-func TestInstructionExpandsDeliveryIgnoresDigitsInsideScopedEmail(t *testing.T) {
-	assert.False(t, InstructionExpandsDelivery("avoid alice1234567@example.com", "alice1234567@example.com"))
-	assert.True(t, InstructionExpandsDelivery("avoid alice1234567@example.com and 1234567890", "alice1234567@example.com"))
-}
-
-func TestValidateInstructionTextIgnoresScopedUsernameDigits(t *testing.T) {
-	tests := []struct {
-		name, text, wantReason string
-	}{
-		{name: "scoped username", text: "avoid alice1234567"},
-		{name: "unrelated phone number", text: "avoid alice1234567 and 1234567890", wantReason: "instruction-expands-delivery"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateInstructionText(InstructionText{
-				Kind: InstructionKindOther, Text: tt.text, ScopeAddress: "alice1234567",
-			})
-			if tt.wantReason == "" {
-				assert.Nil(t, err)
-				return
-			}
-			require.NotNil(t, err)
-			assert.Equal(t, tt.wantReason, err.Reason)
-		})
-	}
-}
-
-func TestInstructionExpandsDeliveryIgnoresScopedEmailForLexicon(t *testing.T) {
-	tests := []struct {
-		name, text, scopeAddress string
-		want                     bool
-	}{
-		{name: "cc local part", text: "avoid cc@example.com", scopeAddress: "cc@example.com", want: false},
-		{name: "bcc local part", text: "avoid bcc@example.com", scopeAddress: "bcc@example.com", want: false},
-		{name: "sentence punctuation", text: "avoid cc@example.com.", scopeAddress: "cc@example.com", want: false},
-		{name: "unrelated delivery keyword", text: "avoid cc@example.com and cc Alex", scopeAddress: "cc@example.com", want: true},
-		{name: "different scoped address", text: "avoid cc@example.com", scopeAddress: "alice@example.com", want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, InstructionExpandsDelivery(tt.text, tt.scopeAddress))
-		})
-	}
-}
-
-func TestInstructionValidationNormalizesBeforeLengthAndRecognizesOwnPhone(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
+func TestInstructionValidationNormalizesBeforeLength(t *testing.T) {
 	failure := ValidateInstructionText(InstructionText{Kind: InstructionKindOther, Text: strings.Repeat("ﬃ", 100)})
-	require.NotNil(failure)
-	assert.Equal("text-length", failure.Reason)
-	assert.False(InstructionExpandsDelivery("avoid +16045550123", "+16045550123"))
-	assert.True(InstructionExpandsDelivery("avoid +16045550124", "+16045550123"))
+	require.NotNil(t, failure)
+	assert.Equal(t, "text-length", failure.Reason)
 }
 
 func TestInstructionNormalizationIdentityProperty(t *testing.T) {

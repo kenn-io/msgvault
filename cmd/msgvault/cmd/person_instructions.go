@@ -233,9 +233,8 @@ func newInstructionDecisionCommand(action personfacts.InstructionAction, jsonOut
 		command.Flags().StringVar(&kind, "kind", "", "Edit instruction kind")
 		command.Flags().StringVar(&text, "text", "", "Edit instruction text")
 		command.Flags().StringVar(&value, "value", "", "Edit instruction value")
-	} else {
-		command.Flags().StringVar(&reason, "reason", "", "Reason for the decision")
 	}
+	command.Flags().StringVar(&reason, "reason", "", "Reason for the decision")
 	return command
 }
 func writeInstructionCLIList(cmd *cobra.Command, body []byte, jsonOutput bool) error {
@@ -257,6 +256,9 @@ func writeInstructionCLIRows(cmd *cobra.Command, rows []store.PersonInstruction)
 	}
 	for _, row := range rows {
 		scope := personInstructionScopeLabel(row.ScopeKey)
+		if row.ScopeMissing {
+			scope += " (missing)"
+		}
 		if _, err := fmt.Fprintf(writer, "%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", row.ID, row.Revision, row.PersonID, textutil.SanitizeTerminal(scope), row.Kind, row.Status, row.ReviewState, textutil.SanitizeTerminal(row.ValueText), textutil.SanitizeTerminal(row.Text)); err != nil {
 			return fmt.Errorf("write instruction table row %d: %w", row.ID, err)
 		}

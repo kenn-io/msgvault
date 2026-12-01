@@ -10,8 +10,9 @@ person asked for. An owner's rule about managing their own work belongs elsewher
 
 Instructions narrow how you communicate. They never authorize sending, adding
 recipients, forwarding, or using another address. A delivery policy must authorize
-any send separately. The validator rejects delivery-expanding language and unrelated
-addresses or phone numbers.
+any send separately. Saving text does not grant permission to act on it; the ledger
+does not classify natural language as delivery authorization. Contact scope must
+still refer to a current contact point belonging to the person.
 
 ## Record an instruction
 
@@ -63,9 +64,13 @@ revision with `--revision` when deciding. A change since that read returns
 Owner-entered instructions become active immediately. Confirmation can edit
 kind, text, and value and clears the review marker. Marking an instruction
 unsure keeps it active and puts it in the review queue. Reject and revoke end
-an active instruction. Terminal history cannot be confirmed back into use.
+an active instruction. Ending a replacement does not reinstate the instruction it
+superseded. Terminal history cannot be confirmed back into use.
 Confirmation can suggest saving a nickname or selecting a primary channel;
 those suggestions are advisory and the CLI never applies them.
+
+Instructions whose contact scope is missing or retired also appear in review,
+even after confirmation. CLI output marks their scope as `(missing)`.
 
 Extraction proposals and evidence healing are outside this owner-only phase.
 
@@ -73,7 +78,7 @@ Extraction proposals and evidence healing are outside this owner-only phase.
 
 Use `--until YYYY-MM-DD` for a temporary instruction. The date is interpreted at
 midnight UTC, must be in the future, and may be no more than 183 days away.
-Expired instructions disappear from the default list when read, even without a
+Expired instructions disappear from the default list and review queue when read, even without a
 background worker. The stored lifecycle status can still be `active`. Adding the
 same instruction again, or confirming an edited instruction into its key, records an expiry event
 for the ended active row before using that key. The old row remains in history.

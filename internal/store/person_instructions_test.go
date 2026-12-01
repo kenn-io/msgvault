@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -125,11 +126,28 @@ func TestAddInstructionRejectsForeignContactPoint(t *testing.T) {
 	require.ErrorIs(err, store.ErrInstructionInvalid)
 	assert.ErrorContains(err, "unsupported-target")
 }
-func TestAddInstructionRejectsExpansion(t *testing.T) {
+func TestAddInstructionPreservesRestrictiveWording(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
-	_, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindOther, Text: "please cc bob@example.com", Actor: "owner"})
-	require.ErrorIs(t, err, store.ErrInstructionInvalid)
+	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+	for _, input := range []store.PersonInstructionInput{
+		{Kind: personfacts.InstructionKindOther, Text: "Do not cc anyone"},
+		{Kind: personfacts.InstructionKindAddressAs, Text: "Call me CC", ValueText: "CC"},
+		{Kind: personfacts.InstructionKindFormat, Text: "Use e.g. bullets"},
+	} {
+		input.PersonID, input.Actor = alice.ID, "owner"
+		row, err := st.AddPersonInstructionContext(t.Context(), input)
+		require.NoError(t, err)
+		assert.Equal(t, input.Text, row.Text)
+		assert.Equal(t, input.ValueText, row.ValueText)
+	}
+	for _, input := range []store.PersonInstructionInput{
+		{Kind: personfacts.InstructionKindOther, Text: "c", ValueText: "a\x00b"},
+		{Kind: personfacts.InstructionKindOther, Text: "b\x00c", ValueText: "a"},
+	} {
+		input.PersonID, input.Actor = alice.ID, "owner"
+		_, err := st.AddPersonInstructionContext(t.Context(), input)
+		require.ErrorIs(t, err, store.ErrInstructionInvalid)
+	}
 }
 
 func TestAddPersonInstructionSeparatesContactServiceAndScope(t *testing.T) {
@@ -218,6 +236,16 @@ func TestAddAddressAsSupersedesPrevious(t *testing.T) {
 	require.NoError(err)
 	require.Len(rows, 1)
 	assert.Equal(second.ID, rows[0].ID)
+	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
+		InstructionID: second.ID, ExpectedRevision: second.Revision, Action: personfacts.InstructionActionReject, Actor: "owner",
+	})
+	require.NoError(err)
+	rows, err = st.ListPersonInstructionsContext(t.Context(), alice.ID, store.PersonInstructionFilter{})
+	require.NoError(err)
+	assert.Empty(rows, "ending the replacement does not reinstate an instruction the owner superseded")
+	old, err = st.GetPersonInstructionContext(t.Context(), first.ID)
+	require.NoError(err)
+	assert.Equal(personfacts.InstructionStatusSuperseded, old.Status)
 }
 func TestAddInstructionAfterRevokeCreatesNewRow(t *testing.T) {
 	st := testutil.NewTestStore(t)
@@ -274,5 +302,50 @@ func TestInstructionConfirmDoesNotReviveTerminalReviewedRows(t *testing.T) {
 				assert.Equal(0, instructionEventCount(t, st, row.ID, "confirm"))
 			})
 		}
+	}
+}
+
+// Expiry is materialized here as elapsed time, without waiting for wall-clock time.
+func TestInstructionReviewExcludesExpiredAndIncludesMissingScopes(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted=%v", removed), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+			until := time.Now().UTC().Add(time.Hour)
+			expired, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{
+				PersonID: alice.ID, Kind: personfacts.InstructionKindTiming, Text: "No calls before 9am", ValidUntil: &until, Actor: "owner",
+			})
+			require.NoError(t, err)
+			_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
+				InstructionID: expired.ID, ExpectedRevision: expired.Revision, Action: personfacts.InstructionActionUnsure, Actor: "owner",
+			})
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), expired.ID)
+			require.NoError(t, err)
+			point, err := st.AddPersonContactPointContext(t.Context(), alice.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "work@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(t, err)
+			scoped, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{
+				PersonID: alice.ID, Kind: personfacts.InstructionKindAvoidAddress, ContactPointID: &point.Envelope.ID, Text: "Do not use work email", Actor: "owner",
+			})
+			require.NoError(t, err)
+			_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
+				InstructionID: scoped.ID, ExpectedRevision: scoped.Revision, Action: personfacts.InstructionActionConfirm, Actor: "owner",
+			})
+			require.NoError(t, err)
+			if removed {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_contact_points WHERE id=?`), point.Envelope.ID)
+			} else {
+				err = st.SupersedePersonContactPointContext(t.Context(), alice.ID, point.Envelope.ID, nil)
+			}
+			require.NoError(t, err)
+			queue, err := st.ListPersonInstructionReviewContext(t.Context(), 1)
+			require.NoError(t, err)
+			require.Len(t, queue, 1)
+			assert.Equal(t, scoped.ID, queue[0].ID)
+			assert.True(t, queue[0].ScopeMissing)
+			assert.Equal(t, personfacts.InstructionReviewNone, queue[0].ReviewState)
+		})
 	}
 }
