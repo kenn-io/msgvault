@@ -228,8 +228,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 
 	checkpointBlocked := false
 	flagLabelIDs := make(map[string]int64)
-	for boxIndex := 0; boxIndex < len(mailboxes); boxIndex++ {
-		mailbox := mailboxes[boxIndex]
+	for boxIndex, mailbox := range mailboxes {
 		labelID, err := st.EnsureLabel(ownershipCtx, source.ID, mailbox.Label, mailbox.Label, "user")
 		if err != nil {
 			failSync(err.Error())
