@@ -793,7 +793,8 @@ unsaved changes. Leaving Settings or reloading the page prompts you first when
 either the bar or one of those forms has unsaved edits; switching categories
 keeps the bar's edits but drops unsaved edits in those forms. After a save that
 needs a restart, select **Restart now** in Settings. The page reconnects when
-msgvault starts again; if an API key protects it, sign in again.
+msgvault starts again; if an API key protects it, sign in again. If msgvault
+doesn't come back, start it on its computer and reload the page.
 
 Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault

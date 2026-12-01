@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -146,7 +145,10 @@ Output:
 				lv := slog.LevelDebug
 				levelOverride = &lv
 			}
-			levelString := cmp.Or(inv.options.logLevel, inv.cfg.Log.Level)
+			levelString := inv.options.logLevel
+			if levelString == "" {
+				levelString = inv.cfg.Log.Level
+			}
 			if err := logging.ValidateLevel(levelString); err != nil {
 				return err
 			}

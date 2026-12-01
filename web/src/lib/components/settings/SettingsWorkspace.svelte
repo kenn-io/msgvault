@@ -116,13 +116,15 @@
   onDestroy(() => restartController.abort());
 
   async function restartDaemon() {
+    const restartWaitMs = 35 * 60_000;
     restarting = true;
     restartError = '';
     const signal = restartController.signal;
     try {
       const result = await generatedRestartDaemon({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
       if (!result.response.ok) throw new Error(apiErrorMessage(result.error, "Couldn't restart msgvault."));
-      while (!signal.aborted) {
+      const deadline = Date.now() + restartWaitMs;
+      while (!signal.aborted && Date.now() < deadline) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1000);
           const abort = () => { clearTimeout(timer); reject(signal.reason); };
@@ -138,6 +140,7 @@
           // The daemon is draining or starting.
         }
       }
+      if (!signal.aborted) restartError = "msgvault didn't come back. On the computer running msgvault, restart its service or run msgvault serve, then reload this page.";
     } catch (cause) {
       if (!signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {

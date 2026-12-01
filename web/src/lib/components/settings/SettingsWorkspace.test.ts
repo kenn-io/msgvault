@@ -247,6 +247,21 @@ it('keeps polling beyond two minutes while the old server reports pending change
   expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(2);
 });
 
+it('offers recovery when msgvault does not come back', async () => {
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    if (new URL(request.url).pathname === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  vi.setSystemTime(Date.now() + 35 * 60_000);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.getByText(/msgvault didn't come back/)).toBeDefined();
+  expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 it('shows a restart failure and allows retry', async () => {
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
     if (new URL(request.url).pathname === '/api/v1/daemon/restart') {
