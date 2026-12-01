@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"math"
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/jev"
@@ -73,6 +74,10 @@ func (c JevClient) Decide(ctx context.Context, packet Packet) (Judgment, error) 
 	return parsed, err
 }
 
+// Ten choices rounded to two decimals can deviate by up to 0.05 in total.
+// The provider promises an approximate sum; keep original values for thresholds.
+const choiceProbabilityRoundingAllowance = 0.05
+
 func parseJev(data []byte) (Judgment, error) {
 	var decoded struct {
 		Model   string `json:"model"`
@@ -99,10 +104,15 @@ func parseJev(data []byte) (Judgment, error) {
 	if !ok {
 		return Judgment{}, errors.New("mail kind choice probability missing")
 	}
+	total := 0.0
 	for option, probability := range kind.Probabilities {
 		if !KindAllowed(option) || !validProbability(probability, 0) || probability > chosen {
 			return Judgment{}, errors.New("mail kind probability distribution failed validation")
 		}
+		total += probability
+	}
+	if math.Abs(total-1) > choiceProbabilityRoundingAllowance+1e-12 {
+		return Judgment{}, errors.New("mail kind probability distribution failed validation")
 	}
 	return Judgment{Kind: kind.Choice, Transactional: *txn.Noul, Probability: chosen}, nil
 }

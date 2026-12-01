@@ -5238,8 +5238,8 @@ func (a *storeAPIAdapter) BeginMailKindBatchContext(ctx context.Context) (func()
 	return a.store.BeginMailKindBatchContext(ctx)
 }
 
-func (a *storeAPIAdapter) CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, gate func(context.Context) (func(), error)) error {
-	return a.store.CompleteMailKindCandidateContext(ctx, fingerprint, id, gate)
+func (a *storeAPIAdapter) CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, token string, gate func(context.Context) (func(), error)) error {
+	return a.store.CompleteMailKindCandidateContext(ctx, fingerprint, id, token, gate)
 }
 
 func (a *storeAPIAdapter) ListMailKindCandidatesContext(ctx context.Context, limit int, ids []int64) ([]int64, error) {

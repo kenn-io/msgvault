@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -125,4 +127,32 @@ func TestJevRejectsMalformedOrMismatchedResponse(t *testing.T) {
 			assert.NotContains(t, err.Error(), "fixture-key")
 		})
 	}
+}
+
+// An injected transport isolates the HTTP timeout contract without a real
+// fifteen-second wait or network scheduling inside the virtual clock.
+type jevDeadlineTransport struct{ t *testing.T }
+
+func (rt jevDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	deadline, ok := r.Context().Deadline()
+	assert.True(rt.t, ok)
+	assert.Equal(rt.t, time.Now().Add(15*time.Second), deadline)
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"model":"jev-1.13.0","answers":{"same_person":{"type":"noul","noul":0.81}}}`))}, nil
+}
+
+func TestJevBoundsCustomClientTimeoutAndResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, timeout := range []time.Duration{0, time.Minute} {
+			httpClient := &http.Client{Timeout: timeout, Transport: jevDeadlineTransport{t}}
+			_, err := (JevClient{Endpoint: "https://provider.example.test", ModelID: "jev-1.13.0", Key: "fixture-key", HTTPClient: httpClient}).Score(t.Context(), PairPacket{})
+			require.NoError(t, err)
+			assert.Equal(t, timeout, httpClient.Timeout, "caller client is not mutated")
+		}
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"model":"jev-1.13.0","answers":{"same_person":{"type":"noul","noul":0.81}}}`+strings.Repeat(" ", 1<<20))
+	}))
+	defer server.Close()
+	_, err := (JevClient{Endpoint: server.URL, ModelID: "jev-1.13.0", Key: "fixture-key", HTTPClient: server.Client()}).Score(t.Context(), PairPacket{})
+	require.ErrorContains(t, err, "read Jev response")
 }

@@ -23,6 +23,11 @@ const mailKindLabelPrefix = "mv:kind/"
 
 const mailKindScanStatePrefix = "mail_kind_scan:"
 
+const mailKindCandidatesSQL = `SELECT m.id FROM messages m WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		AND COALESCE(m.message_type, '') IN ('', 'email') AND COALESCE(m.is_from_me, FALSE) = FALSE
+		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')`
+
 type mailKindScanState struct {
 	Version int   `json:"version"`
 	Cursor  int64 `json:"cursor"`
@@ -59,10 +64,7 @@ func (s *Store) ListMailKindCandidatesContext(ctx context.Context, limit int, id
 		}
 	}
 	scope, args := sourceScopeClause(ctx, "m.source_id")
-	query := `SELECT m.id FROM messages m WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		AND COALESCE(m.message_type, '') IN ('', 'email') AND COALESCE(m.is_from_me, FALSE) = FALSE` + scope + `
-		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')`
+	query := mailKindCandidatesSQL + scope
 	if len(ids) > 0 {
 		ids = slices.Clone(ids)
 		slices.Sort(ids)
@@ -117,7 +119,7 @@ func (s *Store) NextMailKindCandidatesContext(ctx context.Context, fingerprint s
 // CompleteMailKindCandidateContext acknowledges one final outcome, including a
 // deterministic skip or a successful below-threshold decision. Failed and
 // interrupted work stays ahead of this cursor and is retried automatically.
-func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, mutationGate func(context.Context) (func(), error)) error {
+func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, token string, mutationGate func(context.Context) (func(), error)) error {
 	if !validLowerSHA256(fingerprint) || id < 1 {
 		return errors.New("invalid mail kind completion")
 	}
@@ -136,18 +138,28 @@ func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprin
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, string(encoded))
-	return err
+	return s.withMessageAttributionTxContext(ctx, id, func(tx *loggedTx) error {
+		if token != "" {
+			if err := s.lockMeetingEvidenceWith(ctx, tx, id); err != nil {
+				return err
+			}
+			_, current, err := s.mailKindInputWith(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if current != token {
+				return ErrMailKindStale
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, string(encoded))
+		return err
+	})
 }
 
 func (s *Store) mailKindCandidatePageContext(ctx context.Context, q mailKindQuerier, limit int, cursorClause string, cursor int64, order string) ([]int64, error) {
 	scope, args := sourceScopeClause(ctx, "m.source_id")
 	args = append(args, cursor, limit)
-	rows, err := q.QueryContext(ctx, `SELECT m.id FROM messages m WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		AND COALESCE(m.message_type, '') IN ('', 'email') AND COALESCE(m.is_from_me, FALSE) = FALSE`+scope+`
-		AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-		WHERE ml.message_id = m.id AND l.source_id IS NULL AND l.label_type = 'auto' AND l.name LIKE 'mv:kind/%')
-		AND `+cursorClause+` ORDER BY m.id `+order+` LIMIT ?`, args...)
+	rows, err := q.QueryContext(ctx, mailKindCandidatesSQL+scope+` AND `+cursorClause+` ORDER BY m.id `+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

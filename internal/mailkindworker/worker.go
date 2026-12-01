@@ -14,7 +14,7 @@ var ErrConsentRequired = errors.New("mail kind consent is required")
 
 type Store interface {
 	BeginMailKindBatchContext(ctx context.Context) (func(), error)
-	CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, mutationGate func(context.Context) (func(), error)) error
+	CompleteMailKindCandidateContext(ctx context.Context, fingerprint string, id int64, token string, mutationGate func(context.Context) (func(), error)) error
 	HasMailKindConsentContext(ctx context.Context, fingerprint string) (bool, error)
 	MailKindConsentEgressContext(ctx context.Context, fingerprint string, dispatch func() error) (bool, error)
 	ListMailKindCandidatesContext(ctx context.Context, limit int, ids []int64) ([]int64, error)
@@ -85,6 +85,14 @@ func (w Worker) Run(ctx context.Context, limit int, messageIDs []int64) (Counts,
 	if err != nil {
 		return counts, err
 	}
+	if len(messageIDs) > 0 {
+		distinct := make(map[int64]struct{}, len(messageIDs))
+		for _, id := range messageIDs {
+			distinct[id] = struct{}{}
+		}
+		// Scoped selection deliberately gives no per-ID existence information.
+		counts.Undecided = len(distinct) - len(ids)
+	}
 	endpoint := w.Endpoint
 	if endpoint == "" {
 		endpoint = mailkind.Endpoint
@@ -94,11 +102,12 @@ func (w Worker) Run(ctx context.Context, limit int, messageIDs []int64) (Counts,
 			return w.Store.MailKindConsentEgressContext(dispatchContext, fingerprint, dispatch)
 		}}
 	for _, id := range ids {
+		var token string
 		complete := func() error {
 			if len(messageIDs) > 0 {
 				return nil
 			}
-			return w.Store.CompleteMailKindCandidateContext(ctx, fingerprint, id, w.BeginMutation)
+			return w.Store.CompleteMailKindCandidateContext(ctx, fingerprint, id, token, w.BeginMutation)
 		}
 		if err := ctx.Err(); err != nil {
 			return counts, err

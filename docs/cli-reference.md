@@ -7339,7 +7339,13 @@ kind labels are retained, including across provider tag reconciliation.
 The default batch size is 20; `--limit` must be positive and no greater than
 the configured batch size (at most 100). Without explicit IDs, batches walk
 archive message IDs in ascending order. Completed skips and below-threshold
-decisions advance the scan. The first failed or interrupted candidate stops
+decisions advance the scan. Missing or oversized extracted bodies are final
+skips; use `--message-id` after hydrating or changing that mail to reconsider it.
+Explicit selection counts omitted distinct IDs as undecided, including missing,
+out-of-scope, deleted, outgoing and already labeled messages, without distinguishing
+the reason. Duplicate IDs are counted once.
+Provider HTTP or invalid-response errors remain unfinished, even when repeated.
+The first failed or interrupted candidate stops
 the batch; an ordinary retry resumes with that candidate and the remaining
 mail. Successful labels remain durable. A changed existing message can be
 retried with `--message-id`; explicit IDs do not advance automatic progress.

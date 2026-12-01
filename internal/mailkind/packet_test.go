@@ -81,6 +81,7 @@ func TestPacketMasksBeforeTruncation(t *testing.T) {
 
 func TestPacketMasksLinkTokensBeforeBounds(t *testing.T) {
 	for _, in := range []Input{
+		{Subject: "Purchase (track.shop.example/r?t=AbCdEfGhIj).", BodyText: "Track shop.example/AbCdEfGhIj?q=secret#token; contact mailto:buyer@example.test?subject=private"},
 		{Subject: "Purchase https://shop.example/r?t=AbCdEfGhIj", BodyText: "Track https://shop.example/AbCdEfGhIj?q=secret#token and www.example.test/x?key=private"},
 		{BodyHTML: `<p>Track <a href="https://shop.example/r?t=AbCdEfGhIj">your shipment</a> https://shop.example/AbCdEfGhIj</p>`},
 	} {

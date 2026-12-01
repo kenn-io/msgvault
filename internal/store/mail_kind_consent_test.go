@@ -151,8 +151,8 @@ func TestMailKindAutomaticCandidateScanUsesAuthorizedSourceScope(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{messageB1}, ids)
 
-	require.NoError(t, st.CompleteMailKindCandidateContext(sourceBCTX, fingerprint, messageB1, nil))
-	require.NoError(t, st.CompleteMailKindCandidateContext(sourceACTX, fingerprint, messageA1, nil))
+	require.NoError(t, st.CompleteMailKindCandidateContext(sourceBCTX, fingerprint, messageB1, "", nil))
+	require.NoError(t, st.CompleteMailKindCandidateContext(sourceACTX, fingerprint, messageA1, "", nil))
 	// Explicit IDs do not consult or advance the automatic cursor.
 	ids, err = st.ListMailKindCandidatesContext(sourceBCTX, 1, []int64{messageB1})
 	require.NoError(t, err)
@@ -224,7 +224,7 @@ func TestMailKindScanRefusesFutureState(t *testing.T) {
 	require.NoError(t, err)
 	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture@example.test", "cursor", "Notice", "Body")
 	require.NoError(t, err)
-	require.NoError(t, st.CompleteMailKindCandidateContext(t.Context(), fp, id, nil))
+	require.NoError(t, st.CompleteMailKindCandidateContext(t.Context(), fp, id, "", nil))
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='{"version":99,"cursor":0}' WHERE key LIKE 'mail_kind_scan:%'`)
 	require.NoError(t, err)
 	_, err = st.NextMailKindCandidatesContext(t.Context(), fp, 1)

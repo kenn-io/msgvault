@@ -34,7 +34,9 @@ func encodeJevFixture(t *testing.T, value any) []byte {
 }
 
 func TestJevMailKindWire(t *testing.T) {
-	response := encodeJevFixture(t, jevFixture(t))
+	fixture := jevFixture(t)
+	fixtureProbabilities(t, fixture)["invoice"] = 0.06 // Rounded total 0.96 is valid.
+	response := encodeJevFixture(t, fixture)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer synthetic-key", r.Header.Get("Authorization"))
 		assert.Equal(t, http.MethodPost, r.Method)
@@ -111,6 +113,13 @@ func TestJevMailKindRejectsMalformedAnswers(t *testing.T) {
 		"invalid probability": func(t *testing.T, v map[string]any) {
 			t.Helper()
 			fixtureProbabilities(t, v)["receipt"] = 1.1
+		},
+		"probability mass": func(t *testing.T, v map[string]any) {
+			t.Helper()
+			probabilities := fixtureProbabilities(t, v)
+			for option := range probabilities {
+				probabilities[option] = 0.9
+			}
 		},
 		"missing predicate": func(t *testing.T, v map[string]any) {
 			t.Helper()
