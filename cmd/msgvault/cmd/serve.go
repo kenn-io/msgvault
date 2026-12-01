@@ -479,6 +479,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		return engineErr
 	}
+	engine, analyticsMode, engineErr = prepareUpgradeSQLReader(cfg, s, engine, analyticsMode, finishUpgrade != nil)
+	if engineErr != nil {
+		return engineErr
+	}
 	initialAnalyticsEngine = engine
 	if !analyticsAsync {
 		logger.Info("daemon startup step complete", "step", "init_analytics_engine")

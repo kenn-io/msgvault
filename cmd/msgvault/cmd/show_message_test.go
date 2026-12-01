@@ -79,7 +79,7 @@ func TestShowMessageUsesLocalDaemonHTTPAndPreservesTextOutput(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	server, messageRequests := messageHTTPDaemon(t, "", false)
+	server, messageRequests := messageHTTPDaemon(t, false)
 	writeStatsHTTPDaemonRuntime(t, dataDir, server)
 
 	savedCfg := cfg
@@ -168,7 +168,7 @@ func TestShowMessageWarnsOnceForPendingUpgrade(t *testing.T) {
 		showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = oldJSON, oldBodyOnly, oldStripQuoted
 	})
 	showMessageBodyOnly, showMessageStripQuoted = false, false
-	upstream, _ := messageHTTPDaemon(t, "", false)
+	upstream, _ := messageHTTPDaemon(t, false)
 	var pending atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if pending.Load() {
@@ -223,7 +223,7 @@ func TestShowMessageHiddenHTMLText(t *testing.T) {
 			})
 			showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = tc.json, tc.bodyOnly, false
 			dataDir := t.TempDir()
-			server, _ := messageHTTPDaemon(t, "", tc.hidden)
+			server, _ := messageHTTPDaemon(t, tc.hidden)
 			writeStatsHTTPDaemonRuntime(t, dataDir, server)
 			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 			testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
@@ -254,7 +254,7 @@ func TestShowMessageHiddenHTMLText(t *testing.T) {
 	}
 }
 
-func messageHTTPDaemon(t *testing.T, bodyHTML string, hidden bool) (*httptest.Server, *atomic.Int32) {
+func messageHTTPDaemon(t *testing.T, hidden bool) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}
 	mux := http.NewServeMux()
@@ -289,7 +289,7 @@ func messageHTTPDaemon(t *testing.T, bodyHTML string, hidden bool) (*httptest.Se
 			"labels":              []string{"INBOX"},
 			"attachments":         []any{},
 			"body_text":           "Hello over HTTP",
-			"body_html":           bodyHTML,
+			"body_html":           "",
 			"hidden_text_present": hidden,
 		})
 	})
@@ -380,7 +380,7 @@ func TestShowMessageJSONPreservesRFCMessageIDFromDaemon(t *testing.T) {
 
 	assert, require := assert.New(t), require.New(t)
 	dataDir := t.TempDir()
-	server, _ := messageHTTPDaemon(t, "", false)
+	server, _ := messageHTTPDaemon(t, false)
 	writeStatsHTTPDaemonRuntime(t, dataDir, server)
 	oldCfg, oldLocal, oldJSON := cfg, useLocal, showMessageJSON
 	t.Cleanup(func() { cfg, useLocal, showMessageJSON = oldCfg, oldLocal, oldJSON })

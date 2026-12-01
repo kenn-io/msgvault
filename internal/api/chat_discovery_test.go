@@ -61,10 +61,11 @@ func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
 	srv, conversation, messages := seedConversation(t, "beeper", 1)
-	st := srv.store.(*store.Store)
+	st, ok := srv.store.(*store.Store)
+	requirements.True(ok)
 	sender, err := st.EnsureParticipant("pending-sender@example.test", "PendingSender", "example.test")
 	requirements.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET sender_id=? WHERE id=?`, sender, messages[0])
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id=? WHERE id=?`), sender, messages[0])
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM chat_members; DELETE FROM chat_members_dirty; DELETE FROM chat_anchors`)
 	requirements.NoError(err)

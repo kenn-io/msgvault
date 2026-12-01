@@ -214,6 +214,21 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 }
 
+func TestPrepareUpgradeSQLReaderServesMessages(t *testing.T) {
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineSQL
+	initial := query.NewEngine(st.DB(), false)
+	engine, mode, err := prepareUpgradeSQLReader(c, st, initial, api.AnalyticsModeSQL, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: engine, AnalyticsMode: mode, Logger: slog.Default()})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, req)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
 	requirements := require.New(t)
 	c, st := openTestDaemonAnalyticsStore(t)

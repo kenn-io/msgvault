@@ -818,10 +818,10 @@ func (f upgradeObserverTransport) RoundTrip(r *http.Request) (*http.Response, er
 
 func TestUpgradeObserverContextSurvivesRootCancellation(t *testing.T) {
 	requirements := require.New(t)
-	root, cancel := context.WithCancel(context.Background())
+	root, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var observed atomic.Int32
-	ctx := WithArchiveUpgradeObserver(context.Background(), func() { observed.Add(1) })
+	ctx := WithArchiveUpgradeObserver(context.WithoutCancel(t.Context()), func() { observed.Add(1) })
 	started := make(chan struct{})
 	transport := upgradeObserverTransport(func(req *http.Request) (*http.Response, error) {
 		if _, ok := req.Context().Value(archiveUpgradeObserverKey{}).(func()); !ok {
@@ -845,7 +845,13 @@ func TestUpgradeObserverContextSurvivesRootCancellation(t *testing.T) {
 	wait, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.test/wait", nil)
 	requirements.NoError(err)
 	done := make(chan error, 1)
-	go func() { _, err := doer.Do(ctx, wait); done <- err }()
+	go func() {
+		response, err := doer.Do(ctx, wait)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		done <- err
+	}()
 	<-started
 	cancel()
 	select {

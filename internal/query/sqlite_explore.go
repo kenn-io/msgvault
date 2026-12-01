@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -111,8 +112,7 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 
 // Explore lists current archive rows while auto mode has no analytical cache.
 func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest) (*ExploreResponse, error) {
-	if len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||
-		request.SentOnly || request.PersonInteractionsOnly || request.Search.Mode == SearchSemantic || request.Search.Mode == SearchHybrid {
+	if request.Search.Mode == SearchSemantic || request.Search.Mode == SearchHybrid {
 		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
 	}
 	provenance, err := validateExploreRequest(request)
@@ -147,6 +147,17 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
 	core := `WITH full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
+), relationship_activity_exclusions AS MATERIALIZED (
+ SELECT m.id AS message_id FROM messages m JOIN sources src ON src.id=m.source_id
+ WHERE (m.id IN (` + store.UnsentCandidateMessageIDsSQL() + `) AND ` + store.UnsentMessageSQL() + `)
+ OR ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages marker WHERE marker.message_id=m.id)") + `
+), relationship_owner_event_messages AS MATERIALIZED (
+ SELECT DISTINCT m.id AS message_id FROM messages m
+ WHERE COALESCE(m.is_from_me, FALSE) OR EXISTS (
+  SELECT 1 FROM message_recipients mr JOIN participants p ON p.id=mr.participant_id
+  JOIN account_identities ai ON lower(p.email_address)=lower(ai.address)
+  WHERE mr.message_id=m.id
+ )
 ), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	chat := sqlIsChatPredicate("message_type", "conversation_type")
 	response := &ExploreResponse{Rows: make([]EntryRow, 0), CacheRevision: snapshot.revision, SearchProvenance: provenance}

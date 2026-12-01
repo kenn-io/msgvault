@@ -219,6 +219,16 @@ func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *
 	}
 }
 
+func prepareUpgradeSQLReader(c *config.Config, s *store.Store, engine query.Engine, mode string, pending bool) (query.Engine, string, error) {
+	if !pending || s.IsPostgreSQL() || c.Analytics.Engine != config.AnalyticsEngineSQL {
+		return engine, mode, nil
+	}
+	if err := engine.Close(); err != nil {
+		return nil, "", fmt.Errorf("close initial analytics engine: %w", err)
+	}
+	return query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN()), api.AnalyticsModeSQLFallback, nil
+}
+
 // startDaemonAnalyticsInitializer performs final cache selection after the
 // HTTP listener starts. Its tracker keeps an idle-shutdown daemon alive until
 // the worker exits.

@@ -311,8 +311,8 @@ func newDaemonCLIClient(ctx context.Context, clientConfig daemonclient.Config) (
 		return nil, err
 	}
 	once := &sync.Once{}
-	if inv := invocationFromContext(ctx); inv != nil {
-		once = &inv.archiveUpgradeWarning
+	if inv := invocationFromContext(ctx); inv != nil && inv.archiveUpgradeWarning != nil {
+		once = inv.archiveUpgradeWarning
 	}
 	client.SetArchiveUpgradeNotifier(func() {
 		once.Do(func() {

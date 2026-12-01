@@ -95,7 +95,9 @@ func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 			}
 			result := call()
 			requirements.Len(result.Content, 2)
-			assert.Contains(t, result.Content[1].(*sdkmcp.TextContent).Text, "archive upgrade finishes")
+			warning, ok := result.Content[1].(*sdkmcp.TextContent)
+			requirements.True(ok)
+			assert.Contains(t, warning.Text, "archive upgrade finishes")
 			requirements.Len(call().Content, 1)
 			assert.Equal(t, int32(2), calls.Load(), "each tool call makes only its message request")
 		})

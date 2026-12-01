@@ -58,16 +58,17 @@ type invocation struct {
 
 	syncFailures          *telemetry.SyncFailures
 	imapFolderAccounts    *sync.Once
-	archiveUpgradeWarning sync.Once
+	archiveUpgradeWarning *sync.Once
 }
 
 type invocationContextKey struct{}
 
 func newInvocation() *invocation {
 	return &invocation{
-		logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		sends:              &posthog.SendGroup{},
-		imapFolderAccounts: new(sync.Once),
+		logger:                slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		sends:                 &posthog.SendGroup{},
+		imapFolderAccounts:    new(sync.Once),
+		archiveUpgradeWarning: new(sync.Once),
 	}
 }
 

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 type cancelUpgradeRetryHandler struct {
 	slog.Handler
+
 	cancel context.CancelFunc
 }
 
@@ -25,7 +27,10 @@ func (h cancelUpgradeRetryHandler) Handle(ctx context.Context, record slog.Recor
 	if record.Message == "archive upgrade incomplete; retrying" {
 		h.cancel()
 	}
-	return h.Handler.Handle(ctx, record)
+	if err := h.Handler.Handle(ctx, record); err != nil {
+		return fmt.Errorf("write retry log: %w", err)
+	}
+	return nil
 }
 
 func TestArchiveUpgradeResumesWriterAfterFailure(t *testing.T) {
@@ -48,7 +53,7 @@ func TestArchiveUpgradeResumesWriterAfterFailure(t *testing.T) {
 				pending.Store(true)
 				failed, retry, allowRetry := make(chan struct{}), make(chan struct{}), make(chan struct{})
 				var attempts atomic.Int32
-				var handler slog.Handler = slog.DiscardHandler
+				handler := slog.DiscardHandler
 				if cancelDuringDelay {
 					handler = cancelUpgradeRetryHandler{Handler: handler, cancel: cancel}
 				}
