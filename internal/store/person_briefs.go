@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/peoplesweep"
 )
 
 var (
@@ -98,6 +100,7 @@ type PersonBriefInsert struct {
 	Model                     string
 	ModelVersion              string
 	ProviderPolicyFingerprint string
+	EventMemorySourceVersion  int
 	Boundary                  jsontext.Value
 	Structured                jsontext.Value
 	RenderedText              string
@@ -111,14 +114,16 @@ type PersonBriefInsert struct {
 // a later status event invalidated the evidence's source; the reader shows the
 // item as unsupported rather than hiding it.
 type PersonBriefEvidencePointer struct {
-	Ordinal     int       `json:"ordinal"`
-	EvidenceID  int64     `json:"evidence_id"`
-	EvidenceKey string    `json:"evidence_key"`
-	SourceRef   string    `json:"source_ref"`
-	SourceURL   string    `json:"source_url"`
-	Directness  string    `json:"directness"`
-	EventTime   time.Time `json:"event_time"`
-	Supported   bool      `json:"evidence_supported"`
+	// PacketEvidenceID joins saved structure to aligned pointers on API reads.
+	PacketEvidenceID string    `json:"-"`
+	Ordinal          int       `json:"ordinal"`
+	EvidenceID       int64     `json:"evidence_id"`
+	EvidenceKey      string    `json:"evidence_key"`
+	SourceRef        string    `json:"source_ref"`
+	SourceURL        string    `json:"source_url"`
+	Directness       string    `json:"directness"`
+	EventTime        time.Time `json:"event_time"`
+	Supported        bool      `json:"evidence_supported"`
 }
 
 // PersonBriefEligibility is one enrolled and tracked person with the metadata a
@@ -386,6 +391,7 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	rows, err := s.db.QueryContext(ctx, s.Rebind(`
 		SELECT pointer.ordinal, evidence.id, evidence.evidence_key, evidence.source_ref,
 		       evidence.source_url, evidence.directness, evidence.event_time,
+		       evidence.source_version, evidence.content_sha256,
 		       (SELECT event.supported
 		        FROM person_fact_evidence_status_events event
 		        JOIN person_fact_generations generation ON generation.id = event.generation_id
@@ -405,18 +411,20 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	pointers := make([]PersonBriefEvidencePointer, 0)
 	for rows.Next() {
 		var (
-			pointer   PersonBriefEvidencePointer
-			eventTime nullableTimestamp
-			supported sql.NullBool
+			sourceVersion, contentSHA256 string
+			pointer                      PersonBriefEvidencePointer
+			eventTime                    nullableTimestamp
+			supported                    sql.NullBool
 		)
 		if err := rows.Scan(&pointer.Ordinal, &pointer.EvidenceID, &pointer.EvidenceKey,
 			&pointer.SourceRef, &pointer.SourceURL, &pointer.Directness,
-			&eventTime, &supported); err != nil {
+			&eventTime, &sourceVersion, &contentSHA256, &supported); err != nil {
 			return nil, fmt.Errorf("scan person brief evidence: %w", err)
 		}
 		if eventTime.Valid {
 			pointer.EventTime = eventTime.Time
 		}
+		pointer.PacketEvidenceID = peoplesweep.PersonSweepEvidenceID(pointer.SourceRef, sourceVersion, contentSHA256)
 		// No status event means nothing has invalidated the source yet.
 		pointer.Supported = !supported.Valid || supported.Bool
 		pointers = append(pointers, pointer)
@@ -524,7 +532,23 @@ func (s *Store) insertPersonBriefTx(
 		input.PersonID).Scan(&nextVersion); err != nil {
 		return PersonBrief{}, fmt.Errorf("read next person %d brief version: %w", input.PersonID, err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE person_briefs
+	if input.EventMemorySourceVersion > 0 {
+		result, err := tx.ExecContext(ctx, `UPDATE person_briefs
+			SET status = ?, superseded_at = ?
+			WHERE person_id = ? AND version = ? AND status = ?`,
+			PersonBriefStatusSuperseded, generatedAt, input.PersonID,
+			input.EventMemorySourceVersion, PersonBriefStatusCurrent)
+		if err != nil {
+			return PersonBrief{}, fmt.Errorf("supersede event memory source brief for person %d: %w", input.PersonID, err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return PersonBrief{}, fmt.Errorf("supersede event memory source brief for person %d: %w", input.PersonID, err)
+		}
+		if changed != 1 {
+			return PersonBrief{}, errors.Join(peoplesweep.ErrBriefEventMemoryChanged, peoplesweep.ErrInvalidStructuredOutput)
+		}
+	} else if _, err := tx.ExecContext(ctx, `UPDATE person_briefs
 		SET status = ?, superseded_at = ?
 		WHERE person_id = ? AND status = ?`,
 		PersonBriefStatusSuperseded, generatedAt, input.PersonID,
@@ -612,6 +636,9 @@ func (s *Store) getPersonBriefEnrollmentTx(
 func validatePersonBriefInsert(input PersonBriefInsert) error {
 	if input.PersonID <= 0 || input.GenerationID <= 0 {
 		return errors.New("apply person brief: person and generation are required")
+	}
+	if input.EventMemorySourceVersion < 0 {
+		return errors.New("apply person brief: event memory source version must not be negative")
 	}
 	if strings.TrimSpace(input.ProgramID) == "" || strings.TrimSpace(input.ProgramVersion) == "" ||
 		strings.TrimSpace(input.ProgramFingerprint) == "" {

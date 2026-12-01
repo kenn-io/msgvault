@@ -1093,21 +1093,19 @@ when no version is stored.
   "version": 2,
   "status": "current",
   "generated_at": "2026-08-29T18:44:02Z",
-  "rendered_text": "Last time you talked (Aug 29, chat): they were preparing for a role change. They said they were learning to cook on weekends. You may want to ask how the transition went.",
-  "renderer_policy": "person-brief-render-v1",
+  "rendered_text": "Last time you talked (Aug 29, chat): they were preparing for a role change. Upcoming: their interview.",
+  "renderer_policy": "person-brief-render-v2",
   "sentences": [
     {"kind": "last_interaction", "index": 0, "text": "Last time you talked (Aug 29, chat): they were preparing for a role change.", "evidence_ordinals": [0]},
-    {"kind": "highlight", "index": 0, "text": "They said they were learning to cook on weekends.", "evidence_ordinals": [0]},
-    {"kind": "follow_up", "index": 0, "text": "You may want to ask how the transition went.", "evidence_ordinals": [0]}
+    {"kind": "highlight", "index": 0, "text": "Upcoming: their interview.", "evidence_ordinals": [0]}
   ],
   "structured": {
     "last_meaningful_interaction": {"evidence_id": "evidence:...", "summary": "they were preparing for a role change"},
     "highlights": [
-      {"text": "they were learning to cook on weekends", "speaker": "person", "evidence_ids": ["evidence:..."], "observed_at": "2026-08-29", "confidence_basis_points": 700}
+      {"text": "their interview", "speaker": "person", "evidence_ids": ["evidence:..."], "observed_at": "2026-08-29", "confidence_basis_points": 700,
+       "life_event": {"date": "2026-09-02", "anchor_id": "evidence:...", "quote": "I have an interview on September 2.", "question": "How did the interview go?", "resolution": null, "state": "upcoming"}}
     ],
-    "follow_ups": [
-      {"question": "how the transition went", "why": "the change was still pending", "highlight_index": 0, "evidence_ids": ["evidence:..."]}
-    ],
+    "follow_ups": [],
     "appreciations": [],
     "uncertainties": [],
     "possible_attributes": []
@@ -1125,6 +1123,14 @@ when no version is stored.
     }
   ],
   "boundary": {
+    "event_memory_version": 1,
+    "event_memory": [
+      {"highlight": {"text": "their interview", "speaker": "person", "evidence_ids": ["evidence:..."], "observed_at": "2026-08-29", "confidence_basis_points": 700,
+        "life_event": {"date": "2026-09-02", "anchor_id": "evidence:...", "quote": "I have an interview on September 2.", "question": "How did the interview go?", "resolution": null, "state": "upcoming"}},
+       "sources": [{"source_lane": "conversation_text", "source_id": 21, "message_id": 4411, "attachment_id": 0, "source_message_id": "example-message", "occurrence_key": "", "chunk_key": "", "span_start": 0, "span_end": 0}]}
+    ],
+    "admission_through_event_time": "2026-08-29T18:41:55Z",
+    "next_event_at": "2026-09-03T00:00:00Z",
     "lanes": ["conversation_text"],
     "from_event_time": "2026-07-01T00:00:00Z",
     "through_event_time": "2026-08-29T18:41:55Z",
@@ -1135,7 +1141,7 @@ when no version is stored.
   },
   "dropped_item_count": 1,
   "program_id": "msgvault-person-brief",
-  "program_version": "v1",
+  "program_version": "v2",
   "provider": "glm",
   "model": "glm-5.3",
   "rejected_at": null,
@@ -1150,13 +1156,18 @@ rebuilds it on read and returns an empty array when a version was stored under
 a renderer policy this build does not recognize (named by `renderer_policy`).
 Each sentence's `evidence_ordinals` lists the `ordinal` values in this
 response's `evidence` array that the sentence cites, so you can expand a single
-sentence to its own citations. When the version's citation order cannot be
-accounted for exactly, `evidence_ordinals` is empty and a client falls back to
-the whole `evidence` array rather than guessing a citation. `evidence` lists the
+sentence to its own citations. Event-capable versions match each citation to its exact saved source version,
+so a missing ordinary citation does not remove another sentence's citations.
+For older versions, when citation order cannot be accounted for exactly,
+`evidence_ordinals` is empty and a client falls back to the whole `evidence`
+array rather than guessing a citation. `evidence` lists the
 archive items the brief used as a whole, with `evidence_supported: false` once a
 later status event invalidates an item's source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
-a brief never contains an excerpt of the archive text it came from.
+a brief can include short evidence-backed event and outcome quotes. The
+boundary contains retained event memory, its source references, the admission
+watermark, and the next scheduled event transition when present. See
+[People briefs](usage/people-briefs.md) for event states and retention limits.
 
 ---
 
