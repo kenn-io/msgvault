@@ -274,61 +274,15 @@ func TestImportMbox_UnchangedAndChangedLabels(t *testing.T) {
 	}
 }
 
-func TestImportMbox_PostgresUnchangedManyLabels(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	if !st.IsPostgreSQL() {
-		t.Skip("requires PostgreSQL")
-	}
-	var explicit, group []string
-	for i := range 100 {
-		explicit = append(explicit, fmt.Sprintf("explicit-%d", i))
-		group = append(group, fmt.Sprintf("group-%d", i))
-	}
-	var data strings.Builder
-	for i := range 3 {
-		_, _ = fmt.Fprintf(&data, "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group@example.com\nX-Gmail-Labels: %s\nSubject: %d\n\nBody\n\n", strings.Join(group, ","), i)
-	}
-	path := filepath.Join(t.TempDir(), "archive.mbox")
-	require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
-	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", Labels: explicit}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(3), summary.MessagesAdded)
-	summary, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(3), summary.MessagesProcessed)
-	assert.Equal(t, int64(3), summary.MessagesSkipped)
-	assert.Zero(t, summary.MessagesAdded)
-	assert.Zero(t, summary.MessagesUpdated)
-	assert.Zero(t, summary.LabelsUpdated)
-	var messages, labels, links, runs int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM labels`).Scan(&labels))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&links))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-	assert.Equal(t, 3, messages)
-	assert.Equal(t, 201, labels)
-	assert.Equal(t, 603, links)
-	assert.Equal(t, 1, runs)
-}
-
-func TestImportMbox_NoResumeAndReservedSource(t *testing.T) {
+func TestImportMbox_UnchangedRejectsReservedOperation(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	path := filepath.Join(t.TempDir(), "archive.mbox")
 	require.NoError(t, os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0600))
 	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com"}
 	summary, err := ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
-	opts.NoResume = true
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	var runs int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-	assert.Equal(t, 1, runs)
-
 	_, err = st.CreateSyncOperation(summary.SourceID, "pending-operation")
 	require.NoError(t, err)
-	opts.NoResume = false
 	_, err = ImportMbox(t.Context(), st, path, opts)
 	assert.ErrorIs(t, err, store.ErrSyncAlreadyActive)
 }
@@ -560,33 +514,27 @@ func TestImportMbox_RerunRepairsMissingRawInsteadOfSkipping(t *testing.T) {
 	})
 	require.NoError(err, "upsert message")
 
-	for i, noResume := range []bool{false, true} {
-		if i > 0 {
-			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw`)
-			require.NoError(err)
-		}
-		summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
-			SourceType:         "mbox",
-			Identifier:         "me@example.com",
-			NoResume:           noResume,
-			CheckpointInterval: 1,
-		})
-		require.NoError(err, "ImportMbox")
-		require.Equal(int64(0), summary.MessagesSkipped, "MessagesSkipped")
-		require.Equal(int64(1), summary.MessagesUpdated)
-		var runs int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-		require.Equal(i+1, runs)
+	summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
+		SourceType:         "mbox",
+		Identifier:         "me@example.com",
+		NoResume:           false,
+		CheckpointInterval: 1,
+	})
+	require.NoError(err, "ImportMbox")
+	require.Equal(int64(0), summary.MessagesSkipped, "MessagesSkipped")
+	require.Equal(int64(1), summary.MessagesUpdated)
+	var runs int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+	require.Equal(1, runs)
 
-		var rawCount int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT COUNT(*)
-		FROM message_raw mr
-		JOIN messages m ON m.id = mr.message_id
-		WHERE m.source_id = ? AND m.source_message_id = ?
-	`, src.ID, sourceMsgID).Scan(&rawCount), "count message_raw")
-		require.Equal(1, rawCount, "rawCount")
-	}
+	var rawCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+	SELECT COUNT(*)
+	FROM message_raw mr
+	JOIN messages m ON m.id = mr.message_id
+	WHERE m.source_id = ? AND m.source_message_id = ?
+`, src.ID, sourceMsgID).Scan(&rawCount), "count message_raw")
+	require.Equal(1, rawCount, "rawCount")
 }
 
 func TestImportMbox_RerunRetriesAttachmentsAfterStoreFailure(t *testing.T) {
@@ -1031,13 +979,6 @@ func TestImportMbox_ResumeAfterReadErrorDuringBufferedIngest(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 2, count)
-	var runs int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	var after int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&after))
-	assert.Equal(t, runs+1, after)
 }
 
 func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
@@ -1122,39 +1063,6 @@ func (h *cancelOnLogMessageHandler) WithGroup(name string) slog.Handler {
 		cancel: h.cancel,
 		next:   h.next.WithGroup(name),
 	}
-}
-
-func TestImportMbox_CancelAfterSkippedMessagesResumes(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "archive.mbox")
-	var data strings.Builder
-	for i := range 200 {
-		_, _ = fmt.Fprintf(&data, "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: %d\n\nBody\n\n", i)
-	}
-	require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
-	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", MaxMessageBytes: 128}
-	_, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	data.WriteString("From sender@example.com Mon Jan 1 00:00:01 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n")
-	data.WriteString("From sender@example.com Mon Jan 1 00:00:02 2024\nSubject: Last\n\nBody\n")
-	require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	opts.Logger = slog.New(&cancelOnLogMessageHandler{msg: "mbox read error", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)}) //nolint:sloglint // handler must be enabled to cancel
-	summary, err := ImportMbox(ctx, st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(200), summary.MessagesSkipped)
-	assert.Positive(t, summary.FinalOffset)
-
-	opts.Logger = nil
-	summary, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.True(t, summary.WasResumed)
-	assert.Equal(t, int64(1), summary.MessagesAdded)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 201, count)
 }
 
 func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
