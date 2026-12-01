@@ -20,6 +20,7 @@
     IconButton,
     overlayScrollbars,
     SegmentedControl,
+    Spinner,
     SelectDropdown,
     Tooltip,
     type FilterDropdownSection,
@@ -206,7 +207,7 @@
   </div>
 
   {#if degraded && (buildingCache || degraded.readiness === 'building')}
-    <EmptyState title="Preparing the people list…" />
+    <EmptyState title="Preparing the people list…" role="status">{#snippet icon()}<Spinner size={20} label="" />{/snippet}</EmptyState>
   {:else if degraded}
     <EmptyState title="The people list needs the analytics cache"><Button label="Build the people list" onclick={onBuildCache} /></EmptyState>
   {:else if error && rows.length === 0}

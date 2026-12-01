@@ -539,6 +539,7 @@
     min-height: 200px;
     gap: var(--space-3);
     place-content: center;
+    justify-items: center;
     padding: var(--space-6);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);

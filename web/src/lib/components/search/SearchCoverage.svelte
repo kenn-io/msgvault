@@ -30,8 +30,9 @@
   });
 </script>
 
+{#if !hideDetail || actions.length > 0}
 <div class="coverage" role="status" aria-live="polite">
-  <span>{summary}.</span>
+  {#if !hideDetail}<span>{summary}.</span>{/if}
   {#if coverage.status === 'stale' && !hideDetail}<span>{staleSearchMessage(coverage.detail)}</span>
   {:else if coverage.status !== 'stale' && coverage.detail}<span>{coverage.detail}</span>{/if}
   {#if requestedMode === 'semantic' && coverage.status === 'incomplete'}
@@ -44,6 +45,7 @@
     <BuildIndexAction onconfirm={() => onaction?.('build_index')} />
   {/if}
 </div>
+{/if}
 
 <style>
   .coverage {

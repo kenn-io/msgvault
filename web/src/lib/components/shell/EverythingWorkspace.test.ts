@@ -3088,5 +3088,6 @@ it('shows stale search advice once while keeping the coverage action', async () 
     await screen.findByRole('button', { name: 'Build index' });
     await screen.findByRole('button', { name: 'Open Settings' });
     expect(screen.getAllByText('Search by meaning needs a restart to use your saved settings.')).toHaveLength(1);
+    expect(screen.queryByText('Semantic search is unavailable; check the index.')).toBeNull();
   } finally { view.unmount(); state.destroy(); }
 });
