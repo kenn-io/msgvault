@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mcpevents"
@@ -109,13 +108,6 @@ func (b *eventTestBackend) MCPEventsUnsubscribe(_ context.Context, in mcpevents.
 	b.calls++
 	b.unsubscribe = in
 	return nil
-}
-
-type eventListParams struct{ sdkmcp.ParamsBase }
-type eventListResult struct {
-	sdkmcp.ResultBase
-
-	Events []mcpevents.MCPEventsDefinition `json:"events"`
 }
 
 func TestEventsStdioAndModernHTTP(t *testing.T) {
@@ -232,21 +224,14 @@ func TestEventsHTTPWriteAdmission(t *testing.T) {
 	}
 }
 
-func TestEventsLegacyAndDelegatedDoNotReachBackend(t *testing.T) {
-	for _, tc := range []struct {
-		name              string
-		legacy, delegated bool
-	}{{"legacy", true, false}, {"delegated", false, true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			backend := &eventTestBackend{}
-			server := newMCPServer(ServeOptions{Events: backend, legacyHTTP: tc.legacy, DelegatedOnly: tc.delegated}, true)
-			peer := newTask5RawStdioPeerWithServer(t, server)
-			response := peer.call(t, `{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
-			require.NotNil(t, response.Error)
-			assert.Equal(t, int64(-32601), response.Error.Code)
-			assert.Zero(t, backend.calls)
-		})
-	}
+func TestEventsLegacyDoNotReachBackend(t *testing.T) {
+	backend := &eventTestBackend{}
+	server := newMCPServer(ServeOptions{Events: backend, legacyHTTP: true}, true)
+	peer := newTask5RawStdioPeerWithServer(t, server)
+	response := peer.call(t, `{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	require.NotNil(t, response.Error)
+	assert.Equal(t, int64(-32601), response.Error.Code)
+	assert.Zero(t, backend.calls)
 }
 
 func TestDelegatedHTTPEventsDoNotReachBackend(t *testing.T) {
