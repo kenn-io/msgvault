@@ -81,7 +81,7 @@ type laneStatus struct {
 	Provider        string            `json:"provider,omitempty"`
 	Model           string            `json:"model,omitempty"`
 	Endpoint        string            `json:"endpoint,omitempty"`
-	Dimension       int               `json:"dimension,omitempty"`
+	Dimension       int               `json:"dimension,omitzero"`
 	Schedule        string            `json:"schedule,omitempty"`
 	Consent         string            `json:"consent,omitempty"`
 	ConsentPurposes map[string]string `json:"consent_purposes,omitempty"`
@@ -425,12 +425,12 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneVisualSearch, Label: "Visual attachment search"}
 	multimodal := cfg.Vector.Multimodal
+	lane.Provider = multimodal.Provider
+	lane.Model = multimodal.Model
+	lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
+	lane.Dimension = multimodal.Dimension
 	if multimodal.Enabled {
 		lane.State = laneStateOn
-		lane.Provider = multimodal.Provider
-		lane.Model = multimodal.Model
-		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
-		lane.Dimension = multimodal.Dimension
 		lane.Schedule = embedScheduleSummary(multimodal.Schedule)
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.Visual })
 		if _, unavailable := setupVectorBackend(cfg); unavailable != "" {
@@ -476,7 +476,7 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	}
 	lane.State = laneStateOff
 	if multimodal.UsesKit() {
-		lane.Reason = "Endpoint: " + multimodal.Endpoint
+		lane.Reason = "Endpoint: " + lane.Endpoint
 		return lane
 	}
 	if err := multimodal.Validate(); err != nil {

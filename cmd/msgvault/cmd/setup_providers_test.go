@@ -1903,6 +1903,47 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	}
 }
 
+func TestEmbeddingServerPreviewDisabledVisualIdentity(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.multimodal]
+enabled = false
+provider = "kit"
+endpoint = "https://user:pw@visual.example/v1?key=secret"
+model = "visual-model"
+dimension = 1024
+`)
+	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	assert.NotContains(t, stdout, "user:pw")
+	assert.NotContains(t, stdout, "secret")
+	var result struct {
+		Plan   []setupLanePlan `json:"plan"`
+		Report struct {
+			Lanes []map[string]any `json:"lanes"`
+		} `json:"report"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	for _, lane := range result.Plan {
+		if lane.Lane == laneVisualSearch {
+			assert.Equal(t, planActionSkip, lane.Action)
+		}
+	}
+	var visual map[string]any
+	for _, lane := range result.Report.Lanes {
+		switch lane["lane"] {
+		case laneVisualSearch:
+			visual = lane
+		case lanePersonSearch:
+			assert.NotContains(t, lane, "dimension")
+		}
+	}
+	require.NotNil(t, visual)
+	assert.Equal(t, laneStateOff, visual["state"])
+	assert.Equal(t, "kit", visual["provider"])
+	assert.Equal(t, "visual-model", visual["model"])
+	assert.Equal(t, "https://visual.example/v1", visual["endpoint"])
+	assert.InDelta(t, 1024, visual["dimension"], 0)
+}
+
 func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {
 	f := newSetupProvidersFixture(t, serverSetupOllamaText)
 	deps := f.deps(t)
