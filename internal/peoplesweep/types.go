@@ -431,6 +431,10 @@ type ContextRequest struct {
 	// sequence as its boundary never sees archive state the boundary omits.
 	// Messages with no journal row for the person are always admitted.
 	ThroughSequence int64
+	// IncludeNativeOwner keeps owner-authored messages from authenticated
+	// sources in brief appreciation retrieval. Ordinary extraction retains its
+	// historical owner exclusion.
+	IncludeNativeOwner bool
 }
 
 type HistoricalCandidateRequest struct {
@@ -448,6 +452,10 @@ type HistoricalCandidateRequest struct {
 	// listing without this filter can spend its whole limit on the owner's
 	// side of a conversation and never reach the person's older messages.
 	AuthoredByPerson bool
+	// IncludeNativeOwner admits owner-authored messages from authenticated
+	// sources for appreciation brief candidates. Ordinary extraction retains
+	// its historical owner exclusion.
+	IncludeNativeOwner bool
 }
 
 var ErrSourceTextUnavailable = errors.New("person sweep source has no durable text")
