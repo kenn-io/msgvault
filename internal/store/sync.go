@@ -1223,6 +1223,24 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 	return total, items, err
 }
 
+// UnresolvedSyncItemIDs returns identities that need a later success recorded.
+func (s *Store) UnresolvedSyncItemIDs(ctx context.Context, sourceID int64) (map[string]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT source_message_id FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status IN ('error', 'skipped')`, sourceID, 0)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved sync item identities: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = struct{}{}
+	}
+	return ids, rows.Err()
+}
+
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest
 // outcome for a source, newest first.
 func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {

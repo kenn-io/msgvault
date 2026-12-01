@@ -230,7 +230,7 @@ The database rejects a `stored` row without `content_hash` and a
 
 **sync_runs / sync_run_items / sync_checkpoints / source_import_items** -- Sync and import state for resumability and diagnostics.
 
-For mail sources, the latest fetch or ingest outcome for each `source_message_id` remains unresolved while its status is `error` or `skipped`. A later `resolved` outcome clears it. Folder warnings use the same identity rule; a run that reads the folder's child list records its resolution.
+For mail sources, the latest fetch or ingest outcome for each `source_message_id` remains unresolved while its status is `error` or `skipped`. A later `resolved` outcome clears it.
 
 
 | Table | Purpose |

@@ -106,6 +106,7 @@ type Syncer struct {
 
 	acquisitionSyncID        int64
 	pendingAcquisitions      map[string]struct{}
+	unresolvedAcquisitions   map[string]struct{}
 	pendingAttachmentRepairs map[string]materializationWork
 
 	// failedRelocationGuards holds run-scoped protection for forced
@@ -2240,6 +2241,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 		s.pendingAttachmentRepairs[data.message.SourceMessageID] = work
 	} else {
 		delete(s.pendingAcquisitions, data.message.SourceMessageID)
+		delete(s.unresolvedAcquisitions, data.message.SourceMessageID)
 	}
 	// The message row is committed. Finish its local attachment writes so a
 	// cancellation cannot leave them incomplete; image downloads stay cancellable.

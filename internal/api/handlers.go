@@ -1968,7 +1968,7 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result := UnresolvedSyncItemsResponse{Items: []SyncRunItemStatus{}}
-	if store.SourceTypeUsesEmailIdentity(source.SourceType) {
+	if source.SourceType != "imap" && store.SourceTypeUsesEmailIdentity(source.SourceType) {
 		const limit = 100
 		total, items, err := st.ListUnresolvedSyncItems(r.Context(), id, before, limit)
 		if err != nil {

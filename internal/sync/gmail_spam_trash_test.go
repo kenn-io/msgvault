@@ -146,6 +146,11 @@ func TestGmailSkipSpamTrashHistory(t *testing.T) {
 	assertMessageCount(t, env.Store, 2)
 	assertMessageHasLabel(t, env.Store, "archived", "TRASH")
 	assertDeletedFromSource(t, env.Store, "archived", false)
+	source := gmailCoverageSource(t.Context(), t, env)
+	total, _, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	runIncrementalSync(t, env)
 
 	// A removal-only History event can make a previously skipped message eligible.
 	env.Mock.Messages["spam"].LabelIDs = []string{"INBOX"}
@@ -153,6 +158,11 @@ func TestGmailSkipSpamTrashHistory(t *testing.T) {
 	summary = runIncrementalSync(t, env)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
 	assertMessageHasLabel(t, env.Store, "spam", "INBOX")
+	total, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, "trash", items[0].SourceMessageID)
 }
 
 func TestGmailSkipSpamTrashLabelRefreshSeesArchivedMoves(t *testing.T) {
