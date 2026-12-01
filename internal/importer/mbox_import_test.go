@@ -710,9 +710,7 @@ func TestImportMbox_InvalidResumeOffsetBeyondEOF_FailsSync(t *testing.T) {
 	require.NoError(err, "start sync")
 
 	cp := store.Checkpoint{}
-	hash, err := hashMboxFile(absPath)
-	require.NoError(err)
-	require.NoError(saveMboxCheckpoint(st, syncID, absPath, hash, fi.Size()+1, 0, &cp), "save checkpoint")
+	require.NoError(saveMboxCheckpoint(st, syncID, absPath, fi.Size()+1, 0, &cp), "save checkpoint")
 	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 
 	_, err = ImportMbox(t.Context(), st, absPath, MboxImportOptions{
@@ -770,10 +768,8 @@ func TestImportMbox_ResumesCheckpointAfterWorkerExit(t *testing.T) {
 	require.NoError(err)
 	runID, err := first.StartSync(src.ID, "import-mbox")
 	require.NoError(err)
-	hash, err := hashMboxFile(mboxPath)
-	require.NoError(err)
 	require.NoError(saveMboxCheckpoint(
-		first, runID, mboxPath, hash, int64(len(mboxData)), 1,
+		first, runID, mboxPath, int64(len(mboxData)), 1,
 		&store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1},
 	))
 	require.NoError(first.Close())
@@ -1010,53 +1006,4 @@ func TestImportMbox_ReorderedLegacyKeys(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 2, count)
-}
-
-func TestImportMbox_RestartsCheckpoint(t *testing.T) {
-	for _, scenario := range []string{"legacy", "different file", "replaced content"} {
-		t.Run(scenario, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			dir := t.TempDir()
-			path := filepath.Join(dir, "export.mbox")
-			data := "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: New\n\nBody\n"
-			require.NoError(t, os.WriteFile(path, []byte(data), 0600))
-			hash, err := hashMboxFile(path)
-			require.NoError(t, err)
-			cp := mboxCheckpoint{Version: 1, File: path, Offset: int64(len(data)), Seq: 1, Hash: hash}
-			switch scenario {
-			case "legacy":
-				cp.Version, cp.Hash = 0, ""
-			case "different file":
-				cp.File = filepath.Join(dir, "other.mbox")
-			case "replaced content":
-				require.NoError(t, os.WriteFile(path, []byte(strings.Replace(data, "New", "Old", 1)), 0600))
-			}
-			src, err := st.GetOrCreateSource("mbox", "me@example.com")
-			require.NoError(t, err)
-			run, err := st.StartSync(src.ID, "import-mbox")
-			require.NoError(t, err)
-			cursor, err := json.Marshal(cp)
-			require.NoError(t, err)
-			require.NoError(t, st.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: string(cursor)}))
-			require.NoError(t, st.FailSync(run, "interrupted"))
-			summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
-			require.NoError(t, err)
-			assert.False(t, summary.WasResumed)
-			assert.Equal(t, int64(1), summary.MessagesAdded)
-		})
-	}
-}
-
-func TestImportMbox_RejectsFutureCheckpointVersion(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "export.mbox")
-	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nSubject: Test\n\nBody\n"), 0600))
-	src, err := st.GetOrCreateSource("mbox", "me@example.com")
-	require.NoError(t, err)
-	run, err := st.StartSync(src.ID, "import-mbox")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: `{"offset":"new format","version":999}`}))
-	require.NoError(t, st.FailSync(run, "interrupted"))
-	_, err = ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
-	require.ErrorContains(t, err, "unsupported mbox checkpoint version")
 }
