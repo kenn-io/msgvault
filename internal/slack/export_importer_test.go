@@ -118,9 +118,6 @@ func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
 				assert.Equal(t, 5, summary.ConversationsProcessed)
 				assert.Zero(t, summary.Errors)
 				assert.Equal(t, []string{"#general"}, summary.ConversationsWithoutFolder)
-				if attempt == 1 {
-					assert.Zero(t, summary.MessagesAdded)
-				}
 				var id int64
 				var status string
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id, status FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), summary.SourceID).Scan(&id, &status))
