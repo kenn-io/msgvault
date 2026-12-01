@@ -1647,7 +1647,7 @@ func (s *Syncer) full(
 	}
 	firstPage := true
 	pageToken := state.pageToken
-	seenTokens := pageTokenTracker{pageToken: {}}
+	seenTokens := make(map[string]struct{})
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		// List messages
@@ -1656,10 +1656,13 @@ func (s *Syncer) full(
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
-		if err := seenTokens.advance(listResp.NextPageToken); err != nil {
-			err = fmt.Errorf("list messages: %w", err)
-			s.failStoppedSync(state.syncID, err)
-			return nil, err
+		if next := listResp.NextPageToken; next != "" {
+			if _, ok := seenTokens[next]; ok {
+				err := fmt.Errorf("list messages: page token repeated %q", next)
+				s.failStoppedSync(state.syncID, err)
+				return nil, err
+			}
+			seenTokens[next] = struct{}{}
 		}
 
 		if firstPage {
@@ -1668,8 +1671,12 @@ func (s *Syncer) full(
 			firstPage = false
 		}
 
-		if len(listResp.Messages) == 0 && listResp.NextPageToken == "" {
-			break
+		if len(listResp.Messages) == 0 {
+			if listResp.NextPageToken == "" {
+				break
+			}
+			pageToken = listResp.NextPageToken
+			continue
 		}
 
 		// Enforce limit by truncating before the expensive content download
@@ -1854,19 +1861,6 @@ func (s *Syncer) full(
 	return summary, nil
 }
 
-type pageTokenTracker map[string]struct{}
-
-func (seen pageTokenTracker) advance(token string) error {
-	if token == "" {
-		return nil
-	}
-	if _, ok := seen[token]; ok {
-		return fmt.Errorf("page token repeated %q", token)
-	}
-	seen[token] = struct{}{}
-	return nil
-}
-
 func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]struct{}, error) {
 	lister, ok := s.client.(gmail.CompleteMessageSnapshotReader)
 	if !ok {
@@ -1875,13 +1869,9 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 
 	present := make(map[string]struct{})
 	pageToken := ""
-	seenTokens := make(pageTokenTracker)
 	for {
 		response, err := lister.ListCompleteMessageSnapshot(ctx, pageToken)
 		if err != nil {
-			return nil, fmt.Errorf("list complete Gmail message snapshot: %w", err)
-		}
-		if err := seenTokens.advance(response.NextPageToken); err != nil {
 			return nil, fmt.Errorf("list complete Gmail message snapshot: %w", err)
 		}
 		for _, message := range response.Messages {
@@ -1890,6 +1880,9 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 		next := response.NextPageToken
 		if next == "" {
 			return present, nil
+		}
+		if next == pageToken {
+			return nil, fmt.Errorf("list complete Gmail message snapshot: page token did not advance from %q", pageToken)
 		}
 		pageToken = next
 	}

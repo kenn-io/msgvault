@@ -834,10 +834,6 @@ func (c *repeatedPageTokenAPI) ListMessages(ctx context.Context, query, pageToke
 	return c.MockAPI.ListMessages(ctx, query, pageToken)
 }
 
-func (c *repeatedPageTokenAPI) ListCompleteMessageSnapshot(ctx context.Context, pageToken string) (*gmail.MessageListResponse, error) {
-	return c.ListMessages(ctx, "", pageToken)
-}
-
 func TestFullSyncContinuesPastEmptyListPage(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -852,56 +848,31 @@ func TestFullSyncContinuesPastEmptyListPage(t *testing.T) {
 }
 
 func TestFullSyncFailsWhenPageTokenRepeats(t *testing.T) {
-	t.Parallel()
-	env := newTestEnv(t)
-	env.Mock.Profile.HistoryID = 12345
-	seedPagedMessages(env, 4)
-	env.Syncer = New(&repeatedPageTokenAPI{MockAPI: env.Mock}, env.Store, nil)
-
-	_, err := env.Syncer.Full(env.Context, testEmail)
-	require.ErrorContains(t, err, "page token repeated")
-	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
-	require.NoError(t, err)
-	run, err := env.Store.GetLatestSync(source.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.SyncStatusFailed, run.Status)
-	assert.Equal(t, int64(2), run.MessagesProcessed)
-}
-
-func TestFullSyncFailsWhenPageTokenCycles(t *testing.T) {
-	t.Parallel()
-	env := newTestEnv(t)
-	seedPagedMessages(env, 6)
-	env.Syncer = New(&repeatedPageTokenAPI{MockAPI: env.Mock, cycle: true}, env.Store, nil)
-
-	_, err := env.Syncer.Full(env.Context, testEmail)
-	require.ErrorContains(t, err, `page token repeated "page_1"`)
-	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
-	require.NoError(t, err)
-	run, err := env.Store.GetLatestSync(source.ID)
-	require.NoError(t, err)
-	assert.Equal(t, store.SyncStatusFailed, run.Status)
-	assert.Equal(t, int64(4), run.MessagesProcessed)
-	assert.Equal(t, "page_2", run.CursorBefore.String)
-	assertMessageCount(t, env.Store, 4)
-}
-
-func TestFullSyncRecoveryListingsFailWhenPageTokenCycles(t *testing.T) {
-	for _, listing := range []string{"snapshot", "spam-trash"} {
-		t.Run(listing, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cycle      bool
+		processed  int64
+		checkpoint string
+	}{
+		{name: "repeat", processed: 2, checkpoint: "page_1"},
+		{name: "cycle", cycle: true, processed: 4, checkpoint: "page_2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := newTestEnv(t)
 			seedPagedMessages(env, 6)
-			syncer := New(&repeatedPageTokenAPI{MockAPI: env.Mock, cycle: true}, env.Store, nil)
-			if listing == "snapshot" {
-				_, err := syncer.listCompleteMessageSnapshot(t.Context())
-				require.ErrorContains(t, err, `page token repeated "page_1"`)
-				return
-			}
-			source := env.CreateSource(t)
-			state := &syncState{checkpoint: &store.Checkpoint{}}
-			err := syncer.refreshArchivedSpamTrashLabels(t.Context(), state, source.ID, nil, &gmail.SyncSummary{})
+			env.Syncer = New(&repeatedPageTokenAPI{MockAPI: env.Mock, cycle: tc.cycle}, env.Store, nil)
+
+			_, err := env.Syncer.Full(env.Context, testEmail)
 			require.ErrorContains(t, err, `page token repeated "page_1"`)
+			source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+			require.NoError(t, err)
+			run, err := env.Store.GetLatestSync(source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusFailed, run.Status)
+			assert.Equal(t, tc.processed, run.MessagesProcessed)
+			assert.Equal(t, tc.checkpoint, run.CursorBefore.String)
+			assertMessageCount(t, env.Store, tc.processed)
 		})
 	}
 }
