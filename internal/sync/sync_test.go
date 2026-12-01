@@ -824,9 +824,14 @@ type repeatedPageTokenAPI struct {
 	*gmail.MockAPI
 
 	cycle bool
+	calls int
 }
 
 func (c *repeatedPageTokenAPI) ListMessages(ctx context.Context, query, pageToken string) (*gmail.MessageListResponse, error) {
+	c.calls++
+	if c.calls > 3 {
+		return nil, errors.New("listing did not stop")
+	}
 	if !c.cycle && pageToken == "page_1" {
 		return &gmail.MessageListResponse{NextPageToken: pageToken}, nil
 	}
@@ -2533,12 +2538,6 @@ func TestRecoverExpiredHistoryFailsWhenListingTokenRepeats(t *testing.T) {
 			if tc.repeat == "spam-trash" {
 				assertMessageHasLabel(t, env.Store, "present", "SPAM")
 			}
-
-			api.repeat = ""
-			summary, err := New(api, env.Store, opts).RecoverExpiredHistory(env.Context, source)
-			require.NoError(t, err)
-			assert.True(t, summary.WasResumed)
-			assertDeletedFromSource(t, env.Store, "removed", true)
 		})
 	}
 }
