@@ -72,6 +72,11 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 		Unchanged: func(ctx context.Context, st *store.Store, sourceID int64) (int64, bool, error) {
 			id, unchanged, err := checkUnchanged(ctx, st, sourceID, snapshot)
 			priorID = id
+			if err == nil && unchanged {
+				if err := st.RecomputeConversationStatsContext(ctx, sourceID); err != nil {
+					return id, true, fmt.Errorf("recompute source conversation stats: %w", err)
+				}
+			}
 			return id, unchanged, err
 		},
 		Write: func(ctx context.Context, st *store.Store, sourceID int64) (apiimport.Write, error) {
@@ -87,7 +92,7 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot) (apiimport.Write, error) {
 	priorID, unchanged, err := checkUnchanged(ctx, st, sourceID, snapshot)
 	if unchanged {
-		return apiimport.Write{MessageID: priorID}, err
+		return apiimport.Write{MessageID: priorID}, recomputeStats(ctx, st, priorID, 0)
 	}
 	if err != nil {
 		return apiimport.Write{}, err
@@ -102,7 +107,7 @@ func checkUnchanged(ctx context.Context, st *store.Store, sourceID int64, snapsh
 	}
 	prior, existed := existing[snapshot.SourceMessageID]
 	if existed && storedMatches(ctx, st, prior, snapshot) {
-		return prior.ID, true, recomputeStats(ctx, st, prior.ID, 0)
+		return prior.ID, true, nil
 	}
 	return prior.ID, false, nil
 }

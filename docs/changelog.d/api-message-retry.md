@@ -1,3 +1,3 @@
 ### Improvements
 
-- Unchanged API message retries no longer add sync history.
+- Unchanged API message retries repair stale conversation counts without adding sync history.

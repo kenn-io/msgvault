@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -388,6 +389,52 @@ func TestImporterMovesMessageBetweenConversations(t *testing.T) {
 	}
 	require.NoError(rows.Err())
 	assert.Equal(map[string]int{"feed-7": 0, "feed-8": 1}, counts)
+}
+
+func TestImporterRetryRepairsConversationLeftByMove(t *testing.T) {
+	for _, remaining := range []int{0, 1} {
+		t.Run(fmt.Sprintf("remaining_%d", remaining), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			importer := NewImporter(st, Hooks{})
+			first, err := importer.Import(t.Context(), validRequest(t))
+			require.NoError(t, err)
+			if remaining == 1 {
+				other := validRequest(t)
+				other.Message.ExternalID = "entry-43"
+				_, err = importer.Import(t.Context(), other)
+				require.NoError(t, err)
+			}
+			moved := validRequest(t)
+			moved.Message.Conversation.ExternalID = "feed-8"
+			_, err = importer.Import(t.Context(), moved)
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+				UPDATE conversations SET message_count = ? WHERE source_id = ? AND source_conversation_id = ?
+			`), remaining+1, first.SourceID, "feed-7")
+			require.NoError(t, err)
+			var runsBefore, publicationsBefore int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsBefore))
+
+			retry, err := importer.Import(t.Context(), moved)
+			require.NoError(t, err)
+			assert.Equal(t, first.MessageID, retry.MessageID)
+			assert.Equal(t, StatusUpdated, retry.Status)
+			var oldCount, newCount, runsAfter, publicationsAfter int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?
+			`), first.SourceID, "feed-7").Scan(&oldCount))
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = ?
+			`), first.SourceID, "feed-8").Scan(&newCount))
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_sweep_sync_publications`).Scan(&publicationsAfter))
+			assert.Equal(t, remaining, oldCount)
+			assert.Equal(t, 1, newCount)
+			assert.Equal(t, runsBefore, runsAfter)
+			assert.Equal(t, publicationsBefore, publicationsAfter)
+		})
+	}
 }
 
 func TestImporterReturnsValidationErrorsBeforeWriting(t *testing.T) {
