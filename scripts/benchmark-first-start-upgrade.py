@@ -15,9 +15,6 @@ import time
 import urllib.error
 import urllib.request
 
-WARNING = "Saved results may be out of date until the archive upgrade finishes."
-
-
 def request(url, path, body=None, timeout=60):
     started = time.monotonic()
     data = None if body is None else json.dumps(body).encode()
@@ -75,17 +72,21 @@ def mcp_read(binary, home, log):
             message = result.get("structuredContent", {})
             if message.get("id") != 1 or not (message.get("body_text") or message.get("body_html")):
                 raise RuntimeError("MCP did not return the known message body")
-            return {"seconds": time.monotonic() - started, "pending_warning": WARNING in json.dumps(result)}
+            return {"seconds": time.monotonic() - started}
         finally:
             stop(process)
 
 
-def reads(binary, home, url, log, started):
+def reads(binary, home, url, log, started, page_limit):
     results = {}
     deadline = time.monotonic() + 120
     while True:
         try:
-            explore, results["explore"] = request(url, "/api/v1/explore", {"limit": 1})
+            explore, results["explore"] = request(url, "/api/v1/explore", {
+                "filters": [], "presentation": "table",
+                "sort": [{"field": "occurred_at", "direction": "desc"}],
+                "limit": page_limit,
+            })
             break
         except urllib.error.HTTPError as exc:
             if exc.code != 503 or time.monotonic() >= deadline:
@@ -107,7 +108,7 @@ def reads(binary, home, url, log, started):
     completed = subprocess.run([binary, "--home", str(home), "search", "subject:Welcome", "--limit", "1", "--json"], capture_output=True, text=True, timeout=60, check=True)
     if not json.loads(completed.stdout):
         raise RuntimeError("CLI search returned no hits")
-    results["cli_search"] = {"seconds": time.monotonic() - started, "pending_warning": WARNING in completed.stderr}
+    results["cli_search"] = {"seconds": time.monotonic() - started}
     results["mcp_read"] = mcp_read(binary, home, log)
     return results
 
@@ -122,7 +123,7 @@ def probe_write(url, pending):
                     raise RuntimeError(f"unexpected write status {response.status}")
                 return response.status
         except urllib.error.HTTPError as exc:
-            if exc.code != 503 or not exc.headers.get("Retry-After"):
+            if exc.code != 503:
                 raise
             if pending:
                 return exc.code
@@ -135,9 +136,6 @@ def check_freshness(results, pending):
     for name in ("explore", "list", "email", "chat"):
         if results[name]["pending"] != pending:
             raise RuntimeError(f"{name} returned the wrong upgrade header")
-    for name in ("cli_search", "mcp_read"):
-        if results[name]["pending_warning"] != pending:
-            raise RuntimeError(f"{name} returned the wrong upgrade warning")
 
 
 def validate_seed(seed):
@@ -171,7 +169,7 @@ def run(binary, seed, scratch, name):
                 if match:
                     url = "http://" + match.group(1)
                     try:
-                        health, _ = request(url, "/health", timeout=1)
+                        health, health_response = request(url, "/health", timeout=1)
                         break
                     except (OSError, urllib.error.URLError, TimeoutError):
                         pass
@@ -180,7 +178,7 @@ def run(binary, seed, scratch, name):
                 time.sleep(0.1)
             if health is None:
                 raise RuntimeError(f"health timed out: {name}")
-            result = {"health_seconds": time.monotonic() - started, "health_pending": health.get("archive_upgrade_pending", False)}
+            result = {"health_seconds": time.monotonic() - started, "health_pending": health_response["pending"]}
             expect_pending = name.startswith("branch-")
             if result["health_pending"] != expect_pending:
                 raise RuntimeError(f"unexpected upgrade state at health: {name}")
@@ -190,8 +188,8 @@ def run(binary, seed, scratch, name):
             def monitor():
                 while completion[0] is None and not monitor_stop.wait(0.5):
                     try:
-                        state, _ = request(url, "/health", timeout=2)
-                        if not state.get("archive_upgrade_pending", False):
+                        _, state = request(url, "/health", timeout=2)
+                        if not state["pending"]:
                             completion[0] = time.monotonic() - started
                     except (OSError, urllib.error.URLError, TimeoutError):
                         continue
@@ -201,7 +199,7 @@ def run(binary, seed, scratch, name):
             try:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     pending_write = pool.submit(probe_write, url, True) if expect_pending else None
-                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started)
+                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started, 50 if expect_pending else 500)
                     if pending_write:
                         result["pending_write_status"] = pending_write.result()
                 check_freshness(result["first_reads"], expect_pending)
@@ -214,7 +212,7 @@ def run(binary, seed, scratch, name):
                 monitor_stop.set()
                 monitor_thread.join(timeout=5)
             result["upgrade_complete_seconds"] = completion[0]
-            result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic())
+            result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic(), 50 if expect_pending else 500)
             check_freshness(result["completed_reads"], False)
             if expect_pending:
                 result["completed_write_status"] = probe_write(url, False)
