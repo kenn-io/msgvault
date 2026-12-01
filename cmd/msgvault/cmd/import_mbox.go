@@ -132,7 +132,7 @@ Examples:
 			return err
 		}
 
-		// If we're resuming, start from the active file in a multi-file zip export.
+		// If we're resuming, start from the checkpointed file in a multi-file zip export.
 		// Source creation here is for resume detection only; the post-import
 		// runPostSourceCreateMigrations call below covers both resume and
 		// --no-resume paths.
@@ -144,6 +144,12 @@ Examples:
 			active, err := st.GetActiveSync(src.ID)
 			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 				return fmt.Errorf("check active sync: %w", err)
+			}
+			if active == nil {
+				active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
+				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+					return fmt.Errorf("check resumable sync: %w", err)
+				}
 			}
 			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var cp mboxCheckpoint

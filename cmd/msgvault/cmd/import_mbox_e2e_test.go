@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -473,6 +474,48 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		require.NoError(err, "count subject %q", subj)
 		assert.Equal(t, 1, c, "subject %q count", subj)
 	}
+}
+
+func TestImportMboxCmd_ZipRetriesFailedLaterFile(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	t.Cleanup(func() {
+		rootCmd.SetOut(prevOut)
+		rootCmd.SetErr(prevErr)
+		rootCmd.SetArgs(nil)
+	})
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "export.zip")
+	writeZipFile(t, zipPath, map[string]string{
+		"a.mbox": "From alice@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <one@example.com>\nSubject: One\n\nOne\n",
+		"b.mbox": "From bob@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <two@example.com>\nSubject: Two\n\nTwo\n",
+	})
+	files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com"}
+	_, err = importer.ImportMbox(t.Context(), st, files[0], opts)
+	require.NoError(t, err)
+	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		return errors.New("ingest failed")
+	}
+	summary, err := importer.ImportMbox(t.Context(), st, files[1], opts)
+	require.NoError(t, err)
+	require.True(t, summary.HardErrors)
+	require.NoError(t, st.Close())
+
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--source-type", "mbox", "--no-attachments"})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 2, count)
 }
 
 func TestImportMboxCmd_ZipReimportRepairsEarlierFile(t *testing.T) {
