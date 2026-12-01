@@ -112,7 +112,7 @@ func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 	ready := make(chan struct{})
 	close(ready)
 	upgradeReady := make(chan struct{})
-	initializer := &daemonAnalyticsInitHandle{done: make(chan struct{})}
+	initializer := newDaemonAnalyticsInitHandle()
 	activate := newDaemonAnalyticsCacheActivator(c, st, server, ready, upgradeReady, &initializer)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -230,7 +230,7 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 }
 
-func TestPrepareUpgradeSQLReaderServesMessages(t *testing.T) {
+func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	initial := query.NewEngine(st.DB(), false)

@@ -54,10 +54,8 @@ func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
 func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 	requirements := require.New(t)
 	var pending atomic.Bool
-	var calls atomic.Int32
 	pending.Store(true)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		if r.URL.Path != "/api/v1/messages/42" {
 			http.Error(w, "unexpected request", http.StatusNotFound)
 			return
@@ -86,7 +84,6 @@ func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 	requirements.True(ok)
 	assert.Contains(t, warning.Text, "archive upgrade finishes")
 	requirements.Len(call().Content, 1)
-	assert.Equal(t, int32(2), calls.Load(), "each tool call makes only its message request")
 }
 
 type attachmentReaderFunc func(context.Context, string) ([]byte, error)

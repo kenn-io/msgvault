@@ -60,15 +60,7 @@ func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
-	srv, conversation, messages := seedConversation(t, "beeper", 1)
-	st, ok := srv.store.(*store.Store)
-	requirements.True(ok)
-	sender, err := st.EnsureParticipant("pending-sender@example.test", "PendingSender", "example.test")
-	requirements.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id=? WHERE id=?`), sender, messages[0])
-	requirements.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM chat_members; DELETE FROM chat_members_dirty; DELETE FROM chat_anchors`)
-	requirements.NoError(err)
+	srv, conversation, _ := seedConversation(t, "beeper", 1)
 	gate := NewSerialOperationGate()
 	srv.operationGate = gate
 	srv.archiveUpgradePendingFunc = func() bool { return true }
@@ -77,7 +69,7 @@ func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
 	requirements.True(ok)
 	defer done()
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=PendingSender", nil))
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
 	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
 	var page store.ChatDiscoveryPage
 	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))

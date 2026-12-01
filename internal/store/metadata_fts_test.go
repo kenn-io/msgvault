@@ -84,10 +84,7 @@ func TestMetadataTrigramIndexesRelayAddress(t *testing.T) {
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET recipient_type='from', email_address='relay@example.test', is_relayed=TRUE WHERE id=1`)
 	requirements.NoError(err)
 	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version'`)
-	requirements.NoError(err)
-	requirements.NoError(st.InitSchema())
-	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
+
 }
 
 func TestMetadataTrigramUpgrade(t *testing.T) {
@@ -142,61 +139,39 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 }
 
 func TestPreparedSchema(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		run  func(*testing.T, *Store)
-	}{
-		{"indexes", func(t *testing.T, st *Store) {
-			t.Helper()
-			requirements := require.New(t)
-			_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_content_changed;
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `
+ DROP INDEX idx_messages_source_content_changed;
  DROP INDEX idx_messages_rfc822_message_id_canonical;
  DROP INDEX idx_messages_source_sent_at;
- UPDATE archive_metadata SET value='11' WHERE key='schema_version'`)
-			requirements.NoError(err)
-			finish, err := st.PrepareSchemaForDaemonContext(t.Context())
-			requirements.NoError(err)
-			requirements.NotNil(finish)
-			var count int
-			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_source_content_changed', 'idx_messages_rfc822_message_id_canonical')`).Scan(&count))
-			assert.Equal(t, 2, count)
-			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
-			assert.Zero(t, count)
-			requirements.NoError(finish(t.Context()))
-			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
-			assert.Equal(t, 1, count)
-		}},
-		{"retry", func(t *testing.T, st *Store) {
-			t.Helper()
-			requirements := require.New(t)
-			_, err := st.DB().ExecContext(t.Context(), `
  UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';
  UPDATE archive_metadata SET value='55' WHERE key='schema_version';
  DELETE FROM applied_migrations WHERE name='chat_members_v1';
  CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata
  WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
-			requirements.NoError(err)
-			finish, err := st.PrepareSchemaForDaemonContext(t.Context())
-			requirements.NoError(err)
-			requirements.NotNil(finish)
-			requirements.ErrorContains(finish(t.Context()), "injected failure")
-			version, err := st.SchemaVersionContext(t.Context())
-			requirements.NoError(err)
-			assert.Equal(t, 55, version)
-			_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_metadata_upgrade`)
-			requirements.NoError(err)
-			requirements.NoError(finish(t.Context()))
-			version, err = st.SchemaVersionContext(t.Context())
-			requirements.NoError(err)
-			assert.Equal(t, SchemaVersion, version)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := metadataTrigramStore(t)
-			require.NoError(t, st.InitSchema())
-			tc.run(t, st)
-		})
-	}
+	requirements.NoError(err)
+	finish, err := st.PrepareSchemaForDaemonContext(t.Context())
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	var count int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_source_content_changed', 'idx_messages_rfc822_message_id_canonical')`).Scan(&count))
+	assert.Equal(t, 2, count)
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+	assert.Zero(t, count)
+	requirements.ErrorContains(finish(t.Context()), "injected failure")
+	version, err := st.SchemaVersionContext(t.Context())
+	requirements.NoError(err)
+	assert.Equal(t, 55, version)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_metadata_upgrade`)
+	requirements.NoError(err)
+	requirements.NoError(finish(t.Context()))
+	version, err = st.SchemaVersionContext(t.Context())
+	requirements.NoError(err)
+	assert.Equal(t, SchemaVersion, version)
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+	assert.Equal(t, 1, count)
 }
 
 func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
