@@ -43,10 +43,11 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 	other := b.AddSourceWithType("chat@example.test", "whatsapp")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	bob := b.AddParticipant("bob@other.test", "ömail.test", "Bob")
-	var owner, alias int64
+	var owner, alias, room int64
 	if withOwners {
 		owner = b.AddParticipant("", "", "Owner")
 		alias = b.AddParticipant("alias@example.test", "example.test", "Owner alias")
+		room = b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room")
 		b.AddOwnerParticipant(source, owner)
 		b.LinkCluster(owner, alias)
 		b.AddParticipantIdentifier(owner, "email", "owner@example.test", "owner@example.test", false)
@@ -75,10 +76,10 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 		b.AddTo(linkedEvent, alias, "Owner alias")
 		identifierEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_note", Subject: "Identifier owner", SentAt: base.Add(13 * time.Hour), SenderID: &alice})
 		b.AddTo(identifierEvent, owner, "Owner")
-		envelopeEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_minutes", Subject: "Envelope owner", SentAt: base.Add(14 * time.Hour), SenderID: &alice, OwnerParticipantID: &owner, IsFromMe: true})
+		envelopeEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_minutes", Subject: "Envelope owner", SentAt: base.Add(14 * time.Hour), SenderID: &room, OwnerParticipantID: &alice, IsFromMe: true})
 		b.AddFrom(envelopeEvent, alice, "Alice")
-		b.AddFrom(envelopeEvent, owner, "Owner")
 		b.recipients[len(b.recipients)-1].EmailAddress = "owner@example.test"
+		b.AddFrom(envelopeEvent, bob, "Bob")
 		b.AddTo(envelopeEvent, bob, "Bob")
 	}
 	// Microseconds distinguish imported chat timestamps and adjacent date bounds.
@@ -226,6 +227,7 @@ func TestSQLiteExplorePersonInteractionsWithOwnerAliases(t *testing.T) {
 	assert.Contains(t, titles(cache.Rows), "Identifier owner")
 	assert.Contains(t, titles(cache.Rows), "Linked owner")
 	assert.Contains(t, titles(cache.Rows), "Envelope owner")
+	assert.Contains(t, titles(live.Rows), "Envelope owner")
 	assert.Equal(t, titles(cache.Rows), titles(live.Rows))
 	assert.Equal(t, cache.TotalCount, live.TotalCount)
 	assert.Equal(t, cache.Rows, live.Rows)
