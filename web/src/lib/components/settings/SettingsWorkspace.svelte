@@ -46,7 +46,6 @@
     OPTION_LABELS,
     RAIL,
     layoutCategory,
-    normalizeCategory,
     type Block,
     type CategoryID,
   } from '../../settings/layout';
@@ -115,7 +114,7 @@
   let saving = $state(false);
   let error = $state('');
   let buildError = $state('');
-  let activeCategory = $state<string>(untrack(() => normalizeCategory(category)));
+  let activeCategory = $state<string>(untrack(() => category));
   let root = $state<HTMLElement>();
   let embeddingStatus = $state<EmbeddingStatus>();
   let localStatus = $state<LocalEmbeddingsStatus>();
@@ -215,7 +214,7 @@
   $effect(() => {
     if (category === followedCategory) return;
     followedCategory = category;
-    activeCategory = normalizeCategory(category);
+    activeCategory = category;
   });
   // Any navigation while a leave is pending cancels it. A rail click stays
   // first, so an unindexed held entry gets Settings back before the push.

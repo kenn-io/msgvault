@@ -499,16 +499,6 @@ describe('SettingsWorkspace', () => {
     await screen.findByRole('heading', { name: 'People', level: 2 });
   });
 
-  it.each([
-    ['server', 'Advanced'],
-    ['enrichment', 'People'],
-    ['browser', 'Appearance'],
-  ])('opens an old %s link on %s', async (category, heading) => {
-    const { client, operationsController, onStatusChange } = fixture();
-    render(SettingsWorkspace, { client, operationsController, onStatusChange, category });
-    await screen.findByRole('heading', { name: heading, level: 2 });
-  });
-
   it('shows the plain-HTTP warning on Advanced only', async () => {
     const { client, operationsController, onStatusChange } = fixture();
     const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'appearance', plainHTTPWarning: true });
