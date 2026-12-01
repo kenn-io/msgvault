@@ -39,7 +39,7 @@ func storeEventCandidate(t *testing.T, packet map[string]any, announcement, date
 				"observed_at": nil, "confidence_basis_points": 900,
 				"life_event": map[string]any{
 					"date": date, "anchor_id": id, "quote": announcement,
-					"question": question, "resolution": nil, "state": "upcoming",
+					"question": question, "resolution": nil,
 				},
 			}
 		}
@@ -48,9 +48,10 @@ func storeEventCandidate(t *testing.T, packet map[string]any, announcement, date
 		}
 	}
 	require.NotNil(t, highlight, "packet must carry the announcement or retained event")
+	event, ok := highlight["life_event"].(map[string]any)
+	require.True(t, ok)
+	delete(event, "state")
 	if resolutionID != "" {
-		event, ok := highlight["life_event"].(map[string]any)
-		require.True(t, ok)
 		anchorID, ok := event["anchor_id"].(string)
 		require.True(t, ok)
 		event["resolution"] = map[string]any{"evidence_id": resolutionID, "quote": resolutionQuote}

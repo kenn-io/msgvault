@@ -30,6 +30,13 @@ func eventCandidate(t *testing.T, highlights ...BriefHighlight) json.RawMessage 
 	for _, highlight := range highlights {
 		encoded, err := json.Marshal(highlight)
 		require.NoError(t, err)
+		var candidate map[string]any
+		require.NoError(t, json.Unmarshal(encoded, &candidate))
+		if event, ok := candidate["life_event"].(map[string]any); ok {
+			delete(event, "state")
+		}
+		encoded, err = json.Marshal(candidate)
+		require.NoError(t, err)
 		output.Highlights = append(output.Highlights, string(encoded))
 	}
 	return output.raw()
