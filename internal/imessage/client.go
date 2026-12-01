@@ -191,8 +191,8 @@ func (c *Client) Import(
 }
 
 // ImportWithProgress reports cumulative progress after each page.
-func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (*ImportSummary, error) {
-	summary := &ImportSummary{}
+func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (summary *ImportSummary, err error) {
+	summary = &ImportSummary{}
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -245,13 +245,14 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	convCache := map[string]int64{}  // chatGUID -> conversationID
 	imported := 0
 	lastROWID := int64(0)
-	// Recompute conversation counts after scanning or a fatal message import error.
+	// Recompute counts even when cancellation stops the scan after messages were saved.
 	finalize := func(err error) error {
 		if statsErr := s.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
 			return errors.Join(err, fmt.Errorf("recompute stats: %w", statsErr))
 		}
 		return err
 	}
+	defer func() { err = finalize(err) }()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -307,7 +308,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				ownerPID, summary,
 			); err != nil {
 				if fatal := fatalImportError(ctx, err); fatal != nil {
-					return summary, finalize(fatal)
+					return summary, fatal
 				}
 				if errors.Is(err, ErrAttachmentImport) {
 					// Keep scanning later messages and report the count once the scan ends.
@@ -342,7 +343,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if summary.AttachmentFailures > 0 {
 		scanErr = fmt.Errorf("%d messages had attachment errors: %w", summary.AttachmentFailures, ErrAttachmentImport)
 	}
-	return summary, finalize(scanErr)
+	return summary, scanErr
 }
 
 // fatalImportError returns the error that ends the run: cancellation or a failed archive write.
