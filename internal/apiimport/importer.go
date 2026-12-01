@@ -209,6 +209,10 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 	}
 	if dirty {
 		if err := st.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
+			if write.Changed {
+				// The committed item must reach analytics even if repair is canceled.
+				i.refreshCache(context.WithoutCancel(ctx), label, source.ID, item.SourceMessageID)
+			}
 			return result, fmt.Errorf("repair %s conversation stats: %w", i.kind, err)
 		}
 	}

@@ -132,6 +132,12 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 
 	first, err := importer.Import(t.Context(), validRequest(t))
 	require.NoError(err)
+	failedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	require.NoError(err)
+	require.NoError(st.FailSyncContext(t.Context(), failedID, "interrupted"))
+	completedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	require.NoError(err)
+	require.NoError(st.CompleteSyncContext(t.Context(), completedID, ""))
 
 	sentinel := time.Date(2000, time.January, 2, 3, 4, 5, 0, time.UTC)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
@@ -174,7 +180,7 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	`), first.MessageID).Scan(&messageCount))
 	assert.Equal(runsBefore, runsAfter)
 	assert.Equal(publicationsBefore, publicationsAfter)
-	assert.Equal(9, messageCount)
+	assert.Equal(1, messageCount)
 	assert.Equal(2, cacheCalls)
 }
 

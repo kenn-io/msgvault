@@ -87,6 +87,40 @@ func TestImporterChecksUnchangedAfterInterruptedSyncIsRepaired(t *testing.T) {
 	assert.Equal(t, 1, writes)
 }
 
+func TestImporterRefreshesCacheWhenRepairFailsAfterWrite(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "test_import", "local")
+	require.NoError(t, err)
+	syncID, err := st.StartSyncContext(t.Context(), source.ID, "test_import")
+	require.NoError(t, err)
+	require.NoError(t, st.FailSyncContext(t.Context(), syncID, "interrupted"))
+	cacheCalls := 0
+	importer := NewImporter(st, "test import", Hooks{
+		RefreshCache: func(ctx context.Context, _ string) error {
+			assert.NoError(t, ctx.Err())
+			cacheCalls++
+			return nil
+		},
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err = importer.Import(ctx, Item{
+		Source: Source{Type: "test_import", Identifier: "local"},
+		Unchanged: func(context.Context, *store.Store, int64) (int64, bool, error) {
+			return 0, false, nil
+		},
+		Write: func(ctx context.Context, st *store.Store, sourceID int64) (Write, error) {
+			if err := st.UpdateSourceDisplayNameContext(ctx, sourceID, "Updated"); err != nil {
+				return Write{}, err
+			}
+			cancel()
+			return Write{MessageID: 1, Changed: true}, nil
+		},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, cacheCalls)
+}
+
 func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
