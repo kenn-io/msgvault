@@ -90,7 +90,7 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('200 items failed'));
+    await fireEvent.click(await screen.findByText('200 items still unresolved after the latest run'));
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByRole('alert');
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
@@ -109,12 +109,13 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('250 items failed'));
-    expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText('250 items failed')).toBeDefined();
-    expect(within(screen.getByRole('region', { name: 'Runs' })).queryByText('250 items failed')).toBeNull();
+    const unresolvedSummary = await screen.findByText('250 items still unresolved after the latest run');
+    expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText('250 items still unresolved after the latest run')).toBe(unresolvedSummary);
+    await fireEvent.click(unresolvedSummary);
+    expect(within(screen.getByRole('region', { name: 'Runs' })).queryByText('250 items still unresolved after the latest run')).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText(formatDateTime('2026-07-18T10:00:00Z'))).toBeDefined();
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
-    const header = screen.getByText('250 items failed').closest('summary');
+    const header = screen.getByText('250 items still unresolved after the latest run').closest('summary');
     expect(header?.textContent).toContain('1–1 of 250');
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('second');
@@ -139,7 +140,7 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('200 items failed'));
+    await fireEvent.click(await screen.findByText('200 items still unresolved after the latest run'));
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('page-two-0');
     revision = 1;
@@ -158,7 +159,7 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('101 items failed'));
+    await fireEvent.click(await screen.findByText('101 items still unresolved after the latest run'));
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await waitFor(() => expect(requested).toEqual(['first', '100', 'first']));
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
@@ -169,7 +170,7 @@ describe('SourcesWorkspace', () => {
     const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => url.pathname.endsWith('/unresolved-items') ? Response.json({ total: 2, items: [item, item], next_before_id: null }) : undefined);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('2 items failed'));
+    await fireEvent.click(await screen.findByText('2 items still unresolved after the latest run'));
     expect(screen.getAllByText('Fetch failed')).toHaveLength(2);
   });
 
@@ -366,7 +367,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    await fireEvent.click(await screen.findByText('1 item failed'));
+    await fireEvent.click(await screen.findByText('1 item still unresolved after the latest run'));
     expect(screen.getByText('Malformed MIME header')).toBeDefined();
   });
 
