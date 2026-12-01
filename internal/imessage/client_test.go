@@ -145,6 +145,40 @@ func TestImportAdvancesPastAFullPageOfFailures(t *testing.T) {
 	assert.Zero(t, retried.Skipped)
 }
 
+// Not parallel: CancelAfterCommit replaces the process-wide slog default.
+func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
+	require := require.New(t)
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, ?)`, strings.Repeat("padding ", 20)+"savedmarker")
+	require.NoError(err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	if !st.FTS5Available() {
+		t.Skip("FTS5 not available")
+	}
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		var count int
+		require.NoError(st.DB().QueryRowContext(context.WithoutCancel(t.Context()), `SELECT COUNT(*) FROM messages`).Scan(&count))
+		return count > 0
+	})
+	summary, err := client.Import(ctx, st, src.ID)
+	require.ErrorIs(err, context.Canceled)
+	require.True(canceled())
+	require.Equal(1, summary.MessagesAdded)
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	ids, total, err := st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"savedmarker"}}, 10)
+	require.NoError(err)
+	require.Equal(int64(1), total)
+	require.Equal([]int64{id}, ids)
+}
+
 func TestImportIndexesMessageBodies(t *testing.T) {
 	for _, tt := range []struct {
 		name string
