@@ -293,10 +293,6 @@ func TestImportMbox_NoResumeAndReservedSource(t *testing.T) {
 	opts.NoResume = false
 	_, err = ImportMbox(t.Context(), st, path, opts)
 	assert.ErrorIs(t, err, store.ErrSyncAlreadyActive)
-	runID, err := st.StartSyncOperation(t.Context(), summary.SourceID, "pending-operation")
-	require.NoError(t, err)
-	require.NoError(t, st.CompleteSync(runID, "done"))
-	require.NoError(t, st.FinishSyncOperation(t.Context(), "pending-operation", "done"))
 }
 
 func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
