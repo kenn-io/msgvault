@@ -245,21 +245,12 @@ func TestEventsLegacyAndDelegatedDoNotReachBackend(t *testing.T) {
 		legacy, delegated bool
 	}{{"legacy", true, false}, {"delegated", false, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			require := require.New(t)
 			backend := &eventTestBackend{}
-			ct, st := sdkmcp.NewInMemoryTransports()
-			server, err := newMCPServer(ServeOptions{Events: backend, legacyHTTP: tc.legacy, DelegatedOnly: tc.delegated}, false).Connect(t.Context(), st, nil)
-			require.NoError(err)
-			t.Cleanup(func() { _ = server.Close() })
-			client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test", Version: "1"}, nil)
-			require.NoError(sdkmcp.AddSendingCustomMethod[*eventListParams, *eventListResult](client, "events/list"))
-			session, err := client.Connect(t.Context(), ct, nil)
-			require.NoError(err)
-			t.Cleanup(func() { _ = session.Close() })
-			_, err = sdkmcp.CallCustomMethod[*eventListParams, *eventListResult](t.Context(), session, "events/list", &eventListParams{})
-			var rpcErr *jsonrpc.Error
-			require.ErrorAs(err, &rpcErr)
-			assert.Equal(t, int64(-32601), rpcErr.Code)
+			server := newMCPServer(ServeOptions{Events: backend, legacyHTTP: tc.legacy, DelegatedOnly: tc.delegated}, true)
+			peer := newTask5RawStdioPeerWithServer(t, server)
+			response := peer.call(t, `{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+			require.NotNil(t, response.Error)
+			assert.Equal(t, int64(-32601), response.Error.Code)
 			assert.Zero(t, backend.calls)
 		})
 	}
