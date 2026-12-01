@@ -647,11 +647,12 @@ it('locks fields and newly mounted category controls without holding leave while
     expect(hold?.(vi.fn())).toBe(false);
     expect(screen.queryByText('Leave Settings and discard unsaved changes?')).toBeNull();
     expect(screen.getByLabelText('Stop when idle after').matches(':disabled')).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-    expect(screen.getByLabelText('Builder threads').matches(':disabled')).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
+    expect((await screen.findByLabelText('Beeper schedule')).matches(':disabled')).toBe(true);
   } finally {
     finish(Response.json(doc, { headers: { ETag: '"s2"' } }));
   }
+  await waitFor(() => expect(screen.getByLabelText('Beeper schedule').matches(':disabled')).toBe(false));
 });
 
 it('holds leave for a self-saving form while an ordinary save waits', async () => {
