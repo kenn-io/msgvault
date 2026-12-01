@@ -110,6 +110,8 @@ describe('SourcesWorkspace', () => {
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     await fireEvent.click(await screen.findByText('250 items failed'));
+    expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText('250 items failed')).toBeDefined();
+    expect(within(screen.getByRole('region', { name: 'Runs' })).queryByText('250 items failed')).toBeNull();
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
     const header = screen.getByText('250 items failed').closest('summary');
     expect(header?.textContent).toContain('1–1 of 250');
