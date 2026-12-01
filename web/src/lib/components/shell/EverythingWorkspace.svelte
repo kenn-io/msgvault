@@ -480,6 +480,10 @@
     return () => { controller.abort(); window.removeEventListener('focus', load); };
   });
   // Settings runs and follows the setup; the hint only opens it.
+  function openSearchAndAI(): void {
+    commitNavigation({ workspace: 'settings', settingsCategory: 'search', settingsAuthority: 'semantic_search', selectedRow: null, conversationAnchor: null });
+  }
+
   function openSearchSettings(): void {
     commitNavigation({ workspace: 'settings', settingsCategory: 'overview', settingsAuthority: '', selectedRow: null, conversationAnchor: null });
   }
@@ -885,7 +889,8 @@
                 totalCount={loader.result?.totalCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
-                error={loader.error}
+                error={loader.errorCode === 'vector_not_enabled' ? 'Search by meaning is off.' : loader.errorCode === 'index_stale' ? 'The search index needs attention.' : loader.error}
+                errorAction={loader.errorCode === 'vector_not_enabled' ? { label: 'Open Search & AI', onclick: openSearchAndAI } : loader.errorCode === 'index_stale' ? { label: 'Open Settings', onclick: openSearchSettings } : undefined}
                 pageError={loader.pageError}
                 onOpen={openRow}
                 onScrollAnchor={(key, offset) => exploreState.replaceTransient({ scrollAnchor: { key, offset } })}

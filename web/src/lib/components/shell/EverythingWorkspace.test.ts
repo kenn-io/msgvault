@@ -3022,3 +3022,23 @@ it('checks local availability once and opens Settings from the full-text results
   view.unmount();
   state.destroy();
 });
+
+it.each([
+  { code: 'vector_not_enabled', message: 'Search by meaning is off.', button: 'Open Search & AI', category: 'search' },
+  { code: 'index_stale', message: 'The search index needs attention.', button: 'Open Settings', category: 'overview' },
+])('offers settings for $code', async ({ code, message, button, category }) => {
+  window.history.replaceState(null, '', '/');
+  const client = createAPIClient(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path === '/api/v1/explore') return Response.json({ error: code, message: 'Terminal instructions' }, { status: 503 });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText(message);
+    await fireEvent.click(screen.getByRole('button', { name: button }));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: category }));
+  } finally { view.unmount(); state.destroy(); }
+});

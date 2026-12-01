@@ -1106,3 +1106,31 @@ it('refreshes linked identities after a pending attribute save fails and keeps i
     view.unmount(); controller.destroy(); directory.destroy(); state.destroy();
   }
 });
+
+it('builds the missing people cache, reports failures, and reloads after retry', async () => {
+  let built = false;
+  let builds = 0;
+  let reloads = 0;
+  const client = clientFor({
+    '/api/v1/relationships': () => {
+      reloads++;
+      return built ? Response.json({ rows: [], total_count: 0 }) : Response.json({ error: 'cache_unavailable', readiness: 'stale', recovery_action: '', message: 'Cache unavailable' }, { status: 503 });
+    },
+    '/api/v1/cli/build-cache': request => {
+      expect(new URL(request.url).searchParams.get('full_rebuild')).toBe('true');
+      builds++;
+      if (builds === 1) return new Response('{"type":"error","error":"Build failed"}\n');
+      built = true;
+      return new Response('{"type":"complete"}\n');
+    },
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
+    await screen.findByText('Build failed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('No people yet');
+    expect(reloads).toBeGreaterThan(1);
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});

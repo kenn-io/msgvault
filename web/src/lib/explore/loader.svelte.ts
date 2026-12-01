@@ -81,6 +81,7 @@ export class ExploreLoader {
   loadingMore = $state(false);
   error = $state('');
   errorKind = $state<'other' | undefined>();
+  errorCode = $state<string | undefined>();
   /** Cursor-page failure. Kept apart from `error` so a failed later page
    * never hides the rows already loaded; while `nextCursor` survived (a
    * transient failure) a retry re-attempts the same page. */
@@ -183,6 +184,7 @@ export class ExploreLoader {
     this.loading = true;
     this.error = '';
     this.errorKind = undefined;
+    this.errorCode = undefined;
     this.pageError = '';
     this.unavailable = undefined;
     // A fresh predicate load must not leave the previous result visible and
@@ -257,6 +259,7 @@ export class ExploreLoader {
         this.groupRows = [];
         this.result = undefined;
         this.error = cause instanceof Error ? cause.message : 'Could not load Messages.';
+        this.errorCode = cause instanceof ExploreAPIError ? cause.code : undefined;
       })
       .finally(() => {
         if (generation === this.requestGeneration) {
