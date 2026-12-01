@@ -170,6 +170,22 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 	}
 }
 
+func TestSQLiteExploreCountsConversationOnceAcrossSources(t *testing.T) {
+	requirements := require.New(t)
+	fixture := liveExploreFixture(t)
+	before, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1}})
+	requirements.NoError(err)
+	_, err = fixture.store.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) VALUES(999,1,'cross-source',900,'whatsapp','2026-07-02T00:00:00Z')`)
+	requirements.NoError(err)
+	page, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1}})
+	requirements.NoError(err)
+	assert.Equal(t, before.TotalCount, page.TotalCount)
+	end, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 1000}})
+	requirements.NoError(err)
+	assert.Empty(t, end.Rows)
+	assert.Equal(t, before.TotalCount, end.TotalCount)
+}
+
 func TestSQLiteExploreRepairsInvalidParticipantLabels(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)

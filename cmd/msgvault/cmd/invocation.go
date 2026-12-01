@@ -56,8 +56,9 @@ type invocation struct {
 	logResult *logging.Result
 	sends     *posthog.SendGroup
 
-	syncFailures       *telemetry.SyncFailures
-	imapFolderAccounts *sync.Once
+	syncFailures          *telemetry.SyncFailures
+	imapFolderAccounts    *sync.Once
+	archiveUpgradeWarning sync.Once
 }
 
 type invocationContextKey struct{}

@@ -144,31 +144,38 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	conditions = "NOT internally_deleted AND occurred_at IS NOT NULL AND (" + conditions + ")"
 	// Live reads see every archive row, so they apply the Full-room policy the
 	// cache build applies to its message dataset.
-	core := "WITH " + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", store.FullMessageWhere("m"))
+	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
+	core := `WITH full_conversations AS MATERIALIZED (
+ SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
+), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	chat := sqlIsChatPredicate("message_type", "conversation_type")
 	response := &ExploreResponse{Rows: make([]EntryRow, 0), CacheRevision: snapshot.revision, SearchProvenance: provenance}
 	countSQL := core + ` SELECT COUNT(*) FILTER (WHERE NOT (` + chat + `)) +
   COUNT(DISTINCT CASE WHEN ` + chat + ` THEN conversation_id END)
   FROM entry_core AS analytical_entries WHERE ` + conditions
-	if err := e.queryRowContext(ctx, countSQL, args...).Scan(&response.TotalCount); err != nil {
-		return nil, fmt.Errorf("count live entries: %w", err)
-	}
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
 	}
+	// Count the grouped keys used for the page instead of scanning the archive
+	// separately. A page past the end still needs the count query below.
 	order := sqliteutil.TimestampKeyFunction + "(occurred_at)"
-	keysSQL := core + `, entry_keys AS (
-  SELECT ` + sqlMessageEntryKeyExpr("") + ` AS entry_key, ` + identityindex.EntryKindSQL("message_type") + ` AS entry_kind,
-   message_id AS anchor_id, conversation_id, source_id, ` + order + ` AS order_at
-  FROM entry_core AS analytical_entries WHERE (` + conditions + `) AND NOT (` + chat + `)
-  UNION ALL
-  SELECT ` + sqlConversationEntryKeyExpr("") + `, 'conversation', NULL, conversation_id, source_id, MAX(` + order + `)
-  FROM entry_core AS analytical_entries WHERE (` + conditions + `) AND (` + chat + `)
-  GROUP BY conversation_id, source_id
- ) SELECT entry_key, entry_kind, anchor_id, conversation_id FROM entry_keys
+	keysSQL := core + `, entry_classified AS NOT MATERIALIZED (
+  SELECT CASE WHEN ` + chat + ` THEN ` + sqlConversationEntryKeyExpr("") + ` ELSE ` + sqlMessageEntryKeyExpr("") + ` END AS entry_key,
+   CASE WHEN ` + chat + ` THEN 'conversation' ELSE ` + identityindex.EntryKindSQL("message_type") + ` END AS entry_kind,
+   CASE WHEN ` + chat + ` THEN NULL ELSE message_id END AS anchor_id,
+   conversation_id, source_id, ` + order + ` AS order_at
+  FROM entry_core AS analytical_entries WHERE (` + conditions + `)
+ ), entry_keys AS (
+  SELECT entry_key, entry_kind, anchor_id, conversation_id, source_id, MAX(order_at) AS order_at
+  FROM entry_classified GROUP BY entry_key, entry_kind, anchor_id, conversation_id, source_id
+ ), entry_count AS (
+  SELECT COUNT(*) FILTER (WHERE entry_kind <> 'conversation') +
+   COUNT(DISTINCT CASE WHEN entry_kind = 'conversation' THEN conversation_id END) AS total
+  FROM entry_keys
+ ) SELECT entry_key, entry_kind, anchor_id, conversation_id, (SELECT total FROM entry_count) FROM entry_keys
  ORDER BY order_at DESC, source_id ASC, entry_key ASC LIMIT ? OFFSET ?`
-	keyArgs := append(append(append([]any{}, args...), args...), limit, request.Page.Offset)
+	keyArgs := append(append([]any{}, args...), limit, request.Page.Offset)
 	rows, err := e.queryContext(ctx, keysSQL, keyArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("page live entries: %w", err)
@@ -178,7 +185,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	for rows.Next() {
 		var key, kind string
 		var anchor, conversation sql.NullInt64
-		if err := rows.Scan(&key, &kind, &anchor, &conversation); err != nil {
+		if err := rows.Scan(&key, &kind, &anchor, &conversation, &response.TotalCount); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -190,6 +197,9 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		return nil, err
 	}
 	if len(values) == 0 {
+		if err := e.queryRowContext(ctx, countSQL, args...).Scan(&response.TotalCount); err != nil {
+			return nil, fmt.Errorf("count live entries: %w", err)
+		}
 		return response, nil
 	}
 	pageArgs = append(pageArgs, args...)

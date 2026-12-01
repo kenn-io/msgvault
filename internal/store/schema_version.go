@@ -87,6 +87,48 @@ func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
 	return s.InitSchemaContext(ctx)
 }
 
+// PrepareSchemaForDaemonContext installs the schema needed for runtime reads
+// and writes, returning the remaining upgrade work for an existing archive.
+// The returned function can be retried after an incomplete pass.
+func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context.Context) error, error) {
+	if s.IsPostgreSQL() {
+		return nil, s.InitSchemaUnlessCurrentContext(ctx)
+	}
+	version, err := s.SchemaVersionContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if version > SchemaVersion {
+		return nil, fmt.Errorf("archive schema version %d is newer than supported version %d", version, SchemaVersion)
+	}
+	if version == SchemaVersion {
+		return nil, s.InitSchemaUnlessCurrentContext(ctx)
+	}
+	if version == 0 {
+		var exists bool
+		query := `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages')`
+		if err := s.db.QueryRowContext(ctx, query).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, s.InitSchemaContext(ctx)
+		}
+	}
+	var deferred []func(context.Context) error
+	if err := s.initSchemaPhasesContext(ctx, &deferred); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		for _, work := range deferred {
+			if err := work(ctx); err != nil {
+				return err
+			}
+		}
+		s.optimizeSQLiteBestEffort(ctx, "schema initialization", false)
+		return nil
+	}, nil
+}
+
 func (s *Store) validateArchiveUIDContext(ctx context.Context) error {
 	uid, err := s.ArchiveUIDContext(ctx)
 	if err != nil {

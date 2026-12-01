@@ -13,6 +13,9 @@ import (
 // LIKE predicates; the query engine still verifies every candidate with LIKE.
 // Searches need only candidate rowids, so the indexes are contentless and
 // store no second copy of the folded text.
+// Version 2 changed only the recipient index; the first two retain version 1's layout.
+const metadataFTSUnchangedIndexes = 2
+
 var metadataFTSIndexes = []struct {
 	table, index string
 	columns      []string
@@ -37,26 +40,40 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 			return err
 		}
 		ready := available && version == "2"
-		for _, idx := range metadataFTSIndexes {
+		preserve := available && version == "1"
+		for i, idx := range metadataFTSIndexes {
 			for _, name := range []string{idx.index, idx.index + "_insert", idx.index + "_update", idx.index + "_delete"} {
 				var count int
 				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name=?`, name).Scan(&count); err != nil {
 					return err
 				}
 				ready = ready && count == 1
+				if i < metadataFTSUnchangedIndexes {
+					preserve = preserve && count == 1
+				}
 			}
 		}
-		if ready {
-			for _, idx := range metadataFTSIndexes {
+		if ready || preserve {
+			indexes := metadataFTSIndexes
+			if preserve {
+				indexes = indexes[:metadataFTSUnchangedIndexes]
+			}
+			for _, idx := range indexes {
 				var id int64
 				err := tx.QueryRowContext(ctx, "SELECT rowid FROM "+idx.index+" WHERE "+idx.index+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return fmt.Errorf("probe %s: %w", idx.index, err)
 				}
 			}
-			return nil
+			if ready {
+				return nil
+			}
 		}
-		for _, idx := range metadataFTSIndexes {
+		indexes := metadataFTSIndexes
+		if preserve {
+			indexes = indexes[metadataFTSUnchangedIndexes:]
+		}
+		for _, idx := range indexes {
 			for _, event := range []string{"insert", "update", "delete"} {
 				if _, err := tx.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+idx.index+"_"+event); err != nil {
 					return err
@@ -69,7 +86,7 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 		if !available {
 			return nil
 		}
-		for _, idx := range metadataFTSIndexes {
+		for _, idx := range indexes {
 			if _, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+idx.index); err != nil {
 				return err
 			}

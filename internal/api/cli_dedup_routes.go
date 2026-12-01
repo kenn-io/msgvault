@@ -43,6 +43,15 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		Summary:          "Plan interactive deduplication for CLI use",
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Middlewares: huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+			backend, postgres := s.store.(interface{ IsPostgreSQL() bool })
+			if s.archiveUpgradePending() && (!postgres || !backend.IsPostgreSQL()) {
+				ctx.SetHeader("Retry-After", "1")
+				writeHumaError(ctx, http.StatusServiceUnavailable, "archive_upgrade_pending", "Deduplication planning is unavailable while the archive upgrade finishes building indexes; retry shortly.")
+				return
+			}
+			next(ctx)
+		}},
 	}), func(ctx context.Context, input *cliDeduplicatePlanInput) (*cliDeduplicatePlanOutput, error) {
 		if input.Body.PlanProtocol != apiprotocol.DeduplicatePlanProtocol {
 			return nil, s.operationError(

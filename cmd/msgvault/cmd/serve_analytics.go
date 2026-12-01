@@ -230,30 +230,35 @@ func startDaemonAnalyticsInitializer(
 	apiServer *api.Server,
 	ownership *serveOwnership,
 	tracker scheduler.WorkTracker,
+	liveNow bool,
 ) *daemonAnalyticsInitHandle {
 	h := newDaemonAnalyticsInitHandle()
+
+	if liveNow && !s.IsPostgreSQL() {
+		h.liveEngine = query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
+		apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
+	}
 	apiServer.SetAnalyticsInitializationActive(true)
 	go func() {
 		logger := loggerFromContext(ctx)
 		defer close(h.done)
 		defer apiServer.SetAnalyticsInitializationActive(false)
+		close(h.started)
 		if tracker != nil {
 			release, ok := tracker.BeginWorkContext(ctx)
-			close(h.started)
 			if !ok {
 				logger.Info("analytics cache initialization aborted", "reason", "daemon shutting down")
 				return
 			}
 			defer release()
-		} else {
-			close(h.started)
 		}
 
 		logger.Info("daemon startup step", "step", "init_analytics_engine")
 		engine, mode, outcome, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, func() {
-			live := query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
-			h.liveEngine = live
-			apiServer.SetAnalyticsEngine(live, api.AnalyticsModeSQLFallback)
+			if h.liveEngine == nil {
+				h.liveEngine = query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
+				apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
+			}
 		})
 		if ctx.Err() != nil {
 			if engine != nil {

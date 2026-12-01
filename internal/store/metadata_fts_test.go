@@ -90,6 +90,91 @@ func TestMetadataTrigramIndexesRelayAddress(t *testing.T) {
 	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
 }
 
+func TestMetadataTrigramUpgradePreservesUnchangedIndexes(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `
+ INSERT INTO messages_metadata_fts(rowid,subject,snippet) VALUES(999,'preserved message','');
+ INSERT INTO participants_metadata_fts(rowid,email_address,display_name,phone_number) VALUES(999,'','preserved participant','');
+ UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';
+ DROP TRIGGER recipients_metadata_fts_insert;
+ DROP TRIGGER recipients_metadata_fts_update;
+ DROP TRIGGER recipients_metadata_fts_delete;
+ DROP TABLE recipients_metadata_fts;
+ CREATE VIRTUAL TABLE recipients_metadata_fts USING fts5(display_name, tokenize='trigram case_sensitive 1', detail=full, content='', contentless_delete=1);
+ UPDATE message_recipients SET email_address='relay@example.test' WHERE id=1;`)
+	requirements.NoError(err)
+	requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
+	assertions.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "preserved message"))
+	assertions.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "preserved participant"))
+	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='updated message' WHERE id=1;
+ UPDATE participants SET display_name='updated participant' WHERE id=1;
+ UPDATE message_recipients SET email_address='updated@example.test' WHERE id=1;`)
+	requirements.NoError(err)
+	assertions.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "updated message"))
+	assertions.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "updated participant"))
+	assertions.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "updated@example.test"))
+}
+
+func TestMetadataTrigramUpgradeRepairsMissingUnchangedIndex(t *testing.T) {
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version'; DROP TABLE messages_metadata_fts;`)
+	requirements.NoError(err)
+	requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
+	assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
+}
+
+func TestMetadataTrigramUpgradeRollsBack(t *testing.T) {
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `
+ UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';
+ CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata
+ WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
+	requirements.NoError(err)
+	requirements.ErrorContains(st.ensureMetadataFTS(t.Context(), true), "injected failure")
+	var version string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version))
+	assert.Equal(t, "1", version)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET display_name='after rollback' WHERE id=1`)
+	requirements.NoError(err)
+	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "after rollback"))
+}
+
+func TestPreparedSchemaUpgradeRetriesAfterWrites(t *testing.T) {
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `
+ UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';
+ UPDATE archive_metadata SET value='55' WHERE key='schema_version';
+ DELETE FROM applied_migrations WHERE name='chat_members_v1';
+ CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata
+ WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
+	requirements.NoError(err)
+	finish, err := st.PrepareSchemaForDaemonContext(t.Context())
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	requirements.ErrorContains(finish(t.Context()), "injected failure")
+	version, err := st.SchemaVersionContext(t.Context())
+	requirements.NoError(err)
+	assert.Equal(t, 55, version)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_metadata_upgrade;
+ UPDATE message_recipients SET email_address='retry@example.test' WHERE id=1`)
+	requirements.NoError(err)
+	requirements.NoError(finish(t.Context()))
+	version, err = st.SchemaVersionContext(t.Context())
+	requirements.NoError(err)
+	assert.Equal(t, SchemaVersion, version)
+	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "retry@example.test"))
+}
+
 func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

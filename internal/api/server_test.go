@@ -768,10 +768,10 @@ func TestHealthEndpoint(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code, "GET /health status")
 
-	var resp map[string]string
+	var resp HealthResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
-	assert.Equal(t, "ok", resp["status"], "health status")
+	assert.Equal(t, "ok", resp.Status, "health status")
 }
 
 func TestHealthEndpoint_HEAD(t *testing.T) {

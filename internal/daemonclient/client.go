@@ -55,9 +55,19 @@ type Client struct {
 	httpClient       *http.Client
 	typedClient      *apiclient.Client
 	busyNotify       func(message string)
+	upgradeNotify    func()
 	rootContext      context.Context
 	requestMode      RequestMode
 	localDaemonToken string
+}
+
+// SetArchiveUpgradeNotifier observes pending-upgrade responses.
+func (c *Client) SetArchiveUpgradeNotifier(f func()) { c.upgradeNotify = f }
+
+func (c *Client) observeArchiveUpgrade(resp *http.Response) {
+	if resp != nil && resp.Header.Get("X-Msgvault-Archive-Upgrade") == "pending" && c.upgradeNotify != nil {
+		c.upgradeNotify()
+	}
 }
 
 // SetBusyNotifier registers a callback invoked when the daemon reports that
@@ -228,6 +238,7 @@ func (c *Client) GeneratedClient() (*apiclient.Client, error) {
 		runtime.WithHTTPClient(httpDoer{
 			client:      c.httpClient,
 			rootContext: c.requestContext(),
+			observe:     c.observeArchiveUpgrade,
 		}),
 		runtime.WithRequestEditorFn(requestEditor(c.apiKey, c.agentToken, c.credential, c.requestMode, c.localDaemonToken)),
 	)
@@ -299,6 +310,7 @@ func (c *Client) doGeneratedRequestWithHTTPClient(
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
+	c.observeArchiveUpgrade(resp)
 	return resp, nil
 }
 
@@ -314,6 +326,7 @@ func httpClientWithoutTimeout(client *http.Client) *http.Client {
 type httpDoer struct {
 	client      *http.Client
 	rootContext context.Context
+	observe     func(*http.Response)
 }
 
 func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
@@ -324,7 +337,11 @@ func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, er
 	if ctx != nil {
 		req = req.WithContext(ctx)
 	}
-	return doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
+	resp, err := doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
+	if d.observe != nil {
+		d.observe(resp)
+	}
+	return resp, err
 }
 
 func doRequestWithRootContext(
@@ -449,8 +466,9 @@ func requestEditor(apiKey, agentToken string, credential func(context.Context) (
 // DaemonHealth is the subset of the daemon's /health payload the CLI
 // consumes.
 type DaemonHealth struct {
-	Status          string
-	AnalyticsEngine string
+	Status                string
+	AnalyticsEngine       string
+	ArchiveUpgradePending bool
 }
 
 // GetHealth fetches the daemon's health status, including the analytics
@@ -466,6 +484,7 @@ func (c *Client) GetHealth(ctx context.Context) (*DaemonHealth, error) {
 	health := &DaemonHealth{}
 	if resp.JSON200 != nil {
 		health.Status = resp.JSON200.Status
+		health.ArchiveUpgradePending = resp.JSON200.ArchiveUpgradePending
 		if resp.JSON200.AnalyticsEngine != nil {
 			health.AnalyticsEngine = *resp.JSON200.AnalyticsEngine
 		}

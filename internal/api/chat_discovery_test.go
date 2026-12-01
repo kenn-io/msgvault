@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,37 @@ func TestChatDiscoveryHTTPDeniesMissingOwnerAuthentication(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
+}
+
+func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
+	requirements := require.New(t)
+	oldLimit := operationGateWaitLimit
+	operationGateWaitLimit = 20 * time.Millisecond
+	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
+	srv, _, _ := seedConversation(t, "beeper", 1)
+	gate := NewSerialOperationGate()
+	srv.operationGate = gate
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	srv.router = srv.setupRouter()
+	done, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	requirements.True(ok)
+	defer done()
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
+	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
+	w = httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+	var health HealthResponse
+	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &health))
+	assert.True(t, health.ArchiveUpgradePending)
+	w = httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/deletions", strings.NewReader(`{}`))
+	request.Header.Set("Content-Type", "application/json")
+	srv.Router().ServeHTTP(w, request)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
+	assert.NotEmpty(t, w.Header().Get("Retry-After"))
 }
 
 func TestChatDiscoveryHTTPDirtyMembershipCannotWriteDuringBackupFreeze(t *testing.T) {

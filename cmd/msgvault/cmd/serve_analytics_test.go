@@ -202,7 +202,7 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 		Logger:        slog.Default(),
 	})
 	h := startDaemonAnalyticsInitializer(
-		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil,
+		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, false,
 	)
 	require.True(h.WaitContext(t.Context()))
 	require.NoError(h.Err())
@@ -211,6 +211,33 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	assert.Equal(api.AnalyticsModeDuckDB, srv.AnalyticsMode())
 	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+}
+
+func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
+	for _, mode := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineDuckDB} {
+		t.Run(mode, func(t *testing.T) {
+			requirements := require.New(t)
+			c, st := openTestDaemonAnalyticsStore(t)
+			c.Analytics.Engine = mode
+			initial := query.NewEngine(st.DB(), false)
+			initialMode := api.AnalyticsModeSQLFallback
+			if mode == config.AnalyticsEngineDuckDB {
+				initialMode = api.AnalyticsModeInitializing
+			}
+			srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: initialMode, Logger: slog.Default()})
+			ctx, cancel := context.WithCancel(t.Context())
+			ready := make(chan struct{})
+			h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentNone, srv, nil, afterArchiveUpgrade{ready: ready}, true)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			srv.Router().ServeHTTP(response, request)
+			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+			cancel()
+			requirements.True(h.WaitContext(t.Context()))
+			requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+		})
+	}
 }
 
 func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *testing.T) {
@@ -245,7 +272,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 		Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default(),
 	})
 	h := startDaemonAnalyticsInitializer(
-		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil,
+		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, false,
 	)
 	<-started
 	assertions.True(srv.AnalyticsInitializationActive())
@@ -285,7 +312,7 @@ func TestStartDaemonAnalyticsInitializerDuckDBFailureDoesNotInstallSQLFallback(t
 		Logger:        slog.Default(),
 	})
 	h := startDaemonAnalyticsInitializer(
-		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil,
+		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, false,
 	)
 	require.True(h.WaitContext(t.Context()))
 	require.ErrorIs(h.Err(), sentinel)
@@ -313,7 +340,7 @@ func TestStartDaemonAnalyticsInitializerPublishesFatalDuckDBOutcome(t *testing.T
 		Logger:        slog.Default(),
 	})
 	h := startDaemonAnalyticsInitializer(
-		t.Context(), c, s, startupCacheBuildIntentDefault, srv, owner, nil,
+		t.Context(), c, s, startupCacheBuildIntentDefault, srv, owner, nil, false,
 	)
 	requirements.True(h.WaitContext(t.Context()))
 	requirements.ErrorIs(h.Err(), sentinel)
@@ -431,7 +458,7 @@ func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	initial, mode, _, _, err := prepareDaemonAnalyticsEngine(t.Context(), c, st, startupCacheBuildIntentNone)
 	require.NoError(err)
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
-	h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil)
+	h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil, false)
 	select {
 	case <-started:
 	case <-time.After(serveLifecycleTestTimeout):
@@ -468,7 +495,7 @@ func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
 				assertions.True(full)
 				return errors.New("simulated build failure")
 			})
-			h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil)
+			h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil, false)
 			require.True(h.WaitContext(t.Context()))
 			require.NoError(h.Err())
 			assertions.False(srv.AnalyticsInitializationActive())

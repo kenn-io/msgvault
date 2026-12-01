@@ -181,7 +181,8 @@ func delegatedMCPServeOptions(ctx context.Context, st *daemonclient.Client) (mcp
 		addMCPSourceFamilies(families, source.Type)
 	}
 	opts := mcpserver.ServeOptions{
-		Drafts: daemonMCPDraftRunner{client: st}, DraftCommands: mcpDraftCommands(true), DelegatedOnly: true,
+		ArchiveUpgradePending: daemonMCPUpgradePending(st),
+		Drafts:                daemonMCPDraftRunner{client: st}, DraftCommands: mcpDraftCommands(true), DelegatedOnly: true,
 		Engine: daemonclient.NewEngineAdapter(st), AttachmentReader: st,
 		Calendar: st, GrantPermissions: grant.Permissions, Families: families,
 		Meetings: st, MeetingRecords: true, MeetingSuggestions: true,
@@ -203,13 +204,14 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	}
 	engine := daemonclient.NewEngineAdapter(st)
 	opts := mcpserver.ServeOptions{
-		DiscoverFamilies:   func(ctx context.Context) *mcpserver.ArchiveFamilies { return discoverMCPFamilies(ctx, st, log) },
-		Engine:             engine,
-		AttachmentReader:   st,
-		ManifestSaver:      daemonMCPManifestSaver{client: st},
-		MediaSearcher:      st,
-		PersonFileSearcher: daemonMCPPersonFileSearcher{client: st},
-		Drafts:             daemonMCPDraftRunner{client: st},
+		ArchiveUpgradePending: daemonMCPUpgradePending(st),
+		DiscoverFamilies:      func(ctx context.Context) *mcpserver.ArchiveFamilies { return discoverMCPFamilies(ctx, st, log) },
+		Engine:                engine,
+		AttachmentReader:      st,
+		ManifestSaver:         daemonMCPManifestSaver{client: st},
+		MediaSearcher:         st,
+		PersonFileSearcher:    daemonMCPPersonFileSearcher{client: st},
+		Drafts:                daemonMCPDraftRunner{client: st},
 	}
 	if cfg != nil {
 		opts.AttachmentsDir = cfg.AttachmentsDir()
@@ -272,6 +274,16 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.IdentityScoring = st
 	opts.DraftCommands = mcpDraftCommands(false)
 	return opts
+}
+
+func daemonMCPUpgradePending(st *daemonclient.Client) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		health, err := st.GetHealth(ctx)
+		if err != nil {
+			return false, err
+		}
+		return health.ArchiveUpgradePending, nil
+	}
 }
 
 // probeKataDocbank reports whether the daemon can cite Docbank transcripts.

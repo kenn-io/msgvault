@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -45,6 +46,65 @@ import (
 // engine never reaches the embed step (e.g. ResolveActiveForFingerprint
 // fails first). Calling Embed signals a test bug.
 type stubEmbedder struct{}
+
+func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
+	for _, transport := range []string{"stdio", "http"} {
+		t.Run(transport, func(t *testing.T) {
+			requirements := require.New(t)
+			pending, fail := false, true
+			engine := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
+				42: testutil.NewMessageDetail(42).WithBodyText("Message").BuildPtr(),
+			}}
+			opts := ServeOptions{Engine: engine, ArchiveUpgradePending: func(context.Context) (bool, error) {
+				if fail {
+					return false, errors.New("health unavailable")
+				}
+				return pending, nil
+			}}
+			var session *sdkmcp.ClientSession
+			if transport == "stdio" {
+				session = task5ConnectClient(t, opts, false)
+			} else {
+				server := httptest.NewServer(newMCPHTTPServer(opts, HTTPOptions{}).Handler)
+				t.Cleanup(server.Close)
+				client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "upgrade-test", Version: "1"}, nil)
+				var err error
+				session, err = client.Connect(t.Context(), &sdkmcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
+				requirements.NoError(err)
+				t.Cleanup(func() { _ = session.Close() })
+			}
+			call := func() *sdkmcp.CallToolResult {
+				result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": 42}})
+				requirements.NoError(err)
+				requirements.False(result.IsError)
+				requirements.NotNil(result.StructuredContent)
+				return result
+			}
+			result := call()
+			requirements.Len(result.Content, 2)
+			assert.Contains(t, result.Content[1].(*sdkmcp.TextContent).Text, "archive upgrade finishes")
+			fail, pending = false, true
+			requirements.Len(call().Content, 2)
+			fail, pending = false, false
+			requirements.Len(call().Content, 1)
+		})
+	}
+}
+
+func TestToolWarningSurvivesUpgradeCompletionDuringRead(t *testing.T) {
+	requirements := require.New(t)
+	var probes atomic.Int32
+	engine := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
+		42: testutil.NewMessageDetail(42).WithBodyText("Message").BuildPtr(),
+	}}
+	session := task5ConnectClient(t, ServeOptions{Engine: engine, ArchiveUpgradePending: func(context.Context) (bool, error) {
+		return probes.Add(1) == 1, nil
+	}}, false)
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": 42}})
+	requirements.NoError(err)
+	requirements.Len(result.Content, 2)
+	assert.Contains(t, result.Content[1].(*sdkmcp.TextContent).Text, "archive upgrade finishes")
+}
 
 func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
 	return nil, errors.New("stubEmbedder.Embed should not be called in this test")

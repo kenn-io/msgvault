@@ -14,6 +14,33 @@ import (
 	"golang.org/x/time/rate"
 )
 
+type archiveUpgradeState struct {
+	read func(context.Context) (bool, error)
+}
+
+func (s *archiveUpgradeState) current(ctx context.Context) bool {
+	value, err := s.read(ctx)
+	return err != nil || value
+}
+
+func archiveUpgradeMiddleware(state *archiveUpgradeState) sdkmcp.Middleware {
+	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+			if method != "tools/call" || state.read == nil {
+				return next(ctx, method, req)
+			}
+			pendingBefore := state.current(ctx)
+			result, err := next(ctx, method, req)
+			pendingAfter := state.current(ctx)
+			warn := pendingBefore || pendingAfter
+			if typed, ok := result.(*sdkmcp.CallToolResult); ok && warn {
+				typed.Content = append(typed.Content, &sdkmcp.TextContent{Text: "Saved results may be out of date until the archive upgrade finishes."})
+			}
+			return result, err
+		}
+	}
+}
+
 const (
 	httpToolCallsPerSecond      = 20
 	httpToolCallBurst           = 40

@@ -225,9 +225,10 @@ const (
 )
 
 type HealthResponse struct {
-	Status    string           `json:"status"`
-	Vector    *VectorHealth    `json:"vector,omitzero" nullable:"false"`
-	Operation *OperationHealth `json:"operation,omitzero" nullable:"false"`
+	Status                string           `json:"status"`
+	Vector                *VectorHealth    `json:"vector,omitzero" nullable:"false"`
+	Operation             *OperationHealth `json:"operation,omitzero" nullable:"false"`
+	ArchiveUpgradePending bool             `json:"archive_upgrade_pending"`
 	// AnalyticsEngine is the current analytics mode (one of the AnalyticsMode
 	// constants). It can change when background cache initialization installs a
 	// new engine. Empty when the server was built without one (tests, embedded

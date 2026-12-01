@@ -13,6 +13,29 @@ const knownJobs = [
   { name: 'running work', sources: [], lanes: [jobLane('visual_embedding', { active, latest: active })], details: [''], health: 'running' },
 ];
 
+it('retains an unfinished upgrade on failed health polls and clears it on completion', async () => {
+  let pending = true;
+  let fail = false;
+  const client = createAPIClient(async input => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (path.endsWith('/health')) return fail ? Response.json({}, { status: 500 }) : Response.json({ status: 'ok', archive_upgrade_pending: pending });
+    return Response.json(path.includes('/sources') ? { sources: [] } : { lanes: operationLanes() });
+  });
+  const operations = new OperationsController(client);
+  const store = new JobsStore(client, operations);
+  await store.refresh();
+  expect(store.archiveUpgradePending).toBe(true);
+  fail = true;
+  await store.refresh();
+  expect(store.archiveUpgradePending).toBe(true);
+  fail = false;
+  pending = false;
+  await store.refresh();
+  expect(store.archiveUpgradePending).toBe(false);
+  store.dispose();
+  operations.destroy();
+});
+
 it.each(knownJobs.flatMap(fixture => ['sources', 'operations', 'history'].map(failedEndpoint => ({ ...fixture, failedEndpoint }))))('keeps known $name when $failedEndpoint cannot refresh', async ({ sources, lanes, details, health, failedEndpoint }) => {
   let failing = false;
   const client = createAPIClient(async input => {

@@ -6463,6 +6463,8 @@ components:
           type: string
         api_schema_version:
           type: string
+        archive_upgrade_pending:
+          type: boolean
         operation:
           $ref: "#/components/schemas/OperationHealth"
         status:
@@ -6471,6 +6473,7 @@ components:
           $ref: "#/components/schemas/VectorHealth"
       required:
         - status
+        - archive_upgrade_pending
       type: object
     HybridGenerationSummary:
       additionalProperties: true

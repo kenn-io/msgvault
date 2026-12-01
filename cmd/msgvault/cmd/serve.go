@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	stdsync "sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -332,7 +333,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// remaining move is SIGKILL on a writing process. Cancelling here stops it
 	// at the next batch boundary, keeps every batch already committed, and
 	// leaves the migration unmarked so the next start resumes.
-	if err := s.InitSchemaUnlessCurrentContext(cmd.Context()); err != nil {
+	finishUpgrade, err := s.PrepareSchemaForDaemonContext(cmd.Context())
+	if err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
 	failedUnfinishedImports, err := s.FailUnfinishedSyncOperationsContext(cmd.Context())
@@ -363,6 +365,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	idleTracker := newDaemonIdleTracker(cfg, cancel, logger)
 	operationGate := api.NewSerialOperationGate()
+	var upgradePending atomic.Bool
+	var upgradeRelease func()
+	upgradeReady := make(chan struct{})
+	if finishUpgrade != nil {
+		upgradePending.Store(true)
+	} else {
+		close(upgradeReady)
+	}
 	// Closed on shutdown so cached pack readers don't hold attachment pack
 	// files open past the daemon's lifetime (blocks deletion on Windows).
 	attachmentMaint, err := newAttachmentMaintenance(
@@ -385,7 +395,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}()
 	// Due analytics cache rebuilds run here, off the scheduled job that asked
 	// for them, so a sync never holds the operation gate for a cache build.
-	cacheRefresher := newBackgroundCacheRefresher(ctx, nil, idleTracker)
+	cacheRefresher := newBackgroundCacheRefresher(ctx, nil, afterArchiveUpgrade{ready: upgradeReady, work: idleTracker})
 	daemonCacheRefresher = cacheRefresher
 	defer func() { daemonCacheRefresher = nil }()
 	cacheRefresherShutdown := false
@@ -1051,6 +1061,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
+	// Setup above takes the gate for index-independent writes; finish it before
+	// holding the gate for the upgrade, schedulers, and listener.
+	if finishUpgrade != nil {
+		var ok bool
+		upgradeRelease, ok = operationGate.BeginLabeledWorkContext(ctx, "archive upgrade")
+		if !ok {
+			return ctx.Err()
+		}
+		upgradeRelease = stdsync.OnceFunc(upgradeRelease)
+		defer upgradeRelease()
+	}
+
 	// Start the schedulers
 	sched.Start()
 	startSQLiteMaintenanceJob(sched, s, logger)
@@ -1134,6 +1156,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		AnalyticsInitializationActive: analyticsAsync,
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
+		ArchiveUpgradePending:         upgradePending.Load,
 		OperationHistoryReader:        storeAdapter,
 		BlobStore:                     blobStore,
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
@@ -1163,8 +1186,21 @@ func runServe(cmd *cobra.Command, args []string) error {
 		apiOpts.VectorStatus = api.VectorStatusInitializing
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
+	if finishUpgrade != nil {
+		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, upgradeRelease, idleTracker, &upgradePending, upgradeReady, logger)
+		defer func() {
+			cancel()
+			select {
+			case <-upgradeDone:
+			case <-time.After(serveOperationDrainTimeout):
+				resourceCleanupSafe = false
+				logger.Warn("archive upgrade did not stop before shutdown")
+			}
+		}()
+	}
 	analyticsReady := make(chan struct{})
 	storeAdapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(cfg, s, apiServer, analyticsReady, &analyticsInit)
+
 	apiServer.StartAccountAttributionRecovery()
 	if cfg.People.Sweep.Enabled {
 		// The daemon owns the people sweep worker, so it owns manual brief
@@ -1215,7 +1251,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if analyticsAsync {
 			analyticsInit = startDaemonAnalyticsInitializer(
 				ctx, cfg, s, startupCacheIntent, apiServer, ownership,
-				daemonAnalyticsCacheWorkTracker(idleTracker),
+				afterArchiveUpgrade{ready: upgradeReady, work: daemonAnalyticsCacheWorkTracker(idleTracker)}, finishUpgrade != nil,
 			)
 		} else {
 			analyticsInit = completedDaemonAnalyticsInitHandle()

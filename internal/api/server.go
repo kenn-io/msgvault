@@ -314,6 +314,7 @@ type Server struct {
 	visualCoverageRateLimiter *RateLimiter
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
+	archiveUpgradePendingFunc func() bool
 	operationHistoryReader    operations.HistoryReader
 	accountRepairs            map[int64]*accountAttributionRepairJob
 	importContext             context.Context
@@ -574,10 +575,11 @@ type ServerOptions struct {
 	Scheduler    SyncScheduler
 	// CardDAV owns the single configured CardDAV service used by HTTP, CLI,
 	// and scheduled synchronization.
-	CardDAV       *CardDAVController
-	Logger        *slog.Logger
-	IdleTracker   *IdleTracker
-	OperationGate OperationGate
+	CardDAV               *CardDAVController
+	Logger                *slog.Logger
+	IdleTracker           *IdleTracker
+	OperationGate         OperationGate
+	ArchiveUpgradePending func() bool
 	// OperationHistoryReader owns the normalized, privacy-bounded operation
 	// ledgers. It stays separate from MessageStore so unsupported stores can
 	// expose an explicit unavailable contract instead of implementing unrelated
@@ -661,35 +663,36 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 	}
 	importContext, cancelImports := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:                    opts.Config,
-		senderAuthPins:         opts.Config.SenderAuth.Pins(),
-		store:                  opts.Store,
-		savedViewStore:         opts.SavedViewStore,
-		sqlQueryRunner:         opts.SQLQueryRunner,
-		archiveSQLQueryRunner:  opts.ArchiveSQLQueryRunner,
-		cacheBuildStatusReader: opts.CacheBuildStatusReader,
-		backupQuiesce:          opts.BackupQuiesce,
-		shutdownToken:          opts.ShutdownToken,
-		shutdownFunc:           opts.ShutdownFunc,
-		hybridEngine:           opts.HybridEngine,
-		vectorCfg:              opts.VectorCfg,
-		backend:                opts.Backend,
-		personSearchEngine:     opts.PersonSearchEngine,
-		scheduler:              opts.Scheduler,
-		cardDAV:                opts.CardDAV,
-		logger:                 opts.Logger,
-		requestTimeout:         timeout,
-		readTimeout:            daemonReadTimeout,
-		queryTimeout:           QueryEndpointTimeout,
-		inProgressThreshold:    inProgressLogThreshold,
-		inProgressInterval:     inProgressLogInterval,
-		daemonVersion:          opts.DaemonVersion,
-		idleTracker:            opts.IdleTracker,
-		operationGate:          opts.OperationGate,
-		operationHistoryReader: opts.OperationHistoryReader,
-		importContext:          importContext,
-		cancelImports:          cancelImports,
-		statsSnapshots:         snapshotCache[*StoreStats]{logger: opts.Logger},
+		cfg:                       opts.Config,
+		senderAuthPins:            opts.Config.SenderAuth.Pins(),
+		store:                     opts.Store,
+		savedViewStore:            opts.SavedViewStore,
+		sqlQueryRunner:            opts.SQLQueryRunner,
+		archiveSQLQueryRunner:     opts.ArchiveSQLQueryRunner,
+		cacheBuildStatusReader:    opts.CacheBuildStatusReader,
+		backupQuiesce:             opts.BackupQuiesce,
+		shutdownToken:             opts.ShutdownToken,
+		shutdownFunc:              opts.ShutdownFunc,
+		hybridEngine:              opts.HybridEngine,
+		vectorCfg:                 opts.VectorCfg,
+		backend:                   opts.Backend,
+		personSearchEngine:        opts.PersonSearchEngine,
+		scheduler:                 opts.Scheduler,
+		cardDAV:                   opts.CardDAV,
+		logger:                    opts.Logger,
+		requestTimeout:            timeout,
+		readTimeout:               daemonReadTimeout,
+		queryTimeout:              QueryEndpointTimeout,
+		inProgressThreshold:       inProgressLogThreshold,
+		inProgressInterval:        inProgressLogInterval,
+		daemonVersion:             opts.DaemonVersion,
+		idleTracker:               opts.IdleTracker,
+		operationGate:             opts.OperationGate,
+		archiveUpgradePendingFunc: opts.ArchiveUpgradePending,
+		operationHistoryReader:    opts.OperationHistoryReader,
+		importContext:             importContext,
+		cancelImports:             cancelImports,
+		statsSnapshots:            snapshotCache[*StoreStats]{logger: opts.Logger},
 		virtualAccountSnapshots: snapshotCache[map[int64][]store.VirtualAccount]{
 			logger: opts.Logger, freshFor: virtualAccountCatalogFreshFor,
 		},
@@ -812,6 +815,13 @@ func (s *Server) setupRouter() http.Handler {
 	h = RateLimitMiddleware(s.rateLimiter, s.loopbackRateLimitExempt)(h)
 	h = CORSMiddleware(corsConfig)(h)
 	h = s.timeoutMiddleware(h)
+	next := h
+	h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.archiveUpgradePending() {
+			w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+		}
+		next.ServeHTTP(w, r)
+	})
 	if s.idleTracker != nil {
 		h = s.idleTracker.Wrap(h)
 	}
@@ -1611,10 +1621,11 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:          "ok",
-		Vector:          s.vectorHealthPublic(),
-		Operation:       s.operationBusyHealth(),
-		AnalyticsEngine: s.analyticsModeForContext(r.Context()),
+		Status:                "ok",
+		ArchiveUpgradePending: s.archiveUpgradePending(),
+		Vector:                s.vectorHealthPublic(),
+		Operation:             s.operationBusyHealth(),
+		AnalyticsEngine:       s.analyticsModeForContext(r.Context()),
 	})
 }
 
@@ -1628,21 +1639,27 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
 		writeJSON(w, http.StatusOK, HealthResponse{
-			Status:           "ok",
-			Vector:           s.vectorHealthPublic(),
-			Operation:        s.operationBusyHealth(),
-			AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
-			APISchemaVersion: APISchemaVersion,
+			Status:                "ok",
+			ArchiveUpgradePending: s.archiveUpgradePending(),
+			Vector:                s.vectorHealthPublic(),
+			Operation:             s.operationBusyHealth(),
+			AnalyticsEngine:       s.analyticsModeForContext(r.Context()),
+			APISchemaVersion:      APISchemaVersion,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:           "ok",
-		Vector:           s.vectorHealth(),
-		Operation:        s.operationHealth(),
-		AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
-		APISchemaVersion: APISchemaVersion,
+		Status:                "ok",
+		ArchiveUpgradePending: s.archiveUpgradePending(),
+		Vector:                s.vectorHealth(),
+		Operation:             s.operationHealth(),
+		AnalyticsEngine:       s.analyticsModeForContext(r.Context()),
+		APISchemaVersion:      APISchemaVersion,
 	})
+}
+
+func (s *Server) archiveUpgradePending() bool {
+	return s.archiveUpgradePendingFunc != nil && s.archiveUpgradePendingFunc()
 }
 
 // operationBusyHealth reports only whether the operation gate is currently

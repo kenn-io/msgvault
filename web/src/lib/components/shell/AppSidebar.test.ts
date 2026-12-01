@@ -135,6 +135,12 @@ it('shows neutral Loading before the first job status fetch', () => {
   expect(screen.getByRole('button', { name: 'Sync status: Loading' })).toBeTruthy();
 });
 
+it.each([false, true])('shows the unfinished upgrade in the sidebar, collapsed=%s', async collapsed => {
+  renderSidebar({ collapsed, jobs: { ...jobs, archiveUpgradePending: true } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Sync status: Upgrade unfinished' }));
+  expect(screen.getByText('Saved results may be out of date until the archive upgrade finishes.')).toBeTruthy();
+});
+
 it('Sync status typeahead keeps page shortcuts suspended', async () => {
   const detachShortcuts = initShortcuts();
   const pageShortcut = vi.fn();

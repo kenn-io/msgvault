@@ -161,6 +161,49 @@ func TestShowMessageHTTPNotFoundPreservesCLIError(t *testing.T) {
 	assert.NotContains(err.Error(), "API error", "transport details")
 }
 
+func TestShowMessageWarnsOnceForPendingUpgrade(t *testing.T) {
+	requirements := require.New(t)
+	oldJSON, oldBodyOnly, oldStripQuoted := showMessageJSON, showMessageBodyOnly, showMessageStripQuoted
+	t.Cleanup(func() {
+		showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = oldJSON, oldBodyOnly, oldStripQuoted
+	})
+	showMessageBodyOnly, showMessageStripQuoted = false, false
+	upstream, _ := messageHTTPDaemon(t, "", false)
+	var pending atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pending.Load() {
+			w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+		}
+		upstream.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	dataDir := t.TempDir()
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+	invoke := func(isPending bool) (string, string) {
+		pending.Store(isPending)
+		cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+		var stdout bytes.Buffer
+		stderr := captureStderrDuring(t, func() {
+			for range 2 {
+				cmd := &cobra.Command{Use: "show-message", RunE: showMessageCmd.RunE, Args: showMessageCmd.Args}
+				cmd.SetOut(&stdout)
+				cmd.SetContext(ctx)
+				cmd.SetArgs([]string{"remote-42"})
+				requirements.NoError(cmd.Execute())
+			}
+		})
+		return stdout.String(), stderr
+	}
+	for _, jsonOutput := range []bool{false, true} {
+		showMessageJSON = jsonOutput
+		ordinary, _ := invoke(false)
+		withWarning, stderr := invoke(true)
+		assert.Equal(t, ordinary, withWarning)
+		assert.Equal(t, "Saved results may be out of date until the archive upgrade finishes.\n", stderr)
+	}
+}
+
 func TestShowMessageHiddenHTMLText(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

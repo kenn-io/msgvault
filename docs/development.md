@@ -656,6 +656,7 @@ alone, so bump the version by hand for one. SQLite and PostgreSQL use the
 versions before DDL and stamps this version only after its required steps succeed,
 using the caller's context. Keep optional and best-effort maintenance behavior separate from that
 completion guarantee.
+On an older archive, the daemon can serve reads after runtime prerequisites finish while secondary indexes and resumable projections finish in the background. The health field `archive_upgrade_pending` and response header `X-Msgvault-Archive-Upgrade: pending` identify this interval. Writes wait until the upgrade finishes. Direct and embedded readers still require completed setup at the expected schema version.
 Writer opens and daemon start on a current PostgreSQL archive skip the full initializer; `msgvault migrate` and setup run it in full.
 
 The contract began in 0.22.0. Existing archives start at

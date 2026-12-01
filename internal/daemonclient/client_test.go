@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/propagation"
@@ -784,6 +785,31 @@ func TestGeneratedNonStreamingBusyRetryReturnsRootContextCancellation(t *testing
 	case <-time.After(time.Second):
 		require.FailNow("generated response did not return after root context cancellation")
 	}
+}
+
+func TestArchiveUpgradeNotifierObservesResponses(t *testing.T) {
+	requirements := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+		_, _ = io.WriteString(w, `{"status":"ok","archive_upgrade_pending":true}`)
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(Config{URL: server.URL, AllowInsecure: true})
+	requirements.NoError(err)
+	var calls atomic.Int32
+	client.SetArchiveUpgradeNotifier(func() { calls.Add(1) })
+	health, err := client.GetHealth(t.Context())
+	requirements.NoError(err)
+	assert.True(t, health.ArchiveUpgradePending)
+	for _, request := range []func(context.Context, string, string, runtime.RequestOptions) (*http.Response, error){
+		client.DoGeneratedRequestWithContext, client.DoGeneratedStreamingRequestWithContext,
+	} {
+		resp, err := request(t.Context(), http.MethodGet, "/health", &generated.RunCLIRequestOptions{})
+		requirements.NoError(err)
+		requirements.NoError(resp.Body.Close())
+	}
+	assert.Equal(t, int32(3), calls.Load())
 }
 
 func TestRawAndStreamingRequestsUseClientRootContext(t *testing.T) {
