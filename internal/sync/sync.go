@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/pagination"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
@@ -1647,7 +1648,8 @@ func (s *Syncer) full(
 	}
 	firstPage := true
 	pageToken := state.pageToken
-	seen := map[string]bool{}
+	seen := pagination.Tokens{}
+	seen.Repeated(pageToken)
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		// List messages
@@ -1656,8 +1658,7 @@ func (s *Syncer) full(
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
-		seen[pageToken] = true
-		if listResp.NextPageToken != "" && seen[listResp.NextPageToken] {
+		if listResp.NextPageToken != "" && seen.Repeated(listResp.NextPageToken) {
 			err = fmt.Errorf("list messages: page token repeated %q", listResp.NextPageToken)
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
@@ -1864,6 +1865,7 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 	}
 
 	present := make(map[string]struct{})
+	seen := pagination.Tokens{}
 	pageToken := ""
 	for {
 		response, err := lister.ListCompleteMessageSnapshot(ctx, pageToken)
@@ -1877,8 +1879,11 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 		if next == "" {
 			return present, nil
 		}
-		if next == pageToken {
-			return nil, fmt.Errorf("list complete Gmail message snapshot: page token did not advance from %q", pageToken)
+		if seen.Repeated(next) {
+			if next == pageToken {
+				return nil, fmt.Errorf("list complete Gmail message snapshot: page token did not advance from %q", pageToken)
+			}
+			return nil, fmt.Errorf("list complete Gmail message snapshot: page token repeated %q", next)
 		}
 		pageToken = next
 	}

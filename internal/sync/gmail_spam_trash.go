@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/pagination"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -44,11 +45,15 @@ func (s *Syncer) skipGmailAcquisition(syncID int64, messageID string, labels []s
 // before the recovery boundary is lost, so this is the only way recovery sees
 // a move into either folder. New messages in the listing are not acquired.
 func (s *Syncer) refreshArchivedSpamTrashLabels(ctx context.Context, state *syncState, sourceID int64, labelMap map[string]int64, summary *gmail.SyncSummary) error {
+	seen := pagination.Tokens{}
 	pageToken := ""
 	for {
 		listResp, err := s.client.ListMessages(ctx, gmailSpamTrashQuery, pageToken)
 		if err != nil {
 			return fmt.Errorf("list Gmail Spam and Trash: %w", err)
+		}
+		if listResp.NextPageToken != "" && seen.Repeated(listResp.NextPageToken) {
+			return fmt.Errorf("list Gmail Spam and Trash: page token repeated %q", listResp.NextPageToken)
 		}
 		ids := make([]string, len(listResp.Messages))
 		for i, message := range listResp.Messages {

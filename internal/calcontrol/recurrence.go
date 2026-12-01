@@ -10,6 +10,7 @@ import (
 
 	"github.com/teambition/rrule-go"
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/pagination"
 )
 
 func (s *Service) selectScope(ctx context.Context, cal gcal.Calendar, event gcal.Event, r Request) (*gcal.Event, error) {
@@ -51,7 +52,7 @@ func (s *Service) selectScope(ctx context.Context, cal gcal.Calendar, event gcal
 		return nil, invalid("invalid original_start")
 	}
 	token := ""
-	seen := map[string]bool{}
+	seen := pagination.Tokens{}
 	for range 100 {
 		page, err := s.Client.ListInstances(ctx, cal.ID, event.ID, gcal.EventsListParams{PageToken: token})
 		if err != nil {
@@ -69,10 +70,9 @@ func (s *Service) selectScope(ctx context.Context, cal gcal.Calendar, event gcal
 		if token == "" {
 			return nil, invalid("no occurrence with that original_start")
 		}
-		if seen[token] {
+		if seen.Repeated(token) {
 			return nil, errors.New("repeated instance page token")
 		}
-		seen[token] = true
 	}
 	return nil, invalid("instance lookup exceeds 100 pages")
 }
@@ -592,7 +592,7 @@ func validateSeriesClone(event gcal.Event) error {
 
 func (s *Service) checkFutureExceptions(ctx context.Context, calendarID, seriesID, original string) (map[time.Time]gcal.Event, error) {
 	token := ""
-	seen := map[string]bool{}
+	seen := pagination.Tokens{}
 	retained := map[time.Time]gcal.Event{}
 	for range 100 {
 		page, err := s.Client.ListEvents(ctx, calendarID, gcal.EventsListParams{PageToken: token, SingleEvents: false, ShowDeleted: true, MaxResults: 2500})
@@ -624,10 +624,9 @@ func (s *Service) checkFutureExceptions(ctx context.Context, calendarID, seriesI
 		if token == "" {
 			return retained, nil
 		}
-		if seen[token] {
+		if seen.Repeated(token) {
 			return nil, invalid("repeated events page token")
 		}
-		seen[token] = true
 	}
 	return nil, invalid("series exception check exceeds 100 pages; edit the series manually")
 }
