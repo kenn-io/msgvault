@@ -1130,6 +1130,7 @@ it('builds the missing people cache, reports failures, and reloads after retry',
     await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('Build failed');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('No people yet');
     expect(reloads).toBeGreaterThan(1);
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
@@ -1178,5 +1179,30 @@ it('shows saved people while the analytics cache builds', async () => {
     await screen.findByText('Preparing the people list…');
     release(new Response('{"type":"complete"}\n'));
     await waitFor(() => expect(controller.buildingCache).toBe(false));
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
+it.each([
+  { target: 'cluster:1', path: '/api/v1/participants/1', detail: { id: 1, display_label: 'Selected Person', identifiers: [], activity_count: 1, file_count: 0, first_at: when, last_at: when, source_counts: [] } },
+  { target: 'domain:example.com', path: '/api/v1/domains/example.com', detail: { domain: 'example.com', activity_count: 1, first_at: when, last_at: when, person_count: 1 } },
+])('refreshes the open $target and list after a cache build', async ({ target, path, detail }) => {
+  let built = false;
+  const requests: string[] = [];
+  const unavailable = () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 });
+  const client = clientFor({
+    '/api/v1/relationships': () => built ? Response.json({ rows: ['Selected Person', 'Other Person'].map((display_label, index) => ({ canonical_id: index + 1, display_label, member_ids: [index + 1], score: 2, last_at: when, signals: { last_interaction_at: when, meeting_count: 0, meetings_together: 0, modalities: 2, received_from_them: 1, sent_count: 3, sent_to_them: 1 } })) }) : unavailable(),
+    [path]: () => { requests.push(path); return built ? Response.json(detail) : unavailable(); },
+    '/api/v1/participants/2': () => { requests.push('/api/v1/participants/2'); return Response.json({}); },
+    '/api/v1/cli/build-cache': () => { built = true; return new Response('{"type":"complete"}\n'); },
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  await controller.openTarget(target, {});
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
+    await waitFor(() => expect(controller.detail).toMatchObject(detail));
+    await waitFor(() => expect(controller.activityRevision).toBe(1));
+    expect(controller.listRows).toHaveLength(2);
+    expect(requests).toEqual([path, path]);
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });

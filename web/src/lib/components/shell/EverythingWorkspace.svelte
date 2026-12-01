@@ -484,7 +484,7 @@
     commitNavigation({ workspace: 'settings', settingsCategory: 'overview', settingsAuthority: '', selectedRow: null, conversationAnchor: null });
   }
   const searchError = $derived(loader.errorCode === 'vector_not_enabled' ? 'Search by meaning is off.' : loader.errorCode === 'index_stale' ? 'The search index needs attention.' : loader.error);
-  const searchErrorAction = $derived(loader.errorCode === 'vector_not_enabled' ? { label: 'Open Settings', onclick: openSearchSettings } : loader.errorCode === 'index_stale' ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
+  const searchErrorAction = $derived(loader.errorCode === 'vector_not_enabled' || loader.errorCode === 'index_stale' ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
 
 
   const coverageFiltersFingerprint = $derived(canonicalFingerprint(exploreState.current.filters));

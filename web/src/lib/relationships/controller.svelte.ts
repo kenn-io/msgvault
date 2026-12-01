@@ -116,7 +116,6 @@ export class RelationshipsController {
   listTotalCount = $state<number | null>(null);
   degraded = $state<ExploreCacheUnavailable | null>(null);
   buildingCache = $state(false);
-  cacheBuildError = $state('');
   target = $state<string | null>(null);
   /** Fingerprint of the predicate `target` was last opened with — lets a
    * caller (AppShell's URL-hydration effect) tell "this target is already
@@ -217,14 +216,14 @@ export class RelationshipsController {
   async buildPeopleList(): Promise<void> {
     if (this.buildingCache) return;
     this.buildingCache = true;
-    this.cacheBuildError = '';
     try {
       const { data, error, response } = await buildCLICache({ full_rebuild: true }, this.client);
       if (!response.ok) throw new Error(error?.message || 'Could not build the people list.');
       requireCompletedCLIRun(data ?? '', 'People list build');
-      if (this.lastListPredicate) await this.loadList(this.lastListPredicate);
+      await this.reconcilePersonMerge(this.personMergeContextSnapshot());
     } catch (cause) {
-      this.cacheBuildError = cause instanceof Error ? cause.message : 'Could not build the people list.';
+      this.degraded = null;
+      this.listError = cause instanceof Error ? cause.message : 'Could not build the people list.';
     } finally {
       this.buildingCache = false;
     }

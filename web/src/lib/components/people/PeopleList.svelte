@@ -53,7 +53,6 @@
     error: string | null;
     degraded: ExploreCacheUnavailable | null;
     buildingCache?: boolean;
-    cacheBuildError?: string;
     onBuildCache?: () => void;
     facet: RelationshipFacet;
     savedOnly: boolean;
@@ -88,7 +87,6 @@
     error,
     degraded,
     buildingCache = false,
-    cacheBuildError = '',
     onBuildCache = undefined,
     facet,
     savedOnly,
@@ -207,11 +205,11 @@
     {#if countLabel && rows.length > 0 && !degraded}<span class="count" aria-live="polite">{countLabel}</span>{/if}
   </div>
 
-  {#if buildingCache || (degraded?.readiness === 'building' && !cacheBuildError)}
+  {#if degraded && (buildingCache || degraded.readiness === 'building')}
     <EmptyState title="Preparing the people list…" />
   {:else if degraded}
-    <EmptyState title={cacheBuildError || "The people list needs the analytics cache"} />
-    <Button label={cacheBuildError ? "Retry" : "Build the people list"} onclick={onBuildCache} />
+    <EmptyState title="The people list needs the analytics cache" />
+    <Button label="Build the people list" onclick={onBuildCache} />
   {:else if error && rows.length === 0}
     <EmptyState title={error} />{#if onRetry}<Button label="Retry" onclick={onRetry} />{/if}
   {:else}
