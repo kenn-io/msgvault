@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -510,6 +511,25 @@ func TestNewCallbackHandler(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	mgr, err := NewManagerFromClientJSON([]byte(`{"installed":{"client_id":"client","client_secret":"secret","redirect_uris":["http://localhost"]}}`), t.TempDir(), config.OAuthTokenCommands{}, nil, Scopes)
+	require.NoError(t, err)
+	mgr.callbackAddress = callbackAddressFor(t, listener)
+	mgr.callbackListener = listener
+	wantErr := errors.New("stop after presenting URL")
+	mgr = mgr.WithAuthURLHandler(func(_ context.Context, rawURL string) error {
+		parsed, parseErr := url.Parse(rawURL)
+		require.NoError(t, parseErr)
+		assert.Equal(t, "http://"+mgr.callbackAddress+"/callback", parsed.Query().Get("redirect_uri"))
+		return wantErr
+	})
+	_, err = mgr.browserFlow(t.Context(), "person@example.com", true)
+	assert.ErrorIs(t, err, wantErr)
 }
 
 func TestBrowserFlowUsesFixedCallbackWithPKCE(t *testing.T) {

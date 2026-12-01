@@ -272,6 +272,8 @@ func (e *TokenMismatchError) Error() string {
 
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
+	authURLHandler        func(context.Context, string) error
+	tokenCommit           func(func() error) error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
 	config                *oauth2.Config
@@ -292,6 +294,20 @@ type Manager struct {
 	// a real HTTP server and browser. When nil, the real browserFlow
 	// is used.
 	browserFlowFn func(ctx context.Context, email string, launchBrowser bool) (*oauth2.Token, error)
+}
+
+// WithTokenCommit coordinates authorization's token write with its caller's settings change.
+func (m *Manager) WithTokenCommit(commit func(func() error) error) *Manager {
+	selected := *m
+	selected.tokenCommit = commit
+	return &selected
+}
+
+// WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
+func (m *Manager) WithAuthURLHandler(handler func(context.Context, string) error) *Manager {
+	selected := *m
+	selected.authURLHandler = handler
+	return &selected
 }
 
 // TokenSource returns a token source for the given email.
@@ -677,10 +693,13 @@ func (m *Manager) verifyToken(ctx context.Context, email string, token *oauth2.T
 
 	grantedScopes := grantedScopesFromToken(token, m.config.Scopes)
 	if missing := missingScopes(m.config.Scopes, grantedScopes); len(missing) > 0 {
-		return nil, fmt.Errorf("authorized token missing required OAuth scopes: %s", strings.Join(missing, ", "))
+		return nil, fmt.Errorf("%w: %s", ErrMissingScopes, strings.Join(missing, ", "))
 	}
 	return grantedScopes, nil
 }
+
+var ErrMissingScopes = errors.New("authorized token missing required OAuth scopes")
+var ErrWebClientRedirect = errors.New("invalid web client redirect")
 
 const (
 	callbackPath            = "/callback"
@@ -730,7 +749,7 @@ func (m *Manager) browserFlow(
 
 	callbackAddress, redirectURL := m.terminalCallback()
 	if m.webRedirectURIs != nil && !slices.Contains(m.webRedirectURIs, redirectURL) {
-		return nil, fmt.Errorf("to authorize from the terminal, register %s in this Web application OAuth client, or use a Desktop application client", redirectURL)
+		return nil, fmt.Errorf("%w: register %s in this Web application OAuth client, or use a Desktop application client", ErrWebClientRedirect, redirectURL)
 	}
 
 	listener := m.callbackListener
@@ -783,7 +802,11 @@ func (m *Manager) browserFlow(
 	}
 	authURL := m.config.AuthCodeURL(state, authOpts...)
 
-	if launchBrowser {
+	if m.authURLHandler != nil {
+		if err := m.authURLHandler(ctx, authURL); err != nil {
+			return nil, err
+		}
+	} else if launchBrowser {
 		fmt.Printf("Opening browser for authorization...\n")
 		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", authURL)
 		if err := openBrowser(ctx, authURL); err != nil {
@@ -1132,7 +1155,7 @@ func (m *Manager) saveTokenComparedContext(
 	if expected != nil {
 		snapshot = &tokenSnapshot{data: expected.snapshot, exists: expected.snapshotExists}
 	}
-	if err := m.tokenStore.replace(ctx, email, data, snapshot); err != nil {
+	if err := m.tokenStore.replaceWith(ctx, email, data, snapshot, m.tokenCommit); err != nil {
 		return err
 	}
 	tf.snapshot = data

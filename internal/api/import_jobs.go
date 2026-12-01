@@ -27,7 +27,8 @@ var (
 )
 
 type ImportJobRequest struct {
-	Account  string `json:"account" minLength:"1"`
+	Account  string `json:"account,omitempty"`
+	SourceID int64  `json:"source_id,omitzero" minimum:"1"`
 	After    string `json:"after,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Before   string `json:"before,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Limit    int    `json:"limit,omitzero" minimum:"0"`
@@ -93,23 +94,43 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
 		return
 	}
-	sources, err := jobStore.GetSourcesByIdentifierOrDisplayName(req.Account)
-	if err != nil {
-		s.logger.Error("failed to resolve historical import account", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
-		return
-	}
-	source, err := resolveExactImportSource(sources, req.Account)
-	switch {
-	case errors.Is(err, errImportAmbiguousSource):
-		writeError(w, http.StatusConflict, "ambiguous_account", "Import account matches multiple syncable sources")
-		return
-	case errors.Is(err, errImportUnsyncable):
-		writeError(w, http.StatusUnprocessableEntity, "account_not_syncable", "Import account must be a Gmail or IMAP source")
-		return
-	case err != nil || source == nil:
-		writeError(w, http.StatusNotFound, "not_found", "Import account not found")
-		return
+	var source *store.Source
+	var err error
+	if req.SourceID != 0 {
+		source, err = jobStore.GetSourceByID(req.SourceID)
+		if errors.Is(err, store.ErrSourceNotFound) || (err == nil && source == nil) {
+			writeError(w, http.StatusNotFound, "not_found", "Import account not found")
+			return
+		}
+		if err != nil {
+			s.logger.Error("failed to resolve historical import source", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
+			return
+		}
+		if source.SourceType != "" && source.SourceType != "gmail" && source.SourceType != "imap" {
+			writeError(w, http.StatusUnprocessableEntity, "account_not_syncable", "Import account must be a Gmail or IMAP source")
+			return
+		}
+	} else {
+		var sources []*store.Source
+		sources, err = jobStore.GetSourcesByIdentifierOrDisplayName(req.Account)
+		if err != nil {
+			s.logger.Error("failed to resolve historical import account", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
+			return
+		}
+		source, err = resolveExactImportSource(sources, req.Account)
+		switch {
+		case errors.Is(err, errImportAmbiguousSource):
+			writeError(w, http.StatusConflict, "ambiguous_account", "Import account matches multiple syncable sources")
+			return
+		case errors.Is(err, errImportUnsyncable):
+			writeError(w, http.StatusUnprocessableEntity, "account_not_syncable", "Import account must be a Gmail or IMAP source")
+			return
+		case err != nil || source == nil:
+			writeError(w, http.StatusNotFound, "not_found", "Import account not found")
+			return
+		}
 	}
 	if source.SourceType == "imap" && req.Query != "" {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "query is not supported for IMAP imports")
@@ -205,6 +226,10 @@ func decodeImportJobRequest(w http.ResponseWriter, r *http.Request) (ImportJobRe
 		return ImportJobRequest{}, false
 	}
 	req.Account = strings.TrimSpace(req.Account)
+	if (req.Account == "") == (req.SourceID == 0) || req.SourceID < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Provide exactly one of account or source_id")
+		return ImportJobRequest{}, false
+	}
 	if validationErr := validateImportJobRequest(req); validationErr != "" {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", validationErr)
 		return ImportJobRequest{}, false
@@ -292,9 +317,6 @@ func newImportJobID() (string, error) {
 }
 
 func validateImportJobRequest(req ImportJobRequest) string {
-	if req.Account == "" {
-		return "account is required"
-	}
 	if req.Limit < 0 {
 		return "limit must be a non-negative integer"
 	}

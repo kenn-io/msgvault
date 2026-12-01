@@ -104,7 +104,8 @@ func TestMCPImportDateValidationBeforeApproval(t *testing.T) {
 	args := map[string]any{"account": " archive@example.com ", "limit": float64(3), "after": "2024-02-30"}
 	input, ok := decodeImportJobArguments(args)
 	requirements.True(ok)
-	assertions.Equal("archive@example.com", input.Account)
+	requirements.NotNil(input.Account)
+	assertions.Equal("archive@example.com", *input.Account)
 	requirements.NotNil(input.After)
 	assertions.Equal("2024-02-30", *input.After)
 	_, handled, err := importJobDisclosure("create_import_job", args)

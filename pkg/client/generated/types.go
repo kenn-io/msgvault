@@ -6827,21 +6827,19 @@ func (i ImportEntry) Validate() error {
 }
 
 type ImportJobRequest struct {
-	Account  string  `json:"account" validate:"required,min=1"`
+	Account  *string `json:"account,omitzero"`
 	After    *string `json:"after,omitzero"`
 	Before   *string `json:"before,omitzero"`
 	Limit    *int64  `json:"limit,omitempty" validate:"omitempty,gte=0"`
 	Noresume *bool   `json:"noresume,omitempty"`
 
 	// Query Gmail search query; not supported for IMAP sources
-	Query *string `json:"query,omitzero"`
+	Query    *string `json:"query,omitzero"`
+	SourceID *int64  `json:"source_id,omitempty" validate:"omitempty,gte=1"`
 }
 
 func (i ImportJobRequest) Validate() error {
 	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(i.Account, "required,min=1"); err != nil {
-		errors = errors.Append("Account", err)
-	}
 	if err := runtime.ValidatePattern(i.After, `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); err != nil {
 		errors = errors.Append("After", err)
 	}
@@ -6851,6 +6849,11 @@ func (i ImportJobRequest) Validate() error {
 	if i.Limit != nil {
 		if err := typesValidator.Var(i.Limit, "omitempty,gte=0"); err != nil {
 			errors = errors.Append("Limit", err)
+		}
+	}
+	if i.SourceID != nil {
+		if err := typesValidator.Var(i.SourceID, "omitempty,gte=1"); err != nil {
+			errors = errors.Append("SourceID", err)
 		}
 	}
 	if len(errors) == 0 {
@@ -7488,6 +7491,50 @@ type MCPRouteDescriptor struct {
 }
 
 func (m MCPRouteDescriptor) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailSignInEvent struct {
+	ErrorData *string `json:"error,omitzero"`
+	Readonly  *bool   `json:"readonly,omitempty"`
+	Type      string  `json:"type" validate:"required"`
+	URL       *string `json:"url,omitzero"`
+}
+
+func (m MailSignInEvent) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailSignInRequest struct {
+	ClientID   *string                   `json:"client_id,omitzero"`
+	ClientJSON *string                   `json:"client_json,omitzero"`
+	Email      string                    `json:"email" validate:"required"`
+	Provider   MailSignInRequestProvider `json:"provider" validate:"required"`
+}
+
+func (m MailSignInRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(m.Email, "required"); err != nil {
+		errors = errors.Append("Email", err)
+	}
+	if v, ok := any(m.Provider).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Provider", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type MailSignInStatus struct {
+	GoogleClient         bool   `json:"google_client"`
+	MicrosoftClient      bool   `json:"microsoft_client"`
+	MicrosoftRedirectURI string `json:"microsoft_redirect_uri" validate:"required"`
+}
+
+func (m MailSignInStatus) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 

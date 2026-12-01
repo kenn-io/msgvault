@@ -15,7 +15,7 @@ import {
   searchParticipants as generatedSearchParticipants,
 } from '../api/generated/exploration/exploration';
 import type { APIClient } from '../api/client';
-import { requireCompletedCLIRun } from '../explore/api';
+import { requireCompletedCLIRun } from '../api/cli-run';
 import type {
   DomainSummary,
   ExploreCacheUnavailable,

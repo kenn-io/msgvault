@@ -3,8 +3,7 @@
  */
 
 export interface ImportJobRequest {
-  /** @minLength 1 */
-  account: string;
+  account?: string;
   /** @pattern ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ */
   after?: string;
   /** @pattern ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ */
@@ -14,4 +13,6 @@ export interface ImportJobRequest {
   noresume?: boolean;
   /** Gmail search query; not supported for IMAP sources */
   query?: string;
+  /** @minimum 1 */
+  source_id?: number;
 }

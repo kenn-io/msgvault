@@ -7043,7 +7043,6 @@ components:
       additionalProperties: false
       properties:
         account:
-          minLength: 1
           type: string
         after:
           pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
@@ -7060,8 +7059,10 @@ components:
         query:
           description: Gmail search query; not supported for IMAP sources
           type: string
-      required:
-        - account
+        source_id:
+          format: int64
+          minimum: 1
+          type: integer
       type: object
     ImportJobResponse:
       additionalProperties: true
@@ -7632,6 +7633,52 @@ components:
         - path
         - query_parameters
         - request_properties
+      type: object
+    MailSignInEvent:
+      additionalProperties: true
+      properties:
+        error:
+          type: string
+        readonly:
+          type: boolean
+        type:
+          type: string
+        url:
+          type: string
+      required:
+        - type
+      type: object
+    MailSignInRequest:
+      additionalProperties: false
+      properties:
+        client_id:
+          type: string
+        client_json:
+          type: string
+        email:
+          type: string
+        provider:
+          enum:
+            - gmail
+            - microsoft
+          type: string
+      required:
+        - provider
+        - email
+      type: object
+    MailSignInStatus:
+      additionalProperties: true
+      properties:
+        google_client:
+          type: boolean
+        microsoft_client:
+          type: boolean
+        microsoft_redirect_uri:
+          type: string
+      required:
+        - google_client
+        - microsoft_client
+        - microsoft_redirect_uri
       type: object
     Manifest:
       additionalProperties: false
@@ -25399,6 +25446,65 @@ paths:
       security:
         - apiKey: []
       summary: Hide a loop until a later time
+      tags:
+        - API
+  /api/v1/mail-sign-in:
+    get:
+      operationId: getMailSignIn
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSignInStatus"
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Get mail sign-in settings
+      tags:
+        - API
+    post:
+      operationId: startMailSignIn
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailSignInRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/MailSignInEvent"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Sign in to mail
       tags:
         - API
   /api/v1/mcp/capabilities:

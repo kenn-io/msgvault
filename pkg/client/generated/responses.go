@@ -1963,6 +1963,18 @@ type SnoozeLoopErrorResponseJSON503 = ErrorResponse
 
 type SnoozeLoopErrorResponseJSONDefault = ErrorResponse
 
+type GetMailSignInResponse = MailSignInStatus
+
+type GetMailSignInErrorResponse = ErrorResponse
+
+type GetMailSignInErrorResponseJSON = ErrorResponse
+
+type GetMailSignInErrorResponseJSONDefault = ErrorResponse
+
+type StartMailSignInResponse = []byte
+
+type StartMailSignInErrorResponse = ErrorResponse
+
 type GetMCPCapabilitiesResponse = MCPCapabilities
 
 type GetMCPCapabilitiesErrorResponse = ErrorResponse
@@ -6022,6 +6034,23 @@ type SnoozeLoopResp struct {
 	JSON503      *SnoozeLoopErrorResponseJSON503
 	Headers503   *SnoozeLoopResp503Headers
 	JSONDefault  *SnoozeLoopErrorResponseJSONDefault
+}
+
+type GetMailSignInResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetMailSignInResponse
+	JSON401      *GetMailSignInErrorResponse
+	JSON500      *GetMailSignInErrorResponseJSON
+	JSONDefault  *GetMailSignInErrorResponseJSONDefault
+}
+
+type StartMailSignInResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *StartMailSignInErrorResponse
 }
 
 type GetMCPCapabilitiesResp struct {

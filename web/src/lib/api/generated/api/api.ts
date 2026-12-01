@@ -285,6 +285,9 @@ import type {
   LoopDecisionResponse,
   LoopListResponse,
   MCPCapabilities,
+  MailSignInEvent,
+  MailSignInRequest,
+  MailSignInStatus,
   Manifest,
   MarkLoopDoneParams,
   MarkLoopDonePathParameters,
@@ -2332,6 +2335,34 @@ export const snoozeLoop = (
       headers: { "Content-Type": "application/json" },
       data: snoozeLoopRequest,
       params,
+    },
+    options,
+  );
+};
+/**
+ * @summary Get mail sign-in settings
+ */
+export const getMailSignIn = (
+  options?: SecondParameter<typeof orvalFetch<MailSignInStatus>>,
+) => {
+  return orvalFetch<MailSignInStatus>(
+    { url: `/api/v1/mail-sign-in`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Sign in to mail
+ */
+export const startMailSignIn = (
+  mailSignInRequest: MailSignInRequest,
+  options?: SecondParameter<typeof orvalFetch<MailSignInEvent>>,
+) => {
+  return orvalFetch<MailSignInEvent>(
+    {
+      url: `/api/v1/mail-sign-in`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailSignInRequest,
     },
     options,
   );

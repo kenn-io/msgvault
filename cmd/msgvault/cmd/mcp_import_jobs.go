@@ -27,8 +27,12 @@ func importJobMCPCapabilities(hasRoute mcpRouteCheck, capabilities *apiprotocol.
 
 func decodeImportJobArguments(args map[string]any) (generated.ImportJobRequest, bool) {
 	input, err := decodeMCPOperationArguments[generated.ImportJobRequest](args)
-	input.Account = strings.TrimSpace(input.Account)
-	return input, err == nil && input.Account != ""
+	if err != nil || input.Account == nil {
+		return input, false
+	}
+	account := strings.TrimSpace(*input.Account)
+	input.Account = &account
+	return input, account != "" && input.SourceID == nil
 }
 
 func importJobRefusal(code string) bool {

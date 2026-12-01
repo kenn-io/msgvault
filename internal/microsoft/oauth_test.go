@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,6 +21,23 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 )
+
+func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	redirect := "http://" + address + "/callback/microsoft"
+	wantErr := errors.New("stop after presenting URL")
+	m := NewManager("client", "", redirect, t.TempDir(), nil).WithAuthURLHandler(func(_ context.Context, rawURL string) error {
+		parsed, parseErr := url.Parse(rawURL)
+		require.NoError(t, parseErr)
+		assert.Equal(t, redirect, parsed.Query().Get("redirect_uri"))
+		return wantErr
+	})
+	_, _, err = m.browserFlow(t.Context(), "person@example.com", nil)
+	assert.ErrorIs(t, err, wantErr)
+}
 
 func TestTokenPath(t *testing.T) {
 	dir := filepath.Join("tmp", "tokens")

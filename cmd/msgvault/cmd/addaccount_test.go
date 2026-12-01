@@ -116,6 +116,7 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 			testCmd.Flags().BoolVar(&noDefaultIdentityAddAccount, "no-default-identity", false, "")
 
 			root := newTestRootCmd()
+			registerMailAccountResultFlag(testCmd)
 			root.AddCommand(testCmd)
 			// No --oauth-app flag: binding inherited from DB
 			root.SetArgs([]string{"add-account", "user@acme.com"})
@@ -179,6 +180,7 @@ func TestAddAccount_CalendarOnlyTokenRequiresGmailReauth(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{"add-account", "user@example.com"})
 
@@ -254,6 +256,7 @@ func TestAddAccount_FullGmailScopeTokenCanBeReused(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{"add-account", "user@example.com", "--no-default-identity"})
 
@@ -356,6 +359,7 @@ func TestAddAccount_RebindWithExistingToken(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user-a@example.com", "--oauth-app", "new-app",
@@ -452,6 +456,7 @@ func TestAddAccount_NewRegistrationRejectsMismatchedToken(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "new@acme.com", "--oauth-app", "acme",
@@ -525,6 +530,7 @@ func TestAddAccount_ExplicitDefaultRejectsMismatchedToken(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@example.com", "--oauth-app", "",
@@ -598,6 +604,7 @@ func TestAddAccount_ExplicitDefaultAcceptsMatchingToken(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@example.com", "--oauth-app", "",
@@ -671,6 +678,7 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@acme.com",
@@ -750,6 +758,7 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@acme.com",
@@ -826,6 +835,7 @@ func TestAddAccount_AutoDefaultIdentityFires(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{"add-account", "user@example.com"})
 
@@ -906,6 +916,7 @@ func TestAddAccount_NoDefaultIdentitySuppresses(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{"add-account", "user@example.com", "--no-default-identity"})
 
@@ -1014,6 +1025,7 @@ func TestAddAccount_DeferredLegacyIdentityMigrationFires(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	// --no-default-identity isolates the test to the legacy migration path:
 	// the auto-default would otherwise add a third identity row.
@@ -1125,6 +1137,7 @@ func TestAddAccount_LegacyMigrationDoesNotSuppressDefaultIdentity(t *testing.T) 
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	// Note: NOT passing --no-default-identity. The bug only manifests
 	// when the auto-default write is supposed to fire.
@@ -1197,6 +1210,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@company.com",
@@ -1257,6 +1271,7 @@ func TestAddAccount_ForceServiceAccountReturnsActionableError(t *testing.T) {
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
+	registerMailAccountResultFlag(testCmd)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
 		"add-account", "user@company.com",

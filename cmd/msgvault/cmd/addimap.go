@@ -140,6 +140,9 @@ Examples:
 				return fmt.Errorf("post-source-create migrations: %w", err)
 			}
 
+			if err := printMailAccountResult(cmd, source.ID); err != nil {
+				return err
+			}
 			fmt.Printf("\nIMAP account added successfully!\n")
 			fmt.Printf("  Identifier: %s\n", identifier)
 			fmt.Printf("  Note: Password stored on disk at %s\n", imapclient.CredentialsPath(cfg.TokensDir(), identifier))
@@ -150,6 +153,7 @@ Examples:
 			return nil
 		},
 	}
+	registerMailAccountResultFlag(cmd)
 	cmd.Flags().StringVar(&imapHost, "host", "", "IMAP server hostname (required)")
 	cmd.Flags().IntVar(&imapPort, "port", 0, "IMAP server port (default: 993 for TLS, 143 otherwise; matches defaults in internal/microsoft/imap package)")
 	cmd.Flags().StringVar(&imapUsername, "username", "", "IMAP username / email address (required)")

@@ -1229,3 +1229,35 @@ it('publishes usable contacts when mail status pends', async () => {
     expect(within(screen.getByRole('row', { name: /user-b/ })).getByText('Sync in progress')).toBeDefined();
   } finally { view.unmount(); }
 });
+
+it('keeps watching a newly added source until its first sync appears', async () => {
+  let added = false, reads = 0;
+  const fetchFn = api([], (url, request) => {
+    if (url.pathname.endsWith('/sources/status')) {
+      if (!added) return Response.json({ sources: [source()] });
+      reads++;
+      return Response.json({ sources: [source(), source({ id: 42, display_name: 'New mailbox', identifier: 'reader@example.com', ...(reads > 1 ? { active_sync: run('running', 2) } : {}) })] });
+    }
+    if (url.pathname.endsWith('/cli/run')) return new Response('{"type":"stdout","data":"{\\"source_id\\":42}\\n"}\n{"type":"complete"}\n');
+    if (url.pathname.endsWith('/imports') && request.method === 'POST') {
+      added = true;
+      return Response.json({ account: 'reader@example.com', job_id: 'job', status: 'running', processed: 0, added: 0 });
+    }
+    if (url.pathname.endsWith('/imports/job')) return Response.json({ account: 'reader@example.com', job_id: 'job', status: 'running', processed: 0, added: 0 });
+  });
+  const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+  try {
+    await screen.findByText('Archive');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
+    await fireEvent.click(screen.getByText('IMAP mailbox'));
+    await fireEvent.input(screen.getByLabelText('Server'), { target: { value: 'imap.example.com' } });
+    await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'reader@example.com' } });
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'password' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+    await screen.findByText('First sync running · 0 processed · 0 added');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    const row = await screen.findByRole('row', { name: /New mailbox/ });
+    await waitFor(() => expect(within(row).getByText('Running')).toBeDefined(), { timeout: 5000 });
+    expect(reads).toBeGreaterThan(1);
+  } finally { view.unmount(); }
+}, 10_000);
