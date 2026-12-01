@@ -32,11 +32,16 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 		{"omitted blockquote boundary", `Alpha<blockquote>old</blockquote>Beta`, "Alpha Beta"},
 		{"omitted quote class boundary", `Alpha<span class="gmail_quote">old</span>Beta`, "Alpha Beta"},
 		{"inline word", `<p>Pur<b>chase</b></p>`, "Purchase"},
+		{"signature", `<p>Current note</p><div class="gmail_signature">Private signature</div>`, "Current note"},
+		{"all quoted", `<blockquote>Private history</blockquote>`, ""},
+		{"all omitted", `<div class="gmail_signature">Private signature</div>`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			packet, ok := BuildPacket(Input{BodyHTML: tc.body})
-			require.True(t, ok)
-			assert.Equal(t, tc.excerpt, packet.Excerpt)
+			for _, plain := range []string{"", tc.excerpt + " Private flattened history"} {
+				packet, ok := BuildPacket(Input{Subject: "Purchase notice", BodyText: plain, BodyHTML: tc.body})
+				require.True(t, ok)
+				assert.Equal(t, tc.excerpt, packet.Excerpt)
+			}
 		})
 	}
 	packet, ok := BuildPacket(Input{Subject: "Your receipt", BodyHTML: `<div>Paid <b>12</b> EUR.<script>script private</script><style>style private</style><div class="gmail_quote">quoted private</div></div>`})

@@ -13,6 +13,11 @@ import (
 
 var ErrConsentRevoked = errors.New("provider consent was revoked before dispatch")
 
+// StatusError retains only an HTTP status, never provider response text.
+type StatusError struct{ StatusCode int }
+
+func (e *StatusError) Error() string { return fmt.Sprintf("jev returned HTTP %d", e.StatusCode) }
+
 type Client struct {
 	Endpoint, Key, UserAgent string
 	HTTPClient               *http.Client
@@ -91,7 +96,7 @@ func (c Client) Do(ctx context.Context, body []byte) ([]byte, int, error) {
 			continue
 		}
 		if statusCode != http.StatusOK {
-			return nil, requests, fmt.Errorf("jev returned HTTP %d", statusCode)
+			return nil, requests, &StatusError{StatusCode: statusCode}
 		}
 		return data, requests, nil
 	}

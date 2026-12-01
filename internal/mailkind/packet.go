@@ -54,7 +54,7 @@ func BuildPacket(in Input) (Packet, bool) {
 		return Packet{}, false
 	}
 	body := in.BodyText
-	if body == "" {
+	if in.BodyHTML != "" {
 		var complete bool
 		body, complete = htmlText(in.BodyHTML)
 		if !complete {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/jev"
 	"go.kenn.io/msgvault/internal/mailkindworker"
 )
 
@@ -100,12 +101,19 @@ func (s *Server) handleMailKindRun(w http.ResponseWriter, r *http.Request) {
 	worker := mailkindworker.Worker{Store: st, Config: s.cfg.Mail.KindClassification,
 		Endpoint: s.mailKindEndpoint, BeginMutation: s.beginMutation("mail kind policy")}
 	counts, err := worker.Run(r.Context(), limit, ids)
+	writeJSON(w, http.StatusOK, mailKindRunResult(counts, err))
+}
+
+func mailKindRunResult(counts mailkindworker.Counts, err error) MailKindRunResponse {
 	response := MailKindRunResponse{Counts: counts, Warning: mailKindWarning}
 	if err != nil {
 		response.Blocker = "classification_stopped"
 		if errors.Is(err, mailkindworker.ErrConsentRequired) {
 			response.Blocker = "consent_required"
 		}
+		if status, ok := errors.AsType[*jev.StatusError](err); ok && status.StatusCode == http.StatusUnauthorized {
+			response.Warning += " Provider authentication failed. Check the provider credential in the daemon environment."
+		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	return response
 }

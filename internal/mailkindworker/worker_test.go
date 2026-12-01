@@ -110,6 +110,46 @@ func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
 	}
 }
 
+func TestMailKindWorkerMixedFormatsExcludeHTMLHistory(t *testing.T) {
+	for _, tc := range []struct{ name, html, excerpt string }{
+		{"authored and omitted", `<p>Current purchase note</p><blockquote>Private history</blockquote><div class="gmail_signature">Private signature</div>`, "Current purchase note"},
+		{"all omitted", `<div class="gmail_quote">Private history</div><div class="gmail_signature">Private signature</div>`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, cfg, _, id := mailKindFixture(t, true)
+			require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id,
+				sql.NullString{String: "Current purchase note Private history Private signature", Valid: true},
+				sql.NullString{String: tc.html, Valid: true}))
+			disclosure, err := cfg.Disclosure()
+			require.NoError(t, err)
+			assert.Contains(t, disclosure.DataFields, "authored text excerpt")
+			var requests atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				var request struct {
+					State mailkind.Packet `json:"state"`
+				}
+				if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				assert.Equal(t, tc.excerpt, request.State.Excerpt)
+				assert.NotContains(t, request.State.Excerpt, "Private")
+				if requests.Load() == 1 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				_, _ = w.Write([]byte(acceptedMailKind))
+			}))
+			defer provider.Close()
+			counts, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, nil)
+			require.NoError(t, err)
+			assert.Equal(t, mailkindworker.Counts{Classified: 1, Labeled: 1, Requests: 2}, counts)
+			assert.EqualValues(t, 2, requests.Load())
+		})
+	}
+}
+
 func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 	for _, failure := range []string{"HTTP 400", "malformed", "cancel"} {
 		t.Run(failure, func(t *testing.T) {
