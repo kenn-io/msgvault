@@ -753,7 +753,7 @@ func (m *mockStore) SaveCLIDeletionManifest(ctx context.Context, manifest *delet
 	return nil
 }
 
-func TestHealthEndpoint(t *testing.T) {
+func TestHealthEndpointAndArchiveUpgradeHeader(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
 		Server: config.ServerConfig{APIPort: 8080},

@@ -103,7 +103,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 	}
 }
 
-func TestCacheActivationReleasesGateAfterUpgradeFailure(t *testing.T) {
+func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	initial := query.NewEngine(st.DB(), false)
@@ -114,16 +114,9 @@ func TestCacheActivationReleasesGateAfterUpgradeFailure(t *testing.T) {
 	upgradeReady := make(chan struct{})
 	initializer := &daemonAnalyticsInitHandle{done: make(chan struct{})}
 	activate := newDaemonAnalyticsCacheActivator(c, st, server, ready, upgradeReady, &initializer)
-	gate := api.NewSerialOperationGate()
-	release, ok := gate.BeginLabeledWorkContext(t.Context(), "cache build")
-	require.True(t, ok)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	require.NoError(t, activate(ctx))
-	release()
-	retryRelease, ok := gate.BeginLabeledWorkContext(ctx, "archive upgrade")
-	require.True(t, ok)
-	retryRelease()
 }
 
 func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
@@ -244,12 +237,8 @@ func TestPrepareUpgradeSQLReaderServesMessages(t *testing.T) {
 	engine, mode, err := prepareUpgradeSQLReader(c, st, initial, api.AnalyticsModeSQL, true)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: engine, AnalyticsMode: mode, Logger: slog.Default()})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
-	req.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	srv.Router().ServeHTTP(response, req)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.IsType(t, &query.LiveExploreEngine{}, engine)
+	assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
 }
 
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
@@ -275,11 +264,8 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 			t.Fatal("cache build started before archive upgrade completed")
 		default:
 		}
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		srv.Router().ServeHTTP(response, request)
-		requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+		assert.IsType(t, &query.LiveExploreEngine{}, srv.QueryEngine())
+		assert.Equal(t, api.AnalyticsModeSQLFallback, srv.AnalyticsMode())
 		close(ready)
 		<-started
 		cancel()

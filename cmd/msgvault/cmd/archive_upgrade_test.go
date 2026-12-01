@@ -12,47 +12,38 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 )
 
-func TestArchiveUpgradeFailureReleasesGateAndStaysPending(t *testing.T) {
-	gate := api.NewSerialOperationGate()
-	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
-	require.True(t, ok)
-	var pending atomic.Bool
-	pending.Store(true)
-	ready := make(chan struct{})
-	var attempts atomic.Int32
-	done := startArchiveUpgrade(t.Context(), func(context.Context) error {
-		attempts.Add(1)
-		return errors.New("injected failure")
-	}, release, nil, &pending, ready, slog.New(slog.DiscardHandler))
-	<-done
-	assert.Equal(t, int32(1), attempts.Load())
-	assert.True(t, pending.Load())
-	select {
-	case <-ready:
-		assert.Fail(t, "failed upgrade reported ready")
-	default:
+func TestArchiveUpgradeReleasesGate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure bool
+	}{{"failure", true}, {"success", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate := api.NewSerialOperationGate()
+			release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+			require.True(t, ok)
+			var pending atomic.Bool
+			pending.Store(true)
+			ready := make(chan struct{})
+			var attempts atomic.Int32
+			done := startArchiveUpgrade(t.Context(), func(context.Context) error {
+				attempts.Add(1)
+				if tc.failure {
+					return errors.New("injected failure")
+				}
+				return nil
+			}, release, nil, &pending, ready, slog.New(slog.DiscardHandler))
+			<-done
+			assert.Equal(t, int32(1), attempts.Load())
+			assert.Equal(t, tc.failure, pending.Load())
+			select {
+			case <-ready:
+				assert.False(t, tc.failure, "failed upgrade reported ready")
+			default:
+				assert.True(t, tc.failure, "completed upgrade did not report ready")
+			}
+			writer, ok := gate.BeginRequestWorkContext(t.Context(), "writer")
+			require.True(t, ok)
+			writer()
+		})
 	}
-	writer, ok := gate.BeginRequestWorkContext(t.Context(), "writer")
-	require.True(t, ok)
-	writer()
-}
-
-func TestArchiveUpgradeSuccessMarksReady(t *testing.T) {
-	gate := api.NewSerialOperationGate()
-	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
-	require.True(t, ok)
-	var pending atomic.Bool
-	pending.Store(true)
-	ready := make(chan struct{})
-	done := startArchiveUpgrade(t.Context(), func(context.Context) error { return nil }, release, nil, &pending, ready, slog.New(slog.DiscardHandler))
-	<-done
-	assert.False(t, pending.Load())
-	select {
-	case <-ready:
-	default:
-		assert.Fail(t, "completed upgrade did not report ready")
-	}
-	writer, ok := gate.BeginRequestWorkContext(t.Context(), "writer")
-	require.True(t, ok)
-	writer()
 }

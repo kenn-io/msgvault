@@ -74,14 +74,13 @@ function setup(
 }
 
 describe('ExploreLoader', () => {
-  it('recovers from an upgrade timeout and continues loading later pages', async () => {
+  it('loads the first page and continues with a larger page', async () => {
     window.history.replaceState(null, '', '/');
     const requests: Record<string, unknown>[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       requests.push(await request.json() as Record<string, unknown>);
-      if (requests.length === 1) return Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } });
-      if (requests.length === 2) return Response.json(exploreResponse({ rows: [entry(1)], total_count: 2, next_cursor: 'next' }));
+      if (requests.length === 1) return Response.json(exploreResponse({ rows: [entry(1)], total_count: 2, next_cursor: 'next' }));
       return Response.json(exploreResponse({ rows: [entry(2)], total_count: 2 }));
     });
     const state = new ExploreState(window);
@@ -89,10 +88,9 @@ describe('ExploreLoader', () => {
     onTestFinished(() => { cleanup(); state.destroy(); });
     await vi.waitFor(() => expect(loader.rows).toHaveLength(1), { timeout: 5000 });
     expect(requests[0]).toMatchObject({ limit: 50 });
-    expect(requests[1]).toMatchObject({ limit: 50 });
     await loader.loadMore();
     expect(loader.rows).toHaveLength(2);
-    expect(requests[2]).toMatchObject({ limit: 500, cursor: 'next' });
+    expect(requests[1]).toMatchObject({ limit: 500, cursor: 'next' });
   });
   it('closes Past runs over loaded Messages without another archive request', async ({ onTestFinished }) => {
     window.history.replaceState(null, '', '/');
