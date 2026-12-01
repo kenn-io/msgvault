@@ -145,6 +145,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	// Live reads see every archive row, so they apply the Full-room policy the
 	// cache build applies to its message dataset.
 	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
+	eventKind := identityindex.EntryKindSQL("m.message_type") + " IN ('event','meeting')"
 	core := `WITH RECURSIVE full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), relationship_activity_exclusions AS MATERIALIZED (
@@ -162,14 +163,14 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 ), owner_participants AS (
  SELECT DISTINCT id FROM source_owner_participants
 ), message_attribution AS NOT MATERIALIZED (
- SELECT m.id AS message_id, m.sender_id, m.is_from_me,
+ SELECT m.id AS message_id, m.sender_id, m.is_from_me, m.source_is_from_me,
   (SELECT MIN(mr.participant_id) FROM message_recipients mr JOIN account_identities ai ON ai.source_id=m.source_id AND msgvault_unicode_lower(ai.address)=msgvault_unicode_lower(mr.email_address) WHERE mr.message_id=m.id AND mr.recipient_type='from' AND mr.email_address IS NOT NULL AND trim(mr.email_address)<>'') AS envelope_owner,
   EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from' AND mr.email_address IS NOT NULL AND trim(mr.email_address)<>'') AS envelope_present,
   (SELECT CASE WHEN COUNT(DISTINCT mr.participant_id)=1 THEN MIN(mr.participant_id) END FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from') AS single_from,
   EXISTS (SELECT 1 FROM source_owner_participants o WHERE o.source_id=m.source_id AND o.id=m.sender_id) AS sender_is_owner
  FROM messages m
 ), native_owner AS NOT MATERIALIZED (
- SELECT message_id, CASE WHEN is_from_me THEN COALESCE(sender_id,envelope_owner,single_from) ELSE COALESCE(envelope_owner,sender_id,single_from) END AS participant_id
+ SELECT message_id, CASE WHEN source_is_from_me THEN COALESCE(sender_id,envelope_owner,single_from) ELSE COALESCE(envelope_owner,sender_id,single_from) END AS participant_id
  FROM message_attribution WHERE is_from_me OR envelope_owner IS NOT NULL OR (NOT envelope_present AND sender_is_owner)
 ), identity_walk(root,id) AS (
  SELECT id,id FROM owner_participants
@@ -182,7 +183,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 ), owner_cluster AS (
  SELECT w.id FROM identity_walk w JOIN owner_participants o ON o.id=w.root JOIN valid_owner_roots v ON v.root=w.root
 ), event_owner_walk(root,id) AS (
- SELECT n.participant_id,n.participant_id FROM native_owner n JOIN messages m ON m.id=n.message_id WHERE n.participant_id IS NOT NULL AND m.message_type IN ('event','meeting')
+ SELECT n.participant_id,n.participant_id FROM native_owner n JOIN messages m ON m.id=n.message_id WHERE n.participant_id IS NOT NULL AND ` + eventKind + `
  UNION SELECT w.root,l.participant_b FROM participant_links l JOIN event_owner_walk w ON w.id=l.participant_a
  UNION SELECT w.root,l.participant_a FROM participant_links l JOIN event_owner_walk w ON w.id=l.participant_b
 ), valid_event_owners AS (
@@ -191,7 +192,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
  AND lower(COALESCE(p.domain,'')) NOT LIKE '%.resource.calendar.google.com'
 ), relationship_owner_event_messages AS MATERIALIZED (
  SELECT m.id AS message_id FROM messages m
- WHERE m.message_type IN ('event','meeting') AND (m.sender_id IN (SELECT id FROM owner_cluster)
+ WHERE ` + eventKind + ` AND (m.sender_id IN (SELECT id FROM owner_cluster)
  OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.participant_id IN (SELECT id FROM owner_cluster))
  OR EXISTS (SELECT 1 FROM native_owner n JOIN valid_event_owners v ON v.root=n.participant_id WHERE n.message_id=m.id))
 ), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)

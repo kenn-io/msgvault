@@ -189,7 +189,7 @@ func daemonAnalyticsCacheWorkTracker(idleTracker scheduler.WorkTracker) schedule
 	return combineWorkTrackers(idleTracker)
 }
 
-func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
+func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready, upgradeReady <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
 	var mu sync.Mutex
 	return func(ctx context.Context) error {
 		if s.IsPostgreSQL() || (c.Analytics.Engine != "" && c.Analytics.Engine != config.AnalyticsEngineAuto) {
@@ -199,6 +199,11 @@ func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *
 		case <-ready:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+		select {
+		case <-upgradeReady:
+		default:
+			return nil
 		}
 		h := *initializer
 		if h == nil || !h.WaitContext(ctx) {

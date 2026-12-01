@@ -57,7 +57,7 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 	b.AddTo(first, bob, "Bob")
 	b.recipients[0].EmailAddress = "älïce@example.test"
 	b.AddAttachment(first, 128, "file.txt")
-	for i, typ := range []string{"whatsapp", "whatsapp", "event", "meeting", "item", "email"} {
+	for i, typ := range []string{"whatsapp", "whatsapp", "calendar_event", "meeting_transcript", "item", "email"} {
 		opt := MessageOpt{SourceID: other, MessageType: typ, SentAt: base.Add(time.Duration(i) * time.Hour), Subject: typ, SenderID: &alice}
 		if i < 2 {
 			opt.ConversationID = 900
@@ -71,12 +71,13 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 		b.AddMessage(opt)
 	}
 	if withOwners {
-		linkedEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Linked owner", SentAt: base.Add(12 * time.Hour), SenderID: &alice})
+		linkedEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "calendar_event", Subject: "Linked owner", SentAt: base.Add(12 * time.Hour), SenderID: &alice})
 		b.AddTo(linkedEvent, alias, "Owner alias")
-		identifierEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Identifier owner", SentAt: base.Add(13 * time.Hour), SenderID: &alice})
+		identifierEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_note", Subject: "Identifier owner", SentAt: base.Add(13 * time.Hour), SenderID: &alice})
 		b.AddTo(identifierEvent, owner, "Owner")
-		envelopeEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Envelope owner", SentAt: base.Add(14 * time.Hour), SenderID: &alice, IsFromMe: true})
+		envelopeEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_minutes", Subject: "Envelope owner", SentAt: base.Add(14 * time.Hour), SenderID: &alice, OwnerParticipantID: &owner, IsFromMe: true})
 		b.AddFrom(envelopeEvent, alice, "Alice")
+		b.AddFrom(envelopeEvent, owner, "Owner")
 		b.recipients[len(b.recipients)-1].EmailAddress = "owner@example.test"
 		b.AddTo(envelopeEvent, bob, "Bob")
 	}
@@ -125,6 +126,10 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 		}
 		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,snippet,sent_at,sender_id,has_attachments,deleted_from_source_at,list_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.SourceID, m.SourceMessageID, m.ConversationID, m.resolvedMessageType(), m.Subject, m.Snippet, sent, m.SenderID, m.HasAttachments, m.DeletedFromSourceAt, m.ListID)
 		require.NoError(err)
+		if m.Subject == "Envelope owner" {
+			_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET is_from_me=TRUE, identity_is_from_me=TRUE WHERE id=?", m.ID)
+			require.NoError(err)
+		}
 	}
 	for _, r := range b.recipients {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address) VALUES(?,?,?,?,NULLIF(?,''))", r.MessageID, r.ParticipantID, r.Type, r.DisplayName, r.EmailAddress)

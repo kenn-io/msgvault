@@ -1203,7 +1203,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}()
 	}
 	analyticsReady := make(chan struct{})
-	storeAdapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(cfg, s, apiServer, analyticsReady, &analyticsInit)
+	storeAdapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(cfg, s, apiServer, analyticsReady, upgradeReady, &analyticsInit)
 
 	apiServer.StartAccountAttributionRecovery()
 	if cfg.People.Sweep.Enabled {

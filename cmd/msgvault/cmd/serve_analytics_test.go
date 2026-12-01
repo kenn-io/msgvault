@@ -63,7 +63,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			initializer := completedDaemonAnalyticsInitHandle()
 			ready := make(chan struct{})
 			close(ready)
-			adapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(c, s, server, ready, &initializer)
+			adapter.activateAnalyticsCache = newDaemonAnalyticsCacheActivator(c, s, server, ready, ready, &initializer)
 			t.Cleanup(func() { require.NoError(closeDaemonAnalyticsEngines(server, initial, initializer)) })
 
 			old := executeBuildCacheSubprocessMode
@@ -101,6 +101,29 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCacheActivationReleasesGateDuringUpgradeRetry(t *testing.T) {
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineAuto
+	initial := query.NewEngine(st.DB(), false)
+	server := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
+	t.Cleanup(func() { require.NoError(t, initial.Close()) })
+	ready := make(chan struct{})
+	close(ready)
+	upgradeReady := make(chan struct{})
+	initializer := &daemonAnalyticsInitHandle{done: make(chan struct{})}
+	activate := newDaemonAnalyticsCacheActivator(c, st, server, ready, upgradeReady, &initializer)
+	gate := api.NewSerialOperationGate()
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "cache build")
+	require.True(t, ok)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.NoError(t, activate(ctx))
+	release()
+	retryRelease, ok := gate.BeginLabeledWorkContext(ctx, "archive upgrade")
+	require.True(t, ok)
+	retryRelease()
 }
 
 func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
