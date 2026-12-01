@@ -465,6 +465,62 @@ func TestImporterRetryRepairsConversationLeftByMove(t *testing.T) {
 	}
 }
 
+func TestImporterInterruptedRetryDoesNotRewriteUnchangedConversation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, Hooks{})
+	first, err := importer.Import(t.Context(), validRequest(t))
+	require.NoError(t, err)
+	other := validRequest(t)
+	other.Message.ExternalID = "entry-43"
+	other.Message.Conversation.ExternalID = "feed-8"
+	_, err = importer.Import(t.Context(), other)
+	require.NoError(t, err)
+	var otherID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id FROM conversations WHERE source_id = ? AND source_conversation_id = ?
+	`), first.SourceID, "feed-8").Scan(&otherID))
+	if !st.IsPostgreSQL() {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+			WITH RECURSIVE n(x) AS (SELECT 10000 UNION ALL SELECT x + 1 FROM n WHERE x < 39999)
+			INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, message_count)
+			SELECT x, ?, CAST(x AS TEXT), 'feed', 1 FROM n
+		`), first.SourceID)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), `
+			INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type)
+			SELECT id, source_id, id, source_conversation_id, 'feed' FROM conversations WHERE id >= 10000
+		`)
+		require.NoError(t, err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		UPDATE sync_runs SET status = ? WHERE id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
+	`), store.SyncStatusFailed, first.SourceID)
+	require.NoError(t, err)
+	if !st.IsPostgreSQL() {
+		_, err = st.DB().ExecContext(t.Context(), `
+			CREATE TABLE test_conversation_updates (id INTEGER NOT NULL);
+			CREATE TRIGGER test_conversation_update AFTER UPDATE ON conversations
+			BEGIN INSERT INTO test_conversation_updates VALUES (NEW.id); END;
+		`)
+		require.NoError(t, err)
+	}
+	var versionBefore string
+	if st.IsPostgreSQL() {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT ctid::text FROM conversations WHERE id = $1`, otherID).Scan(&versionBefore))
+	}
+	_, err = importer.Import(t.Context(), validRequest(t))
+	require.NoError(t, err)
+	if st.IsPostgreSQL() {
+		var versionAfter string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT ctid::text FROM conversations WHERE id = $1`, otherID).Scan(&versionAfter))
+		assert.Equal(t, versionBefore, versionAfter)
+	} else {
+		var updates int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM test_conversation_updates`).Scan(&updates))
+		assert.Zero(t, updates)
+	}
+}
+
 func TestImporterReturnsValidationErrorsBeforeWriting(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
