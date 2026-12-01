@@ -340,7 +340,6 @@ func (s *Server) beginMutation(label string) func(context.Context) (func(), erro
 }
 
 func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate OperationGate) {
-	w.Header().Set("Retry-After", "1")
 	lg, ok := gate.(LabeledOperationGate)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "server_busy", "server is busy or shutting down")

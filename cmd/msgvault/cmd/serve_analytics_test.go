@@ -103,7 +103,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 	}
 }
 
-func TestCacheActivationReleasesGateDuringUpgradeRetry(t *testing.T) {
+func TestCacheActivationReleasesGateAfterUpgradeFailure(t *testing.T) {
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	initial := query.NewEngine(st.DB(), false)

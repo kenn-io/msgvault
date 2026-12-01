@@ -1621,11 +1621,10 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:                "ok",
-		ArchiveUpgradePending: s.archiveUpgradePending(),
-		Vector:                s.vectorHealthPublic(),
-		Operation:             s.operationBusyHealth(),
-		AnalyticsEngine:       s.analyticsModeForContext(r.Context()),
+		Status:          "ok",
+		Vector:          s.vectorHealthPublic(),
+		Operation:       s.operationBusyHealth(),
+		AnalyticsEngine: s.analyticsModeForContext(r.Context()),
 	})
 }
 
@@ -1639,22 +1638,20 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
 		writeJSON(w, http.StatusOK, HealthResponse{
-			Status:                "ok",
-			ArchiveUpgradePending: s.archiveUpgradePending(),
-			Vector:                s.vectorHealthPublic(),
-			Operation:             s.operationBusyHealth(),
-			AnalyticsEngine:       s.analyticsModeForContext(r.Context()),
-			APISchemaVersion:      APISchemaVersion,
+			Status:           "ok",
+			Vector:           s.vectorHealthPublic(),
+			Operation:        s.operationBusyHealth(),
+			AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
+			APISchemaVersion: APISchemaVersion,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:                "ok",
-		ArchiveUpgradePending: s.archiveUpgradePending(),
-		Vector:                s.vectorHealth(),
-		Operation:             s.operationHealth(),
-		AnalyticsEngine:       s.analyticsModeForContext(r.Context()),
-		APISchemaVersion:      APISchemaVersion,
+		Status:           "ok",
+		Vector:           s.vectorHealth(),
+		Operation:        s.operationHealth(),
+		AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
+		APISchemaVersion: APISchemaVersion,
 	})
 }
 

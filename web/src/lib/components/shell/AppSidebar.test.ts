@@ -135,10 +135,13 @@ it('shows neutral Loading before the first job status fetch', () => {
   expect(screen.getByRole('button', { name: 'Sync status: Loading' })).toBeTruthy();
 });
 
-it.each([false, true])('shows the unfinished upgrade in the sidebar, collapsed=%s', async collapsed => {
-  renderSidebar({ collapsed, jobs: { ...jobs, archiveUpgradePending: true } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Sync status: Upgrade unfinished' }));
-  expect(screen.getByText('Saved results may be out of date until the archive upgrade finishes.')).toBeTruthy();
+it('shows a failed job while an archive upgrade is pending', async () => {
+  const store = { ...jobs, archiveUpgradePending: true, health: 'failed', items: [
+    { id: 'f', name: 'Work Gmail', state: 'failed', detail: 'Gmail sign-in expired', target: { kind: 'source' } },
+  ] };
+  renderSidebar({ jobs: store });
+  await fireEvent.click(screen.getByRole('button', { name: 'Sync status: Needs attention' }));
+  expect(screen.getByRole('menuitem', { name: /Work Gmail/ }).textContent).toContain('Gmail sign-in expired');
 });
 
 it('Sync status typeahead keeps page shortcuts suspended', async () => {

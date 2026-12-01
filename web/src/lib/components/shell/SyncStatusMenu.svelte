@@ -26,7 +26,7 @@
     running: { tone: 'working', label: 'Running' },
     failed: { tone: 'unclean', label: 'Needs attention' },
   } as const;
-  const status = $derived(store.archiveUpgradePending ? { tone: 'stale', label: 'Upgrade unfinished' } as const : store.loaded ? STATUS[store.health] : { tone: 'idle', label: 'Loading' } as const);
+  const status = $derived(store.loaded ? STATUS[store.health] : { tone: 'idle', label: 'Loading' } as const);
 </script>
 
 <Menu bind:open align="start" onopenchange={(open) => open && void store.refresh()}>

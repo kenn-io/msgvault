@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"sync/atomic"
-	"time"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -14,8 +13,6 @@ type afterArchiveUpgrade struct {
 	ready <-chan struct{}
 	work  scheduler.WorkTracker
 }
-
-var archiveUpgradeRetryDelay = time.Minute
 
 func (w afterArchiveUpgrade) BeginWork() (func(), bool) {
 	return w.BeginWorkContext(context.Background())
@@ -33,7 +30,7 @@ func (w afterArchiveUpgrade) BeginWorkContext(ctx context.Context) (func(), bool
 	return w.work.BeginWorkContext(ctx)
 }
 
-func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, gate *api.SerialOperationGate, release func(), idle *api.IdleTracker, pending *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
+func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, release func(), idle *api.IdleTracker, pending *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -47,31 +44,14 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 			return
 		}
 		defer idleDone()
-		for {
-			err := finish(ctx)
-			release()
-			release = nil
-			if err == nil {
-				pending.Store(false)
-				close(ready)
-				return
+		if err := finish(ctx); err != nil {
+			if ctx.Err() == nil {
+				logger.Error("archive upgrade incomplete", "error", err)
 			}
-			if ctx.Err() != nil {
-				return
-			}
-			logger.Error("archive upgrade incomplete; retrying", "error", err)
-			timer := time.NewTimer(archiveUpgradeRetryDelay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			release, ok = gate.BeginLabeledWorkContext(ctx, "archive upgrade")
-			if !ok {
-				return
-			}
+			return
 		}
+		pending.Store(false)
+		close(ready)
 	}()
 	return done
 }

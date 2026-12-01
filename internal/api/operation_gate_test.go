@@ -294,7 +294,6 @@ func TestOperationGateMiddlewareRejectsUnavailableGate(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 	assert.False(called, "handler should not run")
 	assert.Equal(http.StatusServiceUnavailable, resp.Code, "status")
-	assert.Equal("1", resp.Header().Get("Retry-After"))
 	assert.Equal("application/json", resp.Header().Get("Content-Type"), "content type")
 	var errResp ErrorResponse
 	if assert.NoError(json.Unmarshal(resp.Body.Bytes(), &errResp), "decode error envelope") {

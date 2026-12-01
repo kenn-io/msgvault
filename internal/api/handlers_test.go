@@ -1674,7 +1674,6 @@ func TestHandleCLIDeduplicatePlanReturnsItems(t *testing.T) {
 		},
 	}
 	srv := newCLIHandlerTestServer(st)
-	srv.archiveUpgradePendingFunc = func() bool { return true }
 
 	body := strings.NewReader(`{"plan_protocol":"explicit-backfill-v1","account":"alice@example.com","prefer":"gmail,mbox","content_hash":true,"delete_dups_from_source_server":true}`)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/deduplicate/plan", body)

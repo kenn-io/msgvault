@@ -397,11 +397,11 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		response.Warnings = search.LiteralORWarnings(prepared.request.Query)
 	}
 	if live {
-		warning := "Showing live archive data because the analytical cache is unavailable. Grouping, semantic search, and bulk actions need it: run msgvault build-cache --full-rebuild, then restart msgvault."
+		warning := "Showing live archive data because the analytical cache is unavailable. Grouping, person filters, semantic search, and bulk actions need it: run msgvault build-cache --full-rebuild, then restart msgvault."
 		if s.archiveUpgradePending() {
-			warning = "Showing saved results while the archive upgrade finishes. Grouping, semantic search, and bulk actions need the analytical cache."
+			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions need the analytical cache."
 		} else if s.analyticsCacheInitializingForContext(r.Context()) {
-			warning = "Showing live archive data while the analytical cache rebuilds. Grouping, semantic search, and bulk actions return when it finishes."
+			warning = "Showing live archive data while the analytical cache rebuilds. Grouping, person filters, semantic search, and bulk actions return when it finishes."
 		}
 		response.Warnings = append(response.Warnings, warning)
 	}

@@ -2765,14 +2765,12 @@ func (s *Store) runOnceMigration(
 	if applied && !force {
 		return nil
 	}
-	started := time.Now()
 	if err := fn(ctx); err != nil {
 		return err
 	}
 	if err := s.markMigrationAppliedContext(ctx, s.db, name, version); err != nil {
 		return err
 	}
-	slog.Debug("schema migration complete", "name", name, "elapsed", time.Since(started))
 	return nil
 }
 

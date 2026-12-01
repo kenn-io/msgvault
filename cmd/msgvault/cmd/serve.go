@@ -1191,7 +1191,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
-		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, operationGate, upgradeRelease, idleTracker, &upgradePending, upgradeReady, logger)
+		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, upgradeRelease, idleTracker, &upgradePending, upgradeReady, logger)
 		defer func() {
 			cancel()
 			select {

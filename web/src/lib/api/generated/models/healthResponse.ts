@@ -7,7 +7,6 @@ import type { VectorHealth } from "./vectorHealth";
 export interface HealthResponse {
   analytics_engine?: string;
   api_schema_version?: string;
-  archive_upgrade_pending: boolean;
   operation?: OperationHealth;
   status: string;
   vector?: VectorHealth;
