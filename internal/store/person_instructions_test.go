@@ -296,8 +296,6 @@ func TestInstructionReviewExcludesExpiredAndIncludesMissingScopes(t *testing.T) 
 				InstructionID: expired.ID, ExpectedRevision: expired.Revision, Action: personfacts.InstructionActionUnsure, Actor: "owner",
 			})
 			require.NoError(t, err)
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), expired.ID)
-			require.NoError(t, err)
 			point, err := st.AddPersonContactPointContext(t.Context(), alice.ID, store.PersonContactPointInput{
 				AddressKind: store.ContactAddressEmail, OriginalValue: "work@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 			})
@@ -316,6 +314,11 @@ func TestInstructionReviewExcludesExpiredAndIncludesMissingScopes(t *testing.T) 
 				err = st.SupersedePersonContactPointContext(t.Context(), alice.ID, point.Envelope.ID, nil)
 			}
 			require.NoError(t, err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), expired.ID)
+			require.NoError(t, err)
+			beforeReview := testInstruction(t, st, expired.ID)
+			require.Equal(t, personfacts.InstructionStatusActive, beforeReview.Status)
+			require.Equal(t, personfacts.InstructionReviewUnsure, beforeReview.ReviewState)
 			queue, err := st.ListPersonInstructionReviewContext(t.Context(), 1)
 			require.NoError(t, err)
 			require.Len(t, queue, 1)

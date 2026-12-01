@@ -252,3 +252,102 @@ func TestInstructionSplitInvalidatesEarlierOwnerRevision(t *testing.T) {
 	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: row.ID, ExpectedRevision: before.Revision, Action: personfacts.InstructionActionConfirm, Actor: "owner"})
 	require.ErrorIs(t, err, store.ErrInstructionRevisionConflict)
 }
+
+func TestInstructionSplitAfterConflictCleanupRestoresBaseline(t *testing.T) {
+	for _, conflictFirst := range []bool{false, true} {
+		for _, action := range []personfacts.InstructionAction{"", personfacts.InstructionActionConfirm, personfacts.InstructionActionUnsure} {
+			t.Run(fmt.Sprintf("conflict_first=%v/decision=%s", conflictFirst, action), func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+				bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+				carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "Carol")
+				rows := make([]*store.PersonInstruction, 2)
+				for i, person := range []*store.Person{alice, bob} {
+					word := []string{"Vee", "VEE"}[i]
+					until := time.Now().UTC().Add(time.Duration(i+1) * 24 * time.Hour).Truncate(time.Microsecond)
+					row, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: person.ID, Kind: personfacts.InstructionKindAddressAs, Text: "Call me " + word, ValueText: word, ValidUntil: &until, Actor: "owner"})
+					require.NoError(t, err)
+					rows[i] = row
+				}
+				conflict := addTestInstruction(t, st, carol.ID, "Vale")
+				order := []*store.Person{bob, carol}
+				if conflictFirst {
+					order = []*store.Person{carol, bob}
+				}
+				var bobMerge *store.PersonMergeResult
+				for _, person := range order {
+					merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, person.ID)
+					require.NoError(t, err)
+					if person.ID == bob.ID {
+						bobMerge = merged
+					}
+				}
+				decideTestInstructionEvent(t, st, conflict, string(personfacts.InstructionActionReject))
+				require.Equal(t, personfacts.InstructionReviewNone, testInstruction(t, st, rows[0].ID).ReviewState)
+				if action != "" {
+					decideTestInstructionEvent(t, st, rows[0], string(action))
+				}
+				current, err := st.GetPersonContext(t.Context(), alice.ID)
+				require.NoError(t, err)
+				split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: alice.ID, MergeID: bobMerge.Merge.ID, ParticipantIDs: bob.ParticipantIDs, ExpectedSourceRevision: current.Revision, IdempotencyKey: "cleanup-split", Actor: "owner"})
+				require.NoError(t, err)
+				require.True(t, split.ExactReversal)
+				want := rows[0]
+				if action != "" {
+					want = rows[1]
+				}
+				after := testInstruction(t, st, rows[0].ID)
+				assert.Equal(t, want.Text, after.Text)
+				require.NotNil(t, after.ValidUntil)
+				assert.True(t, want.ValidUntil.Equal(*after.ValidUntil))
+				if action == personfacts.InstructionActionUnsure {
+					assert.Equal(t, personfacts.InstructionReviewUnsure, after.ReviewState)
+				}
+			})
+		}
+	}
+}
+
+func TestInstructionSplitRetainsLaterOwnerDecisionOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		action      personfacts.InstructionAction
+		priorUnsure bool
+	}{
+		{name: "no_later_decision"},
+		{name: "confirm", action: personfacts.InstructionActionConfirm},
+		{name: "unsure", action: personfacts.InstructionActionUnsure},
+		{name: "both_previously_unsure", priorUnsure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+			bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+			carol := mustPromotedPerson(t.Context(), t, st, "carol@example.com", "Carol")
+			first := addTestInstruction(t, st, alice.ID, "Vee")
+			second := addTestInstruction(t, st, bob.ID, "VEE")
+			if tc.priorUnsure {
+				decideTestInstructionEvent(t, st, first, string(personfacts.InstructionActionUnsure))
+				decideTestInstructionEvent(t, st, second, string(personfacts.InstructionActionUnsure))
+			}
+			third := addTestInstruction(t, st, carol.ID, "vee")
+			merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+			require.NoError(t, err)
+			if tc.action != "" {
+				decideTestInstructionEvent(t, st, first, string(tc.action))
+			}
+			split := splitInstructionMerge(t, st, merged, bob.ParticipantIDs)
+			require.True(t, split.ExactReversal)
+			if tc.action == personfacts.InstructionActionUnsure || tc.priorUnsure {
+				assert.Equal(t, personfacts.InstructionReviewUnsure, testInstruction(t, st, second.ID).ReviewState)
+			}
+			_, err = mergeInstructionPeople(t.Context(), t, st, split.NewPerson.ID, carol.ID)
+			require.NoError(t, err)
+			want := third
+			if tc.action != "" {
+				want = second
+			}
+			assert.Equal(t, want.Text, testInstruction(t, st, second.ID).Text)
+		})
+	}
+}

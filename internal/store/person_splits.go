@@ -3007,6 +3007,12 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 			continue
 		}
 		seen[collision.survivorInstructionID] = struct{}{}
+		later, hasLater, err := s.personSplitLaterSurvivorDecisionOrderTx(
+			ctx, tx, collision.survivorInstructionID, collision.eventID,
+		)
+		if err != nil {
+			return err
+		}
 		for _, instruction := range []struct {
 			id    int64
 			order *personInstructionOwnerDecisionOrderSnapshot
@@ -3014,46 +3020,31 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 			{collision.survivorInstructionID, collision.detail.SurvivorDecisionOrder},
 			{collision.detail.AbsorbedInstructionID, collision.detail.AbsorbedDecisionOrder},
 		} {
-			var restored PersonInstruction
-			var confirmedAt sql.NullTime
-			if err := tx.QueryRowContext(ctx, `SELECT id,person_id,instruction_key,confirmed_at
-				FROM person_instructions WHERE id=?`, instruction.id).Scan(
-				&restored.ID, &restored.PersonID, &restored.InstructionKey, &confirmedAt,
-			); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
-				return fmt.Errorf("load restored split instruction decision order: %w", err)
+			restored, found, err := loadPersonSplitInstructionOrderRowTx(ctx, tx, instruction.id)
+			if err != nil {
+				return err
 			}
-			if restored.PersonID != sourcePersonID && restored.PersonID != newPersonID {
+			if !found || (restored.PersonID != sourcePersonID && restored.PersonID != newPersonID) {
 				continue
 			}
-			if confirmedAt.Valid {
-				restored.ConfirmedAt = &confirmedAt.Time
-			}
-			order := instruction.order
-			if instruction.id == collision.survivorInstructionID {
-				_, laterDecision, err := personInstructionOwnerDecisionOrderTx(
-					ctx, tx, restored, collision.eventID,
+			order, markerMergeID := instruction.order, mergeID
+			if hasLater {
+				retained, err := s.personSplitRetainsSurvivorLifecycleTx(
+					ctx, tx, mergeID, collision.survivorInstructionID, restored.ID,
 				)
 				if err != nil {
-					return fmt.Errorf("check later instruction decisions after split target: %w", err)
+					return err
 				}
-				if laterDecision {
-					effectiveOrder, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, restored, 0)
-					if err != nil {
-						return fmt.Errorf("load effective instruction decision order after split: %w", err)
-					}
-					order = &personInstructionOwnerDecisionOrderSnapshot{
-						DecidedAt: effectiveOrder.decidedAt,
-						EventID:   effectiveOrder.eventID,
-					}
+				if retained {
+					// Merge_id 0 keeps this split-time marker from being read as a
+					// reversed merge marker, which would discard the transferred order.
+					order, markerMergeID = &later, 0
 				}
 			}
 			detail := map[string]any{
 				"version":                  personInstructionMoveDetailVersion,
 				"collision":                true,
-				"merge_id":                 mergeID,
+				"merge_id":                 markerMergeID,
 				"lifecycle_decision_order": order,
 			}
 			if err := appendPersonInstructionEventTx(
@@ -3065,6 +3056,92 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 		}
 	}
 	return nil
+}
+
+func loadPersonSplitInstructionOrderRowTx(
+	ctx context.Context, tx *loggedTx, id int64,
+) (PersonInstruction, bool, error) {
+	var instruction PersonInstruction
+	var confirmedAt sql.NullTime
+	err := tx.QueryRowContext(ctx, `SELECT id,person_id,instruction_key,confirmed_at
+		FROM person_instructions WHERE id=?`, id).Scan(
+		&instruction.ID, &instruction.PersonID, &instruction.InstructionKey, &confirmedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return instruction, false, nil
+	}
+	if err != nil {
+		return instruction, false, fmt.Errorf("load restored split instruction decision order: %w", err)
+	}
+	if confirmedAt.Valid {
+		instruction.ConfirmedAt = &confirmedAt.Time
+	}
+	return instruction, true, nil
+}
+
+// personSplitLaterSurvivorDecisionOrderTx returns the survivor's effective
+// order and whether an owner decision followed the collision. Call it before
+// restoration markers are appended so they cannot influence the answer.
+func (s *Store) personSplitLaterSurvivorDecisionOrderTx(
+	ctx context.Context, tx *loggedTx, survivorID, collisionEventID int64,
+) (personInstructionOwnerDecisionOrderSnapshot, bool, error) {
+	survivor, found, err := loadPersonSplitInstructionOrderRowTx(ctx, tx, survivorID)
+	if err != nil || !found {
+		return personInstructionOwnerDecisionOrderSnapshot{}, false, err
+	}
+	_, laterDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, survivor, collisionEventID)
+	if err != nil {
+		return personInstructionOwnerDecisionOrderSnapshot{}, false, fmt.Errorf("check later instruction decisions after split target: %w", err)
+	}
+	if !laterDecision {
+		return personInstructionOwnerDecisionOrderSnapshot{}, false, nil
+	}
+	effective, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, survivor, 0)
+	if err != nil {
+		return personInstructionOwnerDecisionOrderSnapshot{}, false, fmt.Errorf("load effective instruction decision order after split: %w", err)
+	}
+	return personInstructionOwnerDecisionOrderSnapshot{
+		DecidedAt: effective.decidedAt,
+		EventID:   effective.eventID,
+	}, true, nil
+}
+
+// personSplitRetainsSurvivorLifecycleTx reports whether the restored
+// instruction kept the survivor's current lifecycle. It applies the same
+// post-merge baseline comparison that restoration used when it recreated the
+// absorbed row, so equal states reached independently do not transfer order.
+func (s *Store) personSplitRetainsSurvivorLifecycleTx(
+	ctx context.Context, tx *loggedTx, mergeID, survivorID, instructionID int64,
+) (bool, error) {
+	if instructionID == survivorID {
+		return true, nil
+	}
+	var postJSON sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT post_merge_row_json FROM person_merge_rows
+		WHERE merge_id=? AND table_name=? AND action=? AND original_row_id=? AND current_row_id=?`,
+		mergeID, personInstructionsTableName, personMergeActionDeduplicated,
+		instructionID, survivorID).Scan(&postJSON)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !postJSON.Valid) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load split instruction lifecycle baseline: %w", err)
+	}
+	var post personMergeSnapshotRow
+	if err := json.Unmarshal([]byte(postJSON.String), &post); err != nil {
+		return false, fmt.Errorf("%w: decode split instruction lifecycle baseline: %w",
+			ErrPersonMergeSnapshotCorrupt, err)
+	}
+	current, err := s.capturePersonMergeQueryTx(ctx, tx,
+		personMergeTableRegistry[personInstructionsTableName],
+		`SELECT * FROM person_instructions WHERE id=?`, []any{survivorID}, 0)
+	if err != nil || len(current) != 1 {
+		return false, err
+	}
+	return personSplitInstructionLifecycleChanged(
+		personSplitSnapshotColumnsByName(current[0].Columns),
+		personSplitSnapshotColumnsByName(post.Columns),
+	), nil
 }
 
 // Lifecycle columns must reverse or retain an owner decision together. In
@@ -3081,17 +3158,17 @@ func personSplitInstructionLifecycleColumn(name string) bool {
 func personSplitInstructionLifecycleChanged(current, post map[string]personMergeSnapshotValue) bool {
 	for name, value := range current {
 		if personSplitInstructionLifecycleColumn(name) {
-			// Merge and split review states are system markers. They must not
-			// make an earlier lifecycle baseline look owner-edited.
+			// Automatic review markers and their cleanup must not make an
+			// earlier lifecycle baseline look owner-edited. Confirmation is
+			// tracked by confirmed_at; uncertainty remains an owner decision.
 			if name == "review_state" && value.Text != nil {
 				switch personfacts.InstructionReviewState(*value.Text) {
-				case personfacts.InstructionReviewMerged,
+				case personfacts.InstructionReviewNone,
+					personfacts.InstructionReviewMerged,
 					personfacts.InstructionReviewSplit,
 					personfacts.InstructionReviewConflict:
 					continue
-				case personfacts.InstructionReviewNone,
-					personfacts.InstructionReviewUnsure:
-					// These states can reflect an owner decision.
+				case personfacts.InstructionReviewUnsure:
 				}
 			}
 			if baseline, ok := post[name]; ok && !reflect.DeepEqual(value, baseline) {
