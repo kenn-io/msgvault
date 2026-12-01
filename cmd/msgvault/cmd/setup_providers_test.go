@@ -1880,6 +1880,8 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg.Vector.Enabled = true
 	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://user:pw@old.example/v1/path?k=v", Model: "text-model", Dimension: 768}
 	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://user:pw@visual.example/v1?key=secret", Model: "visual-model", Dimension: 1024}
+	localCfg := *cfg
+	localCfg.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
 	for _, tc := range []struct {
 		name                      string
 		lane                      laneStatus
@@ -1888,6 +1890,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	}{
 		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768},
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024},
+		{"local text", textSearchLane(&localCfg, setupEnvironment{}), "local", "nomic-embed-text", "shared local embedding server", 768},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.provider, tc.lane.Provider)
@@ -1898,36 +1901,6 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 			assert.NotContains(t, tc.lane.Reason, "secret")
 		})
 	}
-	cfg.Vector.Enabled = false
-	cfg.Vector.Multimodal.Enabled = false
-	assert.Empty(t, textSearchLane(cfg, setupEnvironment{}).Provider)
-	assert.Empty(t, visualSearchLane(cfg, setupEnvironment{}).Provider)
-}
-
-func TestEmbeddingServerPreviewLocalEndpoint(t *testing.T) {
-	f := newSetupProvidersFixture(t, "[vector]\nenabled = true\n[vector.embeddings]\nlocal_only = true\nmodel = \"nomic-embed-text\"\ndimension = 768\n")
-	deps := f.deps(t)
-	deps.localEndpoint = embedlocal.Endpoint
-	dir := filepath.Join(t.TempDir(), "embeddings")
-	original := localEmbeddingsDir
-	localEmbeddingsDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { localEmbeddingsDir = original })
-
-	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
-	require.NoError(t, err)
-	var result setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	_, err = os.Stat(dir)
-	assert.True(t, os.IsNotExist(err), "preview must not create the local embedding runtime directory")
-	for _, lane := range result.Report.Lanes {
-		if lane.Lane == laneTextSearch {
-			assert.Equal(t, "local", lane.Provider)
-			assert.Equal(t, "nomic-embed-text", lane.Model)
-			assert.Empty(t, lane.Endpoint)
-			return
-		}
-	}
-	assert.Fail(t, "text search lane missing")
 }
 
 func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {

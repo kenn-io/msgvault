@@ -364,9 +364,7 @@ func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		lane.Provider = textEmbeddingProviderName(embeddings)
 		lane.Model = embeddings.Model
 		lane.Dimension = embeddings.Dimension
-		if !embeddings.LocalOnly {
-			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
-		}
+		lane.Endpoint = consentEndpoint(embeddings.Endpoint, embeddings.LocalOnly)
 		lane.Schedule = embedScheduleSummary(cfg.Vector.Embed.Schedule)
 		if embeddings.EffectiveAPIFormat() == vector.APIFormatVoyageContextual {
 			lane.Reason = "conversation windows and turn-aware meeting chunks share one contextual generation"
