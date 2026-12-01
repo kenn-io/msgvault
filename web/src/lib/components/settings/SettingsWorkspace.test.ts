@@ -39,7 +39,7 @@ function setting(key: string, group: string, kind: string, value: unknown, extra
 
 function settingsDoc(overrides: Setting = {}) {
   return {
-    groups: [{ id: 'browser', label: 'Browser' }, { id: 'server', label: 'Server' }, { id: 'archive', label: 'Archive' }, { id: 'integrations', label: 'Integrations' }, { id: 'enrichment', label: 'People lookups' }, { id: 'sources', label: 'Sources' }, { id: 'attachments', label: 'Attachments' }, { id: 'search', label: 'Search', sections: [
+    groups: [{ id: 'browser', label: 'Browser' }, { id: 'server', label: 'Server' }, { id: 'archive', label: 'Archive' }, { id: 'deletion', label: 'Deletion' }, { id: 'integrations', label: 'Integrations' }, { id: 'enrichment', label: 'People lookups' }, { id: 'sources', label: 'Sources' }, { id: 'attachments', label: 'Attachments' }, { id: 'search', label: 'Search', sections: [
       { id: 'people', label: 'Person embeddings', description: 'Sends consented person fields to the text embedding provider.' },
       { id: 'visual', label: 'Visual attachment search', description: 'Sends images to a hosted provider. Semantic search must also be on.' }
     ] }],
@@ -57,6 +57,7 @@ function settingsDoc(overrides: Setting = {}) {
       setting('server.daemon_idle_timeout', 'server', 'string', '20m0s', { label: 'Idle timeout' }),
       setting('log.sql_trace', 'server', 'boolean', false, { label: 'Trace every SQL statement' }),
       setting('activity.timezone', 'archive', 'string', 'UTC', { label: 'Timezone' }),
+      setting('deletion.remote_enabled', 'deletion', 'boolean', false, { label: 'Allow deletion from the source server', restart_required: false }),
       setting('analytics.builder_threads', 'archive', 'integer', 4, { label: 'Builder threads' }),
       setting('sync.rate_limit_qps', 'sources', 'integer', 5, { label: 'Requests per second' }),
       setting('vector.enabled', 'search', 'boolean', false, { label: 'Semantic search' }),
@@ -512,6 +513,16 @@ describe('SettingsWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
     const archiveTuning = screen.getByText('Advanced', { selector: '.kit-disclosure__title' }).closest('details')!;
     expect(within(archiveTuning).getByLabelText('Builder threads')).toBeDefined();
+  });
+
+  it('lets the browser allow staged deletions to reach the source server', async () => {
+    const { client, operationsController, onStatusChange, seen } = fixture();
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Allow deletion from the source server' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(seen.find(entry => entry.method === 'PATCH')?.body).toEqual({
+      updates: [{ key: 'deletion.remote_enabled', value: { boolean: true } }],
+    }));
   });
 
   it('reverts and discards edits and retains a conflicted draft', async () => {

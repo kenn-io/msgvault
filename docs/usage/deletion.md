@@ -142,6 +142,8 @@ For durable consent, add a `[deletion]` section to the invoking CLI's `config.to
 remote_enabled = true
 ```
 
+In the Web UI, turn on **Settings → Advanced → Allow deletion from the source server** to write the same setting to the daemon's `config.toml`. It applies to `delete-staged` runs on the daemon's host that use that config. A CLI on another machine still needs consent in its own config.
+
 To allow remote deletion for one command instead, set the environment variable:
 
 ```bash

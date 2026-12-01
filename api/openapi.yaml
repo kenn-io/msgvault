@@ -15922,6 +15922,7 @@ components:
             - sources
             - attachments
             - enrichment
+            - deletion
             - integrations
             - sync
             - logging
@@ -17758,7 +17759,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.33.0
+  version: 5.34.0
 openapi: 3.1.0
 paths:
   /api/ping:

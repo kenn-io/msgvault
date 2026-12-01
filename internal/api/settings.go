@@ -27,6 +27,7 @@ const (
 	settingsGroupSources         = "sources"
 	settingsGroupAttachments     = "attachments"
 	settingsGroupEnrichment      = "enrichment"
+	settingsGroupDeletion        = "deletion"
 	settingsCredentialETagHeader = "Credential-Etag" // #nosec G101 -- concurrency header, not a credential.
 	settingsCredentialETagSchema = "Credential-ETag" // #nosec G101 -- schema header name, not a credential.
 )
@@ -361,6 +362,7 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("integrations.tasks.endpoint", "integrations", nil, func(c *config.Config) string { return c.Integrations.Tasks.Endpoint }),
 	secretSetting("integrations.tasks.api_key", "integrations", func(_ *Server, c *config.Config) string { return c.Integrations.Tasks.APIKey }),
 	stringSetting("integrations.tasks.default_project", "integrations", nil, func(c *config.Config) string { return c.Integrations.Tasks.DefaultProject }),
+	liveBoolSetting("deletion.remote_enabled", settingsGroupDeletion, func(c *config.Config) bool { return c.Deletion.RemoteEnabled }),
 	boolSetting("integrations.kata.enabled", "integrations", func(c *config.Config) bool { return c.Integrations.Kata.Enabled }),
 	boolSetting("integrations.kata.trust_private_network", "integrations", func(c *config.Config) bool { return c.Integrations.Kata.TrustPrivateNetwork }),
 	stringSetting("integrations.kata.endpoint", "integrations", nil, func(c *config.Config) string { return c.Integrations.Kata.Endpoint }),
@@ -495,6 +497,14 @@ func numberSetting(key, group string, read func(*config.Config) float64) setting
 
 func boolSetting(key, group string, read func(*config.Config) bool) settingDefinition {
 	return settingDefinition{key: key, group: group, kind: "boolean", restartRequired: true, read: func(c *config.Config) any { return read(c) }}
+}
+
+// liveBoolSetting is a boolean the daemon never reads at startup, such as
+// consent the CLI reads from config.toml on each command.
+func liveBoolSetting(key, group string, read func(*config.Config) bool) settingDefinition {
+	definition := boolSetting(key, group, read)
+	definition.restartRequired = false
+	return definition
 }
 
 func configuredBoolSetting(

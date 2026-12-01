@@ -3050,6 +3050,7 @@ const (
 	Attachments             SettingGroup0 = "attachments"
 	Backup                  SettingGroup0 = "backup"
 	Browser                 SettingGroup0 = "browser"
+	Deletion                SettingGroup0 = "deletion"
 	Integrations            SettingGroup0 = "integrations"
 	Logging                 SettingGroup0 = "logging"
 	Search                  SettingGroup0 = "search"
@@ -3062,7 +3063,7 @@ const (
 // Validate checks if the SettingGroup0 value is valid
 func (s SettingGroup0) Validate() error {
 	switch s {
-	case Activity, Archive, Attachments, Backup, Browser, Integrations, Logging, Search, Server, SettingGroup0Enrichment, Sources, Sync:
+	case Activity, Archive, Attachments, Backup, Browser, Deletion, Integrations, Logging, Search, Server, SettingGroup0Enrichment, Sources, Sync:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SettingGroup0 value, got: %v", s))
