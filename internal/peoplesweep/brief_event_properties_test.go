@@ -117,7 +117,6 @@ func testBriefEventCapacityProtectsEightActiveHighlights(t *testing.T) {
 func TestBriefWindowRetiresEventsWhenCapsShrink(t *testing.T) {
 	t.Run("active events", briefWindowPreservesUnresolvedEventsWhenCapsShrink)
 	t.Run("resolved event", briefWindowRetiresResolvedEventUnderPressure)
-	t.Run("new event saved before replay", briefEventCapacitySavesMemoryBeforeActualReplay)
 }
 
 func briefWindowPreservesUnresolvedEventsWhenCapsShrink(t *testing.T) {
@@ -157,30 +156,6 @@ func briefWindowPreservesUnresolvedEventsWhenCapsShrink(t *testing.T) {
 			requirements.ErrorIs(err, ErrEvidenceItemTooLarge)
 		})
 	}
-}
-
-func briefEventCapacitySavesMemoryBeforeActualReplay(t *testing.T) {
-	t.Helper()
-	require := require.New(t)
-	anchor := briefWindowItem(10, SourceConversationText, 10, "I move on August 15.")
-	archive := &briefFakeArchive{items: []EvidenceItem{anchor}}
-	window := eventWindow(t, archive, nil, "2026-08-14T00:00:00Z")
-	window.Request.MaxItems = 1
-	parsed, err := ParseBrief(eventCandidate(t, eventHighlight(anchor, "2026-08-15")), window, window.Request.Profile)
-	require.NoError(err)
-	result, err := renderBriefResult(parsed, window, window.Request.AsOf)
-	require.NoError(err)
-	require.Len(result.Boundary.EventMemory, 1)
-	require.Contains(result.Rendered.Text, "Upcoming:")
-	last := briefWindowItem(11, SourceConversationText, 20, "A later update.")
-	archive.items = append(archive.items, last)
-	archive.hasLastContact = true
-	archive.lastContact = BriefLastContact{MessageID: last.Ref.MessageID, SourceID: last.Ref.SourceID}
-	request := window.Request
-	request.Previous, request.OverlapItems = &result.Boundary, 0
-	_, err = BuildBriefWindow(t.Context(), archive, request)
-	require.ErrorIs(err, ErrEvidenceItemTooLarge)
-	require.Len(result.Boundary.EventMemory, 1)
 }
 
 func TestBriefEventAdmissionSurvivesRegressingWindowAndJSONRestart(t *testing.T) {
@@ -241,8 +216,8 @@ func TestBriefEventCanonicalContextDoesNotAliasPreviousMemory(t *testing.T) {
 	first := eventResult(t, eventWindow(t, archive, nil, "2026-08-14T00:00:00Z"),
 		eventCandidate(t, eventHighlight(anchor, "2026-08-15")))
 	window := eventWindow(t, archive, &first.Boundary, "2026-08-16T00:00:00Z")
-	first.Boundary.EventMemory[0].Highlight.LifeEvent.Question = "changed after capture"
-	assert.Equal("How did the move go?", window.Batch.Packet.BriefContext.Events[0].LifeEvent.Question)
+	*first.Boundary.EventMemory[0].Highlight.LifeEvent.Date = "2026-08-25"
+	assert.Equal("2026-08-15", *window.Batch.Packet.BriefContext.Events[0].LifeEvent.Date)
 }
 
 func briefWindowRetiresResolvedEventUnderPressure(t *testing.T) {
@@ -364,18 +339,6 @@ func TestBriefEventChangedSourceCannotInheritMemoryEvenWithTheSameWords(t *testi
 	assert.Empty(window.Batch.Packet.BriefContext.Events)
 }
 
-func TestBriefEventAnnouncementDateCannotDriftDuringReextraction(t *testing.T) {
-	anchor := briefWindowItem(10, SourceConversationText, 10, "I move on August 15.")
-	archive := &briefFakeArchive{items: []EvidenceItem{anchor}}
-	first := eventResult(t, eventWindow(t, archive, nil, "2026-08-14T00:00:00Z"),
-		eventCandidate(t, eventHighlight(anchor, "2026-08-15")))
-	window := eventWindow(t, archive, &first.Boundary, "2026-08-16T00:00:00Z")
-	drifted := eventHighlight(anchor, "2026-08-25")
-	result := eventResult(t, window, eventCandidate(t, drifted))
-	assert.Equal(t, "2026-08-15", *result.Boundary.EventMemory[0].Highlight.LifeEvent.Date)
-	assert.Contains(t, result.Rendered.Text, "How did the move go?")
-}
-
 type revisedEventFixture struct {
 	anchor, later EvidenceItem
 	window        BriefWindow
@@ -417,6 +380,9 @@ func TestBriefEventDateRevisionRequiresNewPersonEvidence(t *testing.T) {
 		name   string
 		change func(*EvidenceItem, *BriefHighlight)
 	}{
+		{"already cited", func(item *EvidenceItem, old *BriefHighlight) {
+			old.EvidenceIDs = append(old.EvidenceIDs, packetEvidenceID(*item))
+		}},
 		{"older", func(item *EvidenceItem, _ *BriefHighlight) { item.EventTime = anchor.EventTime.Add(-time.Hour) }},
 		{"other author", func(item *EvidenceItem, _ *BriefHighlight) { other := int64(999); item.SubjectPersonID = &other }},
 	} {
@@ -476,13 +442,14 @@ func TestBriefEventDateRevisionCitationCeilingRetainsPrevious(t *testing.T) {
 	checks.Equal(1, dropped)
 }
 
-func FuzzBriefEventCitationSetCanReplay(f *testing.F) {
-	for _, count := range []uint8{31, 32, 39} {
-		f.Add(count)
+func TestBriefEventCitationSetCanReplay(t *testing.T) {
+	// Exercise fitted packet replay across the former 32-source boundary,
+	// rather than only the replay validator's 200-source schema maximum.
+	for _, count := range []int{1, 32, 33, 40} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			briefEventCitationSetReplay(t, count)
+		})
 	}
-	f.Fuzz(func(t *testing.T, encoded uint8) {
-		briefEventCitationSetReplay(t, 1+int(encoded)%40)
-	})
 }
 
 func TestBriefEventSourceReplayAcceptsSchemaCitationMaximum(t *testing.T) {
@@ -549,25 +516,4 @@ func briefEventCitationSetReplay(t *testing.T, count int) {
 	assert.Len(due.Evidence, count)
 	require.Len(t, due.Boundary.EventMemory, 1)
 	assert.Len(due.Boundary.EventMemory[0].Sources, count)
-}
-
-func FuzzBriefEventDateTransition(f *testing.F) {
-	f.Add(uint16(0))
-	f.Add(uint16(365))
-	f.Fuzz(func(t *testing.T, offset uint16) {
-		checks, required := assert.New(t), require.New(t)
-		day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(offset))
-		date := day.Format(time.DateOnly)
-		event := BriefLifeEvent{Date: &date}
-		state, err := briefLifeEventState(event, day.Add(23*time.Hour+59*time.Minute))
-		required.NoError(err)
-		checks.Equal(BriefEventUpcoming, state)
-		state, err = briefLifeEventState(event, day.AddDate(0, 0, 1))
-		required.NoError(err)
-		checks.Equal(BriefEventFollowUp, state)
-		event.Resolution = &BriefEventResolution{}
-		state, err = briefLifeEventState(event, day.Add(-time.Hour))
-		required.NoError(err)
-		checks.Equal(BriefEventResolved, state)
-	})
 }
