@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/pagination"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/remoteimage"
 	"go.kenn.io/msgvault/internal/store"
@@ -1648,7 +1647,7 @@ func (s *Syncer) full(
 	}
 	firstPage := true
 	pageToken := state.pageToken
-	seen := pagination.Tokens{}
+	seen := pageTokens{}
 	seen.Repeated(pageToken)
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
@@ -1860,6 +1859,14 @@ func (s *Syncer) full(
 	return summary, nil
 }
 
+type pageTokens map[string]bool
+
+func (t pageTokens) Repeated(token string) bool {
+	seen := t[token]
+	t[token] = true
+	return seen
+}
+
 func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]struct{}, error) {
 	lister, ok := s.client.(gmail.CompleteMessageSnapshotReader)
 	if !ok {
@@ -1867,7 +1874,7 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 	}
 
 	present := make(map[string]struct{})
-	seen := pagination.Tokens{}
+	seen := pageTokens{}
 	pageToken := ""
 	for {
 		response, err := lister.ListCompleteMessageSnapshot(ctx, pageToken)

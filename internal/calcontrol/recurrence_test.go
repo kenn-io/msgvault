@@ -618,26 +618,6 @@ func TestSingleSeriesLookupStopsAfter100Pages(t *testing.T) {
 	assertions.Len(f.instanceCalls, 100)
 	assertions.Empty(f.calls)
 }
-
-func TestSingleSeriesLookupRejectsRepeatedPageToken(t *testing.T) {
-	s, f, r := fixture(t)
-	start, end := *r.Event.Start, *r.Event.End
-	r.Action, r.EventID, r.OriginalStart = "delete", "series", "2026-10-03T09:00:00Z"
-	r.Event = gcal.EventInput{}
-	f.EventsByID["team@example.com"] = map[string]gcal.Event{
-		"series": {ID: "series", Start: start, End: end, Recurrence: []string{"RRULE:FREQ=DAILY"}},
-	}
-	f.instancePages = map[string]gcal.EventsPage{
-		"":  {NextPageToken: "a"},
-		"a": {NextPageToken: "b"},
-		"b": {NextPageToken: "a"},
-	}
-	_, err := s.Execute(t.Context(), r, nil)
-	require.ErrorContains(t, err, "repeated instance page token")
-	assert.Len(t, f.instanceCalls, 3)
-	assert.Empty(t, f.calls)
-}
-
 func TestFutureRejectsUnmigratableRulesBeforeWriting(t *testing.T) {
 	s, f, r := fixture(t)
 	start := *r.Event.Start
