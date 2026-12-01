@@ -271,3 +271,24 @@ func TestNormalizePersonMergeSnapshotJSONPreservesLargeIntegers(t *testing.T) {
 	require.NotNil(t, value.Text)
 	assert.Equal(t, `{"large":9007199254740993,"small":1}`, *value.Text)
 }
+
+func TestPersonMergeSnapshotRecoveryVersions(t *testing.T) {
+	old := personMergeSnapshot{Version: 1}
+	blob, hash, err := encodePersonMergeSnapshot(old)
+	require.NoError(t, err)
+	decoded, err := decodePersonMergeSnapshot(blob, hash)
+	require.NoError(t, err)
+	assert.Equal(t, old, decoded)
+	old.Rows = []personMergeSnapshotRow{{TableName: personInstructionsTableName}}
+	_, _, err = encodePersonMergeSnapshot(old)
+	require.ErrorIs(t, err, ErrPersonMergeInvalid)
+	current := personMergeSnapshot{Version: personMergeSnapshotVersion, Rows: old.Rows}
+	blob, hash, err = encodePersonMergeSnapshot(current)
+	require.NoError(t, err)
+	decoded, err = decodePersonMergeSnapshot(blob, hash)
+	require.NoError(t, err)
+	assert.Equal(t, current, decoded)
+	current.Version++
+	_, _, err = encodePersonMergeSnapshot(current)
+	require.ErrorIs(t, err, ErrPersonMergeInvalid)
+}
