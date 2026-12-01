@@ -67,3 +67,12 @@ describe('SearchCoverage', () => {
     expect(onaction).toHaveBeenCalledWith('build_index');
   });
 });
+
+it.each([
+  { detail: 'Run the rebuild command', message: 'The search index needs rebuilding.' },
+  { detail: 'Restart the daemon to search with them', message: 'Search by meaning needs a restart to use your saved settings.' },
+])('shows the in-app recovery advice for a stale index', ({ detail, message }) => {
+  render(SearchCoverage, { coverage: { ...base, status: 'stale', detail } });
+  expect(screen.getByText(message)).toBeDefined();
+  expect(screen.queryByText(detail)).toBeNull();
+});

@@ -597,7 +597,9 @@
         <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}>
           <div class="page-error" role="alert">
             <span>{pageError}</span>
-            {#if hasMore}
+            {#if errorAction}
+              <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
+            {:else if hasMore}
               <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
             {:else}
               <Button size="sm" surface="outline" label="Reload view" onclick={() => onRetry?.()} />

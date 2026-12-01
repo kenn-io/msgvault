@@ -163,3 +163,9 @@ export class VisibleLexicalCountCache {
     }
   }
 }
+
+export function staleSearchMessage(detail: string | undefined): string {
+  return detail?.endsWith('to search with them')
+    ? 'Search by meaning needs a restart to use your saved settings.'
+    : 'The search index needs rebuilding.';
+}

@@ -131,7 +131,7 @@ export interface ExploreAPI {
   matchCounts(predicate: ExplorePredicate, rowKeys: string[], signal?: AbortSignal): Promise<VisibleLexicalCounts>;
   runCoverageAction(action: SearchCoverageAction, status: SearchCoverageStatus, signal?: AbortSignal): Promise<void>;
 }
-export function requireCompletedCLIRun(stream: string, action = 'Semantic index action'): void {
+export function requireCompletedCLIRun(stream: string): void {
   let completed = false;
   for (const line of stream.split('\n')) {
     if (!line.trim()) continue;
@@ -145,18 +145,18 @@ export function requireCompletedCLIRun(stream: string, action = 'Semantic index 
         error?: unknown;
       };
     } catch {
-      throw new Error(`${action} returned an invalid event stream`);
+      throw new Error('Semantic index action returned an invalid event stream');
     }
     if (
       event.type === 'error' ||
       event.type === 'failed' ||
       (event.type === 'complete' && typeof event.error === 'string' && event.error)
     ) {
-      throw new Error(typeof event.error === 'string' && event.error ? event.error : `${action} failed`);
+      throw new Error(typeof event.error === 'string' && event.error ? event.error : 'Semantic index action failed');
     }
     if (event.type === 'complete') completed = true;
   }
-  if (!completed) throw new Error(`${action} did not complete`);
+  if (!completed) throw new Error('Semantic index action did not complete');
 }
 export type TimelineScope = { kind: 'person'; id: number } | { kind: 'domain'; domain: string };
 export function createExploreAPI(client: APIClient, scope?: TimelineScope): ExploreAPI {

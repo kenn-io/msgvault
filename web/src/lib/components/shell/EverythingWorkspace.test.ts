@@ -3025,7 +3025,7 @@ it('checks local availability once and opens Settings from the full-text results
 
 it.each([
   { code: 'vector_not_enabled', message: 'Search by meaning is off.', button: 'Open Settings', category: 'overview' },
-  { code: 'index_stale', message: 'The search index needs attention.', button: 'Open Settings', category: 'overview' },
+  { code: 'index_stale', message: 'The search index needs rebuilding.', button: 'Open Settings', category: 'overview' },
 ])('offers settings for $code', async ({ code, message, button, category }) => {
   window.history.replaceState(null, '', '/');
   const client = createAPIClient(async input => {
@@ -3058,6 +3058,46 @@ it.each([
   const view = render(AppShell, { client, state });
   try {
     await screen.findByText('Search by meaning is off.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
+  } finally { view.unmount(); state.destroy(); }
+});
+
+it('explains when search needs a restart', async () => {
+  window.history.replaceState(null, '', '/');
+  const client = createAPIClient(async input => new URL((input as Request).url).pathname === '/api/v1/explore'
+    ? Response.json({ error: 'index_stale', message: 'Restart the daemon to search with them' }, { status: 503 })
+    : Response.json(exploreResponse()));
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  const view = render(AppShell, { client, state });
+  try { await screen.findByText('Search by meaning needs a restart to use your saved settings.'); }
+  finally { view.unmount(); state.destroy(); }
+});
+
+it.each([
+  { view: 'table', path: '/api/v1/explore', groupingChain: [] as Array<'source'>, label: 'First message' },
+  { view: 'grouped', path: '/api/v1/explore/groups', groupingChain: ['source'] as Array<'source'>, label: 'Example source' },
+])('offers settings after a stale index on a later $view page', async ({ path, groupingChain, label }) => {
+  window.history.replaceState(null, '', '/');
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (new URL(request.url).pathname !== path) return Response.json(exploreResponse());
+    const body = await request.clone().json();
+    if (body.cursor) return Response.json({ error: 'index_stale', message: 'Run the rebuild command' }, { status: 503 });
+    const row = groupingChain.length ? { key: '1', label, count: 1, estimated_bytes: 0, latest_at: '2026-07-18T12:00:00Z' } : { key: 'message:1', kind: 'email', title: label, occurred_at: '2026-07-18T12:00:00Z', first_at: '2026-07-18T12:00:00Z', message_type: 'email', conversation_type: 'email', source_id: 1, source_type: 'gmail', source_identifier: 'owner@example.com', participant_labels: [], participant_ids: [], attachment_count: 0, attachment_size: 0, message_count: 1, deleted_from_source: false, conversation_id: 1, anchor_message_id: 1, match: {} };
+    return Response.json(exploreResponse({ rows: [row], total_count: 2, next_cursor: 'page-2' }));
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic', groupingChain });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText(label);
+    const grid = screen.getByRole('grid', { name: groupingChain.length ? 'Messages grouped by source' : 'Messages results' });
+    grid.focus();
+    await fireEvent.keyDown(grid, { key: 'End' });
+    await screen.findByText('The search index needs rebuilding.');
+    expect(screen.getByText(label)).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
   } finally { view.unmount(); state.destroy(); }

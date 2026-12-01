@@ -219,7 +219,7 @@ export class RelationshipsController {
     try {
       const { data, error, response } = await buildCLICache({ full_rebuild: true }, this.client);
       if (!response.ok) throw new Error(error?.message || 'Could not build the people list.');
-      requireCompletedCLIRun(data ?? '', 'People list build');
+      requireCompletedCLIRun(data ?? '');
       await this.reconcilePersonMerge(this.personMergeContextSnapshot());
     } catch (cause) {
       this.degraded = null;

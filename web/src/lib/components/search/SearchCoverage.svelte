@@ -3,7 +3,7 @@
   import BuildIndexAction from './BuildIndexAction.svelte';
 
   import type { ExploreSearchMode } from '../../explore/models';
-  import type { SearchCoverageAction, SearchCoverageValue } from '../../search/modes';
+  import { staleSearchMessage, type SearchCoverageAction, type SearchCoverageValue } from '../../search/modes';
 
   interface Props {
     requestedMode?: ExploreSearchMode;
@@ -31,7 +31,8 @@
 
 <div class="coverage" role="status" aria-live="polite">
   <span>{summary}.</span>
-  {#if coverage.detail}<span>{coverage.detail}</span>{/if}
+  {#if coverage.status === 'stale'}<span>{staleSearchMessage(coverage.detail)}</span>
+  {:else if coverage.detail}<span>{coverage.detail}</span>{/if}
   {#if requestedMode === 'semantic' && coverage.status === 'incomplete'}
     <span>Items not yet prepared for semantic search won't appear in results.</span>
   {/if}
