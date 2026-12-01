@@ -26,6 +26,10 @@ type sqliteExploreFixture struct {
 // Reuse the analytical fixture on both backends so the comparison exercises
 // real live SQL and the committed cache, including their different time formats.
 func liveExploreFixture(t *testing.T) sqliteExploreFixture {
+	return liveExploreFixtureWithOwners(t, false)
+}
+
+func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFixture {
 	t.Helper()
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "archive.db")
@@ -38,6 +42,14 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	other := b.AddSourceWithType("chat@example.test", "whatsapp")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	bob := b.AddParticipant("bob@other.test", "ömail.test", "Bob")
+	var owner, alias int64
+	if withOwners {
+		owner = b.AddParticipant("", "", "Owner")
+		alias = b.AddParticipant("alias@example.test", "example.test", "Owner alias")
+		b.AddOwnerParticipant(source, owner)
+		b.LinkCluster(owner, alias)
+		b.AddParticipantIdentifier(owner, "email", "owner@example.test", "owner@example.test", false)
+	}
 	base := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", SentAt: base, ListID: new("<lïst@example.test>")})
 	b.AddFrom(first, alice, "Alice envelope")
@@ -56,6 +68,12 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 			opt.HasAttachments = true
 		}
 		b.AddMessage(opt)
+	}
+	if withOwners {
+		linkedEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Linked owner", SentAt: base.Add(12 * time.Hour), SenderID: &alice})
+		b.AddTo(linkedEvent, alias, "Owner alias")
+		identifierEvent := b.AddMessage(MessageOpt{SourceID: source, MessageType: "event", Subject: "Identifier owner", SentAt: base.Add(13 * time.Hour), SenderID: &alice})
+		b.AddTo(identifierEvent, owner, "Owner")
 	}
 	// Microseconds distinguish imported chat timestamps and adjacent date bounds.
 	for _, microsecond := range []int{100, 200} {
@@ -85,6 +103,14 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	}
 	for _, p := range b.participants {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO participants(id,email_address,domain,display_name,phone_number) VALUES(?,?,?,?,NULLIF(?,''))", p.ID, p.Email, p.Domain, p.DisplayName, p.PhoneNumber)
+		require.NoError(err)
+	}
+	if withOwners {
+		_, err = st.DB().ExecContext(t.Context(), "INSERT INTO account_identities(source_id,address) VALUES(?,?)", source, "owner@example.test")
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), "INSERT INTO participant_identifiers(participant_id,identifier_type,identifier_value) VALUES(?,?,?)", owner, "email", "owner@example.test")
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), "INSERT INTO participant_links(participant_a,participant_b) VALUES(?,?)", owner, alias)
 		require.NoError(err)
 	}
 	for i, m := range b.messages {
@@ -171,6 +197,26 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 			assert.Equal(expected.SearchProvenance, got.SearchProvenance)
 		})
 	}
+}
+
+func TestSQLiteExplorePersonInteractionsWithOwnerAliases(t *testing.T) {
+	fixture := liveExploreFixtureWithOwners(t, true)
+	request := ExploreRequest{Context: Context{ParticipantIDs: []int64{1}}, SentOnly: true, PersonInteractionsOnly: true}
+	cache, err := fixture.cache.Explore(t.Context(), request)
+	require.NoError(t, err)
+	live, err := fixture.live.Explore(t.Context(), request)
+	require.NoError(t, err)
+	titles := func(rows []EntryRow) []string {
+		var result []string
+		for _, row := range rows {
+			result = append(result, row.Title)
+		}
+		return result
+	}
+	assert.Contains(t, titles(cache.Rows), "Identifier owner")
+	assert.Contains(t, titles(cache.Rows), "Linked owner")
+	assert.Equal(t, titles(cache.Rows), titles(live.Rows))
+	assert.Equal(t, cache.TotalCount, live.TotalCount)
 }
 
 func TestSQLiteExploreCountsConversationOnceAcrossSources(t *testing.T) {

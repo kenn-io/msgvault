@@ -145,19 +145,39 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	// Live reads see every archive row, so they apply the Full-room policy the
 	// cache build applies to its message dataset.
 	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
-	core := `WITH full_conversations AS MATERIALIZED (
+	core := `WITH RECURSIVE full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), relationship_activity_exclusions AS MATERIALIZED (
  SELECT m.id AS message_id FROM messages m JOIN sources src ON src.id=m.source_id
  WHERE (m.id IN (` + store.UnsentCandidateMessageIDsSQL() + `) AND ` + store.UnsentMessageSQL() + `)
  OR ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages marker WHERE marker.message_id=m.id)") + `
+), owner_participants AS (
+ SELECT p.id FROM participants p JOIN account_identities ai ON lower(p.email_address)=lower(ai.address)
+ WHERE p.email_address IS NOT NULL AND trim(p.email_address) <> ''
+ UNION
+ SELECT pi.participant_id FROM participant_identifiers pi JOIN account_identities ai
+ ON (pi.identifier_type='email' AND lower(pi.identifier_value)=lower(ai.address)
+     AND NOT EXISTS (SELECT 1 FROM participants p WHERE p.id=pi.participant_id AND p.email_address IS NOT NULL AND trim(p.email_address)<>''))
+ OR (pi.identifier_type<>'email' AND pi.identifier_value=ai.address)
+), native_owner AS (
+ SELECT m.id AS message_id, COALESCE(m.sender_id, (SELECT CASE WHEN COUNT(DISTINCT mr.participant_id)=1 THEN MIN(mr.participant_id) END FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from')) AS participant_id
+ FROM messages m WHERE m.is_from_me
+), identity_walk(root,id) AS (
+ SELECT id,id FROM owner_participants
+ UNION SELECT participant_id,participant_id FROM native_owner WHERE participant_id IS NOT NULL
+ UNION SELECT w.root,l.participant_b FROM participant_links l JOIN identity_walk w ON w.id=l.participant_a
+ UNION SELECT w.root,l.participant_a FROM participant_links l JOIN identity_walk w ON w.id=l.participant_b
+), valid_owner_roots AS (
+ SELECT DISTINCT w.root FROM identity_walk w JOIN participants p ON p.id=w.id
+ WHERE lower(COALESCE(p.domain,'')) <> 'resource.calendar.google.com'
+ AND lower(COALESCE(p.domain,'')) NOT LIKE '%.resource.calendar.google.com'
+), owner_cluster AS (
+ SELECT w.id FROM identity_walk w JOIN owner_participants o ON o.id=w.root JOIN valid_owner_roots v ON v.root=w.root
 ), relationship_owner_event_messages AS MATERIALIZED (
- SELECT DISTINCT m.id AS message_id FROM messages m
- WHERE COALESCE(m.is_from_me, FALSE) OR EXISTS (
-  SELECT 1 FROM message_recipients mr JOIN participants p ON p.id=mr.participant_id
-  JOIN account_identities ai ON lower(p.email_address)=lower(ai.address)
-  WHERE mr.message_id=m.id
- )
+ SELECT m.id AS message_id FROM messages m
+ WHERE m.sender_id IN (SELECT id FROM owner_cluster)
+ OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND mr.participant_id IN (SELECT id FROM owner_cluster))
+ OR EXISTS (SELECT 1 FROM native_owner n JOIN valid_owner_roots v ON v.root=n.participant_id WHERE n.message_id=m.id)
 ), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	chat := sqlIsChatPredicate("message_type", "conversation_type")
 	response := &ExploreResponse{Rows: make([]EntryRow, 0), CacheRevision: snapshot.revision, SearchProvenance: provenance}
