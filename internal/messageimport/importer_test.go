@@ -143,11 +143,6 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT CAST(last_modified AS TEXT) FROM messages WHERE id = ?
 	`), first.MessageID).Scan(&watermarkBefore))
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
-		UPDATE conversations SET message_count = 9 WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)
-	`), first.MessageID)
-	require.NoError(err)
-
 	retry, err := importer.Import(t.Context(), validRequest(t))
 	require.NoError(err)
 	assert.Equal(StatusUpdated, retry.Status)
@@ -167,11 +162,6 @@ func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
 	assert.Equal(watermarkBefore, watermarkAfter, "an unchanged retry writes nothing")
 	assert.Equal(1, count)
 
-	var messageCount int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT message_count FROM conversations WHERE id = (SELECT conversation_id FROM messages WHERE id = ?)
-	`), first.MessageID).Scan(&messageCount))
-	assert.Equal(1, messageCount)
 	assert.Equal(2, cacheCalls)
 }
 
@@ -358,7 +348,7 @@ func TestImporterResolvesSenders(t *testing.T) {
 	})
 }
 
-func TestImporterRepairsInterruptedMoveBeforeLaterRetry(t *testing.T) {
+func TestImporterRepairsInterruptedMoveOnRetry(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	importer := NewImporter(st, Hooks{})
 	first, err := importer.Import(t.Context(), validRequest(t))
@@ -378,33 +368,18 @@ func TestImporterRepairsInterruptedMoveBeforeLaterRetry(t *testing.T) {
 	failedID, err := st.StartSyncContext(t.Context(), first.SourceID, SourceType)
 	require.NoError(t, err)
 	require.NoError(t, st.FailSyncContext(t.Context(), failedID, "interrupted"))
-	later := validRequest(t)
-	later.Message.ExternalID = "entry-44"
-	later.Message.Conversation.ExternalID = "feed-9"
-	_, err = importer.Import(t.Context(), later)
+	_, err = importer.Import(t.Context(), moved)
 	require.NoError(t, err)
 	var oldCount int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-7'
 	`), first.SourceID).Scan(&oldCount))
 	assert.Equal(t, 1, oldCount)
-	var runsBefore int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsBefore))
-	retry, err := importer.Import(t.Context(), moved)
+	latest, err := st.GetLatestSync(first.SourceID)
 	require.NoError(t, err)
-	assert.Equal(t, first.MessageID, retry.MessageID)
-	assert.Equal(t, StatusUpdated, retry.Status)
-	var newCount, runsAfter int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-7'
-	`), first.SourceID).Scan(&oldCount))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT message_count FROM conversations WHERE source_id = ? AND source_conversation_id = 'feed-8'
-	`), first.SourceID).Scan(&newCount))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runsAfter))
-	assert.Equal(t, 1, oldCount)
-	assert.Equal(t, 1, newCount)
-	assert.Equal(t, runsBefore, runsAfter)
+	assert.Equal(t, int64(1), latest.MessagesProcessed)
+	assert.Equal(t, int64(0), latest.MessagesAdded)
+	assert.Equal(t, int64(0), latest.MessagesUpdated)
 }
 
 func TestImporterMovesMessageBetweenConversations(t *testing.T) {

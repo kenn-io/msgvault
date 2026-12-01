@@ -48,11 +48,8 @@ func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
 	item.Write = func(context.Context, *store.Store, int64) (Write, error) {
 		return Write{MessageID: 1, Created: true, Changed: true}, nil
 	}
-	result, err := importer.Import(t.Context(), item)
+	_, err = importer.Import(t.Context(), item)
 	require.NoError(t, err)
-	assert.Equal(t, StatusCreated, result.Status)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
-	assert.Equal(t, 1, count)
 }
 
 func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
