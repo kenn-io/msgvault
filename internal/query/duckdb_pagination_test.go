@@ -26,20 +26,18 @@ func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })
 
-	for _, text := range []string{"subject:needle include:cold", "needle include:cold"} {
-		q := search.Parse(text)
-		for _, tc := range []struct {
-			offset int
-			id     int64
-		}{{0, coldID}, {1, fullID}, {0, coldID}} {
-			page, err := e.SearchFastWithStats(t.Context(), q, text, MessageFilter{}, ViewNoStats, 1, tc.offset)
-			require.NoError(t, err)
-			require.Len(t, page.Messages, 1)
-			assert.Equal(t, int64(2), page.TotalCount)
-			assert.Equal(t, tc.id, page.Messages[0].ID)
-			assert.Equal(t, "sender@example.com", page.Messages[0].FromEmail)
-			assert.Equal(t, "Sender", page.Messages[0].FromName)
-		}
+	text := "subject:needle include:cold"
+	for _, tc := range []struct {
+		offset int
+		id     int64
+	}{{0, coldID}, {1, fullID}, {0, coldID}} {
+		page, err := e.SearchFastWithStats(t.Context(), search.Parse(text), text, MessageFilter{}, ViewNoStats, 1, tc.offset)
+		require.NoError(t, err)
+		require.Len(t, page.Messages, 1)
+		assert.Equal(t, int64(2), page.TotalCount)
+		assert.Equal(t, tc.id, page.Messages[0].ID)
+		assert.Equal(t, "sender@example.com", page.Messages[0].FromEmail)
+		assert.Equal(t, "Sender", page.Messages[0].FromName)
 	}
 	q := search.Parse("subject:needle")
 	page, err := e.SearchFastWithStats(t.Context(), q, "subject:needle", MessageFilter{}, ViewNoStats, 10, 0)

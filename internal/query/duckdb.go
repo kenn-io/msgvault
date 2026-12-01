@@ -2856,11 +2856,36 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		limit = 100
 	}
 
-	labels := `msg_labels AS (
-		SELECT ml.message_id, LIST(lbl.name ORDER BY lbl.name) AS labels
-		FROM ml JOIN lbl ON lbl.id = ml.label_id GROUP BY ml.message_id
-	)`
-	projection := `SELECT
+	// Query with JOINs to reconstruct denormalized view
+	query := fmt.Sprintf(`
+		WITH %s,
+		msg_labels AS (
+			SELECT ml.message_id, LIST(lbl.name ORDER BY lbl.name) as labels
+			FROM ml
+			JOIN lbl ON lbl.id = ml.label_id
+			GROUP BY ml.message_id
+		),
+		msg_sender AS (
+			SELECT mr.message_id,
+				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
+				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
+				   FIRST(COALESCE(p.phone_number, '')) as from_phone
+			FROM mr
+			JOIN p ON p.id = mr.participant_id
+			WHERE mr.recipient_type = 'from'
+			GROUP BY mr.message_id
+		),
+		direct_sender AS (
+			SELECT msg.id as message_id,
+				   COALESCE(p.email_address, '') as from_email,
+				   `+directSenderNameExpr("p", "")+` as from_name,
+				   COALESCE(p.phone_number, '') as from_phone
+			FROM msg
+			JOIN p ON p.id = msg.sender_id
+			WHERE msg.sender_id IS NOT NULL
+			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
+		)
+		SELECT
 			COALESCE(msg.id, 0) as id,
 			CAST(msg.source_id AS BIGINT) as source_id,
 			COALESCE(msg.source_message_id, '') as source_message_id,
@@ -2879,23 +2904,17 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
-			COALESCE(c.title, '') as conv_title`
-	joins := `
+			COALESCE(c.title, '') as conv_title
+		FROM msg
 		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN att ON att.message_id = msg.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = msg.id
-		LEFT JOIN conv c ON c.id = msg.conversation_id`
-	criteria := strings.Join(conditions, " AND ")
-	matchingSenders, matchingJoins := "", ""
-	if q.HasTextTerms() {
-		matchingSenders = "WITH " + duckDBSenderCTEs("")
-		matchingJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
-	}
-	query := fmt.Sprintf(`WITH %s, page AS (
-		%s SELECT msg.* FROM msg %s WHERE %s ORDER BY msg.sent_at DESC, msg.id DESC LIMIT ? OFFSET ?
-	), %s, %s %s FROM page msg %s ORDER BY msg.sent_at DESC, msg.id DESC`,
-		e.parquetCTEsWithCold(q.IncludeCold), matchingSenders, matchingJoins, criteria, labels, duckDBSenderCTEs("page"), projection, joins)
+		LEFT JOIN conv c ON c.id = msg.conversation_id
+		WHERE %s
+		ORDER BY msg.sent_at DESC, msg.id DESC
+		LIMIT ? OFFSET ?
+	`, e.parquetCTEsWithCold(q.IncludeCold), strings.Join(conditions, " AND "))
 
 	args = append(args, limit, offset)
 
@@ -2968,20 +2987,35 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 
 	conditions, args := e.buildSearchConditions(q, filter)
 
-	senderCTEs, senderJoins := "", ""
-	if q.HasTextTerms() {
-		senderCTEs = "," + duckDBSenderCTEs("")
-		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
-	}
-
 	// Count with JOINs for filters that need them
 	query := fmt.Sprintf(`
-		WITH %s%s
+		WITH %s,
+		msg_sender AS (
+			SELECT mr.message_id,
+				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
+				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
+				   FIRST(COALESCE(p.phone_number, '')) as from_phone
+			FROM mr
+			JOIN p ON p.id = mr.participant_id
+			WHERE mr.recipient_type = 'from'
+			GROUP BY mr.message_id
+		),
+		direct_sender AS (
+			SELECT msg.id as message_id,
+				   COALESCE(p.email_address, '') as from_email,
+				   `+directSenderNameExpr("p", "")+` as from_name,
+				   COALESCE(p.phone_number, '') as from_phone
+			FROM msg
+			JOIN p ON p.id = msg.sender_id
+			WHERE msg.sender_id IS NOT NULL
+			  AND msg.id NOT IN (SELECT message_id FROM msg_sender)
+		)
 		SELECT COUNT(*) as cnt
 		FROM msg
-		%s
+		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
+		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		WHERE %s
-	`, e.parquetCTEsWithCold(q.IncludeCold), senderCTEs, senderJoins, strings.Join(conditions, " AND "))
+	`, e.parquetCTEsWithCold(q.IncludeCold), strings.Join(conditions, " AND "))
 
 	var count int64
 	if err := e.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
