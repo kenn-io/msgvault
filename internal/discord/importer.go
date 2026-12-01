@@ -632,6 +632,10 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load stored Discord container metadata: %w", err)
 	}
+	storedTitles, err := imp.store.ConversationTitlesBatchContext(ctx, sourceID, storedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load stored Discord container titles: %w", err)
+	}
 
 	// A thread can disappear from the active/archived catalog while remaining
 	// accessible. Recover its archived parent before reapplying today's filters;
@@ -653,7 +657,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 		}
 		containers = append(containers, importerContainer{
 			Channel: Channel{
-				ID: containerID, GuildID: guildID,
+				ID: containerID, GuildID: guildID, Name: storedTitles[containerID],
 				MemberCount: storedContainerMemberCount(storedMetadata[containerID]),
 			},
 			preserveMetadata: true,

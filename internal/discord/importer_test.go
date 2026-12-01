@@ -2740,25 +2740,27 @@ func TestImporterContinuesAfterArchiveAPIError(t *testing.T) {
 				require.NoError(t, err)
 				calls := len(api.queries["400"])
 				laterCalls := len(api.queries["302"])
-				api.messageHook = nil
 				fail = true
 				summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
 				require.NoError(t, err)
-				assert.Equal(t, int64(1), summary.Errors)
+				assert.Equal(t, int64(2), summary.Errors)
+				assert.Equal(t, []ContainerIssue{{ContainerID: "400", Name: "thread", Kind: ContainerIssueAPI, StatusCode: http.StatusBadRequest}}, summary.ContainerIssues)
 				assert.Greater(t, len(api.queries["302"]), laterCalls)
 				assert.Greater(t, len(api.queries["400"]), calls)
 				run, err := st.GetLastSuccessfulSync(summary.SourceID)
 				require.NoError(t, err)
-				assert.Equal(t, int64(1), run.ErrorsCount)
+				assert.Equal(t, int64(2), run.ErrorsCount)
 				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
-				require.Len(t, items, 1)
-				assert.Equal(t, "301", items[0].SourceMessageID)
-				assert.Contains(t, items[0].ErrorMessage, "failed (301)")
+				require.Len(t, items, 2)
+				assert.ElementsMatch(t, []string{"301", "400"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+				assert.Contains(t, items[0].ErrorMessage+items[1].ErrorMessage, "failed (301)")
+				assert.Contains(t, items[0].ErrorMessage+items[1].ErrorMessage, "thread (400)")
 				after, err := LoadSyncState(run.CursorAfter.String)
 				require.NoError(t, err)
 				assert.Equal(t, before.ThreadCatalog["301"], after.ThreadCatalog["301"])
 				fail = false
+				api.messageHook = nil
 				recoveredArchive = true
 				recovered, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
 				require.NoError(t, err)
