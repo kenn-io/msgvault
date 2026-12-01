@@ -8,6 +8,47 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 )
 
+type AddOwnerObservationRequestKind string
+
+const (
+	Event        AddOwnerObservationRequestKind = "event"
+	Other        AddOwnerObservationRequestKind = "other"
+	Pattern      AddOwnerObservationRequestKind = "pattern"
+	Plan         AddOwnerObservationRequestKind = "plan"
+	Preference   AddOwnerObservationRequestKind = "preference"
+	Relationship AddOwnerObservationRequestKind = "relationship"
+	State        AddOwnerObservationRequestKind = "state"
+)
+
+// Validate checks if the AddOwnerObservationRequestKind value is valid
+func (a AddOwnerObservationRequestKind) Validate() error {
+	switch a {
+	case Event, Other, Pattern, Plan, Preference, Relationship, State:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid AddOwnerObservationRequestKind value, got: %v", a))
+	}
+}
+
+type AddOwnerObservationRequestStability string
+
+const (
+	Durable  AddOwnerObservationRequestStability = "durable"
+	Episodic AddOwnerObservationRequestStability = "episodic"
+	Fixed    AddOwnerObservationRequestStability = "fixed"
+	Volatile AddOwnerObservationRequestStability = "volatile"
+)
+
+// Validate checks if the AddOwnerObservationRequestStability value is valid
+func (a AddOwnerObservationRequestStability) Validate() error {
+	switch a {
+	case Durable, Episodic, Fixed, Volatile:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid AddOwnerObservationRequestStability value, got: %v", a))
+	}
+}
+
 type AddResultCacheState string
 
 const (
@@ -644,6 +685,48 @@ func (d DecidePersonMergeCandidateRequestDecision) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DecidePersonMergeCandidateRequestDecision value, got: %v", d))
+	}
+}
+
+type DecidePersonObservationRequestAction string
+
+const (
+	Clear                                      DecidePersonObservationRequestAction = "clear"
+	Confirm                                    DecidePersonObservationRequestAction = "confirm"
+	DecidePersonObservationRequestActionReject DecidePersonObservationRequestAction = "reject"
+	End                                        DecidePersonObservationRequestAction = "end"
+	Forget                                     DecidePersonObservationRequestAction = "forget"
+	Pin                                        DecidePersonObservationRequestAction = "pin"
+	Unpin                                      DecidePersonObservationRequestAction = "unpin"
+	Unsure                                     DecidePersonObservationRequestAction = "unsure"
+)
+
+// Validate checks if the DecidePersonObservationRequestAction value is valid
+func (d DecidePersonObservationRequestAction) Validate() error {
+	switch d {
+	case Clear, Confirm, DecidePersonObservationRequestActionReject, End, Forget, Pin, Unpin, Unsure:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DecidePersonObservationRequestAction value, got: %v", d))
+	}
+}
+
+type DecidePersonObservationRequestReason string
+
+const (
+	NotUseful     DecidePersonObservationRequestReason = "not_useful"
+	Outdated      DecidePersonObservationRequestReason = "outdated"
+	OwnerRejected DecidePersonObservationRequestReason = "owner-rejected"
+	Wrong         DecidePersonObservationRequestReason = "wrong"
+)
+
+// Validate checks if the DecidePersonObservationRequestReason value is valid
+func (d DecidePersonObservationRequestReason) Validate() error {
+	switch d {
+	case NotUseful, Outdated, OwnerRejected, Wrong:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DecidePersonObservationRequestReason value, got: %v", d))
 	}
 }
 
@@ -1311,15 +1394,15 @@ func (m MeetingContextRequestFormat) Validate() error {
 type MeetingDecisionRequestDecision string
 
 const (
-	Clear  MeetingDecisionRequestDecision = "clear"
-	Link   MeetingDecisionRequestDecision = "link"
-	Unlink MeetingDecisionRequestDecision = "unlink"
+	Link                                MeetingDecisionRequestDecision = "link"
+	MeetingDecisionRequestDecisionClear MeetingDecisionRequestDecision = "clear"
+	Unlink                              MeetingDecisionRequestDecision = "unlink"
 )
 
 // Validate checks if the MeetingDecisionRequestDecision value is valid
 func (m MeetingDecisionRequestDecision) Validate() error {
 	switch m {
-	case Clear, Link, Unlink:
+	case Link, MeetingDecisionRequestDecisionClear, Unlink:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MeetingDecisionRequestDecision value, got: %v", m))
@@ -1514,14 +1597,14 @@ func (m MuesliRemoteResultStatus) Validate() error {
 type NetworkEdgeKind string
 
 const (
-	NetworkEdgeKindEmployment NetworkEdgeKind = "employment"
-	Relationship              NetworkEdgeKind = "relationship"
+	NetworkEdgeKindEmployment   NetworkEdgeKind = "employment"
+	NetworkEdgeKindRelationship NetworkEdgeKind = "relationship"
 )
 
 // Validate checks if the NetworkEdgeKind value is valid
 func (n NetworkEdgeKind) Validate() error {
 	switch n {
-	case NetworkEdgeKindEmployment, Relationship:
+	case NetworkEdgeKindEmployment, NetworkEdgeKindRelationship:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid NetworkEdgeKind value, got: %v", n))
@@ -2003,18 +2086,18 @@ func (o OrganizationAddressBodySource) Validate() error {
 type OrganizationBodyKind string
 
 const (
-	Company    OrganizationBodyKind = "company"
-	Government OrganizationBodyKind = "government"
-	Household  OrganizationBodyKind = "household"
-	Nonprofit  OrganizationBodyKind = "nonprofit"
-	Other      OrganizationBodyKind = "other"
-	School     OrganizationBodyKind = "school"
+	Company                   OrganizationBodyKind = "company"
+	Government                OrganizationBodyKind = "government"
+	Household                 OrganizationBodyKind = "household"
+	Nonprofit                 OrganizationBodyKind = "nonprofit"
+	OrganizationBodyKindOther OrganizationBodyKind = "other"
+	School                    OrganizationBodyKind = "school"
 )
 
 // Validate checks if the OrganizationBodyKind value is valid
 func (o OrganizationBodyKind) Validate() error {
 	switch o {
-	case Company, Government, Household, Nonprofit, Other, School:
+	case Company, Government, Household, Nonprofit, OrganizationBodyKindOther, School:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OrganizationBodyKind value, got: %v", o))
