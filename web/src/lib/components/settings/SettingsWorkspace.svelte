@@ -781,7 +781,7 @@
   {/if}
 </main>
 
-{#snippet restartRecovery()}msgvault didn't come back. On the computer running msgvault, restart its service or run <code>msgvault serve</code>, then reload this page.{/snippet}
+{#snippet restartRecovery()}msgvault didn't come back. On the computer running msgvault, restart its service or rerun <code>msgvault serve</code> with the same flags, then reload this page.{/snippet}
 
 <style>
   .settings-fields {
