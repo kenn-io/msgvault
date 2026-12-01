@@ -848,6 +848,23 @@ func TestFullSyncContinuesPastEmptyListPage(t *testing.T) {
 	assertMessageCount(t, env.Store, 4)
 }
 
+func TestFullSyncResumesAfterEmptyListPage(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	seedPagedMessages(env, 4)
+	env.Mock.MessagePages = [][]string{{}, {"msg1", "msg2", "msg3", "msg4"}}
+	env.Syncer = New(&cancelOnSecondListAPI{MockAPI: env.Mock}, env.Store, nil)
+
+	_, err := env.Syncer.Full(env.Context, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
+	env.Syncer = New(env.Mock, env.Store, nil)
+	summary, err := env.Syncer.Full(env.Context, testEmail)
+	require.NoError(t, err)
+	assert.True(t, summary.WasResumed)
+	assert.Equal(t, "page_1", summary.ResumedFromToken)
+	assertMessageCount(t, env.Store, 4)
+}
+
 func TestFullSyncFailsWhenPageTokenRepeats(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
