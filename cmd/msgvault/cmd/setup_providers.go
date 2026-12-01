@@ -643,7 +643,7 @@ func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options s
 		lane.Reason = "people search sends one attribute document per person; "
 		if options.missingPeoplePostures {
 			lane.RequiredFlags = requiredPostureFlags
-			lane.Reason += "switching requires explicit " + strings.Join(requiredPostureFlags, " and ") + " for the embedding server"
+			lane.Reason += "to apply, pass " + strings.Join(requiredPostureFlags, " and ") + " for the embedding server"
 		} else {
 			lane.Reason += "retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
 		}
