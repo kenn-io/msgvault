@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -477,37 +476,6 @@ func TestCardDAVSetBookRolesUnsubscribePreservesOwnerInstructions(t *testing.T) 
 	gotMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	assert.Nil(gotMapping.PersonID, "the remote mapping should be unbound while the person survives")
-}
-
-func TestCardDAVSetBookRolesUnsubscribePreservesOwnerReviewedInstructions(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	st, book, mappings := importCardDAVRoleTestPeople(t, "reviewed-instruction")
-	mapping := mappings["reviewed-instruction"]
-	require.NotNil(mapping.PersonID)
-	personID := *mapping.PersonID
-	instructionID := insertTestPersonInstruction(
-		t, st, personID, personfacts.InstructionKindOther, "", "avoid late calls",
-		personfacts.InstructionStatusActive,
-	)
-	_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{
-		InstructionID: instructionID, ExpectedRevision: 1,
-		Action: personfacts.InstructionActionUnsure, Actor: "owner",
-	})
-	require.NoError(err)
-
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
-		IsSubscribed: false, IsLookupSource: true,
-	}))
-
-	_, err = st.GetPersonContext(t.Context(), personID)
-	require.NoError(err, "owner-reviewed instruction must preserve its imported person")
-	gotInstruction, err := st.GetPersonInstructionContext(t.Context(), instructionID)
-	require.NoError(err, "owner-reviewed instruction must survive CardDAV cleanup")
-	assert.Equal(personfacts.InstructionReviewUnsure, gotInstruction.ReviewState)
-	assert.Equal(1, instructionEventCount(t, st, instructionID, "unsure"),
-		"owner review history must survive CardDAV cleanup")
 }
 
 func TestCardDAVSetBookRolesUnsubscribePreservesReviewedRelationships(t *testing.T) {

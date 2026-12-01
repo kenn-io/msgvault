@@ -1989,24 +1989,6 @@ func rebasePersonMergePostRowReferences(
 	return sql.NullString{String: string(rebased), Valid: true}, true, nil
 }
 
-// rebasePersonMergePostRowIntegerColumnTo aligns a prior journal's integer
-// reference with the target of its restored physical row.
-func rebasePersonMergePostRowIntegerColumnTo(
-	encoded sql.NullString,
-	spec personMergeTableSpec,
-	columnName string,
-	targetID int64,
-) (sql.NullString, error) {
-	if targetID <= 0 {
-		return sql.NullString{}, fmt.Errorf("%w: invalid %s post-merge %s target",
-			ErrPersonMergeSnapshotCorrupt, spec.TableName, columnName)
-	}
-	return rebasePersonMergePostRowNullableIntegerColumnTo(
-		encoded, spec, columnName,
-		personMergeSnapshotValue{Kind: personMergeSnapshotInteger, Integer: &targetID},
-	)
-}
-
 func rebasePersonMergePostRowNullableIntegerColumnTo(
 	encoded sql.NullString,
 	spec personMergeTableSpec,
@@ -2448,8 +2430,9 @@ func (s *Store) rebasePriorPersonMergeRowsAfterSplitTx(
 			switch journal.tableName {
 			case personInstructionsTableName:
 				instructionID := personSplitSnapshotRowInteger(*rebasedCurrent, "id")
-				rebasedPostMergeJSON, err = rebasePersonMergePostRowIntegerColumnTo(
-					rebasedPostMergeJSON, spec, "id", instructionID,
+				rebasedPostMergeJSON, err = rebasePersonMergePostRowNullableIntegerColumnTo(
+					rebasedPostMergeJSON, spec, "id",
+					personMergeSnapshotValue{Kind: personMergeSnapshotInteger, Integer: &instructionID},
 				)
 				if err != nil {
 					return fmt.Errorf("rebase prior instruction identity after split: %w", err)
@@ -3050,14 +3033,14 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 			}
 			order := instruction.order
 			if instruction.id == collision.survivorInstructionID {
-				laterDecision, err := personInstructionHasDecisionAfterEventTx(
-					ctx, tx, instruction.id, collision.eventID,
+				_, laterDecision, err := personInstructionOwnerDecisionOrderTx(
+					ctx, tx, restored, collision.eventID,
 				)
 				if err != nil {
 					return fmt.Errorf("check later instruction decisions after split target: %w", err)
 				}
 				if laterDecision {
-					effectiveOrder, err := personInstructionOwnerDecisionOrderTx(ctx, tx, restored)
+					effectiveOrder, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, restored, 0)
 					if err != nil {
 						return fmt.Errorf("load effective instruction decision order after split: %w", err)
 					}
@@ -3082,60 +3065,6 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 		}
 	}
 	return nil
-}
-
-func personInstructionHasDecisionAfterEventTx(
-	ctx context.Context, tx *loggedTx, instructionID, eventID int64,
-) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT action,detail_json
-		FROM person_instruction_events
-		WHERE instruction_id=? AND id>? AND action IN
-			('propose','edit','confirm','unsure','merge_moved','split_moved')
-		ORDER BY id`, instructionID, eventID)
-	if err != nil {
-		return false, fmt.Errorf("load later person instruction decisions: %w", err)
-	}
-	type decisionEvent struct {
-		action string
-		detail string
-	}
-	events := make([]decisionEvent, 0)
-	for rows.Next() {
-		var event decisionEvent
-		if err := rows.Scan(&event.action, &event.detail); err != nil {
-			_ = rows.Close()
-			return false, fmt.Errorf("scan later person instruction decision: %w", err)
-		}
-		events = append(events, event)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return false, fmt.Errorf("iterate later person instruction decisions: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return false, fmt.Errorf("close later person instruction decisions: %w", err)
-	}
-	for _, event := range events {
-		if event.action != string(personfacts.InstructionActionMergeMoved) &&
-			event.action != string(personfacts.InstructionActionSplitMoved) {
-			return true, nil
-		}
-		var detail personInstructionMergeEventDetail
-		if err := decodePersonInstructionMoveDetail(event.detail, &detail); err != nil {
-			return false, fmt.Errorf("decode later person instruction move decision: %w", err)
-		}
-		if detail.Collision && detail.LifecycleDecisionOrder != nil {
-			reversed, err := personInstructionMoveMarkerReversedTx(ctx, tx, instructionID, detail)
-			if err != nil {
-				return false, fmt.Errorf("check later person instruction move marker reversal: %w", err)
-			}
-			if reversed {
-				continue
-			}
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // Lifecycle columns must reverse or retain an owner decision together. In

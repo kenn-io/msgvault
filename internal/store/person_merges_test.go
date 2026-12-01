@@ -158,38 +158,6 @@ func TestMergePersons_RootsAndBindings(t *testing.T) {
 	require.ErrorIs(err, store.ErrPersonNotFound)
 }
 
-func TestMergePersons_PreservesAbsorbedInstructionHistory(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	ctx := t.Context()
-	survivor := mustPromotedPerson(t.Context(), t, f.Store, "merge-instruction-survivor@example.com", "Survivor")
-	absorbed := mustPromotedPerson(t.Context(), t, f.Store, "merge-instruction-absorbed@example.com", "Absorbed")
-	instruction := addTestInstruction(t, f.Store, absorbed.ID, "Vee")
-
-	survivor, err := f.Store.GetPersonContext(ctx, survivor.ID)
-	require.NoError(err)
-	absorbed, err = f.Store.GetPersonContext(ctx, absorbed.ID)
-	require.NoError(err)
-	merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
-		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
-		ExpectedSurvivorRevision: survivor.Revision,
-		ExpectedAbsorbedRevision: absorbed.Revision,
-		IdempotencyKey:           "merge-instruction-history", Actor: "test",
-	})
-	require.NoError(err)
-	require.NotNil(merged)
-	assert.Equal(survivor.ID, merged.Person.ID)
-
-	instructions, err := f.Store.ListPersonInstructionsContext(ctx, merged.Person.ID, store.PersonInstructionFilter{})
-	require.NoError(err)
-	require.Len(instructions, 1)
-	assert.Equal(instruction.ID, instructions[0].ID)
-	assert.Equal("Vee", instructions[0].ValueText)
-	assert.Equal(1, instructionEventCount(t, f.Store, instruction.ID, "propose"))
-	assert.Equal(1, instructionEventCount(t, f.Store, instruction.ID, "merge_moved"))
-}
-
 func TestMergePersons_PrefersLaterOwnerProposalAfterFractionalConfirmation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

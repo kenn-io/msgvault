@@ -1111,37 +1111,15 @@ func copyPersonInstructions(ctx context.Context, tx *sql.Tx) error {
 	if !hasInstructions {
 		return nil
 	}
-	columns, err := commonColumns(ctx, tx, personInstructionsTableName)
-	if err != nil {
-		return fmt.Errorf("inspect person instruction columns: %w", err)
-	}
-	if len(columns) == 0 {
-		return fmt.Errorf("source and destination share no %s columns", personInstructionsTableName)
-	}
-	selectExpressions := make([]string, len(columns))
-	for index, column := range columns {
-		quoted := column
-		selectExpressions[index] = "source_row." + quoted
-		if foldIdentifier(strings.Trim(column, `"`)) == "supersedes_id" {
-			selectExpressions[index] = `CASE
-				WHEN source_row.` + quoted + ` IS NULL THEN NULL
-				WHEN EXISTS (
-					SELECT 1 FROM src.person_instructions target
-					WHERE target.id = source_row.` + quoted + `
-					  AND target.person_id IN (SELECT id FROM persons)
-				) THEN source_row.` + quoted + `
-				ELSE NULL
-			END`
-		}
-	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
-		INSERT INTO %s (%s)
-		SELECT %s FROM src.%s source_row
-		WHERE source_row.person_id IN (SELECT id FROM persons)`,
-		personInstructionsTableName, strings.Join(columns, ", "),
-		strings.Join(selectExpressions, ", "), personInstructionsTableName,
-	)); err != nil {
+	if _, err := copyByName(ctx, tx, personInstructionsTableName,
+		`person_id IN (SELECT id FROM persons)`); err != nil {
 		return fmt.Errorf("copy person instructions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE person_instructions SET supersedes_id=NULL
+		WHERE supersedes_id IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM person_instructions target WHERE target.id=person_instructions.supersedes_id
+		)`); err != nil {
+		return fmt.Errorf("clear omitted person instruction supersession: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE person_instructions
 		SET contact_point_id = NULL
@@ -1155,13 +1133,6 @@ func copyPersonInstructions(ctx context.Context, tx *sql.Tx) error {
 	}
 	if err := remapSubsetPersonInstructionScopes(ctx, tx); err != nil {
 		return err
-	}
-	hasEvents, err := sourceTableExists(ctx, tx, "person_instruction_events")
-	if err != nil {
-		return fmt.Errorf("check person instruction event schema: %w", err)
-	}
-	if !hasEvents {
-		return nil
 	}
 	// Event keys are immutable audit identities in the source namespace, not
 	// destination lookup keys. Preserve historical and detached events verbatim.
@@ -2211,20 +2182,14 @@ func reconcileSubsetCommunicationServices(ctx context.Context, tx *sql.Tx, inclu
 			return fmt.Errorf("check person instruction schema: %w", err)
 		}
 		if hasInstructions {
-			hasScopeKey, err := sourceColumnExists(ctx, tx, "person_instructions", "scope_key")
-			if err != nil {
-				return fmt.Errorf("check person instruction scope schema: %w", err)
-			}
-			if hasScopeKey {
-				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO selected_profile_services (source_id)
-					SELECT CAST(json_extract(instruction.scope_key, '$.service_id') AS INTEGER)
-					FROM src.person_instructions instruction
-					WHERE instruction.person_id IN (SELECT id FROM persons)
-					  AND CASE WHEN json_valid(instruction.scope_key)
-						THEN json_type(instruction.scope_key, '$.service_id') = 'integer'
-						ELSE FALSE END`); err != nil {
-					return fmt.Errorf("select person instruction scope services: %w", err)
-				}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO selected_profile_services (source_id)
+				SELECT CAST(json_extract(instruction.scope_key, '$.service_id') AS INTEGER)
+				FROM src.person_instructions instruction
+				WHERE instruction.person_id IN (SELECT id FROM persons)
+				  AND CASE WHEN json_valid(instruction.scope_key)
+					THEN json_type(instruction.scope_key, '$.service_id') = 'integer'
+					ELSE FALSE END`); err != nil {
+				return fmt.Errorf("select person instruction scope services: %w", err)
 			}
 		}
 		hasEmployments, err := sourceTableExists(ctx, tx, "employments")

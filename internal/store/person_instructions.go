@@ -416,10 +416,6 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 					// valid only for the same single-valued kind and scope.
 					if old == nil || !personfacts.SingleValuedInstructionKind(current.Kind) || old.Kind != current.Kind || old.ScopeKey != current.ScopeKey {
 						current.SupersedesID = nil
-					} else {
-						if err := supersedePersonInstructionTx(ctx, tx, old, d.Actor, now); err != nil {
-							return err
-						}
 					}
 				}
 			}
