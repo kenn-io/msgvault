@@ -531,17 +531,11 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 // ResolveMboxKeys finds existing exact or legacy IDs for MBOX message hashes.
 func (s *Store) ResolveMboxKeys(ctx context.Context, sourceID int64, keys []string) (map[string]string, error) {
 	result := make(map[string]string)
+	ids := make(map[string]int64)
 	if len(keys) == 0 {
 		return result, nil
 	}
-	clauses := make([]string, 0, len(keys))
-	args := []any{sourceID}
-	for _, key := range keys {
-		upper := key[:len(key)-1] + string(key[len(key)-1]+1)
-		clauses = append(clauses, "(source_message_id >= ? AND source_message_id < ?)")
-		args = append(args, key, upper)
-	}
-	query := `SELECT id, source_message_id FROM messages WHERE source_id = ? AND (` + strings.Join(clauses, " OR ") + `) ORDER BY id`
+	query, args := mboxKeysQuery(sourceID, keys)
 	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("resolve mbox keys: %w", err)
@@ -564,14 +558,31 @@ func (s *Store) ResolveMboxKeys(ctx context.Context, sourceID int64, keys []stri
 				continue
 			}
 		}
-		if _, ok := result[key]; !ok || stored == key {
+		if previous, ok := result[key]; !ok || stored == key || (previous != key && id < ids[key]) {
 			result[key] = stored
+			ids[key] = id
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read mbox keys: %w", err)
 	}
 	return result, nil
+}
+
+func mboxKeysQuery(sourceID int64, keys []string) (string, []any) {
+	queries := make([]string, 0, len(keys))
+	args := make([]any, 0, 3*len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		upper := key[:len(key)-1] + string(key[len(key)-1]+1)
+		queries = append(queries, "SELECT id, source_message_id FROM messages WHERE source_id = ? AND source_message_id >= ? AND source_message_id < ?")
+		args = append(args, sourceID, key, upper)
+	}
+	return strings.Join(queries, " UNION ALL "), args
 }
 
 // StoredMessage is the stored output of one message, for importers that
