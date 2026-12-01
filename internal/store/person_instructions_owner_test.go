@@ -446,3 +446,61 @@ func TestInstructionRepeatedUnsureBetweenMerges(t *testing.T) {
 		}
 	}
 }
+
+func TestInstructionSurvivingUnsureRestorationPreservesDecisionLifecycle(t *testing.T) {
+	cases := []struct {
+		name, prior          string
+		post, expectDecision bool
+	}{
+		{name: "prior_b_post_true", prior: "b", post: true, expectDecision: true},
+		{name: "prior_both_post_true", prior: "both", post: true, expectDecision: true},
+		{name: "prior_none_post_true_control", prior: "none", post: true, expectDecision: true},
+		{name: "prior_a_post_false_control", prior: "a"},
+		{name: "prior_a_post_true_control", prior: "a", post: true, expectDecision: true},
+		{name: "prior_b_post_false_baseline", prior: "b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+			bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+			untilA := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Microsecond)
+			untilB := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Microsecond)
+			a, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindAddressAs, Text: "Call me Vee", ValueText: "Vee", ValidUntil: &untilA, Actor: "owner"})
+			require.NoError(t, err)
+			b, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: bob.ID, Kind: personfacts.InstructionKindAddressAs, Text: "Call me VEE", ValueText: "VEE", ValidUntil: &untilB, Actor: "owner"})
+			require.NoError(t, err)
+			if tc.prior == "a" || tc.prior == "both" {
+				decideTestInstructionEvent(t, st, a, string(personfacts.InstructionActionUnsure))
+			}
+			if tc.prior == "b" || tc.prior == "both" {
+				decideTestInstructionEvent(t, st, b, string(personfacts.InstructionActionUnsure))
+			}
+			merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+			require.NoError(t, err)
+			live := testInstruction(t, st, a.ID)
+			if tc.post {
+				decideTestInstructionEvent(t, st, live, string(personfacts.InstructionActionUnsure))
+			}
+			before := testInstruction(t, st, a.ID)
+			current, err := st.GetPersonContext(t.Context(), alice.ID)
+			require.NoError(t, err)
+			split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: current.ID, MergeID: merged.Merge.ID, ParticipantIDs: bob.ParticipantIDs, ExpectedSourceRevision: current.Revision, IdempotencyKey: "survivor-repair-" + tc.name, Actor: "owner"})
+			require.NoError(t, err)
+			require.True(t, split.ExactReversal)
+			after := testInstruction(t, st, a.ID)
+			wantText, wantReview, wantUntil := before.Text, before.ReviewState, before.ValidUntil
+			if !tc.expectDecision {
+				wantText, wantReview, wantUntil = "Call me Vee", personfacts.InstructionReviewNone, &untilA
+				if tc.prior == "a" {
+					wantReview = personfacts.InstructionReviewUnsure
+				}
+			}
+			assert.Equal(t, wantText, after.Text)
+			assert.Equal(t, wantReview, after.ReviewState)
+			require.NotNil(t, wantUntil)
+			require.NotNil(t, after.ValidUntil)
+			assert.True(t, wantUntil.Equal(*after.ValidUntil))
+		})
+	}
+}

@@ -1796,12 +1796,16 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 		}
 		postByName = personSplitSnapshotColumnsByName(post.Columns)
 	}
+	instructionDecided, err := s.personSplitSurvivorInstructionDecidedTx(ctx, tx, mergeID, journal)
+	if err != nil {
+		return err
+	}
 	instructionLifecycleChanged := row.TableName == personInstructionsTableName &&
 		personSplitInstructionLifecycleChanged(currentByName, postByName)
 	preserveInstructionLifecycle := row.TableName == personInstructionsTableName &&
-		personSplitInstructionLifecycleMustPreserve(currentByName, postByName)
+		(instructionDecided || personSplitInstructionLifecycleMustPreserve(currentByName, postByName))
 	preserveInstructionContent := row.TableName == personInstructionsTableName &&
-		instructionLifecycleChanged
+		(instructionDecided || instructionLifecycleChanged)
 	keyColumns := make(map[string]struct{}, len(spec.keyColumns()))
 	for _, name := range spec.keyColumns() {
 		keyColumns[name] = struct{}{}
@@ -3176,6 +3180,39 @@ func (s *Store) personSplitJournalLifecycleDecidedTx(
 		&personInstructionDecisionPin{mergeID: mergeID, absorbedID: journal.originalRowID.Int64})
 	if err != nil {
 		return false, fmt.Errorf("check survivor owner decisions after merge: %w", err)
+	}
+	return history.decided, nil
+}
+
+// personSplitSurvivorInstructionDecidedTx reports whether a surviving
+// instruction holds an owner decision made after the merge being split,
+// including one that left every value unchanged, such as repeating "unsure".
+// It finds the collision's absorbed row in the journal and reads the shared
+// pinned decision history, the same answer the deduplicated-row path uses. An
+// instruction that did not absorb a duplicate in this merge has none.
+func (s *Store) personSplitSurvivorInstructionDecidedTx(
+	ctx context.Context, tx *loggedTx, mergeID int64, journal personSplitJournalRow,
+) (bool, error) {
+	if journal.tableName != personInstructionsTableName || !journal.currentRowID.Valid {
+		return false, nil
+	}
+	var absorbedID int64
+	err := tx.QueryRowContext(ctx, `SELECT original_row_id FROM person_merge_rows
+		WHERE merge_id=? AND table_name=? AND action=? AND current_row_id=?
+		  AND original_row_id IS NOT NULL
+		ORDER BY original_row_id LIMIT 1`,
+		mergeID, personInstructionsTableName, personMergeActionDeduplicated,
+		journal.currentRowID.Int64).Scan(&absorbedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load surviving instruction collision: %w", err)
+	}
+	history, err := personInstructionDecisionHistoryTx(ctx, tx, journal.currentRowID.Int64,
+		&personInstructionDecisionPin{mergeID: mergeID, absorbedID: absorbedID})
+	if err != nil {
+		return false, fmt.Errorf("check surviving instruction owner decisions after merge: %w", err)
 	}
 	return history.decided, nil
 }
