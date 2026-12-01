@@ -177,20 +177,13 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					saved.RootDir, absRoot,
 				)
 			}
-			if saved.MailboxIndex < 0 || saved.MailboxIndex >= len(mailboxes) {
-				return nil, fmt.Errorf("directory checkpoint mailbox index %d is out of range", saved.MailboxIndex)
-			}
-			if saved.MailboxPath != "" && mailboxes[saved.MailboxIndex].Path != saved.MailboxPath {
-				return nil, fmt.Errorf("directory mailbox tree changed at checkpoint index %d", saved.MailboxIndex)
-			}
 			checkpoint.MessagesProcessed = resumable.MessagesProcessed
 			checkpoint.MessagesAdded = resumable.MessagesAdded
 			checkpoint.MessagesUpdated = resumable.MessagesUpdated
 			// Errors belong to this generation: the full rescan below retries
 			// every failed file and counts any failures that remain.
 			// Resume rescans the full tree. Raw-content IDs make successful
-			// files idempotent, while a rescan also finds files inserted or
-			// changed before the last lexical checkpoint.
+			// files idempotent, and the mailbox tree may change between runs.
 			startBox = 0
 			summary.WasResumed = true
 		}
