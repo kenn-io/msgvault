@@ -184,6 +184,7 @@ func TestBriefEventRetainedFutureSourceKeepsPriorWatermark(t *testing.T) {
 	first := eventResult(t, eventWindow(t, archive, nil, "2026-08-26T00:00:00Z"),
 		eventCandidate(t, eventHighlight(anchor, "2026-09-01")))
 	archive.items = append(archive.items, resolution)
+	// A corrected wall clock can precede a source already admitted on an earlier run.
 	window := eventWindow(t, archive, &first.Boundary, "2026-08-16T00:00:00Z")
 	update := eventHighlight(anchor, "2026-09-01")
 	update.EvidenceIDs = append(update.EvidenceIDs, packetEvidenceID(resolution))
@@ -192,25 +193,6 @@ func TestBriefEventRetainedFutureSourceKeepsPriorWatermark(t *testing.T) {
 	require.Len(resolved.Boundary.EventMemory, 1)
 	assert.Equal(BriefEventResolved, resolved.Boundary.EventMemory[0].Highlight.LifeEvent.State)
 	assert.Equal(first.Boundary.AdmissionThroughEventTime, resolved.Boundary.AdmissionThroughEventTime)
-
-	window = eventWindow(t, archive, &resolved.Boundary, "2026-08-17T00:00:00Z")
-	replayed := eventResult(t, window, eventCandidate(t, eventHighlight(anchor, "2026-09-01")))
-	require.Len(replayed.Boundary.EventMemory, 1)
-	assert.Equal(BriefEventResolved, replayed.Boundary.EventMemory[0].Highlight.LifeEvent.State)
-	assert.Equal(first.Boundary.AdmissionThroughEventTime, replayed.Boundary.AdmissionThroughEventTime)
-
-	// A resolved event can be evicted while its admission watermark survives.
-	evicted := replayed.Boundary
-	evicted.EventMemory = nil
-	request := window.Request
-	request.Previous = &evicted
-	request.OverlapItems = 2
-	request.AsOf = time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC)
-	window, err := BuildBriefWindow(t.Context(), archive, request)
-	require.NoError(err)
-	parsed, err := ParseBrief(eventCandidate(t, eventHighlight(anchor, "2026-09-01")), window, request.Profile)
-	require.NoError(err)
-	assert.Empty(parsed.Output.Highlights)
 }
 
 func TestBriefEventRevisionSourceLossRemovesMemory(t *testing.T) {

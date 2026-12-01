@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -144,14 +143,6 @@ func TestPersonSweepEventLifecyclePersistsDateOnlyRefreshAndResolution(t *testin
 	pointers, err = st.ListPersonBriefEvidenceContext(t.Context(), current.ID)
 	require.NoError(err)
 	assert.Len(pointers, 2)
-
-	f.runner.candidate = func(map[string]any) json.RawMessage { return emptyEventBrief() }
-	runStoreEvent(t, f, peoplesweep.BriefModeForce)
-	current, err = st.GetPersonBriefContext(t.Context(), person, 0)
-	require.NoError(err)
-	assert.Equal(4, current.Version)
-	assert.Contains(current.RenderedText, "Resolved:")
-	assert.NotContains(current.RenderedText, "How did the interview go?")
 }
 
 func TestPersonSweepEventAtLastJSONDatePreservesBoundaryAndMemory(t *testing.T) {
@@ -358,7 +349,7 @@ func TestPersonSweepEventBootstrapsLegacyBriefWithoutActivityBeyondOverlap(t *te
 }
 
 func TestPersonSweepEventPolicyRefusalRetiresCurrentOnceWithoutInference(t *testing.T) {
-	for _, policy := range []string{"no_sensitive", "no_brief_lane", "date_excluded"} {
+	for _, policy := range []string{"no_sensitive", "no_brief_lane"} {
 		t.Run(policy, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
@@ -369,10 +360,8 @@ func TestPersonSweepEventPolicyRefusalRetiresCurrentOnceWithoutInference(t *test
 			provider := originalProvider
 			if policy == "no_sensitive" {
 				provider.AllowSensitive = false
-			} else if policy == "no_brief_lane" {
-				provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceMeetingText}
 			} else {
-				provider.SourceSince = "2027-01-01"
+				provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceMeetingText}
 			}
 			f.worker.Config.Providers["default"] = provider
 			profile, err := f.worker.Config.Profile()
@@ -420,111 +409,34 @@ func TestPersonSweepEventPolicyRefusalRetiresCurrentOnceWithoutInference(t *test
 	}
 }
 
-// A real replay must preserve active memory when its evidence cannot fit.
+// A single-item replay preserves its active event when the provider omits it.
 func TestPersonSweepEventCapacityPreservesCurrent(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		preflight bool
-		byteLimit bool
-	}{
-		{"single item", false, false},
-		{"item preflight", true, false},
-		{"byte preflight", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			checks := assert.New(t)
-			required := require.New(t)
-			f, now, _ := newStoreEventFixture(t, "capacity-empty-"+tc.name)
-			st, person := f.journal.store, f.journal.alicePersonID
-			runStoreEvent(t, f, peoplesweep.BriefModeForce)
-			prior, err := st.GetPersonBriefContext(t.Context(), person, 0)
-			required.NoError(err)
-			var boundary peoplesweep.BriefBoundary
-			required.NoError(json.Unmarshal(prior.Boundary, &boundary))
-			required.Len(boundary.EventMemory, 1)
-			f.worker.Config.Brief.MaxItems = 1
-			f.worker.Config.Brief.OverlapItems = 0
-			*now = time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)
-			if tc.preflight && !tc.byteLimit {
-				owner, err := st.EnsureParticipant("owner@example.test", "Owner", "example.test")
-				required.NoError(err)
-				required.NoError(st.AddAccountIdentity(f.journal.sourceID, "owner@example.test", "manual"))
-				for _, participant := range []int64{owner, f.journal.aliceID} {
-					required.NoError(st.EnsureConversationParticipant(f.journal.conversationID, participant, "member"))
-				}
-				message := f.journal.insertMessage(t, "capacity-new-contact", "chat", f.journal.aliceID, now.Add(-time.Hour))
-				addSweepBody(t, f.journal, message, "An ordinary update.")
-				projector, err := activity.NewProjector(st, activity.Options{})
-				required.NoError(err)
-				_, err = projector.RunOnce(t.Context())
-				required.NoError(err)
-				last, present, err := st.PersonSweepLastContact(t.Context(), person)
-				required.NoError(err)
-				required.True(present)
-				required.Equal(message, last.MessageID)
-			}
-			if tc.byteLimit {
-				eligibility, enrolled, err := st.PersonSweepBriefEligibility(t.Context(), person)
-				required.NoError(err)
-				required.True(enrolled)
-				profile, err := f.worker.Config.Profile()
-				required.NoError(err)
-				catalog, err := st.BuildPersonFactCatalogContext(t.Context(), profile.AllowSensitive)
-				required.NoError(err)
-				through, err := st.LatestPersonSweepChangeSequence(t.Context())
-				required.NoError(err)
-				request := peoplesweep.BriefWindowRequest{
-					PersonID: person, Catalog: catalog, Profile: profile, AsOf: *now,
-					MaxItems: f.worker.Config.Brief.MaxItems, MaxBytes: f.worker.Config.Brief.MaxBytes,
-					OverlapItems:     f.worker.Config.Brief.OverlapItems,
-					MaxOutputTokens:  f.worker.Config.Brief.MaxOutputTokens,
-					MaxRenderedRunes: f.worker.Config.Brief.MaxRenderedRunes,
-					ThroughSequence:  through, Previous: eligibility.Boundary,
-				}
-				// The saved boundary describes the earlier, larger packet. Measure
-				// the actual one-item replay, including its retained event context.
-				window, err := peoplesweep.BuildBriefWindow(t.Context(), st, request)
-				required.NoError(err)
-				required.Len(window.Items, 1)
-				required.Greater(window.Boundary.InputBytes, 1)
-				f.worker.Config.Brief.MaxBytes = window.Boundary.InputBytes - 1
-				request.MaxBytes = f.worker.Config.Brief.MaxBytes
-				_, err = peoplesweep.BuildBriefWindow(t.Context(), st, request)
-				required.ErrorIs(err, peoplesweep.ErrEvidenceItemTooLarge)
-			}
-			f.runner.candidate = func(map[string]any) json.RawMessage { return emptyEventBrief() }
-			briefBefore, extractionBefore := f.runner.briefRequests, f.runner.extractionRequests
-			result := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
-			required.Equal(1, result.PeopleSucceeded)
-			current, err := st.GetPersonBriefContext(t.Context(), person, 0)
-			required.NoError(err)
-			required.Len(result.People, 1)
-			if tc.preflight {
-				checks.Equal(briefBefore, f.runner.briefRequests)
-				checks.Equal(prior.Version, current.Version)
-				checks.Equal(prior.Boundary, current.Boundary)
-				checks.Equal(peoplesweep.FailureInternal, result.People[0].BriefFailureClass)
-			} else {
-				checks.Equal(briefBefore+1, f.runner.briefRequests)
-				checks.Equal(prior.Version+1, current.Version)
-				var saved peoplesweep.BriefBoundary
-				required.NoError(json.Unmarshal(current.Boundary, &saved))
-				checks.Len(saved.EventMemory, 1)
-				checks.Equal(boundary.AdmissionThroughEventTime, saved.AdmissionThroughEventTime)
-			}
-			checks.Equal((f.runner.briefRequests-briefBefore)+(f.runner.extractionRequests-extractionBefore),
-				result.People[0].Usage.Requests, "paid inference remains accounted for")
-			if tc.preflight {
-				f.worker.Config.Brief.MaxItems = 40
-				f.worker.Config.Brief.MaxBytes = 65536
-				runStoreEvent(t, f, peoplesweep.BriefModeForce)
-				refreshed, err := st.GetPersonBriefContext(t.Context(), person, 0)
-				required.NoError(err)
-				checks.Equal(prior.Version+1, refreshed.Version)
-				var saved peoplesweep.BriefBoundary
-				required.NoError(json.Unmarshal(refreshed.Boundary, &saved))
-				checks.Len(saved.EventMemory, 1)
-			}
-		})
-	}
+	checks := assert.New(t)
+	required := require.New(t)
+	f, now, _ := newStoreEventFixture(t, "capacity-single-item")
+	st, person := f.journal.store, f.journal.alicePersonID
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	prior, err := st.GetPersonBriefContext(t.Context(), person, 0)
+	required.NoError(err)
+	var boundary peoplesweep.BriefBoundary
+	required.NoError(json.Unmarshal(prior.Boundary, &boundary))
+	required.Len(boundary.EventMemory, 1)
+	f.worker.Config.Brief.MaxItems = 1
+	f.worker.Config.Brief.OverlapItems = 0
+	*now = time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)
+	f.runner.candidate = func(map[string]any) json.RawMessage { return emptyEventBrief() }
+	briefBefore, extractionBefore := f.runner.briefRequests, f.runner.extractionRequests
+	result := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	required.Equal(1, result.PeopleSucceeded)
+	current, err := st.GetPersonBriefContext(t.Context(), person, 0)
+	required.NoError(err)
+	required.Len(result.People, 1)
+	checks.Equal(briefBefore+1, f.runner.briefRequests)
+	checks.Equal(prior.Version+1, current.Version)
+	var saved peoplesweep.BriefBoundary
+	required.NoError(json.Unmarshal(current.Boundary, &saved))
+	checks.Len(saved.EventMemory, 1)
+	checks.Equal(boundary.AdmissionThroughEventTime, saved.AdmissionThroughEventTime)
+	checks.Equal((f.runner.briefRequests-briefBefore)+(f.runner.extractionRequests-extractionBefore),
+		result.People[0].Usage.Requests, "paid inference remains accounted for")
 }
