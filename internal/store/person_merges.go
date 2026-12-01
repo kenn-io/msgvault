@@ -2659,17 +2659,19 @@ func personInstructionMoveMarkerReversedTx(
 	return reversed, nil
 }
 
+// personInstructionOwnerDecisionOrderTx also reports whether the selected events
+// contain an owner decision, independently of the confirmed_at fallback.
 func personInstructionOwnerDecisionOrderTx(
-	ctx context.Context, tx *loggedTx, instruction PersonInstruction,
-) (personInstructionOwnerDecisionOrder, error) {
+	ctx context.Context, tx *loggedTx, instruction PersonInstruction, afterEventID int64,
+) (personInstructionOwnerDecisionOrder, bool, error) {
 	var order personInstructionOwnerDecisionOrder
 	hasOrder := false
 	rows, err := tx.QueryContext(ctx, `SELECT id,action,created_at,detail_json
 		FROM person_instruction_events
-		WHERE instruction_id=? AND action IN ('propose','edit','confirm','unsure','merge_moved','split_moved')
-		ORDER BY id DESC`, instruction.ID)
+		WHERE instruction_id=? AND id>? AND action IN ('propose','edit','confirm','unsure','merge_moved','split_moved')
+		ORDER BY id DESC`, instruction.ID, afterEventID)
 	if err != nil {
-		return order, fmt.Errorf("read person instruction owner decision order: %w", err)
+		return order, false, fmt.Errorf("read person instruction owner decision order: %w", err)
 	}
 	type decisionEvent struct {
 		id        int64
@@ -2682,28 +2684,28 @@ func personInstructionOwnerDecisionOrderTx(
 		var event decisionEvent
 		if err := rows.Scan(&event.id, &event.action, &event.createdAt, &event.detail); err != nil {
 			_ = rows.Close()
-			return order, fmt.Errorf("scan person instruction decision history: %w", err)
+			return order, false, fmt.Errorf("scan person instruction decision history: %w", err)
 		}
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return order, fmt.Errorf("iterate person instruction decision history: %w", err)
+		return order, false, fmt.Errorf("iterate person instruction decision history: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return order, fmt.Errorf("close person instruction decision history: %w", err)
+		return order, false, fmt.Errorf("close person instruction decision history: %w", err)
 	}
 	for _, event := range events {
 		if event.action == string(personfacts.InstructionActionMergeMoved) ||
 			event.action == string(personfacts.InstructionActionSplitMoved) {
 			var mergeDetail personInstructionMergeEventDetail
 			if err := decodePersonInstructionMoveDetail(event.detail, &mergeDetail); err != nil {
-				return order, fmt.Errorf("decode person instruction move decision history: %w", err)
+				return order, false, fmt.Errorf("decode person instruction move decision history: %w", err)
 			}
 			if mergeDetail.Collision && mergeDetail.LifecycleDecisionOrder != nil {
 				reversed, err := personInstructionMoveMarkerReversedTx(ctx, tx, instruction.ID, mergeDetail)
 				if err != nil {
-					return order, fmt.Errorf("check person instruction decision marker reversal: %w", err)
+					return order, false, fmt.Errorf("check person instruction decision marker reversal: %w", err)
 				}
 				if reversed {
 					continue
@@ -2732,7 +2734,7 @@ func personInstructionOwnerDecisionOrderTx(
 	if instruction.ConfirmedAt != nil && (!hasOrder || instruction.ConfirmedAt.After(order.decidedAt)) {
 		order.decidedAt = *instruction.ConfirmedAt
 	}
-	return order, nil
+	return order, hasOrder, nil
 }
 
 func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, mergeID, survivorID, absorbedID int64) error {
@@ -2763,11 +2765,11 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 		detail := map[string]any{"version": personInstructionMoveDetailVersion, "absorbed_instruction_id": row.ID, "collision": false}
 		if existing, ok := live[row.InstructionKey]; ok && row.Status == personfacts.InstructionStatusActive {
 			source, sourceName := existing, "survivor"
-			absorbedDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, row)
+			absorbedDecision, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, row, 0)
 			if err != nil {
 				return fmt.Errorf("read absorbed instruction owner decision order: %w", err)
 			}
-			survivorDecision, err := personInstructionOwnerDecisionOrderTx(ctx, tx, existing)
+			survivorDecision, _, err := personInstructionOwnerDecisionOrderTx(ctx, tx, existing, 0)
 			if err != nil {
 				return fmt.Errorf("read survivor instruction owner decision order: %w", err)
 			}
