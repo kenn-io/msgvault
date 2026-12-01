@@ -111,8 +111,11 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     await fireEvent.click(await screen.findByText('250 items failed'));
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
+    const header = screen.getByText('250 items failed').closest('summary');
+    expect(header?.textContent).toContain('1–1 of 250');
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('second');
+    expect(header?.textContent).toContain('101–101 of 250');
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('third');
     await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
