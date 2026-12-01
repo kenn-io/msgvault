@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,7 @@ func TestEventsListPropagatesBackendFailure(t *testing.T) {
 		{"verification limit", "events/subscribe", &mcpevents.Error{Code: mcpevents.ResourceExhausted, Reason: "verification"}, "verification", mcpevents.ResourceExhausted, http.StatusOK},
 		{"unsupported", "events/subscribe", &mcpevents.Error{Code: mcpevents.Unsupported, Reason: "delivery"}, "delivery", mcpevents.Unsupported, http.StatusOK},
 		{"callback", "events/subscribe", &mcpevents.Error{Code: mcpevents.CallbackEndpoint, Reason: "challenge_failed"}, "challenge_failed", mcpevents.CallbackEndpoint, http.StatusOK},
+		{"permission", "events/subscribe", &mcpevents.Error{Code: mcpevents.Forbidden, Reason: "permission_denied"}, "permission_denied", mcpevents.Forbidden, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -115,18 +117,6 @@ type eventListResult struct {
 
 	Events []mcpevents.MCPEventsDefinition `json:"events"`
 }
-type eventSubscribeParams struct {
-	sdkmcp.ParamsBase
-
-	Name      string                       `json:"name"`
-	Arguments mcpevents.MCPEventsArguments `json:"arguments"`
-	Delivery  mcpevents.MCPEventsDelivery  `json:"delivery"`
-}
-type eventSubscribeResult struct {
-	sdkmcp.ResultBase
-
-	ID string `json:"id"`
-}
 
 func TestEventsStdioAndModernHTTP(t *testing.T) {
 	assert := assert.New(t)
@@ -158,30 +148,33 @@ func TestEventsStdioAndModernHTTP(t *testing.T) {
 			assert.Equal(int64(1), backend.unsubscribe.Arguments.SourceID)
 		}
 	}
-	ct, st := sdkmcp.NewInMemoryTransports()
-	server, err := newMCPServer(opts, true).Connect(t.Context(), st, nil)
-	require.NoError(err)
-	t.Cleanup(func() { _ = server.Close() })
-	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test", Version: "1"}, nil)
-	require.NoError(sdkmcp.AddSendingCustomMethod[*eventListParams, *eventListResult](client, "events/list"))
-	require.NoError(sdkmcp.AddSendingCustomMethod[*eventSubscribeParams, *eventSubscribeResult](client, "events/subscribe"))
-	require.NoError(sdkmcp.AddSendingCustomMethod[*eventSubscribeParams, *eventSubscribeResult](client, "events/unsubscribe"))
-	session, err := client.Connect(t.Context(), ct, nil)
-	require.NoError(err)
-	t.Cleanup(func() { _ = session.Close() })
-	list, err := sdkmcp.CallCustomMethod[*eventListParams, *eventListResult](t.Context(), session, "events/list", &eventListParams{})
-	require.NoError(err)
-	require.Len(list.Events, 1)
-	assert.Equal(mcpevents.Name, list.Events[0].Name)
-	params := &eventSubscribeParams{Name: mcpevents.Name, Arguments: mcpevents.MCPEventsArguments{SourceID: 1}, Delivery: delivery}
-	result, err := sdkmcp.CallCustomMethod[*eventSubscribeParams, *eventSubscribeResult](t.Context(), session, "events/subscribe", params)
-	require.NoError(err)
-	assert.Equal("fixture", result.ID)
-	backend.unsubscribe = mcpevents.MCPEventsUnsubscribeRequest{}
-	params.Delivery.Secret = ""
-	_, err = sdkmcp.CallCustomMethod[*eventSubscribeParams, *eventSubscribeResult](t.Context(), session, "events/unsubscribe", params)
-	require.NoError(err)
-	assert.Equal(int64(1), backend.unsubscribe.Arguments.SourceID)
+	for _, delegated := range []bool{false, true} {
+		peer := newTask5RawStdioPeer(t, ServeOptions{Events: backend, DelegatedOnly: delegated})
+		for _, tc := range []struct {
+			method string
+			params map[string]any
+		}{
+			{"events/list", map[string]any{}},
+			{"events/subscribe", map[string]any{"name": mcpevents.Name, "arguments": map[string]any{"source_id": 1}, "delivery": delivery}},
+			{"events/unsubscribe", map[string]any{"name": mcpevents.Name, "arguments": map[string]any{"source_id": 1}, "delivery": map[string]any{"mode": "webhook", "url": delivery.URL}}},
+		} {
+			tc.params["_meta"] = modernRequestMeta()
+			raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": tc.method, "params": tc.params})
+			require.NoError(err)
+			response := peer.call(t, string(raw))
+			require.Nil(response.Error)
+			assert.Equal("complete", response.Result["resultType"])
+			if tc.method == "events/list" {
+				assert.Len(response.Result["events"], 1)
+			}
+			if tc.method == "events/subscribe" {
+				assert.Equal("fixture", response.Result["id"])
+			}
+			if tc.method == "events/unsubscribe" {
+				assert.Equal(int64(1), backend.unsubscribe.Arguments.SourceID)
+			}
+		}
+	}
 }
 
 func TestEventsHTTPWriteAdmission(t *testing.T) {
@@ -256,6 +249,27 @@ func TestEventsLegacyAndDelegatedDoNotReachBackend(t *testing.T) {
 	}
 }
 
+func TestDelegatedHTTPEventsDoNotReachBackend(t *testing.T) {
+	backend := &eventTestBackend{}
+	h, closeHandler := NewHTTPHandler(ServeOptions{Events: backend, DelegatedOnly: true}, HTTPOptions{})
+	defer closeHandler()
+	body := `{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("Mcp-Protocol-Version", modernProtocolVersion)
+	r.Header.Set("Mcp-Method", "events/list")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	assert.Contains(t, w.Body.String(), `"code":-32601`)
+	assert.Zero(t, backend.calls)
+	httpDiscovery := rawModernCall(t, ServeOptions{Events: &eventTestBackend{}, DelegatedOnly: true}, HTTPOptions{APIKey: "fixture-key"}, "server/discover", nil)
+	require.Nil(t, httpDiscovery.Error)
+	httpCaps, ok := httpDiscovery.Result["capabilities"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, httpCaps, "extensions")
+}
+
 func TestEventsDiscoveryAndLegacyWire(t *testing.T) {
 	for _, requested := range []string{"2025-11-25", "2026-07-28"} {
 		t.Run(requested, func(t *testing.T) {
@@ -289,6 +303,13 @@ func TestEventsDiscoveryAndLegacyWire(t *testing.T) {
 	assert.NotContains(t, modernCaps, "events")
 	assert.Contains(t, modernCaps["extensions"], "io.modelcontextprotocol/events")
 	assert.Equal(t, "complete", discover.Result["resultType"])
+
+	delegated := newTask5RawStdioPeer(t, ServeOptions{Events: &eventTestBackend{}, DelegatedOnly: true})
+	initDelegated := delegated.call(t, `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"}}}}`)
+	require.Nil(t, initDelegated.Error)
+	delegatedCaps, ok := initDelegated.Result["capabilities"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, delegatedCaps["extensions"], "io.modelcontextprotocol/events")
 }
 
 func TestEventsDeliveryStatusUsesSEPCategories(t *testing.T) {

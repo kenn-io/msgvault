@@ -50,7 +50,12 @@ modern discovery and per-request metadata. Enable `[mcp_events]` in the daemon
 first. For HTTP, Events discovery and mutations require `/mcp/writes` with
 `--mcp-allow-writes`, or `--http-allow-writes` on standalone `msgvault mcp
 --http`. Stdio Events methods are protocol methods and do not use tool
-elicitation. Delegated agent tokens cannot subscribe. HTTP clients send
+elicitation. Delegated agent tokens with `search.read` can subscribe over stdio within
+their grant. A source must be granted; a person must be visible in at least one
+granted source at subscription time. Each grant may hold up to four active
+subscriptions, within the shared limit of 32 configured wake-ups and
+subscriptions. Subscriptions end when the grant expires, is revoked, or the
+daemon restarts. Later reads stay within granted sources. HTTP clients send
 `Mcp-Method` and, for subscribe and unsubscribe, `Mcp-Name` equal to the event
 name.
 
@@ -64,7 +69,7 @@ is clamped to one minute through 30 days, and null selects 30 days. Refreshing
 with the same event, arguments and URL replaces the secret and lease while
 keeping the saved position. After a default restore, refresh the secret to resume; a backup with `--include-tokens` restores it. After any refresh, read `list_changes` from your own cursor to catch up. `events/unsubscribe` uses the same identity.
 
-Callback URLs must use HTTPS on port 443 or 8443 and pass the wakeup destination safety checks. An unverified callback receives a signed HTTP POST with JSON body `{"type":"verification","challenge":"..."}`. The receiver must verify its Standard Webhooks signature using the subscription secret and return a successful 2xx JSON response containing the same `challenge` value, for example `{"challenge":"..."}`. The response body must be at most 4096 bytes. A callback that cannot confirm the challenge returns `-32027`. Verification is reused for the same owner and URL for up to one hour; after a restart, the next subscribe verifies again.
+Callback URLs must use HTTPS on port 443 or 8443 and pass the wakeup destination safety checks. An unverified callback receives a signed HTTP POST with JSON body `{"type":"verification","challenge":"..."}`. The receiver must verify its Standard Webhooks signature using the subscription secret and return a successful 2xx JSON response containing the same `challenge` value, for example `{"challenge":"..."}`. The response body must be at most 4096 bytes. A callback that cannot confirm the challenge returns `-32027`. Verification is reused for the same owner or grant and URL for up to one hour; after a restart, the next subscribe verifies again.
 
 Subscribe accepts but ignores `cursor` and `maxAgeMs`; then read `list_changes` once from your own cursor to catch up.
 Each signed ping names the subscription in its data and has a null cursor. Verify
@@ -1252,14 +1257,14 @@ and newer rejects numbers outside the float64 range, such as `1e400`. Listings a
 1 MiB are refused; pass `slug` and `ordinal` to read one value, or use `history: false` to omit history.
 
 Enable only the write categories your assistant session needs. The HTTP
-write flag controls tools. Native Events subscription management uses owner
-access and persists callback registrations and credentials; subscribing also
+write flag controls tools. Native Events subscription management is available to owners and delegated
+stdio clients with `search.read` and persists callback registrations and credentials; subscribing also
 requires the daemon Events opt-in.
 
 | Writes | Stdio | HTTP |
 |---|---|---|
 | Native email tag edits, Saved View management, attachment export, deletion staging, and drafts | Available by default | `--http-allow-writes` |
-| Native Events subscribe and unsubscribe | Owner access; subscribe requires daemon opt-in | Owner access and `--http-allow-writes`; subscribe requires daemon opt-in |
+| Native Events subscribe and unsubscribe | Owner access or delegated `search.read`; subscribe requires daemon opt-in | Owner access and `--http-allow-writes`; subscribe requires daemon opt-in |
 | Person promotion, display names, and Notes | `--allow-profile-writes` | `--http-allow-writes --allow-profile-writes` |
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |

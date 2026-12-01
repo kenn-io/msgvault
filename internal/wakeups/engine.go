@@ -15,10 +15,12 @@ import (
 	"slices"
 	"time"
 
+	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/changefeed"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -26,6 +28,9 @@ type Subscription struct {
 	Name, URL          string
 	StateKey           string
 	Native             bool
+	Terminated         bool
+	GrantID            string
+	Grants             *agentgrant.Registry
 	Expires            time.Time
 	Secret             []byte
 	PreviousSecret     []byte
@@ -43,6 +48,8 @@ type Store interface {
 	AdvanceWakeupStateKey(ctx context.Context, key string, before []byte, after store.WakeupState) (bool, error)
 	ListChangedMessages(ctx context.Context, cursor store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error)
 	ArchiveUIDContext(ctx context.Context) (string, error)
+	BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
+	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 }
 
 // Engine holds no delivery state; the archive stores the position and backoff.
@@ -213,6 +220,14 @@ func (e *Engine) RunPass(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if sub.Terminated {
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err == nil {
+				body := []byte(`{"type":"terminated","error":{"code":-32024,"message":"Forbidden","data":{"reason":"Access revoked"}}}`)
+				sub.Client.request(ctx, sub.URL, "msg_terminated_"+hex.EncodeToString(nonce[:]), sub.Name, sub.Secret, body, false)
+			}
+			continue
+		}
 		logStoreError := func(err error) {
 			if category := StoreErrorCategory(err); category != "" {
 				logger.Warn("wakeup store step failed", "name", sub.Name, "category", category)
@@ -225,6 +240,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 		var matches []store.ChangedMessage
 		var uid string
 		var ready bool
+		var scannedSources []int64
 		recordFailure := func(category string) {
 			if sub.Native && category != "" {
 				state.LastError = category
@@ -291,21 +307,52 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				}
 				return e.initializeMissing(ctx, sub.Name, &head)
 			}
+			readCtx := ctx
+			releaseRead := func() {}
+			if sub.GrantID != "" {
+				grant, ok := sub.Grants.LookupID(sub.GrantID, agentgrant.PermissionSearchRead)
+				if !ok {
+					return nil
+				}
+				readCtx, releaseRead, err = e.Store.BeginChangedMessagesReadSnapshotContext(ctx)
+				if err != nil {
+					return err
+				}
+				defer releaseRead()
+				sources, err := e.Store.ListSourcesContext(readCtx, "")
+				if err != nil {
+					return err
+				}
+				ids := make([]int64, 0)
+				for _, source := range sources {
+					if grant.MatchesSource(agentgrant.SourceRef{Type: source.SourceType, Identifier: source.Identifier}) {
+						ids = append(ids, source.ID)
+					}
+				}
+				slices.Sort(ids)
+				scannedSources = ids
+				readCtx = sourcescope.WithSourceIDs(readCtx, ids)
+			}
 			uid, err = e.Store.ArchiveUIDContext(ctx)
 			if err != nil {
 				return err
 			}
 			var ok bool
-			page, ok = pages[since]
+			if sub.GrantID == "" {
+				page, ok = pages[since]
+			}
 			if !ok {
-				page, err = e.Store.ListChangedMessages(ctx, since, changefeed.ScanBudget+1)
+				page, err = e.Store.ListChangedMessages(readCtx, since, changefeed.ScanBudget+1)
 				if err != nil {
 					return err
 				}
-				pages[since] = page
+				if sub.GrantID == "" {
+					pages[since] = page
+				}
 			}
-			filter, err := changefeed.ResolveFilter(ctx, e.Store, sub.Filter)
+			filter, err := changefeed.ResolveFilter(readCtx, e.Store, sub.Filter)
 			if err != nil {
+				releaseRead()
 				if !errors.Is(err, store.ErrPersonNotFound) && !errors.Is(err, resolver.ErrEmptyPopulation) {
 					return err
 				}
@@ -322,6 +369,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				state.LastError = ""
 				state.FailedSince = nil
 			}
+			releaseRead()
 			rows, position, _ := changefeed.Scan(page, since, filter, changefeed.ScanBudget)
 			next = position
 			for _, row := range rows {
@@ -330,7 +378,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				}
 			}
 			if len(matches) == 0 && state.Failures == 0 {
-				moved := len(page.Messages) > 0 || (!page.CompleteThrough.IsZero() && since.At().After(page.ServerTime))
+				moved := len(page.Messages) > 0 || (!page.CompleteThrough.IsZero() && since.At().After(page.ServerTime)) || (sub.GrantID != "" && next != since)
 				if moved {
 					skipTo(next)
 				}
@@ -409,11 +457,40 @@ func (e *Engine) RunPass(ctx context.Context) error {
 			logger.Warn("wakeup failed", "name", sub.Name, "category", "invalid_callback")
 			continue
 		}
+		if sub.GrantID != "" {
+			live := false
+			err = e.GatedSetup(ctx, func() error {
+				grant, ok := sub.Grants.LookupID(sub.GrantID, agentgrant.PermissionSearchRead)
+				if !ok {
+					return nil
+				}
+				sources, err := e.Store.ListSourcesContext(ctx, "")
+				if err != nil {
+					return err
+				}
+				ids := make([]int64, 0, len(sources))
+				for _, source := range sources {
+					if grant.MatchesSource(agentgrant.SourceRef{Type: source.SourceType, Identifier: source.Identifier}) {
+						ids = append(ids, source.ID)
+					}
+				}
+				slices.Sort(ids)
+				live = slices.Equal(scannedSources, ids)
+				return nil
+			})
+			if err != nil || !live {
+				continue
+			}
+		}
+		if !sub.Expires.IsZero() && !e.now().Before(sub.Expires) {
+			continue
+		}
 		var previous []byte
 		if e.now().Before(sub.PreviousUntil) {
 			previous = sub.PreviousSecret
 		}
 		category, status, _ := sub.Client.request(ctx, sub.URL, id, subscriptionID, sub.Secret, body, false, previous)
+
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

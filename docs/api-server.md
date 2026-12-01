@@ -27,17 +27,18 @@ browser login, secure remote deployment, search states, and keyboard controls.
 
 Connect AI assistants through the [native MCP endpoints](usage/chat.md#native-daemon-endpoints).
 
-### Owner MCP Events
+### MCP Events
 
-API schema 5.35 adds owner-only `GET /api/v1/mcp-events/list`,
+API schema 5.35 adds owner `GET /api/v1/mcp-events/list`,
 `POST /api/v1/mcp-events/subscribe` and `POST /api/v1/mcp-events/unsubscribe`.
 The list reports whether Events are enabled. The POST routes use the MCP
 Events subscription shape; they accept one person or source and a public HTTPS
 webhook. Mutation errors contain `code` and `reason`; middleware errors contain
-`error` and `message`, including rate-limit responses. Agent-grant and
-remote-client credentials cannot use these routes. For MCP over HTTP, Events
-discovery and mutations require `/mcp/writes` with `--mcp-allow-writes`, or
-`--http-allow-writes` on standalone MCP HTTP.
+`error` and `message`, including rate-limit responses. Schema 5.36 admits
+agent grants with `search.read` within their sources; remote-client credentials
+cannot use these routes. For MCP over HTTP, Events discovery and mutations
+require `/mcp/writes` with `--mcp-allow-writes`, or `--http-allow-writes` on
+standalone MCP HTTP.
 See [MCP Events](usage/chat.md#mcp-events) for leases and delivery semantics.
 
 ### Person fact decisions
@@ -192,7 +193,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.35.0**.
+it is separate from the binary release version. The current schema is **5.36.0**.
+
+Schema 5.36.0 admits delegated MCP Events within agent grants.
 
 Schema 5.35.0 adds delegated message change feed reads and owner MCP Events subscription routes.
 

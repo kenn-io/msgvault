@@ -2,6 +2,7 @@ package wakeups
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	Assert "github.com/stretchr/testify/assert"   //nolint:importas // Keep constructors available in nested test scopes.
 	Require "github.com/stretchr/testify/require" //nolint:importas // Keep constructors available in nested test scopes.
+	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/changefeed"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -319,6 +321,110 @@ func TestNativeSuccessfulDeliveryClearsFailureStatus(t *testing.T) {
 	assert.Nil(state.FailedSince)
 }
 
+func stampGrantMessage(t *testing.T, st *store.Store, id int64, stamp time.Time) {
+	t.Helper()
+	var value any = stamp
+	if !st.IsPostgreSQL() {
+		value = stamp.Format(store.SQLiteTimestampLayout)
+	}
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET content_changed_at=? WHERE id=?`), value, id)
+	Require.NoError(t, err)
+}
+
+// An empty scoped page advances before a later permitted message arrives.
+func TestGrantEmptyPageAdvancesBeforeNewSourceMessage(t *testing.T) {
+	require := Require.New(t)
+	assert := Assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	now := time.Now().UTC()
+	allowed, err := st.GetOrCreateSource("gmail", "allowed@example.test")
+	require.NoError(err)
+	outside, err := st.GetOrCreateSource("gmail", "outside@example.test")
+	require.NoError(err)
+	participant, err := st.EnsureParticipant("person@example.test", "Person", "example.test")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipant(participant)
+	require.NoError(err)
+	conv, err := st.EnsureConversationWithType(outside.ID, "outside", "email_thread", "Outside")
+	require.NoError(err)
+	id, err := st.UpsertMessage(&store.Message{SourceID: outside.ID, SourceMessageID: "outside", ConversationID: conv, MessageType: "email", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: now, Valid: true}})
+	require.NoError(err)
+	stampGrantMessage(t, st, id, now.Add(-time.Minute))
+	start := now.Add(-time.Hour)
+	for _, name := range []string{"owner", "grant"} {
+		ok, err := st.AdvanceWakeupStateKey(ctx, store.MCPEventsPositionKey(name), nil, store.WakeupState{At: start})
+		require.NoError(err)
+		require.True(ok)
+	}
+	registry := agentgrant.NewRegistry()
+	grantID, _, _, err := registry.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: allowed.ID, Type: allowed.SourceType, Identifier: allowed.Identifier}}, time.Time{})
+	require.NoError(err)
+	var deliveries []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deliveries = append(deliveries, r.Header.Get("X-Mcp-Subscription-Id"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	makeSub := func(name string) Subscription {
+		return Subscription{Name: name, StateKey: store.MCPEventsPositionKey(name), Native: true, URL: "https://example.com/hook", Secret: []byte(strings.Repeat("a", 32)), Filter: changefeed.Filter{PersonID: person.ID}, MaxMessageAge: 72 * time.Hour, Client: testWebhookClient(t, server)}
+	}
+	owner, delegated := makeSub("owner"), makeSub("grant")
+	delegated.GrantID, delegated.Grants = grantID, registry
+	engine := Engine{Store: st, Subscriptions: []Subscription{owner, delegated}, Now: func() time.Time { return now }}
+	require.NoError(engine.RunPass(ctx))
+	assert.Equal([]string{"owner"}, deliveries)
+	state, _, err := st.LoadWakeupStateKey(ctx, store.MCPEventsPositionKey("grant"))
+	require.NoError(err)
+	assert.True(state.At.After(start))
+	conv, err = st.EnsureConversationWithType(allowed.ID, "allowed", "email_thread", "Allowed")
+	require.NoError(err)
+	_, err = st.UpsertMessage(&store.Message{SourceID: allowed.ID, SourceMessageID: "allowed", ConversationID: conv, MessageType: "email", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: now, Valid: true}})
+	require.NoError(err)
+	require.NoError(engine.RunPass(ctx))
+	assert.Contains(deliveries, "grant")
+}
+
+func TestGrantRevokedAfterScanDoesNotSend(t *testing.T) {
+	require := Require.New(t)
+	assert := Assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	now := time.Now().UTC()
+	src, err := st.GetOrCreateSource("gmail", "revoked@example.test")
+	require.NoError(err)
+	conv, err := st.EnsureConversationWithType(src.ID, "revoked", "email_thread", "Fixture")
+	require.NoError(err)
+	id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, SourceMessageID: "message", ConversationID: conv, MessageType: "email", SentAt: sql.NullTime{Time: now, Valid: true}})
+	require.NoError(err)
+	stampGrantMessage(t, st, id, now.Add(-time.Minute))
+	key := store.MCPEventsPositionKey("grant")
+	ok, err := st.AdvanceWakeupStateKey(ctx, key, nil, store.WakeupState{At: now.Add(-time.Hour)})
+	require.NoError(err)
+	require.True(ok)
+	registry := agentgrant.NewRegistry()
+	grantID, _, _, err := registry.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+	require.NoError(err)
+	var sends int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { sends++; w.WriteHeader(http.StatusNoContent) }))
+	defer server.Close()
+	sub := Subscription{Name: "grant", StateKey: key, Native: true, GrantID: grantID, Grants: registry, URL: "https://example.com/hook", Secret: []byte(strings.Repeat("a", 32)), Filter: changefeed.Filter{SourceIDs: []int64{src.ID}}, MaxMessageAge: 72 * time.Hour, Client: testWebhookClient(t, server)}
+	var scanState store.WakeupState
+	var scanErr error
+	engine := Engine{Store: st, Subscriptions: []Subscription{sub}, Now: func() time.Time { return now }, Gate: func(context.Context) (func(), bool) {
+		return func() {
+			scanState, _, scanErr = st.LoadWakeupStateKey(ctx, key)
+			if scanState.NativeDelivery != nil {
+				registry.Revoke(grantID)
+			}
+		}, true
+	}}
+	require.NoError(engine.RunPass(ctx))
+	require.NoError(scanErr)
+	require.NotNil(scanState.NativeDelivery)
+	assert.Zero(sends)
+}
+
 func TestNativeRetryKeepsDeliveryIdentityWhenFeedAdvances(t *testing.T) {
 	require := Require.New(t)
 	assert := Assert.New(t)
@@ -367,6 +473,42 @@ func TestNativeRetryKeepsDeliveryIdentityWhenFeedAdvances(t *testing.T) {
 	require.NoError(engine.RunPass(t.Context()))
 	require.Len(ids, 3)
 	assert.NotEqual(ids[0], ids[2])
+}
+
+func TestRevokedSubscriptionSendsSignedTermination(t *testing.T) {
+	require := Require.New(t)
+	assert := Assert.New(t)
+	var body struct {
+		Type  string `json:"type"`
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	var subscription, signature, webhookID string
+	var decodeErr error
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decodeErr = json.NewDecoder(r.Body).Decode(&body)
+		if decodeErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		subscription = r.Header.Get("X-Mcp-Subscription-Id")
+		signature = r.Header.Get("Webhook-Signature")
+		webhookID = r.Header.Get("Webhook-Id")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	sub := testSubscription(t, "stable-id", server, changefeed.Filter{})
+	sub.Native, sub.Terminated = true, true
+	engine := Engine{Subscriptions: []Subscription{sub}}
+	require.NoError(engine.RunPass(t.Context()))
+	require.NoError(decodeErr)
+	assert.Equal("stable-id", subscription)
+	assert.NotEmpty(signature)
+	assert.True(strings.HasPrefix(webhookID, "msg_terminated_"))
+	assert.Equal("terminated", body.Type)
+	require.NotNil(body.Error)
+	assert.Equal(-32024, body.Error.Code)
 }
 
 func TestNativeRotationDuringFifthAttemptRetriesOnce(t *testing.T) {

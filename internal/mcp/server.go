@@ -455,7 +455,7 @@ func newMCPServerWithPolicy(
 		confirmation = confirmationConfigs[0]
 	}
 	capabilities := &sdkmcp.ServerCapabilities{Tools: &sdkmcp.ToolCapabilities{}}
-	if opts.Events != nil && allowWrites && !opts.DelegatedOnly && !opts.legacyHTTP {
+	if opts.Events != nil && allowWrites && !opts.legacyHTTP {
 		capabilities.AddExtension("io.modelcontextprotocol/events", nil)
 	}
 	instructions := archiveSafetyInstructions + " " + decisionMemoryInstructions + " Use returned web_url values when linking to archived messages."
@@ -545,7 +545,7 @@ func newMCPServerWithPolicy(
 		}
 	}
 
-	if opts.Events != nil && allowWrites && !opts.DelegatedOnly && !opts.legacyHTTP {
+	if opts.Events != nil && allowWrites && !opts.legacyHTTP {
 		registerNativeEvents(s, opts.Events, allowWrites)
 	}
 	return s
@@ -647,7 +647,7 @@ func NewHTTPHandler(opts ServeOptions, httpOpts HTTPOptions) (http.Handler, func
 }
 
 func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *invocationPolicy, daemonAuthenticated bool) (http.Handler, func()) {
-	if !daemonAuthenticated && httpOpts.APIKey == "" {
+	if opts.DelegatedOnly || (!daemonAuthenticated && httpOpts.APIKey == "") {
 		opts.Events = nil
 	}
 	if opts.downloads == nil {

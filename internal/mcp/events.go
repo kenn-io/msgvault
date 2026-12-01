@@ -99,12 +99,14 @@ func rpcEventError(err error, mode ...string) error {
 		name = "InvalidParams"
 	case mcpevents.NotFound:
 		name = "NotFound"
+	case mcpevents.Forbidden:
+		name = "Forbidden"
+	case mcpevents.CallbackEndpoint:
+		name = "CallbackEndpointError"
 	case mcpevents.ResourceExhausted:
 		name = "ResourceExhausted"
 	case mcpevents.Unsupported:
 		name = "Unsupported"
-	case mcpevents.CallbackEndpoint:
-		name = "CallbackEndpointError"
 	case mcpevents.Unavailable:
 	default:
 		e.Code = mcpevents.Unavailable
