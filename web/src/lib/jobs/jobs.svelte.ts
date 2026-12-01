@@ -1,5 +1,5 @@
 import { untrack } from 'svelte';
-import { getHealth, listSourceStatus } from '../api/generated/api/api';
+import { listSourceStatus } from '../api/generated/api/api';
 import type { OperationLaneStatus, SourceStatus } from '../api/generated/models';
 import type { APIClient } from '../api/client';
 import type { OperationsController } from '../operations/controller.svelte';
@@ -53,16 +53,15 @@ export class JobsStore {
     this.#controller?.abort();
     const controller = (this.#controller = new AbortController());
     const options = { ...this.#client, signal: controller.signal };
-    const [sources, health] = await Promise.all([
+    const [sources] = await Promise.all([
       listSourceStatus(undefined, options).catch(() => undefined),
-      getHealth(options).catch(() => undefined),
       this.#operations.refreshStatus(supersede),
     ]);
     if (this.#controller !== controller) return;
     if (!controller.signal.aborted) {
       if (sources?.data) this.#sources = sources.data.sources;
       this.#sourceError = !sources?.data;
-      if (health?.response.ok) this.archiveUpgradePending = health.response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending';
+      if (sources?.response) this.archiveUpgradePending = sources.response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending';
     }
   }
 

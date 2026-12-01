@@ -122,14 +122,18 @@ it('offers source setup only after a successful empty source read', async () => 
   }
 });
 
-
 it('keeps sync failures visible while the archive upgrade is pending', async () => {
   let pending = true;
-  let healthFails = false;
+  let sourceFails = false;
+  const paths: string[] = [];
   const client = createAPIClient(async input => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-    if (path === '/api/v1/health') return healthFails ? Response.json({}, { status: 500 }) : Response.json({ status: 'ok' }, { headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {} });
-    return Response.json(path.includes('/sources') ? { sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] } : { lanes: operationLanes() });
+    paths.push(path);
+    if (path.includes('/sources')) {
+      if (sourceFails) throw new Error('network failure');
+      return Response.json({ sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] }, { headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {} });
+    }
+    return Response.json({ lanes: operationLanes() });
   });
   const operations = new OperationsController(client);
   const store = new JobsStore(client, operations);
@@ -137,13 +141,14 @@ it('keeps sync failures visible while the archive upgrade is pending', async () 
     await store.refresh();
     expect(store.health).toBe('failed');
     expect(store.archiveUpgradePending).toBe(true);
-    healthFails = true;
+    sourceFails = true;
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(true);
-    healthFails = false;
+    sourceFails = false;
     pending = false;
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(false);
     expect(store.health).toBe('failed');
+    expect(paths).not.toContain('/api/v1/health');
   } finally { store.dispose(); operations.destroy(); }
 });

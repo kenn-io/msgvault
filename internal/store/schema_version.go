@@ -91,20 +91,16 @@ func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
 // and writes, returning the remaining upgrade work for an existing archive.
 // The returned function can be retried after an incomplete pass.
 func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context.Context) error, error) {
-	if s.IsPostgreSQL() {
-		return nil, s.InitSchemaUnlessCurrentContext(ctx)
-	}
 	version, err := s.SchemaVersionContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if version >= SchemaVersion {
+	if s.IsPostgreSQL() || version >= SchemaVersion {
 		return nil, s.InitSchemaUnlessCurrentContext(ctx)
 	}
 	if version == 0 {
-		var exists bool
-		query := `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages')`
-		if err := s.db.QueryRowContext(ctx, query).Scan(&exists); err != nil {
+		exists, err := s.tableExistsContext(ctx, "messages")
+		if err != nil {
 			return nil, err
 		}
 		if !exists {
