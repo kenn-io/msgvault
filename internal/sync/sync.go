@@ -1866,8 +1866,10 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 	}
 
 	present := make(map[string]struct{})
+	seen := map[string]bool{}
 	pageToken := ""
 	for {
+		seen[pageToken] = true
 		response, err := lister.ListCompleteMessageSnapshot(ctx, pageToken)
 		if err != nil {
 			return nil, fmt.Errorf("list complete Gmail message snapshot: %w", err)
@@ -1879,8 +1881,8 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 		if next == "" {
 			return present, nil
 		}
-		if next == pageToken {
-			return nil, fmt.Errorf("list complete Gmail message snapshot: page token did not advance from %q", pageToken)
+		if seen[next] {
+			return nil, fmt.Errorf("list complete Gmail message snapshot: page token repeated %q", next)
 		}
 		pageToken = next
 	}
