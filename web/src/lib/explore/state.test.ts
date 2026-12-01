@@ -384,10 +384,13 @@ describe('Explore URL state', () => {
   });
 
   it('round-trips the Settings category and shares it only from Settings', () => {
-    const restored = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState, workspace: 'settings', settingsCategory: 'search'
-    }));
-    expect(restored.settingsCategory).toBe('search');
+    for (const category of ['search', 'browser']) {
+      const link = serializeExploreURLState({
+        ...defaultExploreURLState, workspace: 'settings', settingsCategory: category
+      });
+      expect(JSON.parse(new URLSearchParams(link).get('explore')!).settingsCategory).toBe(category);
+      expect(parseExploreURLState(link).settingsCategory).toBe(category);
+    }
     const elsewhere = serializeExploreURLState({
       ...defaultExploreURLState, workspace: 'everything', settingsCategory: 'search'
     });
@@ -407,14 +410,6 @@ describe('Explore URL state', () => {
   ])('opens an old Settings link for %s in %s', (category, expected) => {
     const details = encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: category }));
     expect(parseExploreURLState(`?workspace=settings&explore=${details}`).settingsCategory).toBe(expected);
-  });
-
-  it('shares Appearance using the browser category', () => {
-    const link = serializeExploreURLState({
-      ...defaultExploreURLState, workspace: 'settings', settingsCategory: 'browser'
-    });
-    expect(JSON.parse(new URLSearchParams(link).get('explore')!).settingsCategory).toBe('browser');
-    expect(parseExploreURLState(link).settingsCategory).toBe('browser');
   });
 
   it('lets a Settings authority choose its category', () => {

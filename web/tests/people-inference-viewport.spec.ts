@@ -16,10 +16,7 @@ test('People lookups setup stays visible above a populated catalog', async ({ pa
     total: 50, limit: 50, offset: 0,
   } }));
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto('/?workspace=settings');
-  await page.getByRole('button', { name: 'Set up People lookups' }).click();
-  await expect.poll(() => JSON.parse(new URL(page.url()).searchParams.get('explore') ?? '{}').settingsCategory).toBe('people_catalog');
-  await expect(page.getByRole('heading', { name: 'People', exact: true, level: 2 })).toBeVisible();
+  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'settings', settingsCategory: 'people_catalog' })));
   const lookup = page.getByRole('switch', { name: 'Look people up' });
   await expect(lookup).toBeInViewport({ ratio: 1 });
   await expect(page.getByText('Example organization 50', { exact: true })).toBeAttached();

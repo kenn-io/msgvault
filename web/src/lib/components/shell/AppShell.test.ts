@@ -1506,9 +1506,9 @@ describe('AppShell', () => {
     try {
       expect(await screen.findByRole('main', { name: 'Settings category fixture' })).toBeDefined();
       expect(categories.at(-1)).toBe('search');
-      choose!('server');
+      choose!('carddav');
       expect(state.current).toMatchObject({
-        workspace: 'settings', settingsCategory: 'advanced', settingsAuthority: ''
+        workspace: 'settings', settingsCategory: 'carddav', settingsAuthority: ''
       });
     } finally {
       rendered.unmount();

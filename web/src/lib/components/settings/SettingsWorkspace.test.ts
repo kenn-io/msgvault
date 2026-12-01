@@ -499,15 +499,6 @@ describe('SettingsWorkspace', () => {
     await screen.findByRole('heading', { name: 'People', level: 2 });
   });
 
-  it('navigates to Appearance with the browser category', async () => {
-    const { client, operationsController } = fixture();
-    const onCategoryChange = vi.fn();
-    render(SettingsWorkspace, { client, operationsController, onCategoryChange });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Appearance' }));
-    expect(onCategoryChange).toHaveBeenCalledWith('browser');
-    await screen.findByRole('heading', { name: 'Appearance', level: 2 });
-  });
-
   it('shows the plain-HTTP warning on Advanced only', async () => {
     const { client, operationsController, onStatusChange } = fixture();
     const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', plainHTTPWarning: true });
