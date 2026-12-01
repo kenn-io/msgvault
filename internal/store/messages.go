@@ -498,6 +498,29 @@ type UnresolvedMessageReply struct {
 	Metadata        string
 }
 
+const mboxKeyByHashQuery = `SELECT source_message_id FROM messages
+	WHERE source_id = ? AND source_message_id >= ? AND source_message_id < ? AND source_message_id <> ?
+	ORDER BY id LIMIT 1`
+
+// MboxKeyByHash finds the earliest stored key for an MBOX message hash.
+func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) (string, error) {
+	lower := "mbox-" + hash
+	last := hash[len(hash)-1] + 1
+	if last == ':' {
+		last = 'a'
+	}
+	upper := lower[:len(lower)-1] + string(last)
+	var key string
+	err := s.db.QueryRowContext(ctx, s.Rebind(mboxKeyByHashQuery), sourceID, lower, upper, lower).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find mbox key: %w", err)
+	}
+	return key, nil
+}
+
 // MessageExistsBatch checks which message IDs already exist in the database.
 // Returns a map of source_message_id -> internal message_id for existing messages.
 func (s *Store) MessageExistsBatch(sourceID int64, sourceMessageIDs []string) (map[string]int64, error) {
@@ -526,63 +549,6 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 		return nil, err
 	}
 	return result, nil
-}
-
-// ResolveMboxKeys finds existing exact or legacy IDs for MBOX message hashes.
-func (s *Store) ResolveMboxKeys(ctx context.Context, sourceID int64, keys []string) (map[string]string, error) {
-	result := make(map[string]string)
-	ids := make(map[string]int64)
-	if len(keys) == 0 {
-		return result, nil
-	}
-	query, args := mboxKeysQuery(sourceID, keys)
-	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
-	if err != nil {
-		return nil, fmt.Errorf("resolve mbox keys: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id int64
-		var stored string
-		if err := rows.Scan(&id, &stored); err != nil {
-			return nil, fmt.Errorf("scan mbox key: %w", err)
-		}
-		const keyLen = len("mbox-") + 64
-		if len(stored) < keyLen {
-			continue
-		}
-		key := stored[:keyLen]
-		if len(stored) > keyLen {
-			suffix := stored[keyLen:]
-			if len(suffix) < 2 || suffix[0] != '-' || strings.Trim(suffix[1:], "0123456789") != "" {
-				continue
-			}
-		}
-		if previous, ok := result[key]; !ok || stored == key || (previous != key && id < ids[key]) {
-			result[key] = stored
-			ids[key] = id
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read mbox keys: %w", err)
-	}
-	return result, nil
-}
-
-func mboxKeysQuery(sourceID int64, keys []string) (string, []any) {
-	queries := make([]string, 0, len(keys))
-	args := make([]any, 0, 3*len(keys))
-	seen := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		upper := key[:len(key)-1] + string(key[len(key)-1]+1)
-		queries = append(queries, "SELECT id, source_message_id FROM messages WHERE source_id = ? AND source_message_id >= ? AND source_message_id < ?")
-		args = append(args, sourceID, key, upper)
-	}
-	return strings.Join(queries, " UNION ALL "), args
 }
 
 // StoredMessage is the stored output of one message, for importers that

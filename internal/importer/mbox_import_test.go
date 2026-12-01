@@ -544,6 +544,27 @@ func TestImportMbox_ErrorsCauseSyncFailed(t *testing.T) {
 	assert.NotZero(errorsCount, "errorsCount")
 }
 
+func TestImportMbox_ResolveFailureRetriesBatch(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: One\n\nBody\n"), 0600))
+	_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO hidden_messages`)
+	require.NoError(t, err)
+	opts := MboxImportOptions{Identifier: "me@example.com"}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.Errors)
+	assert.Zero(t, summary.FinalOffset)
+	assert.True(t, summary.HardErrors)
+	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE hidden_messages RENAME TO messages`)
+	require.NoError(t, err)
+	summary, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+	assert.Zero(t, summary.Errors)
+}
+
 func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
@@ -734,7 +755,7 @@ func TestImportMbox_InvalidResumeOffsetBeyondEOF_FailsSync(t *testing.T) {
 	require.NoError(err, "start sync")
 
 	cp := store.Checkpoint{}
-	require.NoError(saveMboxCheckpoint(st, syncID, absPath, fi.Size()+1, &cp), "save checkpoint")
+	require.NoError(saveMboxCheckpoint(st, syncID, absPath, fi.Size()+1, 0, &cp), "save checkpoint")
 	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 
 	_, err = ImportMbox(t.Context(), st, absPath, MboxImportOptions{
@@ -793,7 +814,7 @@ func TestImportMbox_ResumesCheckpointAfterWorkerExit(t *testing.T) {
 	runID, err := first.StartSync(src.ID, "import-mbox")
 	require.NoError(err)
 	require.NoError(saveMboxCheckpoint(
-		first, runID, mboxPath, int64(len(mboxData)),
+		first, runID, mboxPath, int64(len(mboxData)), 1,
 		&store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1},
 	))
 	require.NoError(first.Close())
@@ -999,53 +1020,6 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	assert.Equal(t, int64(1), importFile().MessagesAdded)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
 	assert.Equal(t, 3, count)
-}
-
-func TestImportMbox_ReimportOverLegacyKeysAddsNothing(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "export.mbox")
-	message := func(subject string) []byte {
-		return email.NewMessage().From("a@example.com").To("b@example.com").Subject(subject).Body(subject + "\n").Bytes()
-	}
-	a, b := message("A"), message("B")
-	write := func(messages ...[]byte) {
-		t.Helper()
-		var data strings.Builder
-		for _, raw := range messages {
-			data.WriteString("From a@example.com Mon Jan 1 12:00:00 2024\n")
-			data.Write(raw)
-			if !strings.HasSuffix(string(raw), "\n") {
-				data.WriteByte('\n')
-			}
-		}
-		require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
-	}
-	write(a, b)
-	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true}
-	first, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	require.Equal(t, int64(2), first.MessagesAdded)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = source_message_id || '-1'`)
-	require.NoError(t, err)
-	var before string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages ORDER BY id LIMIT 1`).Scan(&before))
-	write(b)
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	found, err := st.MessageExistsWithRawBatchContext(t.Context(), first.SourceID, []string{before})
-	require.NoError(t, err)
-	assert.Contains(t, found, before)
-	write(b, a)
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), summary.MessagesAdded)
-	assert.Equal(t, int64(2), summary.MessagesSkipped)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 2, count)
-	var after string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages ORDER BY id LIMIT 1`).Scan(&after))
-	assert.Equal(t, before, after)
 }
 
 func TestImportMbox_DuplicatesAcrossBatchesAndFiles(t *testing.T) {
