@@ -19,7 +19,6 @@
   let catalogError = $state(false);
   let targetsLoading = $state(false);
   let loading = $state(true);
-  let seenDefinitions = false;
   const catalogAbort = new AbortController();
   const fieldMetadata = (field: AttributeDefinition) => [valueTypeOptions.find(option => option.value === field.value_type)?.label ?? 'Other', field.cardinality === 'multi' ? 'several values' : 'one value', field.is_sensitive ? 'Sensitive' : '', field.is_active ? '' : 'Inactive'].filter(Boolean).join(' · ');
   const workMetadata = (target: TargetDescriptor) => ['Jobs', target.cardinality === 'multi' ? 'several values' : '', target.sensitive ? 'Sensitive' : ''].filter(Boolean).join(' · ');
@@ -50,7 +49,7 @@
   let pending = $state(false);
   let error = $state('');
   onMount(() => { void Promise.all([fields.reloadDefinitions(), loadTargets()]).finally(() => loading = false); void entities.refreshRelationshipTypes(); });
-  $effect(() => { void fields.definitions; if (seenDefinitions) untrack(() => onFieldsChanged?.()); else seenDefinitions = true; });
+  $effect(() => { if (fields.createdDefinition) untrack(() => onFieldsChanged?.()); });
   onDestroy(() => { catalogAbort.abort(); fields.destroy(); entities.destroy(); });
   async function edit(field: AttributeDefinition): Promise<void> {
     if (pending) return;
@@ -72,6 +71,7 @@
       const response = remove ? await deleteAttributeDefinition({ id: editing.id }, options)
         : await patchAttributeDefinition({ id: editing.id }, { label: label.trim(), description, is_sensitive: sensitive, is_active: active }, options);
       if (!response.response.ok) throw new Error(response.error?.message ?? 'Could not save field.');
+      onFieldsChanged?.();
       editing = undefined;
       await fields.reloadDefinitions();
     } catch (cause) { error = cause instanceof Error ? cause.message : 'Could not save field.'; }

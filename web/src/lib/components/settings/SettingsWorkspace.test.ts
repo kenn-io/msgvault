@@ -504,7 +504,7 @@ describe('SettingsWorkspace', () => {
       { id: 41, slug: 'favorite_color', label: 'Favorite color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
       { id: 42, slug: 'favorite_plant', label: 'Favorite plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
     ];
-    const { client, operationsController } = fixture(settingsDoc(), async request => {
+    const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
       const path = new URL(request.url).pathname;
       if (path.endsWith('/attribute-definitions')) return Response.json({ definitions });
       if (path.endsWith('/attribute-definitions/41')) {
@@ -519,7 +519,10 @@ describe('SettingsWorkspace', () => {
     const tracked = await screen.findByRole('region', { name: 'Fields kept updated' });
     await within(tracked).findByText('Favorite color');
     await within(tracked).findByText('Favorite plant');
-    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Favorite color' }));
+    const edit = await screen.findByRole('button', { name: 'Edit Favorite color' });
+    expect(seen.filter(request => request.path.endsWith('/attribute-definitions'))).toHaveLength(2);
+    expect(seen.filter(request => request.path.endsWith('/person-fact-targets'))).toHaveLength(2);
+    await fireEvent.click(edit);
     await fireEvent.input(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Preferred color' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await within(tracked).findByText('Preferred color');
