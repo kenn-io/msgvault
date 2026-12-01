@@ -265,7 +265,7 @@ func TestSQLiteExplorePaginatesConversationAcrossSources(t *testing.T) {
 	// The normal write path accepts a message whose source differs from its conversation.
 	_, err := fixture.store.UpsertMessage(&store.Message{SourceID: 1, SourceMessageID: "cross-source", ConversationID: 900, MessageType: "whatsapp", SenderID: sql.NullInt64{Int64: 1, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), Valid: true}})
 	requirements.NoError(err)
-	for offset := 0; offset < 3; offset++ {
+	for offset := range 3 {
 		page, err := fixture.live.Explore(t.Context(), ExploreRequest{Context: Context{ParticipantIDs: []int64{1}, Kinds: []EntryKind{EntryConversation}}, Page: PageSpec{Limit: 1, Offset: offset}})
 		requirements.NoError(err)
 		assert.Equal(t, int64(2), page.TotalCount)
