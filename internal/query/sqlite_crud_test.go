@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -134,7 +135,12 @@ func TestMessageFilter_HasEmptyTargets(t *testing.T) {
 
 func TestListMessagesBySourceUsesSourceTimelineIndex(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
+	st, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "source-timeline.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	env := &testEnv{TestDB: &dbtest.TestDB{DB: st.DB(), T: t}, Engine: NewSQLiteEngine(st.DB()), Ctx: t.Context()}
+	env.SeedStandardDataSet()
 	for _, tc := range []struct {
 		name   string
 		filter MessageFilter

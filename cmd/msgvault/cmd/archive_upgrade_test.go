@@ -13,9 +13,9 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 )
 
-func TestArchiveUpgradeBlocksWriterAcrossRetry(t *testing.T) {
+func TestArchiveUpgradeResumesWriterAfterFailure(t *testing.T) {
 	oldDelay := archiveUpgradeRetryDelay
-	archiveUpgradeRetryDelay = time.Millisecond
+	archiveUpgradeRetryDelay = 100 * time.Millisecond
 	t.Cleanup(func() { archiveUpgradeRetryDelay = oldDelay })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -24,18 +24,17 @@ func TestArchiveUpgradeBlocksWriterAcrossRetry(t *testing.T) {
 	require.True(t, ok)
 	var pending atomic.Bool
 	pending.Store(true)
-	failed, retry, allowSuccess := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	failed, retry, allowRetry := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var attempts atomic.Int32
-	ready := make(chan struct{})
 	done := startArchiveUpgrade(ctx, func(context.Context) error {
 		if attempts.Add(1) == 1 {
 			close(failed)
 			return errors.New("injected failure")
 		}
 		close(retry)
-		<-allowSuccess
+		<-allowRetry
 		return nil
-	}, release, nil, &pending, ready, slog.New(slog.DiscardHandler))
+	}, gate, release, nil, &pending, make(chan struct{}), slog.New(slog.DiscardHandler))
 	<-failed
 	writerReady := make(chan func(), 1)
 	go func() {
@@ -43,27 +42,27 @@ func TestArchiveUpgradeBlocksWriterAcrossRetry(t *testing.T) {
 			writerReady <- writer
 		}
 	}()
-	<-retry
+	var writer func()
+	select {
+	case writer = <-writerReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer remained blocked after failure")
+	}
 	assert.True(t, pending.Load())
 	select {
-	case <-writerReady:
-		t.Fatal("writer entered during retry")
-	default:
+	case <-retry:
+		t.Fatal("retry started while writer held gate")
+	case <-time.After(2 * archiveUpgradeRetryDelay):
 	}
-	close(allowSuccess)
+	writer()
+	select {
+	case <-retry:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry did not start")
+	}
+	close(allowRetry)
 	<-done
-	select {
-	case writer := <-writerReady:
-		writer()
-	case <-time.After(10 * time.Second):
-		t.Fatal("writer remained blocked")
-	}
 	assert.False(t, pending.Load())
-	select {
-	case <-ready:
-	default:
-		t.Fatal("upgrade did not signal completion")
-	}
 }
 
 func TestArchiveUpgradeStopsDuringRetryDelay(t *testing.T) {
@@ -79,7 +78,7 @@ func TestArchiveUpgradeStopsDuringRetryDelay(t *testing.T) {
 	done := startArchiveUpgrade(ctx, func(context.Context) error {
 		close(failed)
 		return errors.New("injected failure")
-	}, release, nil, &pending, make(chan struct{}), slog.New(slog.DiscardHandler))
+	}, gate, release, nil, &pending, make(chan struct{}), slog.New(slog.DiscardHandler))
 	<-failed
 	cancel()
 	select {

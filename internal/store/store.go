@@ -2278,7 +2278,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if !s.IsPostgreSQL() {
 		indexes := func(ctx context.Context) error {
 			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_sent_at ON messages(source_id, sent_at DESC, id DESC)`); err != nil {
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_sent_at ON messages(coalesce(source_id, source_id), sent_at)`); err != nil {
 					return err
 				}
 				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_calendar_events_ical_uid ON calendar_events(ical_uid)`); err != nil {
@@ -2462,15 +2462,18 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		`); err != nil {
 				return err
 			}
-			if s.IsPostgreSQL() {
-				return nil
-			}
-			_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+
-				rfc822CanonicalIndexName+` `+s.dialect.RFC822CanonicalIDIndexDefinition())
-			return err
+			return nil
 		})
 	}); err != nil {
 		return fmt.Errorf("create rfc822 message id index: %w", err)
+	}
+	if !s.IsPostgreSQL() {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+rfc822CanonicalIndexName+` `+s.dialect.RFC822CanonicalIDIndexDefinition())
+			return err
+		}); err != nil {
+			return fmt.Errorf("create canonical rfc822 message id index: %w", err)
+		}
 	}
 
 	// Backfill last_modified for rows that predate the column. SQLite cannot
@@ -2561,17 +2564,19 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			if err != nil {
 				return err
 			}
-			// IMAP capture seeks by source so other sources' changes stay out of its apply transaction.
-			// PostgreSQL's planner already bounds the query by source.
-			if !s.IsPostgreSQL() {
-				_, err = tx.ExecContext(ctx,
-					`CREATE INDEX IF NOT EXISTS idx_messages_source_content_changed
-				     ON messages(source_id, content_changed_at)`)
-			}
-			return err
+			return nil
 		})
 	}); err != nil {
 		return fmt.Errorf("create content_changed_at index: %w", err)
+	}
+	// Incremental IMAP capture names this index, including between retries.
+	if !s.IsPostgreSQL() {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_content_changed ON messages(source_id, content_changed_at)`)
+			return err
+		}); err != nil {
+			return fmt.Errorf("create source content_changed_at index: %w", err)
+		}
 	}
 
 	// Create FTS indexes that depend on columns just added by the legacy

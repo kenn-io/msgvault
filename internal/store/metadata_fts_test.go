@@ -147,6 +147,92 @@ func TestMetadataTrigramUpgradeRollsBack(t *testing.T) {
 	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "after rollback"))
 }
 
+func TestPreparedSchemaRestoresSourceTimelineForUpgrade(t *testing.T) {
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at; UPDATE archive_metadata SET value='11' WHERE key='schema_version'`)
+	requirements.NoError(err)
+	finish, err := st.PrepareSchemaForDaemonContext(t.Context())
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	requirements.NoError(finish(t.Context()))
+	rows, err := st.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT id FROM messages WHERE coalesce(source_id, source_id)=? ORDER BY sent_at DESC LIMIT 10`, 1)
+	requirements.NoError(err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		requirements.NoError(rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	requirements.NoError(rows.Err())
+	assert.Contains(t, strings.Join(plan, "\n"), "idx_messages_source_sent_at")
+	assert.NotContains(t, strings.Join(plan, "\n"), "USE TEMP B-TREE")
+}
+
+func TestPreparedSchemaBuildsWritePathIndexesBeforeDeferredWork(t *testing.T) {
+	requirements := require.New(t)
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_content_changed;
+ DROP INDEX idx_messages_rfc822_message_id_canonical;
+ UPDATE archive_metadata SET value='11' WHERE key='schema_version'`)
+	requirements.NoError(err)
+	finish, err := st.PrepareSchemaForDaemonContext(t.Context())
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	var count int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_source_content_changed', 'idx_messages_rfc822_message_id_canonical')`).Scan(&count))
+	assert.Equal(t, 2, count)
+}
+
+func TestPreparedSchemaRetryPreservesIMAPAndDedupWrites(t *testing.T) {
+	requirements := require.New(t)
+	ctx := t.Context()
+	st := metadataTrigramStore(t)
+	requirements.NoError(st.InitSchema())
+	source, err := st.GetOrCreateSource("imap", "retry@example.test")
+	requirements.NoError(err)
+	conversation, err := st.EnsureConversation(ctx, source.ID, "retry-thread", "")
+	requirements.NoError(err)
+	create := func(key string) int64 {
+		id, err := st.UpsertMessage(&Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: key, MessageType: "email", RFC822MessageID: sql.NullString{String: "duplicate@example.test", Valid: true}})
+		requirements.NoError(err)
+		return id
+	}
+	create("first")
+	delta := IMAPMailboxDelta{Mailbox: "INBOX", State: IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1}, Memberships: []IMAPMembershipObservation{{UID: 1, SourceMessageID: "first"}}}
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []IMAPMailboxDelta{delta}))
+	var checkpoint string
+	requirements.NoError(st.DB().QueryRowContext(ctx, `SELECT checkpoint_value FROM sync_checkpoints WHERE source_id=? AND checkpoint_type='imap_untracked_complete_through'`, source.ID).Scan(&checkpoint))
+	requirements.NotEmpty(checkpoint)
+	_, err = st.DB().ExecContext(ctx, `DROP INDEX idx_messages_source_content_changed;
+ DROP INDEX idx_messages_rfc822_message_id_canonical;
+ UPDATE archive_metadata SET value='11' WHERE key='schema_version';
+ UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';
+ CREATE TRIGGER fail_retry_metadata BEFORE DELETE ON archive_metadata WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
+	requirements.NoError(err)
+	finish, err := st.PrepareSchemaForDaemonContext(ctx)
+	requirements.NoError(err)
+	requirements.ErrorContains(finish(ctx), "injected failure")
+	create("second")
+	delta.Memberships = append(delta.Memberships, IMAPMembershipObservation{UID: 2, SourceMessageID: "second"})
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []IMAPMailboxDelta{delta}))
+	groups, err := st.FindDuplicatesByRFC822ID(ctx, source.ID)
+	requirements.NoError(err)
+	requirements.Len(groups, 1)
+	assert.Equal(t, 2, groups[0].Count)
+	_, err = st.DB().ExecContext(ctx, `DROP TRIGGER fail_retry_metadata`)
+	requirements.NoError(err)
+	requirements.NoError(finish(ctx))
+	groups, err = st.FindDuplicatesByRFC822ID(ctx, source.ID)
+	requirements.NoError(err)
+	requirements.Len(groups, 1)
+	assert.Equal(t, 2, groups[0].Count)
+}
+
 func TestPreparedSchemaBuildsRecipientIndexesBeforeDeferredWork(t *testing.T) {
 	requirements := require.New(t)
 	st := metadataTrigramStore(t)

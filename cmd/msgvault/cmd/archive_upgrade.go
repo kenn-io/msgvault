@@ -33,11 +33,15 @@ func (w afterArchiveUpgrade) BeginWorkContext(ctx context.Context) (func(), bool
 	return w.work.BeginWorkContext(ctx)
 }
 
-func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, release func(), idle *api.IdleTracker, pending *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
+func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, gate *api.SerialOperationGate, release func(), idle *api.IdleTracker, pending *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer release()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
 		idleDone, ok := idle.BeginMaintenanceWorkContext(ctx)
 		if !ok {
 			return
@@ -45,6 +49,8 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 		defer idleDone()
 		for {
 			err := finish(ctx)
+			release()
+			release = nil
 			if err == nil {
 				pending.Store(false)
 				close(ready)
@@ -60,6 +66,10 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 				timer.Stop()
 				return
 			case <-timer.C:
+			}
+			release, ok = gate.BeginLabeledWorkContext(ctx, "archive upgrade")
+			if !ok {
+				return
 			}
 		}
 	}()
