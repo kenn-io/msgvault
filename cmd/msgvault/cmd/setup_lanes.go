@@ -360,10 +360,10 @@ func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneTextSearch, Label: "Search by meaning (messages, chats, meetings)"}
 	embeddings := cfg.Vector.Embeddings
 	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" {
-		lane.Provider = textEmbeddingProviderName(embeddings)
-		lane.Model = embeddings.Model
-		lane.Dimension = embeddings.Dimension
-		lane.Endpoint = consentEndpoint(embeddings.Endpoint, embeddings.LocalOnly)
+		lane.Provider, lane.Model, lane.Dimension = textEmbeddingProviderName(embeddings), embeddings.Model, embeddings.Dimension
+		if !embeddings.LocalOnly {
+			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
+		}
 	}
 	if cfg.Vector.Enabled {
 		lane.State = laneStateOn
@@ -427,7 +427,7 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneVisualSearch, Label: "Visual attachment search"}
 	multimodal := cfg.Vector.Multimodal
-	if multimodal.Enabled || multimodal.UsesKit() {
+	if multimodal.Enabled || multimodal.Provider != "" || multimodal.Model != "" || multimodal.Endpoint != "" {
 		lane.Provider = multimodal.Provider
 		lane.Model = multimodal.Model
 		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
@@ -485,7 +485,7 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	}
 	if err := multimodal.Validate(); err != nil {
 		lane.State = laneStatePending
-		lane.Reason = "invalid visual configuration: " + err.Error()
+		lane.Reason = "invalid visual configuration: " + strings.ReplaceAll(err.Error(), multimodal.Endpoint, lane.Endpoint)
 		return lane
 	}
 	if !env.hasEnv(multimodal.APIKeyEnv) {

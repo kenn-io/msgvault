@@ -1842,6 +1842,59 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
 }
 
+func TestSetupPreviewPreservesDisabledVoyageIdentity(t *testing.T) {
+	content := serverSetupOllamaText + `[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+[vector.multimodal]
+enabled = false
+provider = "voyage"
+endpoint = "https://user:pw@visual.example/v1?key=secret"
+model = "voyage-multimodal-3.5"
+dimension = 1024
+`
+	f := newSetupProvidersFixture(t, content)
+	beforeConsent := setupConsentFromStore(t.Context(), f.load(t), f.store)
+	deps := f.deps(t)
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+	args := serverSetupArgs("nomic-embed-text", 768)
+	stdout, err := runServerSetup(t, deps, nil, append(args, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	var result setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	var visual *laneStatus
+	var people *setupLanePlan
+	for i := range result.Report.Lanes {
+		if result.Report.Lanes[i].Lane == laneVisualSearch {
+			visual = &result.Report.Lanes[i]
+		}
+	}
+	for i := range result.Plan {
+		if result.Plan[i].Lane == lanePersonSearch {
+			people = &result.Plan[i]
+		}
+	}
+	require.NotNil(t, visual)
+	assert.Equal(t, "voyage", visual.Provider)
+	assert.Equal(t, "voyage-multimodal-3.5", visual.Model)
+	assert.Equal(t, "https://visual.example/v1", visual.Endpoint)
+	assert.Equal(t, 1024, visual.Dimension)
+	assert.NotContains(t, stdout, "user:pw")
+	assert.NotContains(t, stdout, "secret")
+	require.NotNil(t, people)
+	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
+	assert.Equal(t, content, f.readConfig(t))
+	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
+	assert.Empty(t, steps.calls)
+	_, err = runServerSetup(t, deps, nil, append(args, "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
+	assert.Equal(t, content, f.readConfig(t))
+	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
+	assert.Empty(t, steps.calls)
+}
+
 func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
@@ -1867,7 +1920,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, true},
 		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, true},
 		{"unconfigured visual", visualSearchLane(&unconfiguredVisual, setupEnvironment{}), "", "", "", 0, true},
-		{"local text", textSearchLane(&localCfg, setupEnvironment{}), "local", "nomic-embed-text", "shared local embedding server", 768, false},
+		{"local text", textSearchLane(&localCfg, setupEnvironment{}), "local", "nomic-embed-text", "", 768, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.provider, tc.lane.Provider)
