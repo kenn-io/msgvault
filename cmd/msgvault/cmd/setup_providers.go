@@ -1243,17 +1243,6 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
-	if loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly && deps.localEndpoint != nil {
-		if dir, err := localEmbeddingsDir(); err == nil {
-			if endpoint, err := deps.localEndpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true}); err == nil {
-				for i := range report.Lanes {
-					if report.Lanes[i].Lane == laneTextSearch {
-						report.Lanes[i].Endpoint = consentEndpoint(endpoint, false)
-					}
-				}
-			}
-		}
-	}
 	for _, lane := range plan.Lanes {
 		if lane.local && lane.Action == planActionPending && !loaded.Vector.Enabled {
 			for i := range report.Lanes {
