@@ -367,6 +367,8 @@ func doRequestWithRootContext(
 	switch {
 	case rootContext == nil || rootContext.Done() == nil:
 		// The per-call context remains the only cancellation source.
+	case requestContext.Done() == nil:
+		req = req.WithContext(rootContext)
 	default:
 		mergedContext, cancel := context.WithCancelCause(requestContext)
 		stopRootCancellation := context.AfterFunc(rootContext, func() {

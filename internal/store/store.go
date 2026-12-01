@@ -2151,18 +2151,13 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("ensure activity projection triggers: %w", err)
 	}
 
-	hiddenText := func(ctx context.Context) error {
+	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationMessagesHiddenTextBackfill, 1, false, s.backfillMessagesHiddenText); err != nil {
 			return fmt.Errorf("backfill messages hidden text flags: %w", err)
 		}
 		return nil
-	}
-	if deferred == nil {
-		if err := hiddenText(ctx); err != nil {
-			return err
-		}
-	} else {
-		*deferred = append(*deferred, hiddenText)
+	}); err != nil {
+		return err
 	}
 
 	// Gmail exposes archived chat transcripts as MIME messages carrying its
@@ -2456,13 +2451,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// it here. IF NOT EXISTS keeps every path idempotent.
 	if err := runOrDefer(func(ctx context.Context) error {
 		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, `
+			_, err := tx.ExecContext(ctx, `
 			CREATE INDEX IF NOT EXISTS idx_messages_rfc822_message_id
 			    ON messages(rfc822_message_id)
-		`); err != nil {
-				return err
-			}
-			return nil
+		`)
+			return err
 		})
 	}); err != nil {
 		return fmt.Errorf("create rfc822 message id index: %w", err)
@@ -2561,10 +2554,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			_, err := tx.ExecContext(ctx,
 				`CREATE INDEX IF NOT EXISTS idx_messages_content_changed_at
 			     ON messages(content_changed_at, id)`)
-			if err != nil {
-				return err
-			}
-			return nil
+			return err
 		})
 	}); err != nil {
 		return fmt.Errorf("create content_changed_at index: %w", err)
@@ -2642,21 +2632,18 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := s.runOnceMigration(ctx, migrationMeetingProjectionV1, meetingProjectionVersion, false, s.backfillMeetingProjectionsContext); err != nil {
 		return fmt.Errorf("initialize meeting projections: %w", err)
 	}
-	chatMembers := func(ctx context.Context) error {
+	if deferred != nil {
+		if err := s.runMaintenance(ctx, s.installChatMembers); err != nil {
+			return err
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationChatMembers, 1, false, s.rebuildChatMembersContext); err != nil {
 			return fmt.Errorf("initialize chat members projection: %w", err)
 		}
 		return nil
-	}
-	if deferred == nil {
-		if err := chatMembers(ctx); err != nil {
-			return err
-		}
-	} else {
-		if err := s.runMaintenance(ctx, s.installChatMembers); err != nil {
-			return err
-		}
-		*deferred = append(*deferred, chatMembers)
+	}); err != nil {
+		return err
 	}
 	if err := s.runOnceMigration(ctx, migrationSourceMessageCounts, 1, false, s.initSourceMessageCountsContext); err != nil {
 		return fmt.Errorf("initialize source message counts: %w", err)
@@ -2676,18 +2663,13 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}
 	s.fts5Available = available
 
-	metadataFTS := func(ctx context.Context) error {
+	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.ensureMetadataFTS(ctx, available); err != nil {
 			return fmt.Errorf("initialize metadata substring index: %w", err)
 		}
 		return nil
-	}
-	if deferred == nil {
-		if err := metadataFTS(ctx); err != nil {
-			return err
-		}
-	} else {
-		*deferred = append(*deferred, metadataFTS)
+	}); err != nil {
+		return err
 	}
 
 	if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
@@ -2751,18 +2733,13 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("initialize conversation policy: %w", err)
 	}
 
-	stamp := func(ctx context.Context) error {
+	return runOrDefer(func(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
 			VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(SchemaVersion)); err != nil {
 			return fmt.Errorf("record completed archive schema version: %w", err)
 		}
 		return nil
-	}
-	if deferred != nil {
-		*deferred = append(*deferred, stamp)
-		return nil
-	}
-	return stamp(ctx)
+	})
 }
 
 // runOnceMigration runs fn when the applied_migrations ledger has no entry for

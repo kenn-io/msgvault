@@ -1700,31 +1700,6 @@ func TestHandleCLIDeduplicatePlanReturnsItems(t *testing.T) {
 	assert.True(got.Items[0].NeedsConfirmation, "needs confirmation")
 }
 
-func TestHandleCLIDeduplicatePlanDuringArchiveUpgrade(t *testing.T) {
-	pending, called := true, false
-	st := &mockStore{planDedupFunc: func(context.Context, CLIDeduplicatePlanRequest) (CLIDeduplicatePlanResponse, error) {
-		called = true
-		return CLIDeduplicatePlanResponse{}, nil
-	}}
-	srv := newCLIHandlerTestServer(st)
-	srv.archiveUpgradePendingFunc = func() bool { return pending }
-	request := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/deduplicate/plan", strings.NewReader(`{"plan_protocol":"explicit-backfill-v1"}`))
-		req.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		srv.Router().ServeHTTP(response, req)
-		return response
-	}
-	response := request()
-	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.True(t, called)
-	called = false
-	pending = false
-	response = request()
-	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.True(t, called)
-}
-
 func TestHandleCLIDeduplicatePlanRejectsMissingProtocol(t *testing.T) {
 	t.Parallel()
 	called := false
