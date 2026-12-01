@@ -52,8 +52,8 @@
     {/if}
     <PersonOpenLoops {client} {personID} refreshKey={String(profile.person?.revision)} />
     <PersonAgenda {client} {personID} refreshKey={String(profile.person?.revision)} {onAnnounce} onSetUp={() => onOpenSettings?.('tasks')} />
-    <PersonFacts {client} {personID} {profile} {entity} onManageFields={() => onOpenSettings?.('people_catalog')} refreshKey={profile.person} onSetUp={sweepConfigured === false ? () => onOpenSettings?.('people_catalog') : undefined} />
-    <PersonBriefCard {client} {personID} refreshKey={String(profile.person?.revision)} {onAnnounce} onSetUp={sweepConfigured === false ? () => onOpenSettings?.('people_catalog') : undefined} />
+    <PersonFacts {client} {personID} {profile} {entity} onManageFields={() => onOpenSettings?.('people_catalog')} refreshKey={profile.person} onSetUp={sweepConfigured === false ? () => onOpenSettings?.('enrichment') : undefined} />
+    <PersonBriefCard {client} {personID} refreshKey={String(profile.person?.revision)} {onAnnounce} onSetUp={sweepConfigured === false ? () => onOpenSettings?.('enrichment') : undefined} />
     {#if profile.person}
       {#if profile.person.participant_ids.length > 0}<PersonMeetings {client} {personID} refreshKey={String(profile.person.revision)} {onOpenMeeting} />
       {:else}<DetailSection title="Meetings"><EmptyLine message="No meetings yet" /></DetailSection>{/if}

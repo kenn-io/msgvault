@@ -46,6 +46,7 @@
     OPTION_LABELS,
     RAIL,
     layoutCategory,
+    normalizeCategory,
     type Block,
     type CategoryID,
   } from '../../settings/layout';
@@ -114,7 +115,7 @@
   let saving = $state(false);
   let error = $state('');
   let buildError = $state('');
-  let activeCategory = $state<string>(untrack(() => category));
+  let activeCategory = $state(untrack(() => category));
   let root = $state<HTMLElement>();
   let embeddingStatus = $state<EmbeddingStatus>();
   let localStatus = $state<LocalEmbeddingsStatus>();
@@ -224,7 +225,7 @@
   });
   function selectCategory(categoryID: string): void {
     stay();
-    onCategoryChange(activeCategory = categoryID);
+    onCategoryChange(activeCategory = normalizeCategory(categoryID));
   }
 
   // Refresh index counts when a build starts or ends.

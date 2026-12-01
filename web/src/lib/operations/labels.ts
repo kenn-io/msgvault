@@ -43,8 +43,8 @@ export const OPERATION_SETUP: Readonly<Partial<Record<OperationKind, OperationSe
   visual_embedding: {
     kind: 'settings', target: { settingsCategory: 'search', settingsAuthority: 'visual_attachments' }
   },
-  person_enrichment: { kind: 'settings', target: { settingsCategory: 'people_catalog', settingsAuthority: '' } },
-  person_sweep: { kind: 'settings', target: { settingsCategory: 'people_catalog', settingsAuthority: '' } }
+  person_enrichment: { kind: 'settings', target: { settingsCategory: 'enrichment', settingsAuthority: '' } },
+  person_sweep: { kind: 'settings', target: { settingsCategory: 'enrichment', settingsAuthority: '' } }
 };
 
 const STATE_CHIPS: Readonly<Record<string, { label: string; tone: ChipTone }>> = {
