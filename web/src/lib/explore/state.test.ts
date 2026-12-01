@@ -392,11 +392,22 @@ describe('Explore URL state', () => {
       ...defaultExploreURLState, workspace: 'everything', settingsCategory: 'search'
     });
     expect(elsewhere).not.toContain('settingsCategory');
-    for (const [category, expected] of [['<script>', 'overview'], [42, 'overview'], ['', 'overview'], ['Search', 'overview'], ['toString', 'overview'], ['people', 'enrichment']]) {
+    for (const [category, expected] of [['<script>', 'overview'], [42, 'overview'], ['', 'overview'], ['Search', 'overview'], ['toString', 'overview']]) {
       expect(parseExploreURLState(serializeExploreURLState({
         ...defaultExploreURLState, workspace: 'settings', settingsCategory: category
       } as unknown as ExploreURLState)).settingsCategory).toBe(expected);
     }
+  });
+
+  it.each([
+    ['server', 'advanced'],
+    ['archive', 'advanced'],
+    ['enrichment', 'people_catalog'],
+    ['people', 'people_catalog'],
+    ['browser', 'appearance']
+  ])('opens an old Settings link for %s in %s', (category, expected) => {
+    const details = encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: category }));
+    expect(parseExploreURLState(`?workspace=settings&explore=${details}`).settingsCategory).toBe(expected);
   });
 
   it('lets a Settings authority choose its category', () => {
@@ -414,8 +425,8 @@ describe('Explore URL state', () => {
     const state = new ExploreState(window);
     try {
       state.commitNavigation({ workspace: 'settings', settingsAuthority: 'person_embeddings' });
-      state.commitNavigation({ settingsCategory: 'server', settingsAuthority: '' });
-      expect(state.current.settingsCategory).toBe('server');
+      state.commitNavigation({ settingsCategory: 'advanced', settingsAuthority: '' });
+      expect(state.current.settingsCategory).toBe('advanced');
       const restored = new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
       window.history.back();
       await restored;
