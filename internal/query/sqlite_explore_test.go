@@ -47,7 +47,7 @@ func liveExploreFixtureWithOwners(t *testing.T, withOwners bool) sqliteExploreFi
 	if withOwners {
 		owner = b.AddParticipant("", "", "Owner")
 		alias = b.AddParticipant("alias@example.test", "example.test", "Owner alias")
-		room = b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room")
+		room = b.AddParticipant("room@example.test", "resource.calendar.google.com", "Room")
 		b.AddOwnerParticipant(source, owner)
 		b.LinkCluster(owner, alias)
 		b.AddParticipantIdentifier(owner, "email", "owner@example.test", "owner@example.test", false)
