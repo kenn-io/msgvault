@@ -3,11 +3,10 @@ import { groupSettings, type SettingGroupState, type SettingState } from './cata
 /** Settings categories in navigation order. */
 export const RAIL = [
   { id: 'overview', label: 'Overview' },
-  { id: 'server', label: 'Server' },
-  { id: 'search', label: 'Search & AI' },
-  { id: 'enrichment', label: 'People lookups' },
+  { id: 'appearance', label: 'Appearance' },
+  { id: 'search', label: 'Search by meaning' },
   { id: 'people_catalog', label: 'People' },
-  { id: 'tasks', label: 'Tasks' },
+  { id: 'tasks', label: 'Connections' },
   { id: 'carddav', label: 'Contacts' },
   { id: 'sources', label: 'Sources' },
   { id: 'advanced', label: 'Advanced' },
@@ -25,11 +24,7 @@ export interface Block {
 
 /** The settings each category shows up front. Everything else it owns lands in Advanced. */
 export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
-  server: [
-    { rows: ['server.daemon_auto_start', 'server.daemon_idle_timeout', 'server.daemon_auto_restart'] },
-    { title: 'Logs', rows: ['log.enabled', 'log.level'] },
-  ],
-
+  appearance: [{ rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
   search: [
     { rows: ['vector.enabled'] },
     {
@@ -54,7 +49,7 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
       ],
     },
   ],
-  enrichment: [{ rows: ['people.enrichment.enabled', 'people.enrichment.schedule'] }],
+  people_catalog: [{ title: 'People lookups', rows: ['people.enrichment.enabled', 'people.enrichment.schedule'] }],
   tasks: [
     {
       title: 'Kata',
@@ -74,7 +69,12 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
       ],
     },
   ],
-  advanced: [{ title: 'Archive', rows: ['activity.timezone', 'activity.schedule'] }, { title: 'Deletion', rows: ['deletion.remote_enabled'] }, { title: 'Appearance',rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
+  advanced: [
+    { title: 'Server', rows: ['server.daemon_auto_start', 'server.daemon_idle_timeout', 'server.daemon_auto_restart'] },
+    { title: 'Logs', rows: ['log.enabled', 'log.level'] },
+    { title: 'Archive', rows: ['activity.timezone', 'activity.schedule'] },
+    { title: 'Deletion', rows: ['deletion.remote_enabled'] },
+  ],
 };
 
 /** Labels that say what a setting does in words a user knows. Other labels come from the daemon. */
@@ -127,7 +127,11 @@ export function categoryOf(setting: SettingState): CategoryID {
 }
 
 export function normalizeCategory(id: string, fallback: CategoryID = 'overview'): CategoryID {
-  const aliases: Record<string, CategoryID> = { browser: 'advanced', archive: 'advanced', integrations: 'tasks', attachments: 'sources', people: 'enrichment' };
+  // Daemon groups and the IDs of retired pages open the page that now holds them.
+  const aliases: Record<string, CategoryID> = {
+    browser: 'appearance', server: 'advanced', archive: 'advanced', integrations: 'tasks',
+    attachments: 'sources', enrichment: 'people_catalog', people: 'people_catalog',
+  };
   return RAIL.some(category => category.id === id) ? id as CategoryID : Object.hasOwn(aliases, id) ? aliases[id]! : fallback;
 }
 

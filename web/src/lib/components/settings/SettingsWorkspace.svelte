@@ -46,6 +46,7 @@
     OPTION_LABELS,
     RAIL,
     layoutCategory,
+    normalizeCategory,
     type Block,
     type CategoryID,
   } from '../../settings/layout';
@@ -114,7 +115,7 @@
   let saving = $state(false);
   let error = $state('');
   let buildError = $state('');
-  let activeCategory = $state(untrack(() => category));
+  let activeCategory = $state<string>(untrack(() => normalizeCategory(category)));
   let root = $state<HTMLElement>();
   let embeddingStatus = $state<EmbeddingStatus>();
   let localStatus = $state<LocalEmbeddingsStatus>();
@@ -214,7 +215,7 @@
   $effect(() => {
     if (category === followedCategory) return;
     followedCategory = category;
-    activeCategory = category;
+    activeCategory = normalizeCategory(category);
   });
   // Any navigation while a leave is pending cancels it. A rail click stays
   // first, so an unindexed held entry gets Settings back before the push.
@@ -630,7 +631,7 @@
     >
       {#snippet panel(activeId)}
         <div class="notices">
-          {#if plainHTTPWarning && activeId === 'server'}
+          {#if plainHTTPWarning && activeId === 'advanced'}
             <InlineNotice tone="warning" message="This connection uses plain HTTP. Use HTTPS for remote access." />
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
@@ -660,8 +661,6 @@
               {localError} onLocalSearch={() => void turnOnLocalSearch()}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}
-        {:else if activeId === 'people_catalog'}
-          <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} />
         {:else if activeId === 'carddav'}
           <CardDAVSettingsWorkspace
             {onStatusChange}
@@ -675,9 +674,10 @@
             }}
           />
         {:else}
+          {#if activeId === 'people_catalog'}<PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} />{/if}
           {@render blocks(layout.blocks)}
 
-          {#if activeId === 'enrichment'}
+          {#if activeId === 'people_catalog'}
             <section class="block" aria-label="Providers">
               <h3>Providers</h3>
               <div class="provider-list">
