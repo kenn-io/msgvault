@@ -319,6 +319,22 @@ func ImportMbox(
 
 	var runErr error
 
+	stopCancelled := func() bool {
+		summary.FinalOffset = lastCheckpointOffset
+		summary.Duration = time.Since(start)
+		if syncID == 0 && lastCheckpointOffset > offset {
+			if runErr = startRun(); runErr != nil {
+				return true
+			}
+		}
+		if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
+			cp.ErrorsCount++
+			summary.Errors++
+			log.Warn("failed to save checkpoint", "error", err)
+		}
+		return true
+	}
+
 	// flushPending writes the buffered batch and returns true when the
 	// context was cancelled mid-flush so the caller can stop. Per-batch
 	// errors are recorded on the summary and logged, never propagated.
@@ -358,18 +374,6 @@ func ImportMbox(
 			if err != nil {
 				log.Warn("failed to load message labels", "error", err)
 			}
-		}
-
-		// stopCancelled saves the last safe offset and reports the stop.
-		stopCancelled := func() bool {
-			summary.FinalOffset = lastCheckpointOffset
-			summary.Duration = time.Since(start)
-			if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
-				log.Warn("failed to save checkpoint", "error", err)
-			}
-			return true
 		}
 
 		for _, p := range pending {
@@ -529,15 +533,8 @@ func ImportMbox(
 
 	for {
 		if err := ctx.Err(); err != nil {
-			summary.FinalOffset = lastCheckpointOffset
-			summary.Duration = time.Since(start)
-			// Record best-effort checkpoint before returning.
-			if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
-				log.Warn("failed to save checkpoint", "error", err)
-			}
-			return summary, nil
+			stopCancelled()
+			return summary, runErr
 		}
 
 		msg, err := r.Next()

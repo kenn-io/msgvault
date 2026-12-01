@@ -1056,6 +1056,39 @@ func (h *cancelOnLogMessageHandler) WithGroup(name string) slog.Handler {
 	}
 }
 
+func TestImportMbox_CancelAfterSkippedMessagesResumes(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "archive.mbox")
+	var data strings.Builder
+	for i := range 200 {
+		_, _ = fmt.Fprintf(&data, "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: %d\n\nBody\n\n", i)
+	}
+	require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
+	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", MaxMessageBytes: 128}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	data.WriteString("From sender@example.com Mon Jan 1 00:00:01 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n")
+	data.WriteString("From sender@example.com Mon Jan 1 00:00:02 2024\nSubject: Last\n\nBody\n")
+	require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts.Logger = slog.New(&cancelOnLogMessageHandler{msg: "mbox read error", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)}) //nolint:sloglint // handler must be enabled to cancel
+	summary, err := ImportMbox(ctx, st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(200), summary.MessagesSkipped)
+	assert.Positive(t, summary.FinalOffset)
+
+	opts.Logger = nil
+	summary, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.True(t, summary.WasResumed)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 201, count)
+}
+
 func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
