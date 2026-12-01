@@ -1,3 +1,3 @@
 ### Improvements
 
-- Unchanged API message retries write less data to the archive.
+- Unchanged API message retries no longer add sync history.

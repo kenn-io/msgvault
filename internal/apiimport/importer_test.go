@@ -3,6 +3,7 @@ package apiimport
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -47,6 +48,37 @@ func TestImporterUnchangedSkipsWriteAndSync(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
 	assert.Zero(t, count)
+}
+
+func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, "test import", Hooks{})
+	checkErr := errors.New("check failed")
+	item := Item{
+		Source: Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
+		Unchanged: func(context.Context, *store.Store, int64) (int64, bool, error) {
+			return 0, false, checkErr
+		},
+	}
+	_, err := importer.Import(t.Context(), item)
+	require.ErrorIs(t, err, checkErr)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
+	assert.Zero(t, count)
+
+	item.Unchanged = func(context.Context, *store.Store, int64) (int64, bool, error) {
+		return 0, false, nil
+	}
+	item.Write = func(context.Context, *store.Store, int64) (Write, error) {
+		return Write{MessageID: 1, Created: true, Changed: true}, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	result, err := importer.Import(ctx, item)
+	require.NoError(t, err)
+	assert.Equal(t, StatusCreated, result.Status)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&count))
+	assert.Equal(t, 1, count)
 }
 
 func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
