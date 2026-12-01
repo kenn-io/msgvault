@@ -697,6 +697,10 @@ func TestConversationPolicyRefreshDueWithoutAutomaticSources(t *testing.T) {
 	requirements.NoError(err)
 	assertions.False(due, "an unchanged mail-only archive with no policy rows needs no refresh")
 
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow.Add(-time.Minute))
+	requirements.NoError(err)
+	assertions.True(due, "a saved expiry checkpoint in the future requires a refresh")
+
 	withOverride := settings
 	withOverride.Overrides = []conversationpolicy.Override{{
 		SourceType: "gmail", SourceIdentifier: "mail-only@example.test",

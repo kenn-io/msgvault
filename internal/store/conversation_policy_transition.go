@@ -150,9 +150,15 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		return true, nil
 	}
 	window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
-	since, err := parseConversationPolicyActivityExpiryCheckpoint(expiryRaw, now, window)
+	since, err := parseConversationPolicyActivityExpiryCheckpoint(expiryRaw)
 	if err != nil {
 		return true, err
+	}
+	// A future expiry checkpoint means the clock moved backward. Re-evaluate
+	// so rooms admitted solely by now-future activity cannot stay Full until
+	// wall time catches up.
+	if since.After(now) {
+		return true, nil
 	}
 	var pending bool
 	if hasSupportedSources {

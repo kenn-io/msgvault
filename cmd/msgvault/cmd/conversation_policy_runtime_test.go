@@ -449,3 +449,37 @@ func TestInitializeConversationPolicySkipsWritesWhenCurrent(t *testing.T) {
 	requirements.Len(rows, 1)
 	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
 }
+
+func TestInitializeConversationPolicyRefreshesAfterClockRollback(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st, cfg, ctx, room := policyRuntimeFixture(t)
+	initialNow := time.Now().UTC().Truncate(time.Second)
+	_, err := st.UpsertMessage(&store.Message{
+		SourceID: 1, ConversationID: room, SourceMessageID: "recent-own", MessageType: "beeper",
+		IsFromMe: true, SentAt: sql.NullTime{Time: initialNow.Add(-10 * time.Minute), Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, initialNow))
+	rows, err := st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	requirements.Equal(conversationpolicy.Full, rows[0].EffectiveTier, "recent own activity admits the room")
+
+	// Restarting after the clock steps behind the activity timestamp must run
+	// a refresh and demote the room, because future activity cannot admit it.
+	rolledBack := initialNow.Add(-20 * time.Minute)
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, rolledBack))
+	rows, err = st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier, "future-dated activity after clock rollback must demote the room")
+
+	// Once wall time moves past the message again, startup re-admits the room.
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, initialNow))
+	rows, err = st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
+}
