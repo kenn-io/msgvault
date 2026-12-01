@@ -315,6 +315,7 @@ type Server struct {
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
 	archiveUpgradePendingFunc func() bool
+	archiveUpgradeFailedFunc  func() bool
 	operationHistoryReader    operations.HistoryReader
 	accountRepairs            map[int64]*accountAttributionRepairJob
 	importContext             context.Context
@@ -580,6 +581,7 @@ type ServerOptions struct {
 	IdleTracker           *IdleTracker
 	OperationGate         OperationGate
 	ArchiveUpgradePending func() bool
+	ArchiveUpgradeFailed  func() bool
 	// OperationHistoryReader owns the normalized, privacy-bounded operation
 	// ledgers. It stays separate from MessageStore so unsupported stores can
 	// expose an explicit unavailable contract instead of implementing unrelated
@@ -689,6 +691,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		idleTracker:               opts.IdleTracker,
 		operationGate:             opts.OperationGate,
 		archiveUpgradePendingFunc: opts.ArchiveUpgradePending,
+		archiveUpgradeFailedFunc:  opts.ArchiveUpgradeFailed,
 		operationHistoryReader:    opts.OperationHistoryReader,
 		importContext:             importContext,
 		cancelImports:             cancelImports,

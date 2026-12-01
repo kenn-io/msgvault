@@ -21,7 +21,7 @@ func TestArchiveUpgradeReleasesGate(t *testing.T) {
 			gate := api.NewSerialOperationGate()
 			release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
 			require.True(t, ok)
-			var pending atomic.Bool
+			var pending, failed atomic.Bool
 			pending.Store(true)
 			ready := make(chan struct{})
 			var attempts atomic.Int32
@@ -31,10 +31,11 @@ func TestArchiveUpgradeReleasesGate(t *testing.T) {
 					return errors.New("injected failure")
 				}
 				return nil
-			}, release, nil, &pending, ready, slog.New(slog.DiscardHandler))
+			}, release, nil, &pending, &failed, ready, slog.New(slog.DiscardHandler))
 			<-done
 			assert.Equal(t, int32(1), attempts.Load())
 			assert.Equal(t, tc.failure, pending.Load())
+			assert.Equal(t, tc.failure, failed.Load())
 			select {
 			case <-ready:
 				assert.False(t, tc.failure, "failed upgrade reported ready")

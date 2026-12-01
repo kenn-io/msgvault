@@ -79,7 +79,7 @@ func TestShowMessageUsesLocalDaemonHTTPAndPreservesTextOutput(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dataDir := t.TempDir()
-	server, messageRequests := messageHTTPDaemon(t, "", false)
+	server, messageRequests := messageHTTPDaemon(t, false)
 	writeStatsHTTPDaemonRuntime(t, dataDir, server)
 
 	savedCfg := cfg
@@ -161,6 +161,47 @@ func TestShowMessageHTTPNotFoundPreservesCLIError(t *testing.T) {
 	assert.NotContains(err.Error(), "API error", "transport details")
 }
 
+func TestShowMessageWarnsOnceForPendingUpgrade(t *testing.T) {
+	requirements := require.New(t)
+	oldJSON, oldBodyOnly, oldStripQuoted := showMessageJSON, showMessageBodyOnly, showMessageStripQuoted
+	t.Cleanup(func() {
+		showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = oldJSON, oldBodyOnly, oldStripQuoted
+	})
+	showMessageBodyOnly, showMessageStripQuoted = false, false
+	upstream, _ := messageHTTPDaemon(t, false)
+	var pending atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pending.Load() {
+			w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+		}
+		upstream.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	dataDir := t.TempDir()
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+	invoke := func(isPending bool) (string, string) {
+		pending.Store(isPending)
+		cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+		var stdout bytes.Buffer
+		stderr := captureStderrDuring(t, func() {
+			for range 2 {
+				cmd := &cobra.Command{Use: "show-message", RunE: showMessageCmd.RunE, Args: showMessageCmd.Args}
+				cmd.SetOut(&stdout)
+				cmd.SetContext(ctx)
+				cmd.SetArgs([]string{"remote-42"})
+				requirements.NoError(cmd.Execute())
+			}
+		})
+		return stdout.String(), stderr
+	}
+	showMessageJSON = false
+	ordinary, _ := invoke(false)
+	withWarning, stderr := invoke(true)
+	assert.Equal(t, ordinary, withWarning)
+	assert.Equal(t, "Saved results may be out of date until the archive upgrade finishes.\n", stderr)
+}
+
 func TestShowMessageHiddenHTMLText(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -182,7 +223,7 @@ func TestShowMessageHiddenHTMLText(t *testing.T) {
 			})
 			showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = tc.json, tc.bodyOnly, false
 			dataDir := t.TempDir()
-			server, _ := messageHTTPDaemon(t, "", tc.hidden)
+			server, _ := messageHTTPDaemon(t, tc.hidden)
 			writeStatsHTTPDaemonRuntime(t, dataDir, server)
 			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 			testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
@@ -213,7 +254,7 @@ func TestShowMessageHiddenHTMLText(t *testing.T) {
 	}
 }
 
-func messageHTTPDaemon(t *testing.T, bodyHTML string, hidden bool) (*httptest.Server, *atomic.Int32) {
+func messageHTTPDaemon(t *testing.T, hidden bool) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}
 	mux := http.NewServeMux()
@@ -248,7 +289,7 @@ func messageHTTPDaemon(t *testing.T, bodyHTML string, hidden bool) (*httptest.Se
 			"labels":              []string{"INBOX"},
 			"attachments":         []any{},
 			"body_text":           "Hello over HTTP",
-			"body_html":           bodyHTML,
+			"body_html":           "",
 			"hidden_text_present": hidden,
 		})
 	})
@@ -339,7 +380,7 @@ func TestShowMessageJSONPreservesRFCMessageIDFromDaemon(t *testing.T) {
 
 	assert, require := assert.New(t), require.New(t)
 	dataDir := t.TempDir()
-	server, _ := messageHTTPDaemon(t, "", false)
+	server, _ := messageHTTPDaemon(t, false)
 	writeStatsHTTPDaemonRuntime(t, dataDir, server)
 	oldCfg, oldLocal, oldJSON := cfg, useLocal, showMessageJSON
 	t.Cleanup(func() { cfg, useLocal, showMessageJSON = oldCfg, oldLocal, oldJSON })

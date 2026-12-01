@@ -139,6 +139,26 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
+func TestLiveExploreNoticeAfterUpgradeFailure(t *testing.T) {
+	srv, _, _ := liveExploreTestServer(t)
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	failed := false
+	srv.archiveUpgradeFailedFunc = func() bool { return failed }
+	for _, tc := range []struct {
+		failed  bool
+		message string
+	}{{false, "upgrade finishes"}, {true, "restart the daemon"}} {
+		failed = tc.failed
+		response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.NotEmpty(t, page.Warnings)
+		assert.Contains(t, page.Warnings[0], tc.message)
+		require.NotEmpty(t, page.Rows)
+	}
+}
+
 func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	srv, st, _ := liveExploreTestServer(t)
 	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<69)

@@ -27,7 +27,7 @@ func (w afterArchiveUpgrade) BeginWorkContext(ctx context.Context) (func(), bool
 	return w.work.BeginWorkContext(ctx)
 }
 
-func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, release func(), idle *api.IdleTracker, pending *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
+func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, release func(), idle *api.IdleTracker, pending, failed *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -39,6 +39,7 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 		defer idleDone()
 		if err := finish(ctx); err != nil {
 			if ctx.Err() == nil {
+				failed.Store(true)
 				logger.Error("archive upgrade incomplete", "error", err)
 			}
 			return

@@ -365,7 +365,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	idleTracker := newDaemonIdleTracker(cfg, cancel, logger)
 	operationGate := api.NewSerialOperationGate()
-	var upgradePending atomic.Bool
+	var upgradePending, upgradeFailed atomic.Bool
 	var upgradeRelease func()
 	upgradeReady := make(chan struct{})
 	if finishUpgrade != nil {
@@ -1161,6 +1161,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
 		ArchiveUpgradePending:         upgradePending.Load,
+		ArchiveUpgradeFailed:          upgradeFailed.Load,
 		OperationHistoryReader:        storeAdapter,
 		BlobStore:                     blobStore,
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
@@ -1191,7 +1192,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
-		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, upgradeRelease, idleTracker, &upgradePending, upgradeReady, logger)
+		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
 		defer func() {
 			cancel()
 			select {
