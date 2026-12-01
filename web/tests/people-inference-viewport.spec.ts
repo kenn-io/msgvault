@@ -1,6 +1,35 @@
 import { expect, test } from '@playwright/test';
 import { installMixedArchive } from './e2e/fixtures/mixed-archive';
 
+test('People lookups setup stays visible above a populated catalog', async ({ page }) => {
+  await installMixedArchive(page);
+  await page.route('**/api/v1/settings', route => route.fulfill({ json: {
+    groups: [{ id: 'enrichment', label: 'People lookups' }],
+    settings: [{ key: 'people.enrichment.enabled', label: 'Look people up', group: 'enrichment', kind: 'boolean', restart_required: false, value: { boolean: false } }],
+    person_enrichment_providers: [], pending_restart: false,
+  } }));
+  await page.route('**/api/v1/settings/people-inference', route => route.fulfill({ headers: { ETag: '"config-1"' }, json: {
+    profiles: [], configured_enabled: false, running_enabled: false, pending_restart: false,
+  } }));
+  await page.route('**/api/v1/organizations**', route => route.fulfill({ json: {
+    organizations: Array.from({ length: 50 }, (_, index) => ({ id: index + 1, name: `Example organization ${index + 1}` })),
+    total: 50, limit: 50, offset: 0,
+  } }));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/?workspace=settings');
+  await page.getByRole('button', { name: 'Set up People lookups' }).click();
+  await expect.poll(() => JSON.parse(new URL(page.url()).searchParams.get('explore') ?? '{}').settingsCategory).toBe('people_catalog');
+  await expect(page.getByRole('heading', { name: 'People', exact: true, level: 2 })).toBeVisible();
+  const lookup = page.getByRole('switch', { name: 'Look people up' });
+  await expect(lookup).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText('Example organization 50', { exact: true })).toBeAttached();
+  const lookupBox = await lookup.boundingBox();
+  const fieldsBox = await page.getByRole('heading', { name: 'Fields', exact: true }).boundingBox();
+  const organizationsBox = await page.getByRole('heading', { name: 'Organizations', exact: true }).boundingBox();
+  expect(lookupBox!.y).toBeLessThan(fieldsBox!.y);
+  expect(lookupBox!.y).toBeLessThan(organizationsBox!.y);
+});
+
 test('People sweep keeps removal unavailable until another profile exists', async ({ page }) => {
   await installMixedArchive(page);
   const profile = {

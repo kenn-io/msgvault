@@ -673,7 +673,6 @@
             }}
           />
         {:else}
-          {#if activeId === 'people_catalog'}<PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} />{/if}
           {@render blocks(layout.blocks)}
 
           {#if activeId === 'people_catalog'}
@@ -707,6 +706,7 @@
               </div>
             </section>
             <PeopleInferenceSettings {client} controller={inference} />
+            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} />
           {/if}
 
           {#if layout.advanced.length > 0 || layout.config.length > 0}
