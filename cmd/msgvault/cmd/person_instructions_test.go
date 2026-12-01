@@ -156,7 +156,6 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 	current, err = st.GetPersonInstructionContext(t.Context(), added.ID)
 	require.NoError(err)
 	assert.Equal(personfacts.InstructionStatusRejected, current.Status)
-
 }
 
 func TestPersonInstructionsReviewIdentifiesPersonAndScopeThroughDaemon(t *testing.T) {
@@ -172,7 +171,6 @@ func TestPersonInstructionsReviewIdentifiesPersonAndScopeThroughDaemon(t *testin
 		row, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: person.ID, Kind: personfacts.InstructionKindTiming, Text: "no calls before 9am", Actor: "owner"})
 		require.NoError(err)
 		instructions = append(instructions, row)
-
 	}
 	for _, row := range instructions {
 		_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: row.ID, ExpectedRevision: row.Revision, Action: personfacts.InstructionActionUnsure, Actor: "owner"})
