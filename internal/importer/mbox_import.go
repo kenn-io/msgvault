@@ -403,11 +403,12 @@ func ImportMbox(
 				if len(messageLabelIDs) > 0 {
 					if msgID, ok := existingWithRaw[p.SourceMsg]; ok && msgID > 0 {
 						if err := st.AddMessageLabels(ctx, msgID, messageLabelIDs); err != nil {
-							// A cancelled label write must not move the offset
-							// past this message; the next run retries it.
 							if ctx.Err() != nil {
 								return stopCancelled()
 							}
+							cp.ErrorsCount++
+							summary.Errors++
+							checkpointBlocked, hardErrors = true, true
 							log.Warn("failed to add labels to existing message",
 								"source_message_id", p.SourceMsg, "error", err)
 						} else {
@@ -416,7 +417,6 @@ func ImportMbox(
 					}
 				}
 
-				// Update checkpoint offset even when skipping so resumption progresses.
 				if !checkpointBlocked {
 					lastCheckpointOffset = p.NextOffset
 					lastCheckpointSeq = p.Seq

@@ -342,59 +342,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		rootCmd.SetArgs(nil)
 	})
 
-	raw1 := email.NewMessage().
-		From("Alice <alice@example.com>").
-		To("Bob <bob@example.com>").
-		Subject("One").
-		Date("Mon, 01 Jan 2024 12:00:00 +0000").
-		Header("Message-ID", "<msg1@example.com>").
-		Body("Msg1.\n").
-		Bytes()
-
-	raw2 := email.NewMessage().
-		From("Bob <bob@example.com>").
-		To("Alice <alice@example.com>").
-		Subject("Two").
-		Date("Mon, 01 Jan 2024 13:00:00 +0000").
-		Header("Message-ID", "<msg2@example.com>").
-		Header("In-Reply-To", "<msg1@example.com>").
-		Header("References", "<msg1@example.com>").
-		Body("Msg2.\n").
-		Bytes()
-
-	raw3 := email.NewMessage().
-		From("Carol <carol@example.com>").
-		To("Alice <alice@example.com>").
-		Subject("Three").
-		Date("Mon, 01 Jan 2024 14:00:00 +0000").
-		Header("Message-ID", "<msg3@example.com>").
-		Body("Msg3.\n").
-		Bytes()
-
-	var mbox1 strings.Builder
-	mbox1.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
-	mbox1.Write(raw1)
-	if !strings.HasSuffix(string(raw1), "\n") {
-		mbox1.WriteString("\n")
-	}
-	mbox1.WriteString("From bob@example.com Mon Jan 1 13:00:00 2024\n")
-	mbox1.Write(raw2)
-	if !strings.HasSuffix(string(raw2), "\n") {
-		mbox1.WriteString("\n")
-	}
-
-	var mbox2 strings.Builder
-	mbox2.WriteString("From carol@example.com Mon Jan 1 14:00:00 2024\n")
-	mbox2.Write(raw3)
-	if !strings.HasSuffix(string(raw3), "\n") {
-		mbox2.WriteString("\n")
-	}
-
-	zipPath := filepath.Join(tmp, "export.zip")
-	writeZipFile(t, zipPath, map[string]string{
-		"a.mbox": mbox1.String(),
-		"b.mbox": mbox2.String(),
-	})
+	zipPath, raw1 := writeTwoFileMboxZip(t, tmp)
 
 	mboxFirstOnlyPath := filepath.Join(tmp, "first-only.mbox")
 	require.NoError(os.WriteFile(mboxFirstOnlyPath, []byte("From alice@example.com Mon Jan 1 12:00:00 2024\n"+string(raw1)), 0600), "write mbox")
@@ -581,7 +529,7 @@ func TestImportMboxCmd_ZipRerunWithNewLabelAppliesIt(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 	t.Cleanup(saveImportMboxState(t))
 	tmp := t.TempDir()
-	zipPath := writeTwoFileMboxZip(t, tmp)
+	zipPath, _ := writeTwoFileMboxZip(t, tmp)
 	var output bytes.Buffer
 	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
 	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
@@ -610,7 +558,7 @@ func TestImportMboxCmd_ZipResumesAfterInterruptionBetweenFiles(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 	t.Cleanup(saveImportMboxState(t))
 	tmp := t.TempDir()
-	zipPath := writeTwoFileMboxZip(t, tmp)
+	zipPath, _ := writeTwoFileMboxZip(t, tmp)
 	extracted, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
 	require.NoError(t, err)
 	require.Len(t, extracted, 2)
@@ -634,13 +582,61 @@ func TestImportMboxCmd_ZipResumesAfterInterruptionBetweenFiles(t *testing.T) {
 	assert.Contains(t, output.String(), "Processed:      1 messages")
 }
 
-func writeTwoFileMboxZip(t *testing.T, dir string) string {
+func writeTwoFileMboxZip(t *testing.T, tmp string) (string, []byte) {
 	t.Helper()
-	message := func(id string) string {
-		raw := email.NewMessage().From("Alice <alice@example.com>").To("Bob <bob@example.com>").Subject(id).Date("Mon, 01 Jan 2024 12:00:00 +0000").Header("Message-ID", "<"+id+"@example.com>").Body("Hello.\n").Bytes()
-		return "From alice@example.com Mon Jan 1 12:00:00 2024\n" + strings.TrimRight(string(raw), "\n") + "\n"
+	raw1 := email.NewMessage().
+		From("Alice <alice@example.com>").
+		To("Bob <bob@example.com>").
+		Subject("One").
+		Date("Mon, 01 Jan 2024 12:00:00 +0000").
+		Header("Message-ID", "<msg1@example.com>").
+		Body("Msg1.\n").
+		Bytes()
+
+	raw2 := email.NewMessage().
+		From("Bob <bob@example.com>").
+		To("Alice <alice@example.com>").
+		Subject("Two").
+		Date("Mon, 01 Jan 2024 13:00:00 +0000").
+		Header("Message-ID", "<msg2@example.com>").
+		Header("In-Reply-To", "<msg1@example.com>").
+		Header("References", "<msg1@example.com>").
+		Body("Msg2.\n").
+		Bytes()
+
+	raw3 := email.NewMessage().
+		From("Carol <carol@example.com>").
+		To("Alice <alice@example.com>").
+		Subject("Three").
+		Date("Mon, 01 Jan 2024 14:00:00 +0000").
+		Header("Message-ID", "<msg3@example.com>").
+		Body("Msg3.\n").
+		Bytes()
+
+	var mbox1 strings.Builder
+	mbox1.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
+	mbox1.Write(raw1)
+	if !strings.HasSuffix(string(raw1), "\n") {
+		mbox1.WriteString("\n")
 	}
-	zipPath := filepath.Join(dir, "export.zip")
-	writeZipFile(t, zipPath, map[string]string{"a.mbox": message("one") + message("two"), "b.mbox": message("three")})
-	return zipPath
+	mbox1.WriteString("From bob@example.com Mon Jan 1 13:00:00 2024\n")
+	mbox1.Write(raw2)
+	if !strings.HasSuffix(string(raw2), "\n") {
+		mbox1.WriteString("\n")
+	}
+
+	var mbox2 strings.Builder
+	mbox2.WriteString("From carol@example.com Mon Jan 1 14:00:00 2024\n")
+	mbox2.Write(raw3)
+	if !strings.HasSuffix(string(raw3), "\n") {
+		mbox2.WriteString("\n")
+	}
+
+	zipPath := filepath.Join(tmp, "export.zip")
+	writeZipFile(t, zipPath, map[string]string{
+		"a.mbox": mbox1.String(),
+		"b.mbox": mbox2.String(),
+	})
+
+	return zipPath, raw1
 }

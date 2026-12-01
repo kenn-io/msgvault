@@ -890,6 +890,34 @@ func (h *cancelOnLogMessageHandler) WithGroup(name string) slog.Handler {
 	}
 }
 
+func TestImportMbox_LabelWriteFailureRetries(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	tmp := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0600))
+	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", NoResume: true, CheckpointInterval: 1}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER block_labels BEFORE INSERT ON message_labels BEGIN SELECT RAISE(ABORT, 'blocked'); END`)
+	require.NoError(t, err)
+	opts.Labels = []string{"Archive"}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.True(t, summary.HardErrors)
+	assert.Equal(t, int64(0), summary.FinalOffset)
+	assert.Positive(t, summary.Errors)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER block_labels`)
+	require.NoError(t, err)
+	opts.NoResume = false
+	summary, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.LabelsUpdated)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
 func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
