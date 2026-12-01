@@ -144,7 +144,7 @@ func (s *Store) CompleteMailKindCandidateContext(ctx context.Context, fingerprin
 				return err
 			}
 			_, current, err := s.mailKindInputWith(ctx, tx, id)
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrMailKindIneligible) {
 				return err
 			}
 			if current != token {
@@ -222,43 +222,53 @@ func (s *Store) mailKindInputWith(ctx context.Context, q mailKindQuerier, id int
 	}
 	var textLength, htmlLength int64
 	var bodyAvailable bool
-	err = q.QueryRowContext(ctx, `SELECT COALESCE(LENGTH(body_text), 0), COALESCE(LENGTH(body_html), 0),
+	textBytes, htmlBytes := "LENGTH(CAST(body_text AS BLOB))", "LENGTH(CAST(body_html AS BLOB))"
+	if s.dialect.DriverName() == postgresDriverName {
+		textBytes, htmlBytes = "OCTET_LENGTH(body_text)", "OCTET_LENGTH(body_html)"
+	}
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(`+textBytes+`, 0), COALESCE(`+htmlBytes+`, 0),
  (body_text IS NOT NULL OR body_html IS NOT NULL),
-		CASE WHEN LENGTH(body_text) <= 1048576 THEN COALESCE(body_text, '') ELSE '' END,
-		CASE WHEN LENGTH(body_html) <= 1048576 THEN COALESCE(body_html, '') ELSE '' END
+		CASE WHEN `+textBytes+` <= 1048576 THEN COALESCE(body_text, '') ELSE '' END,
+		CASE WHEN `+htmlBytes+` <= 1048576 THEN COALESCE(body_html, '') ELSE '' END
 		FROM message_bodies WHERE message_id = ?`, id).Scan(&textLength, &htmlLength, &bodyAvailable, &in.BodyText, &in.BodyHTML)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return in, "", err
 	}
-	if !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20 {
-		return in, "", ErrMailKindIneligible
-	}
-	rows, err := q.QueryContext(ctx, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`, id)
-	if err != nil {
-		return in, "", err
-	}
-	defer func() { _ = rows.Close() }()
-	in.AttachmentMIMETypes = []string{}
-	for rows.Next() {
-		var mediaType string
-		if err := rows.Scan(&mediaType); err != nil {
+	ineligible := !bodyAvailable || errors.Is(err, sql.ErrNoRows) || textLength > 1<<20 || htmlLength > 1<<20
+	if !ineligible {
+		rows, err := q.QueryContext(ctx, `SELECT COALESCE(mime_type, '') FROM attachments WHERE message_id = ? ORDER BY id LIMIT 1001`, id)
+		if err != nil {
 			return in, "", err
 		}
-		in.AttachmentMIMETypes = append(in.AttachmentMIMETypes, mediaType)
-	}
-	if err := rows.Err(); err != nil {
-		return in, "", err
+		defer func() { _ = rows.Close() }()
+		in.AttachmentMIMETypes = []string{}
+		for rows.Next() {
+			var mediaType string
+			if err := rows.Scan(&mediaType); err != nil {
+				return in, "", err
+			}
+			in.AttachmentMIMETypes = append(in.AttachmentMIMETypes, mediaType)
+		}
+		if err := rows.Err(); err != nil {
+			return in, "", err
+		}
 	}
 	encoded, err := json.Marshal(struct {
-		Input               mailkind.Input
-		SourceID, MessageID int64
-		SourceMessageID     string
-	}{in, sourceID, id, sourceMessageID}, json.Deterministic(true))
+		Input                mailkind.Input
+		SourceID, MessageID  int64
+		SourceMessageID      string
+		BodyAvailable        bool
+		TextBytes, HTMLBytes int64
+	}{in, sourceID, id, sourceMessageID, bodyAvailable, textLength, htmlLength}, json.Deterministic(true))
 	if err != nil {
 		return in, "", err
 	}
 	sum := sha256.Sum256(encoded)
-	return in, hex.EncodeToString(sum[:]), nil
+	token := hex.EncodeToString(sum[:])
+	if ineligible {
+		return in, token, ErrMailKindIneligible
+	}
+	return in, token, nil
 }
 
 // ApplyMailKindLabelContext changes local labels only. It rechecks consent,

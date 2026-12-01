@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,6 +58,7 @@ func labelCount(t *testing.T, st *store.Store, id int64) int {
 
 func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 	st, cfg, sourceID, id := mailKindFixture(t, true)
+	require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your purchase has been paid. https://shop.example/r?ref=abc'SecretPart", Valid: true}, sql.NullString{}))
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			State mailkind.Packet `json:"state"`
@@ -66,7 +67,7 @@ func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		assert.Equal(t, "Your purchase has been paid.", request.State.Excerpt)
+		assert.Equal(t, "Your purchase has been paid. [url]", request.State.Excerpt)
 		_, _ = w.Write([]byte(acceptedMailKind))
 	}))
 	defer provider.Close()
@@ -260,7 +261,7 @@ func TestMailKindWorkerSkipsExcludedOrUnavailableEvidence(t *testing.T) {
 
 func TestMailKindWorkerRejectsChangedEvidenceBeforeCompletion(t *testing.T) {
 	for _, belowThreshold := range []bool{false, true} {
-		t.Run(fmt.Sprint(belowThreshold), func(t *testing.T) {
+		t.Run(strconv.FormatBool(belowThreshold), func(t *testing.T) {
 			st, cfg, _, first := mailKindFixture(t, true)
 			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "changed", "Purchase B", "Old body")
 			require.NoError(t, err)
@@ -348,4 +349,54 @@ func TestMailKindWorkerWriteAdmissionFailureLeavesProgress(t *testing.T) {
 	ids, err := st.NextMailKindCandidatesContext(t.Context(), fingerprint(t, cfg), 1)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{id}, ids)
+}
+
+// Hydrate through the real Store after its skip snapshot but before acknowledgment.
+type hydrateAfterInput struct {
+	*store.Store
+
+	id int64
+}
+
+func (s hydrateAfterInput) MailKindInputContext(ctx context.Context, id int64) (mailkind.Input, string, error) {
+	in, token, err := s.Store.MailKindInputContext(ctx, id)
+	if id == s.id && errors.Is(err, store.ErrMailKindIneligible) {
+		if writeErr := s.UpsertMessageBodyContext(ctx, id, sql.NullString{String: "Hydrated paid notice", Valid: true}, sql.NullString{}); writeErr != nil {
+			return in, token, writeErr
+		}
+	}
+	return in, token, err
+}
+
+func TestMailKindWorkerRejectsHydrationBeforeSkipCompletion(t *testing.T) {
+	for _, oversized := range []bool{false, true} {
+		t.Run(strconv.FormatBool(oversized), func(t *testing.T) {
+			st, cfg, _, first := mailKindFixture(t, true)
+			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "hydrate", "Purchase B", "Body")
+			require.NoError(t, err)
+			if oversized {
+				require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: strings.Repeat("界", (1<<20)/3+1), Valid: true}, sql.NullString{}))
+			} else {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_bodies WHERE message_id=?`), id)
+				require.NoError(t, err)
+			}
+			input, _, err := st.MailKindInputContext(t.Context(), id)
+			require.ErrorIs(t, err, store.ErrMailKindIneligible)
+			assert.Empty(t, input.BodyText, "oversized multibyte bodies are bounded in the database read")
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(acceptedMailKind)) }))
+			defer provider.Close()
+			worker := mailkindworker.Worker{Store: hydrateAfterInput{st, id}, Config: cfg, Endpoint: provider.URL}
+			counts, err := worker.Run(t.Context(), 2, nil)
+			require.ErrorIs(t, err, store.ErrMailKindStale)
+			assert.Equal(t, 1, counts.Labeled)
+			assert.Equal(t, 1, counts.Requests)
+			assert.Equal(t, 1, labelCount(t, st, first))
+			ids, err := st.NextMailKindCandidatesContext(t.Context(), fingerprint(t, cfg), 1)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{id}, ids)
+			counts, err = worker.Run(t.Context(), 1, nil)
+			require.NoError(t, err)
+			assert.Equal(t, 1, counts.Labeled)
+		})
+	}
 }

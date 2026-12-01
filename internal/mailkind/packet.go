@@ -103,7 +103,7 @@ func senderDomain(value string) string {
 	return strings.ToLower(domain)
 }
 
-var urlInText = regexp.MustCompile(`(?i)(?:(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)[^\s<>"']+|(?:[\pL\pN](?:[\pL\pN-]*[\pL\pN])?\.)+[\pL\pN-]+(?::[0-9]+)?[/?#][^\s<>"']*)`)
+var urlInText = regexp.MustCompile(`(?i)(?:(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)[^\s<>"]+|(?:[\pL\pN](?:[\pL\pN-]*[\pL\pN])?\.)+[\pL\pN-]+(?::[0-9]+)?[/?#][^\s<>"]*)`)
 
 var emailInText = regexp.MustCompile(`(?:"(?:[^"\\]|\\.)+"|[^\s@<>()\[\]"\\,;:]+)@((?:\[[^\]\s]+\])|(?:[\pL\pN](?:[\pL\pN\pM.-]*[\pL\pN\pM])?))`)
 

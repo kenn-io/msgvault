@@ -81,6 +81,7 @@ func TestPacketMasksBeforeTruncation(t *testing.T) {
 
 func TestPacketMasksLinkTokensBeforeBounds(t *testing.T) {
 	for _, in := range []Input{
+		{Subject: "Purchase https://shop.example/r?ref=abc'SecretPart", BodyText: "Track shop.example/r?ref=abc'SecretPart"},
 		{Subject: "Purchase (track.shop.example/r?t=AbCdEfGhIj).", BodyText: "Track shop.example/AbCdEfGhIj?q=secret#token; contact mailto:buyer@example.test?subject=private"},
 		{Subject: "Purchase https://shop.example/r?t=AbCdEfGhIj", BodyText: "Track https://shop.example/AbCdEfGhIj?q=secret#token and www.example.test/x?key=private"},
 		{BodyHTML: `<p>Track <a href="https://shop.example/r?t=AbCdEfGhIj">your shipment</a> https://shop.example/AbCdEfGhIj</p>`},
@@ -89,7 +90,7 @@ func TestPacketMasksLinkTokensBeforeBounds(t *testing.T) {
 		require.True(t, ok)
 		data, err := json.Marshal(packet)
 		require.NoError(t, err)
-		for _, token := range []string{"AbCdEfGhIj", "secret", "private", "https://", "www.example"} {
+		for _, token := range []string{"AbCdEfGhIj", "SecretPart", "secret", "private", "https://", "www.example"} {
 			assert.NotContains(t, string(data), token)
 		}
 	}
