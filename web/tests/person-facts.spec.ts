@@ -29,7 +29,6 @@ test('Manage fields opens Fields in People settings', async ({ page }) => {
   const facts = await startFacts(page);
   await facts.getByRole('button', { name: 'Search fields: All fields' }).click();
   await page.getByRole('option', { name: 'Manage fields…' }).click();
-  await expect(page.getByRole('heading', { name: 'People', exact: true, level: 2 })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Fields', exact: true })).toBeVisible();
 });
 

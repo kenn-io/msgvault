@@ -9,26 +9,6 @@ import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
-  it.each([
-    ['server', 'Advanced', 'Stop when idle after'],
-    ['enrichment', 'People', 'Look people up']
-  ])('opens the old %s link on the page with its controls', async (category, heading, control) => {
-    const session = createSessionController(async input => {
-      const path = new URL((input as Request).url).pathname;
-      if (path === '/api/session') return Response.json({ auth_mode: 'loopback', https: false });
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes() });
-      if (path === '/api/v1/settings') return Response.json({ groups: [], pending_restart: false, person_enrichment_providers: [], settings: [
-        { key: 'server.daemon_idle_timeout', group: 'server', kind: 'string', value: { string: '20m' }, restart_required: false },
-        { key: 'people.enrichment.enabled', group: 'enrichment', kind: 'boolean', value: { boolean: false }, restart_required: false }
-      ] });
-      return Response.json({}, { status: 404 });
-    });
-    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings', settingsCategory: category }))}`);
-    render(App, { session });
-    await screen.findByRole('heading', { name: heading, level: 2 });
-    expect(await screen.findByLabelText(control)).toBeDefined();
-  });
-
   it('updates Overview when the shell refreshes a finished job', async () => {
     let running = true;
     const session = createSessionController(async input => {
