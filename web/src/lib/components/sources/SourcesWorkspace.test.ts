@@ -105,13 +105,14 @@ describe('SourcesWorkspace', () => {
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');
       const id = before === null ? 'first' : before === '100' ? 'second' : 'third';
-      return Response.json({ total: 250, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-19T10:00:00Z' }], next_before_id: before === null ? 100 : before === '100' ? 50 : null });
+      return Response.json({ total: 250, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-18T10:00:00Z' }], next_before_id: before === null ? 100 : before === '100' ? 50 : null });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     await fireEvent.click(await screen.findByText('250 items failed'));
     expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText('250 items failed')).toBeDefined();
     expect(within(screen.getByRole('region', { name: 'Runs' })).queryByText('250 items failed')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText(formatDateTime('2026-07-18T10:00:00Z'))).toBeDefined();
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
     const header = screen.getByText('250 items failed').closest('summary');
     expect(header?.textContent).toContain('1–1 of 250');
