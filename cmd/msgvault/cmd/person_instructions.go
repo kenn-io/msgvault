@@ -251,15 +251,15 @@ func writeInstructionCLIList(cmd *cobra.Command, body []byte, jsonOutput bool) e
 }
 func writeInstructionCLIRows(cmd *cobra.Command, rows []store.PersonInstruction) error {
 	writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(writer, "ID\tREVISION\tPERSON\tSCOPE\tKIND\tSTATUS\tREVIEW\tVALUE\tTEXT"); err != nil {
+	if _, err := fmt.Fprintln(writer, "ID\tREVISION\tPERSON\tSCOPE\tKIND\tSTATUS\tREVIEW\tVALID UNTIL\tVALUE\tTEXT"); err != nil {
 		return fmt.Errorf("write instruction table header: %w", err)
 	}
 	for _, row := range rows {
-		scope := personInstructionScopeLabel(row.ScopeKey)
+		scope := store.PersonInstructionScopeLabel(row.ScopeKey)
 		if row.ScopeMissing {
 			scope += " (missing)"
 		}
-		if _, err := fmt.Fprintf(writer, "%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", row.ID, row.Revision, row.PersonID, textutil.SanitizeTerminal(scope), row.Kind, row.Status, row.ReviewState, textutil.SanitizeTerminal(row.ValueText), textutil.SanitizeTerminal(row.Text)); err != nil {
+		if _, err := fmt.Fprintf(writer, "%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.ID, row.Revision, row.PersonID, textutil.SanitizeTerminal(scope), row.Kind, row.Status, row.ReviewState, personFilesTimestamp(row.ValidUntil), textutil.SanitizeTerminal(row.ValueText), textutil.SanitizeTerminal(row.Text)); err != nil {
 			return fmt.Errorf("write instruction table row %d: %w", row.ID, err)
 		}
 	}
@@ -267,8 +267,4 @@ func writeInstructionCLIRows(cmd *cobra.Command, rows []store.PersonInstruction)
 		return fmt.Errorf("flush instruction table: %w", err)
 	}
 	return nil
-}
-
-func personInstructionScopeLabel(scopeKey string) string {
-	return store.PersonInstructionScopeLabel(scopeKey)
 }

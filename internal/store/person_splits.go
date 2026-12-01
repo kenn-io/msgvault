@@ -360,8 +360,8 @@ func (s *Store) splitPersonMergeOnce(
 		if err := s.markSplitPersonInstructionsTx(ctx, tx, newPersonID); err != nil {
 			return err
 		}
-		if err := s.reconcilePersonSplitInstructionConflictsTx(
-			ctx, tx, request.SourcePersonID, newPersonID,
+		if err := s.reconcilePersonInstructionConflictsTx(
+			ctx, tx, request.SourcePersonID, newPersonID, personfacts.InstructionReviewSplit,
 		); err != nil {
 			return err
 		}
@@ -2956,7 +2956,7 @@ func (s *Store) markSplitPersonInstructionsTx(ctx context.Context, tx *loggedTx,
 	}
 	for _, row := range rows {
 		reviewState := personfacts.InstructionReviewNone
-		if instructionLive(row) {
+		if row.Status == personfacts.InstructionStatusActive {
 			reviewState = personfacts.InstructionReviewSplit
 			if row.ReviewState == personfacts.InstructionReviewUnsure {
 				reviewState = personfacts.InstructionReviewUnsure
@@ -3136,46 +3136,6 @@ func personInstructionHasDecisionAfterEventTx(
 		}
 	}
 	return false, nil
-}
-
-func (s *Store) reconcilePersonSplitInstructionConflictsTx(
-	ctx context.Context, tx *loggedTx, sourceID, newPersonID int64,
-) error {
-	now := personFactPortableTime(time.Now().UTC())
-	_, err := tx.ExecContext(ctx, `UPDATE person_instructions
-		SET review_state = CASE WHEN EXISTS (
-			SELECT 1 FROM person_instructions other
-			WHERE other.person_id = person_instructions.person_id
-			  AND other.kind = person_instructions.kind
-			  AND other.scope_key = person_instructions.scope_key
-			  AND other.status = 'active'
-			  AND other.instruction_key <> person_instructions.instruction_key
-		) THEN 'conflict' ELSE 'split' END,
-		revision = revision + 1, updated_at = ?
-		WHERE person_id IN (?, ?) AND status = 'active'
-		  AND kind IN ('address_as', 'prefer_channel')
-		  AND (
-			(review_state = 'conflict' AND NOT EXISTS (
-				SELECT 1 FROM person_instructions other
-				WHERE other.person_id = person_instructions.person_id
-				  AND other.kind = person_instructions.kind
-				  AND other.scope_key = person_instructions.scope_key
-				  AND other.status = 'active'
-				  AND other.instruction_key <> person_instructions.instruction_key
-			)) OR
-			(review_state NOT IN ('conflict','unsure') AND EXISTS (
-				SELECT 1 FROM person_instructions other
-				WHERE other.person_id = person_instructions.person_id
-				  AND other.kind = person_instructions.kind
-				  AND other.scope_key = person_instructions.scope_key
-				  AND other.status = 'active'
-				  AND other.instruction_key <> person_instructions.instruction_key
-			))
-		)`, now, sourceID, newPersonID)
-	if err != nil {
-		return fmt.Errorf("reconcile split instruction conflicts: %w", err)
-	}
-	return nil
 }
 
 // Lifecycle columns must reverse or retain an owner decision together. In

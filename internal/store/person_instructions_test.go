@@ -83,7 +83,7 @@ func TestAddInstructionOwnerRowIsActive(t *testing.T) {
 	// Removing participants leaves the independent person profile intact.
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), alice.ID)
 	require.NoError(err)
-	row = addTestInstruction(t, st, alice.ID, "Val")
+	addTestInstruction(t, st, alice.ID, "Val")
 	_, err = st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindAddressAs, ValueText: "Val", Text: "call me Val", Actor: "owner"})
 	require.ErrorIs(err, store.ErrInstructionDuplicate)
 }
@@ -345,4 +345,19 @@ func TestInstructionReviewExcludesExpiredAndIncludesMissingScopes(t *testing.T) 
 			assert.Equal(t, personfacts.InstructionReviewNone, queue[0].ReviewState)
 		})
 	}
+}
+
+func TestAddAddressAsExpiresElapsedAlternative(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	person := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+	first := addTestInstruction(t, st, person.ID, "Vee")
+	// Model the deadline passing before the next owner add.
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), first.ID)
+	require.NoError(t, err)
+	second := addTestInstruction(t, st, person.ID, "Vale")
+	old := testInstruction(t, st, first.ID)
+	assert.Equal(t, personfacts.InstructionStatusExpired, old.Status)
+	assert.Equal(t, 1, instructionEventCount(t, st, first.ID, "expire"))
+	assert.Equal(t, 0, instructionEventCount(t, st, first.ID, "supersede"))
+	assert.Nil(t, second.SupersedesID)
 }

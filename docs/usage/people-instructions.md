@@ -84,6 +84,7 @@ background worker. The stored lifecycle status can still be `active`. Adding the
 same instruction again, or confirming an edited instruction into its key, records an expiry event
 for the ended active row before using that key. The old row remains in history.
 
+The table shows each instruction’s revision and validity deadline.
 Use `list 42 --all` to include every lifecycle status and expired rows. Add
 `--json` to any instruction command for structured output. Owner decisions and
 merge or split changes leave events in the ledger. Event history is retained for
@@ -94,7 +95,9 @@ recovery and audit; a separate event-history reader is outside this owner phase.
 A merge carries owner instructions and rejection history to the surviving
 person. Matching active instructions combine under one identity, retaining the
 latest owner decision's wording and validity. Their events remain linked.
-Conflicting active single-valued instructions enter the review queue.
+Conflicting active single-valued instructions enter the review queue. Rejecting
+or revoking the only alternative clears the remaining conflict marker. An owner
+unsure marker stays until the owner decides on that instruction.
 Contact scopes follow an exact matching surviving contact point; a missing
 scope is reported for review.
 
@@ -113,8 +116,9 @@ and reports absorbed-origin rows as ambiguous.
 | Review queue | `GET /api/v1/person-instructions/review?limit=50` |
 | Record an owner decision | `POST /api/v1/person-instructions/{id}/decisions` |
 
-The status filter and expiry filter are independent. To read expired history,
-including with an explicit status, pass `include_expired=true`.
+An explicit `status=expired` filter includes stored expired rows. Other rows
+past their deadline remain hidden unless you pass `include_expired=true`,
+including when filtering for `status=active`.
 
 An add request accepts `kind`, `text`, `value`, `contact_point_id`, and
 `valid_until` (an RFC 3339 timestamp). A decision accepts `action`,

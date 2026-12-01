@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,7 +181,8 @@ func TestInstructionPersonReadPlans(t *testing.T) {
 		}
 		rows, err := tx.QueryContext(t.Context(), prefix+query.sql)
 		require.NoError(t, err)
-		var plan string
+		defer func() { _ = rows.Close() }()
+		var plan strings.Builder
 		for rows.Next() {
 			var line string
 			if st.IsPostgreSQL() {
@@ -189,11 +191,37 @@ func TestInstructionPersonReadPlans(t *testing.T) {
 				var id, parent, unused int
 				require.NoError(t, rows.Scan(&id, &parent, &unused, &line))
 			}
-			plan += line + "\n"
+			plan.WriteString(line + "\n")
 		}
 		require.NoError(t, rows.Err())
 		require.NoError(t, rows.Close())
-		assert.Contains(t, plan, query.index)
-		t.Log(plan)
+		assert.Contains(t, plan.String(), query.index)
+		t.Log(plan.String())
+	}
+}
+
+func TestInstructionEndingAlternativeClearsConflict(t *testing.T) {
+	for _, action := range []personfacts.InstructionAction{personfacts.InstructionActionReject, personfacts.InstructionActionRevoke} {
+		t.Run(string(action), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+			bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+			first := addTestInstruction(t, st, alice.ID, "Vee")
+			second := addTestInstruction(t, st, bob.ID, "Vale")
+			_, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+			require.NoError(t, err)
+			before := testInstruction(t, st, first.ID)
+			require.Equal(t, personfacts.InstructionReviewConflict, before.ReviewState)
+			alternative := testInstruction(t, st, second.ID)
+			_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: alternative.ID, ExpectedRevision: alternative.Revision, Action: action, Actor: "owner"})
+			require.NoError(t, err)
+			after := testInstruction(t, st, first.ID)
+			assert.Equal(t, personfacts.InstructionStatusActive, after.Status)
+			assert.Equal(t, personfacts.InstructionReviewNone, after.ReviewState)
+			assert.Greater(t, after.Revision, before.Revision)
+			review, err := st.ListPersonInstructionReviewContext(t.Context(), 20)
+			require.NoError(t, err)
+			assert.Empty(t, review)
+		})
 	}
 }

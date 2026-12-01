@@ -1083,58 +1083,91 @@ func TestSubsetPersonMergePacketWithRemappedOrganizationDefinitionIsOmitted(t *t
 	require.ErrorIs(err, ErrPersonMergeNotFound)
 }
 
-func TestSubsetPersonMergePacketWithRemappedServiceIsOmitted(t *testing.T) {
-	require := require.New(t)
-	ctx := t.Context()
-	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
-	source, err := Open(sourcePath)
-	require.NoError(err)
-	var sourceServiceID int64
-	require.NoError(source.DB().QueryRowContext(ctx,
-		`SELECT id FROM communication_services WHERE slug = 'whatsapp'`).Scan(&sourceServiceID))
-	_, err = source.DB().ExecContext(ctx, `UPDATE communication_services
+func TestSubsetPersonMergePacketWithRemappedService(t *testing.T) {
+	for _, missingContact := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing_contact=%v", missingContact), func(t *testing.T) {
+			require := require.New(t)
+			ctx := t.Context()
+			sourcePath := createTestSourceDB(t, t.TempDir(), 4)
+			source, err := Open(sourcePath)
+			require.NoError(err)
+			var sourceServiceID int64
+			require.NoError(source.DB().QueryRowContext(ctx,
+				`SELECT id FROM communication_services WHERE slug = 'whatsapp'`).Scan(&sourceServiceID))
+			_, err = source.DB().ExecContext(ctx, `UPDATE communication_services
 		SET slug = 'subset-merge-custom-chat', display_label = 'Subset Merge Custom Chat',
 		    normalization = 'lower', is_system = FALSE
 		WHERE id = ?`, sourceServiceID)
-	require.NoError(err)
-	survivor, _, err := source.CreatePersonFromParticipant(1)
-	require.NoError(err)
-	absorbed, _, err := source.CreatePersonFromParticipant(2)
-	require.NoError(err)
-	serviceSlug := "subset-merge-custom-chat"
-	_, err = source.AddPersonContactPointContext(ctx, absorbed.ID, PersonContactPointInput{
-		AddressKind: ContactAddressUsername, ServiceSlug: &serviceSlug,
-		OriginalValue: "absorbed-user",
-		Envelope:      ValueEnvelopeInput{Source: ProvenanceUser},
-	})
-	require.NoError(err)
-	survivor, err = source.GetPersonContext(ctx, survivor.ID)
-	require.NoError(err)
-	absorbed, err = source.GetPersonContext(ctx, absorbed.ID)
-	require.NoError(err)
-	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
-		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
-		ExpectedSurvivorRevision: survivor.Revision,
-		ExpectedAbsorbedRevision: absorbed.Revision,
-		IdempotencyKey:           "subset-remapped-service", Actor: "test",
-	})
-	require.NoError(err)
-	require.NoError(source.Close())
+			require.NoError(err)
+			survivor, _, err := source.CreatePersonFromParticipant(1)
+			require.NoError(err)
+			absorbed, _, err := source.CreatePersonFromParticipant(2)
+			require.NoError(err)
+			serviceSlug := "subset-merge-custom-chat"
+			point, err := source.AddPersonContactPointContext(ctx, absorbed.ID, PersonContactPointInput{
+				AddressKind: ContactAddressUsername, ServiceSlug: &serviceSlug,
+				OriginalValue: "absorbed-user",
+				Envelope:      ValueEnvelopeInput{Source: ProvenanceUser},
+			})
+			require.NoError(err)
+			var instruction, survivorInstruction *PersonInstruction
+			if missingContact {
+				survivorPoint, pointErr := source.AddPersonContactPointContext(ctx, survivor.ID, PersonContactPointInput{AddressKind: ContactAddressUsername, ServiceSlug: &serviceSlug, OriginalValue: "absorbed-user", Envelope: ValueEnvelopeInput{Source: ProvenanceUser}})
+				require.NoError(pointErr)
+				survivorInstruction, err = source.AddPersonInstructionContext(ctx, PersonInstructionInput{PersonID: survivor.ID, Kind: personfacts.InstructionKindAvoidAddress, ContactPointID: &survivorPoint.Envelope.ID, Text: "Do not use this address", Actor: "owner"})
+				require.NoError(err)
+				_, err = source.DB().ExecContext(ctx, `DELETE FROM person_contact_points WHERE id=?`, survivorPoint.Envelope.ID)
+				require.NoError(err)
+				instruction, err = source.AddPersonInstructionContext(ctx, PersonInstructionInput{PersonID: absorbed.ID, Kind: personfacts.InstructionKindAvoidAddress, ContactPointID: &point.Envelope.ID, Text: "Do not use this address", Actor: "owner"})
+				require.NoError(err)
+				_, err = source.DB().ExecContext(ctx, `DELETE FROM person_contact_points WHERE id=?`, point.Envelope.ID)
+				require.NoError(err)
+			}
+			survivor, err = source.GetPersonContext(ctx, survivor.ID)
+			require.NoError(err)
+			absorbed, err = source.GetPersonContext(ctx, absorbed.ID)
+			require.NoError(err)
+			merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+				SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+				ExpectedSurvivorRevision: survivor.Revision,
+				ExpectedAbsorbedRevision: absorbed.Revision,
+				IdempotencyKey:           "subset-remapped-service", Actor: "test",
+			})
+			require.NoError(err)
+			require.NoError(source.Close())
 
-	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, CopySubsetOptions{
-		IncludeIdentity: true, IncludeProfiles: true,
-		IncludeAttributes: true, IncludeVCardResources: true,
-	})
-	require.NoError(err)
-	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(destination.Close()) })
-	copiedService, err := destination.ResolveCommunicationServiceContext(ctx, serviceSlug)
-	require.NoError(err)
-	require.NotEqual(sourceServiceID, copiedService.ID)
-	_, err = destination.GetPersonMergeContext(ctx, merged.Merge.ID)
-	require.ErrorIs(err, ErrPersonMergeNotFound)
+			destinationDir := filepath.Join(t.TempDir(), "subset")
+			_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, CopySubsetOptions{
+				IncludeIdentity: true, IncludeProfiles: true,
+				IncludeAttributes: true, IncludeVCardResources: true,
+			})
+			require.NoError(err)
+			destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(destination.Close()) })
+			copiedService, err := destination.ResolveCommunicationServiceContext(ctx, serviceSlug)
+			require.NoError(err)
+			require.NotEqual(sourceServiceID, copiedService.ID)
+			_, err = destination.GetPersonMergeContext(ctx, merged.Merge.ID)
+			if missingContact {
+				require.NoError(err)
+				before, readErr := destination.GetPersonInstructionContext(ctx, survivorInstruction.ID)
+				require.NoError(readErr)
+				current, readErr := destination.GetPersonContext(ctx, merged.Person.ID)
+				require.NoError(readErr)
+				split, splitErr := destination.SplitPersonMergeContext(ctx, PersonSplitRequest{SourcePersonID: current.ID, MergeID: merged.Merge.ID, ParticipantIDs: absorbed.ParticipantIDs, ExpectedSourceRevision: current.Revision, IdempotencyKey: "subset-instruction-split", Actor: "owner"})
+				require.NoError(splitErr)
+				require.True(split.ExactReversal)
+				after, readErr := destination.GetPersonInstructionContext(ctx, instruction.ID)
+				require.NoError(readErr)
+				assert.Equal(t, before.ScopeKey, after.ScopeKey, "split must preserve the destination scope")
+				assert.Equal(t, before.InstructionKey, after.InstructionKey, "split must preserve the destination identity")
+			}
+			if !missingContact {
+				require.ErrorIs(err, ErrPersonMergeNotFound)
+			}
+		})
+	}
 }
 
 func TestSubsetIncompletePersonMergePacketIsOmitted(t *testing.T) {

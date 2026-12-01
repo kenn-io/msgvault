@@ -107,6 +107,8 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 	assert.Contains(output, "address_as")
 	assert.Contains(output, "active")
 	assert.Contains(output, "call me iPhone")
+	assert.Contains(output, "VALID UNTIL")
+	assert.Contains(output, until+"T00:00:00Z")
 	rows, err := st.ListPersonInstructionsContext(t.Context(), person.ID, store.PersonInstructionFilter{})
 	require.NoError(err)
 	require.Len(rows, 1)
@@ -120,6 +122,10 @@ func TestPersonInstructionsAddListRevokeThroughDaemon(t *testing.T) {
 	assert.Contains(output, "ID")
 	assert.Contains(output, "call me iPhone")
 	assert.NotContains(output, "call me iphone")
+	assert.Contains(output, until+"T00:00:00Z")
+	output, err = runInstructionCommand(ctx, t, "get", strconv.FormatInt(rows[0].ID, 10))
+	require.NoError(err)
+	assert.Contains(output, until+"T00:00:00Z")
 	output, err = runInstructionCommand(ctx, t, "revoke", strconv.FormatInt(rows[0].ID, 10), "--reason", "changed", "--revision", "1", "--reason", "Owner confirmed wording")
 	require.NoError(err)
 	assert.Contains(output, "revoked")
@@ -203,7 +209,7 @@ func TestPersonInstructionsReviewIdentifiesPersonAndScopeThroughDaemon(t *testin
 	require.NoError(err)
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	require.Len(lines, len(instructions)+1)
-	assert.Equal([]string{"ID", "REVISION", "PERSON", "SCOPE", "KIND", "STATUS", "REVIEW", "VALUE", "TEXT"}, strings.Fields(lines[0]))
+	assert.Equal([]string{"ID", "REVISION", "PERSON", "SCOPE", "KIND", "STATUS", "REVIEW", "VALID", "UNTIL", "VALUE", "TEXT"}, strings.Fields(lines[0]))
 	for _, row := range instructions {
 		var fields []string
 		var rowLine string
