@@ -47,6 +47,10 @@ import (
 // fails first). Calling Embed signals a test bug.
 type stubEmbedder struct{}
 
+func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
+	return nil, errors.New("stubEmbedder.Embed should not be called in this test")
+}
+
 func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 	for _, transport := range []string{"stdio", "http"} {
 		t.Run(transport, func(t *testing.T) {
@@ -96,10 +100,6 @@ func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
 			assert.Equal(t, int32(2), calls.Load(), "each tool call makes only its message request")
 		})
 	}
-}
-
-func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
-	return nil, errors.New("stubEmbedder.Embed should not be called in this test")
 }
 
 type attachmentReaderFunc func(context.Context, string) ([]byte, error)

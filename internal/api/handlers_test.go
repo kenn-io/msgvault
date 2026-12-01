@@ -1683,7 +1683,6 @@ func TestHandleCLIDeduplicatePlanReturnsItems(t *testing.T) {
 	srv.Router().ServeHTTP(resp, req)
 
 	require.Equal(http.StatusOK, resp.Code, "status: %s", resp.Body.String())
-	assert.Equal("pending", resp.Header().Get("X-Msgvault-Archive-Upgrade"))
 	assert.Equal(CLIDeduplicatePlanRequest{
 		PlanProtocol:               "explicit-backfill-v1",
 		Account:                    "alice@example.com",

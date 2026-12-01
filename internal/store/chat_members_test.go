@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -21,6 +22,40 @@ func discoveredChats(t *testing.T, st *store.Store, query string) []int64 {
 		ids = append(ids, result.ConversationID)
 	}
 	return ids
+}
+
+func TestSearchChatsLiveMembershipBeforeProjectionAndAfterWrite(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("beeper", "pending@example.test")
+	requirements.NoError(err)
+	sender, err := st.EnsureParticipant("sender@example.test", "SenderUnique", "example.test")
+	requirements.NoError(err)
+	recipient, err := st.EnsureParticipant("recipient@example.test", "MemberUnique", "example.test")
+	requirements.NoError(err)
+	insert := func(i int) {
+		conversation, err := st.EnsureConversationWithType(source.ID, fmt.Sprintf("pending-%d", i), "group_chat", "")
+		requirements.NoError(err)
+		message, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: fmt.Sprintf("msg-%d", i), MessageType: "beeper", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		requirements.NoError(err)
+		requirements.NoError(st.ReplaceMessageRecipients(message, "to", []int64{recipient}, []string{"RecipientUnique"}))
+	}
+	for i := range 3 {
+		insert(i)
+	}
+	// A legacy archive has no chat projection before the pending rebuild.
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM chat_members; DELETE FROM chat_members_dirty; DELETE FROM chat_anchors`)
+	requirements.NoError(err)
+	search := func(name string, count int) {
+		page, err := st.SearchChatsMetadataContext(t.Context(), store.ChatDiscoveryQuery{Query: name, LiveMembership: true})
+		requirements.NoError(err)
+		requirements.Len(page.Results, count)
+	}
+	search("SenderUnique", 3)
+	search("RecipientUnique", 3)
+	insert(3)
+	search("SenderUnique", 4)
+	search("RecipientUnique", 4)
 }
 
 func TestSearchChatsMetadataContextLeavesMembershipDirty(t *testing.T) {

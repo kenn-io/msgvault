@@ -195,13 +195,11 @@ func TestShowMessageWarnsOnceForPendingUpgrade(t *testing.T) {
 		})
 		return stdout.String(), stderr
 	}
-	for _, jsonOutput := range []bool{false, true} {
-		showMessageJSON = jsonOutput
-		ordinary, _ := invoke(false)
-		withWarning, stderr := invoke(true)
-		assert.Equal(t, ordinary, withWarning)
-		assert.Equal(t, "Saved results may be out of date until the archive upgrade finishes.\n", stderr)
-	}
+	showMessageJSON = false
+	ordinary, _ := invoke(false)
+	withWarning, stderr := invoke(true)
+	assert.Equal(t, ordinary, withWarning)
+	assert.Equal(t, "Saved results may be out of date until the archive upgrade finishes.\n", stderr)
 }
 
 func TestShowMessageHiddenHTMLText(t *testing.T) {

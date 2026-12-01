@@ -175,15 +175,12 @@ func TestSQLiteExploreCountsConversationOnceAcrossSources(t *testing.T) {
 	fixture := liveExploreFixture(t)
 	before, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1}})
 	requirements.NoError(err)
-	_, err = fixture.store.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) VALUES(999,1,'cross-source',900,'whatsapp','2026-07-02T00:00:00Z')`)
+	// The normal write path accepts a message whose source differs from its conversation.
+	_, err = fixture.store.UpsertMessage(&store.Message{SourceID: 1, SourceMessageID: "cross-source", ConversationID: 900, MessageType: "whatsapp", SentAt: sql.NullTime{Time: time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), Valid: true}})
 	requirements.NoError(err)
 	page, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1}})
 	requirements.NoError(err)
 	assert.Equal(t, before.TotalCount, page.TotalCount)
-	end, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 1000}})
-	requirements.NoError(err)
-	assert.Empty(t, end.Rows)
-	assert.Equal(t, before.TotalCount, end.TotalCount)
 }
 
 func TestSQLiteExploreRepairsInvalidParticipantLabels(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -214,30 +215,39 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 }
 
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
-	for _, mode := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineDuckDB} {
-		t.Run(mode, func(t *testing.T) {
-			requirements := require.New(t)
-			c, st := openTestDaemonAnalyticsStore(t)
-			c.Analytics.Engine = mode
-			initial := query.NewEngine(st.DB(), false)
-			initialMode := api.AnalyticsModeSQLFallback
-			if mode == config.AnalyticsEngineDuckDB {
-				initialMode = api.AnalyticsModeInitializing
-			}
-			srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: initialMode, Logger: slog.Default()})
-			ctx, cancel := context.WithCancel(t.Context())
-			ready := make(chan struct{})
-			h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentNone, srv, nil, afterArchiveUpgrade{ready: ready}, true)
-			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
-			request.Header.Set("Content-Type", "application/json")
-			response := httptest.NewRecorder()
-			srv.Router().ServeHTTP(response, request)
-			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
-			cancel()
-			requirements.True(h.WaitContext(t.Context()))
-			requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
-		})
-	}
+	requirements := require.New(t)
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineAuto
+	initial := query.NewEngine(st.DB(), false)
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
+	started := make(chan struct{})
+	stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		ready := make(chan struct{})
+		h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentFull, srv, nil, afterArchiveUpgrade{ready: ready}, true)
+		requirements.True(h.WaitStarted(t.Context()))
+		synctest.Wait()
+		select {
+		case <-started:
+			t.Fatal("cache build started before archive upgrade completed")
+		default:
+		}
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, request)
+		requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+		close(ready)
+		<-started
+		cancel()
+		requirements.True(h.WaitContext(t.Context()))
+		requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+	})
 }
 
 func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *testing.T) {

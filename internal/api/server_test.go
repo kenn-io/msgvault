@@ -760,6 +760,7 @@ func TestHealthEndpoint(t *testing.T) {
 	}
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
+	srv.archiveUpgradePendingFunc = func() bool { return true }
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()
@@ -772,6 +773,8 @@ func TestHealthEndpoint(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal(t, "ok", resp.Status, "health status")
+	assert.True(t, resp.ArchiveUpgradePending)
+	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
 }
 
 func TestHealthEndpoint_HEAD(t *testing.T) {
