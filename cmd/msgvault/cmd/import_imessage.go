@@ -171,7 +171,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted.")
 			printImessageSummary(summary, startTime)
-			return finishImessageImport(ctx, s, state, summary)
+			return errors.Join(fmt.Errorf("import failed: %w", err), finishImessageImport(ctx, s, state, summary))
 		}
 		if errors.Is(err, imessage.ErrAttachmentImport) {
 			printImessageSummary(summary, startTime)
@@ -474,7 +474,7 @@ func printImessageSummary(
 	}
 	elapsed := time.Since(startTime)
 	fmt.Println()
-	fmt.Println("iMessage import complete!")
+	fmt.Println("iMessage import summary:")
 	fmt.Printf("  Duration:         %s\n", elapsed.Round(time.Second))
 	fmt.Printf("  Messages:         %d imported, %d added, %d updated\n", summary.MessagesImported, summary.MessagesAdded, summary.MessagesUpdated)
 	fmt.Printf("  Conversations:    %d\n", summary.ConversationsImported)

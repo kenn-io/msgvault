@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +22,58 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestImportImessageInterruptedReportsRecountFailure(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	path, chat := testutil.NewIMessageChatDB(t)
+	_, err := chat.ExecContext(t.Context(), `
+CREATE TABLE attachment (filename TEXT);
+CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+INSERT INTO chat VALUES ('any;-;one', '', 'peer@example.test');
+WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000)
+INSERT INTO message (date, text) SELECT 725760000+x, 'message' FROM n;
+INSERT INTO chat_message_join SELECT 1, ROWID FROM message`)
+	require.NoError(t, err)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.IMessage.DBPath = path
+	cfg.Analytics.AutoBuildCache = false
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_recount BEFORE UPDATE OF message_count ON conversations BEGIN SELECT RAISE(ABORT, 'synthetic recount failure'); END`)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(withStoreResolverConfig(t, cfg), 30*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				var n int
+				if st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&n) == nil && n > 0 {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	output := captureStdout(t)
+	err = runImportImessage(cmd, nil)
+	stdout := output()
+	interrupted := ctx.Err()
+	cancel()
+	<-done
+	require.ErrorIs(t, interrupted, context.Canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "synthetic recount failure")
+	assert.Contains(t, stdout, "Import interrupted.")
+	assert.Contains(t, stdout, "iMessage import summary:")
+}
 
 // The command must hand the archive directory and --messages-root to the
 // importer, so the attachment bytes land in the configured archive.
