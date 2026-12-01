@@ -351,3 +351,42 @@ func TestInstructionSplitRetainsLaterOwnerDecisionOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestInstructionNestedSplitDoesNotPinReversedSurvivorOrder(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			people := make([]*store.Person, 4)
+			for i, name := range []string{"Alice", "Bob", "Dana", "Carol"} {
+				people[i] = mustPromotedPerson(t.Context(), t, st, fmt.Sprintf("person%d@example.com", i), name)
+				// Participantless profiles let both split orders reverse exactly.
+				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), people[i].ID)
+				require.NoError(t, err)
+				people[i].ParticipantIDs = nil
+			}
+			instructions := make([]*store.PersonInstruction, 4)
+			for i, word := range []string{"Vee", "VEE", "vEe", "vee"} {
+				instructions[i] = addTestInstruction(t, st, people[i].ID, word)
+			}
+			first, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[1].ID)
+			require.NoError(t, err)
+			second, err := mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[3].ID)
+			require.NoError(t, err)
+			merges := []*store.PersonMergeResult{first, second}
+			if reverse {
+				merges = []*store.PersonMergeResult{second, first}
+			}
+			for i, merged := range merges {
+				current, err := st.GetPersonContext(t.Context(), people[0].ID)
+				require.NoError(t, err)
+				split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{SourcePersonID: current.ID, MergeID: merged.Merge.ID, ExpectedSourceRevision: current.Revision, IdempotencyKey: fmt.Sprintf("order-split-%d", i), Actor: "owner"})
+				require.NoError(t, err)
+				require.True(t, split.ExactReversal)
+			}
+			require.Equal(t, instructions[0].Text, testInstruction(t, st, instructions[0].ID).Text)
+			_, err = mergeInstructionPeople(t.Context(), t, st, people[0].ID, people[2].ID)
+			require.NoError(t, err)
+			assert.Equal(t, instructions[2].Text, testInstruction(t, st, instructions[0].ID).Text)
+		})
+	}
+}

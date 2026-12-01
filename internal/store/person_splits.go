@@ -3035,7 +3035,7 @@ func (s *Store) restorePersonInstructionDecisionOrdersAfterSplitTx(
 				if err != nil {
 					return err
 				}
-				if retained {
+				if retained && instruction.id != collision.survivorInstructionID {
 					// Merge_id 0 keeps this split-time marker from being read as a
 					// reversed merge marker, which would discard the transferred order.
 					order, markerMergeID = &later, 0
