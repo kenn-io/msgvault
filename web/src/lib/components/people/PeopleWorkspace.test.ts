@@ -1206,3 +1206,17 @@ it.each([
     expect(requests).toEqual([path, path]);
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
+
+it('reports an incomplete people cache build without naming semantic search', async () => {
+  const client = clientFor({
+    '/api/v1/relationships': () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
+    '/api/v1/cli/build-cache': () => new Response(''),
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const view = render(PeopleWorkspace, { props: { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() } });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
+    await screen.findByText('The operation did not complete.');
+    expect(screen.queryByText(/Semantic index action/)).toBeNull();
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
