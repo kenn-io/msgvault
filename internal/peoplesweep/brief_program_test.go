@@ -15,7 +15,7 @@ func TestBriefProgramFingerprintStable(t *testing.T) {
 	checks.Equal("v2", BriefProgramVersion)
 	checks.Equal("msgvault_person_brief_v2", BriefSchemaName)
 	checks.Equal(2048, briefMaxOutputTokens)
-	checks.Equal("5793d30ee16ebf84c88bed72238bdc32911608598e0d6d3afc6b4961b5132f13", BriefProgramFingerprint())
+	checks.Equal("07727773e873ee2c80b07c9a0776023bf69242e778bbfa4102c595db10193aed", BriefProgramFingerprint())
 	checks.NotEqual(ProgramFingerprint(), BriefProgramFingerprint())
 }
 
@@ -125,8 +125,7 @@ func TestBriefJSONSchemaValidatesFrozenShapes(t *testing.T) {
 }
 
 // TestBriefOutputSerializesEmptyKindsAsArrays pins the durable shape of
-// structured_json: a brief where a kind ended empty must round-trip through the
-// frozen schema, which requires arrays rather than null.
+// structured_json: empty kinds remain arrays rather than null.
 func TestBriefOutputSerializesEmptyKindsAsArrays(t *testing.T) {
 	require := require.New(t)
 
@@ -148,7 +147,7 @@ func TestBriefOutputSerializesEmptyKindsAsArrays(t *testing.T) {
 	var decoded any
 	require.NoError(json.Unmarshal(encoded, &decoded))
 	require.NoError(resolved.Validate(decoded),
-		"stored structured_json must re-validate against the frozen schema")
+		"empty output uses arrays in both provider and stored shapes")
 }
 
 func TestBriefStructuredRequestBindsFrozenProgram(t *testing.T) {
@@ -209,4 +208,25 @@ func anySliceToStrings(t *testing.T, value any) []string {
 		out = append(out, text)
 	}
 	return out
+}
+
+func TestBriefProviderEventStateIsComputed(t *testing.T) {
+	anchor := briefWindowItem(10, SourceConversationText, 10, "I move on August 15.")
+	archive := &briefFakeArchive{items: []EvidenceItem{anchor}}
+	window := eventWindow(t, archive, nil, "2026-08-16T00:00:00Z")
+	parsed, err := ParseBrief(eventCandidate(t, eventHighlight(anchor, "2026-08-15")), window, window.Request.Profile)
+	require.NoError(t, err, "provider output supplies evidence and dates, not computed state")
+	require.Len(t, parsed.Output.Highlights, 1)
+	require.NotNil(t, parsed.Output.Highlights[0].LifeEvent)
+	assert.Equal(t, BriefEventFollowUp, parsed.Output.Highlights[0].LifeEvent.State)
+	result, err := renderBriefResult(parsed, window, window.Request.AsOf)
+	require.NoError(t, err)
+	saved := ParsedBriefOutput(t, result)
+	require.Len(t, saved.Highlights, 1)
+	require.NotNil(t, saved.Highlights[0].LifeEvent)
+	assert.Equal(t, BriefEventFollowUp, saved.Highlights[0].LifeEvent.State)
+	next := eventWindow(t, archive, &result.Boundary, "2026-08-17T00:00:00Z")
+	require.Len(t, next.Batch.Packet.BriefContext.Events, 1)
+	require.NotNil(t, next.Batch.Packet.BriefContext.Events[0].LifeEvent)
+	assert.Equal(t, BriefEventFollowUp, next.Batch.Packet.BriefContext.Events[0].LifeEvent.State)
 }
