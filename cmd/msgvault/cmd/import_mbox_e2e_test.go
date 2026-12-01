@@ -378,7 +378,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
 		_, err := importer.ImportMbox(t.Context(), st, mboxFirstOnlyPath, importer.MboxImportOptions{
 			SourceType:         "hey",
-			Identifier:         "me@hey.com",
+			Identifier:         "me@example.com",
 			NoResume:           true,
 			CheckpointInterval: 1,
 		})
@@ -399,7 +399,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		offset := r.NextFromOffset()
 		_ = f.Close()
 
-		src, err := st.GetOrCreateSource("hey", "me@hey.com")
+		src, err := st.GetOrCreateSource("hey", "me@example.com")
 		require.NoError(err, "get/create source")
 		syncID, err := st.StartSync(src.ID, "import-mbox")
 		require.NoError(err, "start sync")
@@ -424,7 +424,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		rootCmd.SetArgs([]string{
 			"--home", tmp,
 			"import-mbox",
-			"me@hey.com", zipPath,
+			"me@example.com", zipPath,
 			"--source-type", "hey",
 			"--checkpoint-interval", "1",
 			"--no-attachments",
