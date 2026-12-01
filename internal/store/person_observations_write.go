@@ -1208,10 +1208,12 @@ func (s *Store) refreshObservationCitationExclusionsTx(ctx context.Context, tx *
 }
 
 func (s *Store) recomputeObservationCitationSummaryTx(ctx context.Context, tx *loggedTx, id int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE person_observations SET
-  mention_count=(SELECT COUNT(*) FROM (SELECT message_id FROM person_observation_evidence WHERE observation_id=? AND exclusion_reason='' GROUP BY message_id) mentions),
-  first_seen_at=(SELECT MIN(event_time) FROM person_observation_evidence WHERE observation_id=? AND exclusion_reason=''),
-  last_seen_at=(SELECT MAX(event_time) FROM person_observation_evidence WHERE observation_id=? AND exclusion_reason='') WHERE id=?`, id, id, id, id)
+	citations, _, err := s.observationSummaryCitations(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	count, first, last := observationCitationTimes(citations)
+	_, err = tx.ExecContext(ctx, `UPDATE person_observations SET mention_count=?,first_seen_at=?,last_seen_at=? WHERE id=?`, count, first, last, id)
 	return err
 }
 

@@ -197,7 +197,10 @@ func (s *Store) ListPersonObservations(ctx context.Context, personID int64, f pe
 		listArgs := append(append([]any(nil), args...), observationLimit(f.Limit), f.Offset)
 		var err error
 		page.Items, err = s.queryObservationRows(ctx, tx, predicate, `pinned DESC,last_seen_at DESC NULLS LAST,id DESC LIMIT ? OFFSET ?`, listArgs...)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.hydrateObservationDisplaySummaries(ctx, tx, page.Items)
 	})
 	return page, err
 }
@@ -228,6 +231,9 @@ func (s *Store) GetPersonObservation(ctx context.Context, id int64) (personobs.D
 		}
 		if len(items) == 0 {
 			return sql.ErrNoRows
+		}
+		if err := s.hydrateObservationDisplaySummaries(ctx, tx, items); err != nil {
+			return err
 		}
 		detail.Observation = items[0]
 		detail.Evidence, err = s.observationDetailCitationsTx(ctx, tx, detail.Observation)
@@ -364,4 +370,23 @@ func filterObservationEventQuotes(raw string, quotes map[string]bool) (string, e
 	detail.Quotes = kept
 	encoded, err := json.Marshal(detail)
 	return string(encoded), err
+}
+
+// Retained support is a display projection, not authoritative machine support.
+// Mutation and propagation readers continue using linked-ledger SupportedCount.
+func (s *Store) hydrateObservationDisplaySummaries(ctx context.Context, q contextRowsQuerier, items []personobs.Observation) error {
+	for i := range items {
+		citations, supported, err := s.observationSummaryCitations(ctx, q, items[i].ID)
+		if err != nil {
+			return err
+		}
+		items[i].MentionCount, items[i].FirstSeenAt, items[i].LastSeenAt = observationCitationTimes(citations)
+		items[i].SupportedCount = 0
+		for _, c := range citations {
+			if c.Exclusion == personobs.ExclusionReasonNone && supported[c.EvidenceID] {
+				items[i].SupportedCount++
+			}
+		}
+	}
+	return nil
 }

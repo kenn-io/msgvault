@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestObservationMergeConversionDropsCitationCounts(t *testing.T) {
+func TestObservationMergeConversionRetainsCitationCounts(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
@@ -15,12 +15,12 @@ func TestObservationMergeConversionDropsCitationCounts(t *testing.T) {
 	require.NoError(err)
 	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
 	converted := observationGet(t, f.store, id)
-	assert.Zero(converted.MentionCount)
-	assert.Nil(converted.FirstSeenAt)
-	assert.Nil(converted.LastSeenAt)
+	assert.Equal(1, converted.MentionCount)
+	assert.NotNil(converted.FirstSeenAt)
+	assert.NotNil(converted.LastSeenAt)
 	observationSplit(t, f.store, merge, f.aliceID)
 	restored := observationGet(t, f.store, id)
-	assert.Zero(restored.MentionCount)
-	assert.Nil(restored.FirstSeenAt)
-	assert.Nil(restored.LastSeenAt)
+	assert.Equal(1, restored.MentionCount)
+	assert.NotNil(restored.FirstSeenAt)
+	assert.NotNil(restored.LastSeenAt)
 }

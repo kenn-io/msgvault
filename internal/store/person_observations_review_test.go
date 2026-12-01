@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -112,4 +113,36 @@ func TestOwnerObservationRepeatedLiftsPreserveClearedHistory(t *testing.T) {
 			assert.Empty(t, blocks)
 		})
 	}
+}
+
+func TestObservationCollisionKeepsOriginalCitationOwnership(t *testing.T) {
+	f, in, generation := observationBatchFixture(t, "I run in the park")
+	alice := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+	_, err := f.store.SetPersonTrackingContext(t.Context(), f.bobPersonID, true)
+	require.NoError(t, err)
+	bobView := f
+	bobView.aliceID, bobView.alicePersonID = f.bobID, f.bobPersonID
+	proposal := in.Proposals[0]
+	proposal.PersonID = f.bobPersonID
+	proposal.Support = []personobs.SupportInput{observationNewSupport(t, bobView, "bob-running", "I run near the lake")}
+	bobInput := personobs.BatchInput{PersonID: f.bobPersonID, ProgramFingerprint: in.ProgramFingerprint, Proposals: []personobs.ProposedObservation{proposal}, Generation: &personfacts.GenerationInput{PersonID: f.bobPersonID, ProgramFingerprint: in.ProgramFingerprint}}
+	bobGeneration := insertPersonFactSchemaGeneration(t, f.store, f.bobPersonID, "bob-observation-generation")
+	bob := applyObservationInput(t, f.store, bobInput, bobGeneration).Items[0].ObservationID
+	for _, personID := range []int64{in.PersonID, f.bobPersonID} {
+		_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: personID, Content: proposal.Content})
+		require.NoError(t, err)
+	}
+	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+	check := func(id int64, personID int64, quote string) {
+		detail := observationGet(t, f.store, id)
+		assert.Equal(t, personID, detail.PersonID)
+		require.Len(t, detail.Evidence, 1)
+		assert.Equal(t, quote, detail.Evidence[0].Quote)
+	}
+	check(alice, f.bobPersonID, "I run in the park")
+	check(bob, f.bobPersonID, "I run near the lake")
+	assert.Equal(t, personobs.StatusSuperseded, observationGet(t, f.store, alice).Status)
+	restored := observationSplit(t, f.store, merge, f.aliceID)
+	check(alice, restored, "I run in the park")
+	check(bob, f.bobPersonID, "I run near the lake")
 }

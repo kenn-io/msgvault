@@ -61,7 +61,7 @@ func TestObservationSplitRestoresDuplicateActiveSuppressions(t *testing.T) {
 	}
 }
 
-func TestObservationMergeOwnerReinforcedByMachineDropsCascadingCitations(t *testing.T) {
+func TestObservationMergeOwnerReinforcedByMachineRetainsCitationSummaries(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
@@ -73,16 +73,16 @@ func TestObservationMergeOwnerReinforcedByMachineDropsCascadingCitations(t *test
 	moved := observationGet(t, f.store, id)
 	assert.Equal(personobs.OriginOwner, moved.Origin)
 	assert.NotEmpty(moved.Evidence)
-	assert.Zero(moved.MentionCount)
-	assert.Nil(moved.FirstSeenAt)
-	assert.Nil(moved.LastSeenAt)
+	assert.Equal(1, moved.MentionCount)
+	assert.NotNil(moved.FirstSeenAt)
+	assert.NotNil(moved.LastSeenAt)
 	newID := observationSplit(t, f.store, merge, f.aliceID)
 	restored := observationGet(t, f.store, id)
 	assert.Equal(newID, restored.PersonID)
 	assert.NotEmpty(restored.Evidence)
-	assert.Zero(restored.MentionCount)
-	assert.Nil(restored.FirstSeenAt)
-	assert.Nil(restored.LastSeenAt)
+	assert.Equal(1, restored.MentionCount)
+	assert.NotNil(restored.FirstSeenAt)
+	assert.NotNil(restored.LastSeenAt)
 }
 
 func TestObservationSplitMovesAllEventOwnership(t *testing.T) {

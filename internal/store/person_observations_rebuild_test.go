@@ -43,8 +43,21 @@ func TestObservationOwnerCitationsSurviveMergeAndSplit(t *testing.T) {
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
 	require.NoError(t, err)
+	before := observationGet(t, f.store, id)
+	require.Positive(t, before.MentionCount)
+	require.Positive(t, before.SupportedCount)
 	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
-	require.NotEmpty(t, observationGet(t, f.store, id).Evidence)
+	after := observationGet(t, f.store, id)
+	require.NotEmpty(t, after.Evidence)
+	assert.Equal(t, before.MentionCount, after.MentionCount)
+	assert.Equal(t, before.SupportedCount, after.SupportedCount)
+	assert.Equal(t, before.FirstSeenAt, after.FirstSeenAt)
+	assert.Equal(t, before.LastSeenAt, after.LastSeenAt)
+	page, err := f.store.ListPersonObservations(t.Context(), f.bobPersonID, personobs.Filter{})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, before.MentionCount, page.Items[0].MentionCount)
+	assert.Equal(t, before.SupportedCount, page.Items[0].SupportedCount)
 	observationSplit(t, f.store, merge, f.aliceID)
 	require.NotEmpty(t, observationGet(t, f.store, id).Evidence)
 }
@@ -82,12 +95,31 @@ func TestObservationRetainedCitationsRequireCurrentSource(t *testing.T) {
 			require.NoError(t, err)
 			detail := observationGet(t, f.store, id)
 			assert.Empty(t, detail.Evidence)
+			assert.Equal(t, before.MentionCount, detail.MentionCount)
+			assert.Equal(t, before.FirstSeenAt, detail.FirstSeenAt)
+			assert.Equal(t, before.LastSeenAt, detail.LastSeenAt)
+			if change != "edit" {
+				assert.Zero(t, detail.SupportedCount)
+			}
 			for _, event := range detail.Events {
 				assert.NotContains(t, event.Detail, "I run")
 			}
+			page, err := f.store.ListPersonObservations(t.Context(), f.bobPersonID, personobs.Filter{})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, detail.MentionCount, page.Items[0].MentionCount)
+			assert.Equal(t, detail.SupportedCount, page.Items[0].SupportedCount)
+			assert.Equal(t, detail.FirstSeenAt, page.Items[0].FirstSeenAt)
+			assert.Equal(t, detail.LastSeenAt, page.Items[0].LastSeenAt)
 			observationSplit(t, f.store, merge, f.aliceID)
 			detail = observationGet(t, f.store, id)
 			assert.Empty(t, detail.Evidence)
+			assert.Equal(t, before.MentionCount, detail.MentionCount)
+			assert.Equal(t, before.FirstSeenAt, detail.FirstSeenAt)
+			assert.Equal(t, before.LastSeenAt, detail.LastSeenAt)
+			if change != "edit" {
+				assert.Zero(t, detail.SupportedCount)
+			}
 			for _, event := range detail.Events {
 				assert.NotContains(t, event.Detail, "I run")
 			}

@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -191,4 +192,77 @@ func (s *Store) currentObservationCitationQuoteTx(ctx context.Context, tx *logge
 		return "", nil
 	}
 	return observationCitationQuote(c, input)
+}
+
+// Summaries include retained evidence without opening message bodies in list
+// queries. Mention dates remain historical; supported counts respect liveness.
+func (s *Store) observationSummaryCitations(ctx context.Context, q contextRowsQuerier, id int64) ([]personobs.Citation, map[int64]bool, error) {
+	citations, err := s.observationCitations(ctx, q, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]int64, 0, len(citations))
+	seen := map[int64]bool{}
+	for _, c := range citations {
+		ids = append(ids, c.EvidenceID)
+		seen[c.EvidenceID] = true
+	}
+	supported, err := s.latestEvidenceSupportedTx(ctx, q, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT retained_citations FROM person_observations WHERE id=?`, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var raw string
+	for rows.Next() {
+		if err := rows.Scan(&raw); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, err
+	}
+	retained, err := decodeRetainedObservationCitations(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, item := range retained.Items {
+		c := item.Citation
+		if seen[c.EvidenceID] {
+			continue
+		}
+		seen[c.EvidenceID] = true
+		exclusion, found, err := s.observationMessageExclusion(ctx, q, c.Leaf.MessageID)
+		if err != nil {
+			return nil, nil, err
+		}
+		supported[c.EvidenceID] = item.Supported && found && exclusion == "" && c.Exclusion == ""
+		citations = append(citations, c)
+	}
+	return citations, supported, nil
+}
+
+func observationCitationTimes(citations []personobs.Citation) (int, *time.Time, *time.Time) {
+	mentions := map[int64]bool{}
+	var first, last *time.Time
+	for _, c := range citations {
+		if c.Exclusion != "" {
+			continue
+		}
+		mentions[c.Leaf.MessageID] = true
+		at := c.Leaf.EventTime
+		if first == nil || at.Before(*first) {
+			first = &at
+		}
+		if last == nil || at.After(*last) {
+			last = &at
+		}
+	}
+	return len(mentions), first, last
 }
