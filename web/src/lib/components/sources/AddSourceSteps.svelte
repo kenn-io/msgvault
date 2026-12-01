@@ -29,6 +29,8 @@
   let attempt = new AbortController();
   let fileInput = $state<HTMLInputElement>();
 
+  // Google's sign-in listener is fixed at 8089; Microsoft's follows its saved redirect URI.
+  const signInPort = $derived(kind.id === 'gmail' || !status ? '8089' : new URL(status.microsoft_redirect_uri).port || '80');
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
@@ -147,7 +149,10 @@
   {:else if stage === 'waiting'}
     <p class="waiting"><Spinner size={12} label="Waiting for sign-in" />{urls.length > 1 ? 'Microsoft needs one more approval for mail access' : `Finish signing in to ${provider} in your browser`}</p>
     {#if !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)}
-      <p>Using msgvault from another computer? Forward the sign-in port first: <CommandLine command={`ssh -L ${kind.id === 'gmail' ? '8089' : new URL(status!.microsoft_redirect_uri).port}:${'localhost'}:${kind.id === 'gmail' ? '8089' : new URL(status!.microsoft_redirect_uri).port} <msgvault computer>`} />.</p>
+      <div class="forward">
+        <p>Using msgvault from another computer? Forward the sign-in port first:</p>
+        <CommandLine command={`ssh -L ${signInPort}:localhost:${signInPort} <msgvault computer>`} />
+      </div>
     {/if}
     {#if urls.length}<a href={urls[urls.length - 1]} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
     <div><Button label="Start over" onclick={startOver} /></div>
@@ -190,6 +195,8 @@
   .client { display: grid; gap: var(--space-group); min-width: 0; }
   /* The spinner is 4 from the line it marks, centered on it. */
   .waiting { display: flex; align-items: center; gap: var(--space-tight); }
+  /* The command sits 4 under its lead-in, like a field under its label. */
+  .forward { display: grid; gap: var(--space-tight); min-width: 0; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
   p, ol { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
