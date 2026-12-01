@@ -72,6 +72,9 @@ those suggestions are advisory and the CLI never applies them.
 
 Instructions whose contact scope is missing or retired also appear in review,
 even after confirmation. CLI output marks their scope as `(missing)`.
+The review queue returns the oldest updated instructions first, in batches of
+50 by default (1–200 with `--limit`). Run it again after recording decisions;
+unsure and missing-scope instructions can remain in the queue.
 
 Extraction proposals and evidence healing are outside this owner-only phase.
 
@@ -96,8 +99,10 @@ A merge carries owner instructions and rejection history to the surviving
 person. Matching active instructions combine under one identity, retaining the
 latest owner decision's wording and validity. Their events remain linked.
 Conflicting active single-valued instructions enter the review queue. Rejecting
-or revoking the only alternative clears the remaining conflict marker. An owner
-unsure marker stays until the owner decides on that instruction.
+or revoking the only alternative, or editing it to another kind, clears the
+remaining conflict marker. Reads also stop showing a conflict when its alternative
+expires; the next owner write reconciles the stored marker. An owner unsure
+marker stays until the owner decides on that instruction.
 Contact scopes follow an exact matching surviving contact point; a missing
 scope is reported for review.
 
@@ -118,7 +123,8 @@ and reports absorbed-origin rows as ambiguous.
 
 An explicit `status=expired` filter includes stored expired rows. Other rows
 past their deadline remain hidden unless you pass `include_expired=true`,
-including when filtering for `status=active`.
+including when filtering for `status=active`. For elapsed rejection history, use
+`status=rejected&include_expired=true`.
 
 An add request accepts `kind`, `text`, `value`, `contact_point_id`, and
 `valid_until` (an RFC 3339 timestamp). A decision accepts `action`,

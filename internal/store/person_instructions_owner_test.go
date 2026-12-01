@@ -183,3 +183,72 @@ func TestInstructionEndingAlternativeClearsConflict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, review)
 }
+
+func TestInstructionConflictClearsWhenAlternativeChangesKindOrExpires(t *testing.T) {
+	for _, route := range []string{"edit kind", "elapsed", "elapsed then add", "elapsed then edit"} {
+		t.Run(route, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+			bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+			first := addTestInstruction(t, st, alice.ID, "Vee")
+			second := addTestInstruction(t, st, bob.ID, "Vale")
+			_, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+			require.NoError(t, err)
+			before := testInstruction(t, st, first.ID)
+			require.Equal(t, personfacts.InstructionReviewConflict, before.ReviewState)
+			alternative := testInstruction(t, st, second.ID)
+			if route == "edit kind" {
+				kind := personfacts.InstructionKindTopic
+				_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: alternative.ID, ExpectedRevision: alternative.Revision, Action: personfacts.InstructionActionConfirm, Edit: &store.PersonInstructionEdit{Kind: &kind}, Actor: "owner"})
+				require.NoError(t, err)
+			} else {
+				// Model the temporary alternative's deadline elapsing without a clock wait.
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET valid_from=?,valid_until=? WHERE id=?`), time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour), alternative.ID)
+				require.NoError(t, err)
+				if route == "elapsed then edit" {
+					text := "Call me VEE"
+					_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: first.ID, ExpectedRevision: before.Revision, Action: personfacts.InstructionActionConfirm, Edit: &store.PersonInstructionEdit{Text: &text}, Actor: "owner"})
+					require.NoError(t, err)
+				}
+				if route == "elapsed then add" {
+					_, err = st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindTopic, Text: "Avoid work discussions", Actor: "owner"})
+					require.NoError(t, err)
+				}
+			}
+			review, err := st.ListPersonInstructionReviewContext(t.Context(), 200)
+			require.NoError(t, err)
+			for _, row := range review {
+				assert.NotEqual(t, first.ID, row.ID, "resolved conflict must leave review")
+			}
+			current, err := st.GetPersonInstructionContext(t.Context(), first.ID)
+			require.NoError(t, err)
+			assert.Equal(t, personfacts.InstructionReviewNone, current.ReviewState)
+			if route == "elapsed" {
+				assert.Equal(t, before.Revision, current.Revision, "reads must not rewrite lifecycle state")
+			}
+			listed, err := st.ListPersonInstructionsContext(t.Context(), alice.ID, store.PersonInstructionFilter{})
+			require.NoError(t, err)
+			for _, row := range listed {
+				if row.ID == first.ID {
+					assert.Equal(t, personfacts.InstructionReviewNone, row.ReviewState)
+				}
+			}
+		})
+	}
+}
+
+func TestInstructionSplitInvalidatesEarlierOwnerRevision(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
+	bob := mustPromotedPerson(t.Context(), t, st, "bob@example.com", "Bob")
+	row := addTestInstruction(t, st, bob.ID, "Vee")
+	merged, err := mergeInstructionPeople(t.Context(), t, st, alice.ID, bob.ID)
+	require.NoError(t, err)
+	before := testInstruction(t, st, row.ID)
+	splitInstructionMerge(t, st, merged, bob.ParticipantIDs)
+	after := testInstruction(t, st, row.ID)
+	assert.Equal(t, personfacts.InstructionReviewSplit, after.ReviewState)
+	assert.Greater(t, after.Revision, before.Revision)
+	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: row.ID, ExpectedRevision: before.Revision, Action: personfacts.InstructionActionConfirm, Actor: "owner"})
+	require.ErrorIs(t, err, store.ErrInstructionRevisionConflict)
+}
