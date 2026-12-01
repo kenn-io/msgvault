@@ -235,7 +235,7 @@ func TestImportEMLDirRejectsConcurrentSourceExecution(t *testing.T) {
 	runID, err := execution.StartSyncContext(t.Context(), "import-eml", "")
 	requirements.NoError(err)
 	requirements.NoError(saveEMLCheckpoint(
-		st, runID, absRoot, 0, mailbox, "", &store.Checkpoint{},
+		st, runID, absRoot, 0, mailbox, "", nil, &store.Checkpoint{},
 	))
 
 	_, err = ImportEMLDir(t.Context(), st, root, EMLImportOptions{
@@ -325,52 +325,120 @@ func TestImportEMLDirResumeRescansFilesBeforeCheckpoint(t *testing.T) {
 }
 
 func TestImportEMLDirResumeAfterMailboxTreeChange(t *testing.T) {
-	for _, change := range []string{"added", "removed"} {
-		t.Run(change, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			root := filepath.Join(tmp, "MailMate")
-			for _, box := range []string{"B", "C"} {
-				dir := filepath.Join(root, box+".mailbox")
-				require.NoError(t, os.MkdirAll(dir, 0o700))
-				writeTestEML(t, filepath.Join(dir, "1.eml"), box)
-			}
-			opts := EMLImportOptions{Identifier: "resume@example.test", CheckpointInterval: 1}
-			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
-				if strings.Contains(string(raw), "Subject: C") {
-					return errors.New("injected ingest failure")
+	for _, format := range []string{"eml", "maildir"} {
+		for _, change := range []string{"added", "removed"} {
+			t.Run(format+"/"+change, func(t *testing.T) {
+				st, tmp := openTestStore(t)
+				root := filepath.Join(tmp, "MailMate")
+				importDir := ImportEMLDir
+				writeMailbox := func(box string) {
+					dir := filepath.Join(root, box+".mailbox")
+					message := filepath.Join(dir, "1.eml")
+					if format == "maildir" {
+						email.Maildir(t, dir)
+						message = filepath.Join(dir, "new", "one")
+					} else {
+						require.NoError(t, os.MkdirAll(dir, 0o700))
+					}
+					writeTestEML(t, message, box)
 				}
-				return IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
-			}
-			first, err := ImportEMLDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			require.True(t, first.HardErrors)
-			assert.Equal(t, int64(1), first.MessagesAdded)
-			if change == "added" {
-				dir := filepath.Join(root, "A.mailbox")
-				require.NoError(t, os.MkdirAll(dir, 0o700))
-				writeTestEML(t, filepath.Join(dir, "1.eml"), "A")
-			} else {
-				require.NoError(t, os.RemoveAll(filepath.Join(root, "B.mailbox")))
-			}
-			opts.IngestFunc = nil
-			resumed, err := ImportEMLDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			assert.True(t, resumed.WasResumed)
-			wantCount := 2
-			if change == "added" {
-				wantCount = 3
-				assert.Equal(t, int64(2), resumed.MessagesAdded)
-				assert.Equal(t, int64(1), resumed.MessagesSkipped)
-			} else {
-				assert.Equal(t, int64(1), resumed.MessagesAdded)
-			}
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-			assert.Equal(t, wantCount, count)
-			latest, err := st.GetLatestSync(resumed.SourceID)
-			require.NoError(t, err)
-			assert.Equal(t, store.SyncStatusCompleted, latest.Status)
-		})
+				if format == "maildir" {
+					importDir = ImportMaildir
+				}
+				for _, box := range []string{"B", "C"} {
+					writeMailbox(box)
+				}
+				opts := EMLImportOptions{Identifier: "resume@example.test", CheckpointInterval: 1}
+				opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+					if strings.Contains(string(raw), "Subject: C") {
+						return errors.New("injected ingest failure")
+					}
+					return IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
+				}
+				first, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				require.True(t, first.HardErrors)
+				assert.Equal(t, int64(1), first.MessagesAdded)
+				if change == "added" {
+					writeMailbox("A")
+				} else {
+					require.NoError(t, os.RemoveAll(filepath.Join(root, "B.mailbox")))
+				}
+				opts.IngestFunc = nil
+				resumed, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				assert.True(t, resumed.WasResumed)
+				wantCount := 2
+				if change == "added" {
+					wantCount = 3
+					assert.Equal(t, int64(2), resumed.MessagesAdded)
+					assert.Equal(t, int64(1), resumed.MessagesSkipped)
+				} else {
+					assert.Equal(t, int64(1), resumed.MessagesAdded)
+				}
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+				assert.Equal(t, wantCount, count)
+				latest, err := st.GetLatestSync(resumed.SourceID)
+				require.NoError(t, err)
+				assert.Equal(t, store.SyncStatusCompleted, latest.Status)
+			})
+		}
+	}
+}
+
+func TestImportResumeWithMissingFailedMessage(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		for _, failure := range []string{"read", "ingest"} {
+			t.Run(format+"/"+failure, func(t *testing.T) {
+				st, root := openTestStore(t)
+				mailbox := filepath.Join(root, "Inbox.mailbox")
+				message := filepath.Join(mailbox, "1.eml")
+				importDir := ImportEMLDir
+				if format == "maildir" {
+					importDir = ImportMaildir
+					email.Maildir(t, mailbox)
+					message = filepath.Join(mailbox, "new", "one")
+				} else {
+					require.NoError(t, os.MkdirAll(mailbox, 0o700))
+				}
+				writeTestEML(t, message, "One")
+				opts := EMLImportOptions{Identifier: "resume@example.test", CheckpointInterval: 1}
+				if failure == "read" {
+					opts.MaxMessageBytes = 1
+				} else {
+					opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+						return errors.New("injected ingest failure")
+					}
+				}
+				first, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				require.True(t, first.HardErrors)
+				require.NoError(t, os.RemoveAll(mailbox))
+				opts.MaxMessageBytes, opts.IngestFunc = 0, nil
+				for range 2 {
+					resumed, err := importDir(t.Context(), st, root, opts)
+					require.NoError(t, err)
+					assert.True(t, resumed.WasResumed)
+					assert.True(t, resumed.HardErrors)
+					assert.Equal(t, int64(1), resumed.Errors)
+					latest, err := st.GetLatestSync(resumed.SourceID)
+					require.NoError(t, err)
+					assert.Equal(t, store.SyncStatusFailed, latest.Status)
+				}
+				if format == "maildir" {
+					email.Maildir(t, mailbox)
+				} else {
+					require.NoError(t, os.MkdirAll(mailbox, 0o700))
+				}
+				writeTestEML(t, message, "One")
+				recovered, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				assert.True(t, recovered.WasResumed)
+				assert.False(t, recovered.HardErrors)
+				assert.Equal(t, int64(1), recovered.MessagesAdded)
+			})
+		}
 	}
 }
 
@@ -389,7 +457,7 @@ func TestImportEMLDirRejectsCheckpointForDifferentRoot(t *testing.T) {
 	syncID, err := st.StartSync(source.ID, "import-eml")
 	require.NoError(err)
 	require.NoError(saveEMLCheckpoint(
-		st, syncID, otherRoot, 0, "", "", &store.Checkpoint{},
+		st, syncID, otherRoot, 0, "", "", nil, &store.Checkpoint{},
 	))
 	require.NoError(st.FailSync(syncID, "interrupted test import"))
 
