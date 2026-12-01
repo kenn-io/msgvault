@@ -26,6 +26,7 @@ type sqliteExploreFixture struct {
 // Reuse the analytical fixture on both backends so the comparison exercises
 // real live SQL and the committed cache, including their different time formats.
 func liveExploreFixture(t *testing.T) sqliteExploreFixture {
+	t.Helper()
 	return liveExploreFixtureWithOwners(t, false)
 }
 
