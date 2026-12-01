@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -436,7 +437,9 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 	if err := os.Symlink(extracted[0], linkPath); err == nil {
 		cpFile = linkPath
 	}
-	b, err := json.Marshal(mboxCheckpoint{File: cpFile, Offset: offset, Seq: 1})
+	info, err := os.Stat(cpFile)
+	require.NoError(err)
+	b, err := json.Marshal(mboxCheckpoint{File: cpFile, Offset: offset, Seq: 1, Size: info.Size(), MtimeNs: info.ModTime().UnixNano()})
 	require.NoError(err, "marshal checkpoint")
 	cp := &store.Checkpoint{
 		PageToken:         string(b),
@@ -575,4 +578,87 @@ func TestImportMboxCmd_InterruptedConfirmsIdentityRunsMigrationAndPrintsSummary(
 	}
 	assert.ElementsMatch([]string{"archive@example.com", "legacy@example.com"}, addresses,
 		"the source keeps its own identifier and gains the migrated legacy address")
+}
+
+func TestReviewNewZipAfterInterruption(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	tmp := t.TempDir()
+	cfg := lifecycleTestConfig(tmp)
+	ctx := withStoreResolverConfig(t, cfg)
+	importMboxSourceType, importMboxNoResume, importMboxNoAttachments = "mbox", false, true
+	message := func(subject string) string {
+		return "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: " + subject + "\n\nBody\n"
+	}
+	a, b, c := message("A"), message("B"), message("C")
+	zipPath := filepath.Join(tmp, "export.zip")
+	writeZipFile(t, zipPath, map[string]string{"a.mbox": a + b})
+	files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	require.NoError(t, err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	firstPath := filepath.Join(tmp, "first.mbox")
+	require.NoError(t, os.WriteFile(firstPath, []byte(a), 0600))
+	_, err = importer.ImportMbox(t.Context(), st, firstPath, importer.MboxImportOptions{Identifier: "archive@example.com", NoResume: true})
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("mbox", "archive@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	info, err := os.Stat(files[0])
+	require.NoError(t, err)
+	cursor, err := json.Marshal(mboxCheckpoint{File: files[0], Offset: int64(len(a)), Seq: 1, Size: info.Size(), MtimeNs: info.ModTime().UnixNano()})
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: string(cursor), MessagesProcessed: 1, MessagesAdded: 1}))
+	require.NoError(t, st.Close())
+	writeZipFile(t, zipPath, map[string]string{"a.mbox": c + b + a})
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	require.NoError(t, importMboxCmd.RunE(cmd, []string{"archive@example.com", zipPath}))
+	st, err = store.Open(cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 3, count)
+}
+
+func TestImportMboxCmd_RescansChangedCompletedFile(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	tmp := t.TempDir()
+	cfg := lifecycleTestConfig(tmp)
+	ctx := withStoreResolverConfig(t, cfg)
+	importMboxSourceType, importMboxNoResume, importMboxNoAttachments = "mbox", false, true
+	message := func(subject string) string {
+		return "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: " + subject + "\n\nBody\n"
+	}
+	old, replacement := message("Old"), message("New")
+	zipPath := filepath.Join(tmp, "export.zip")
+	writeZipFile(t, zipPath, map[string]string{"a.mbox": message("One"), "b.mbox": replacement})
+	files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	require.NoError(t, os.WriteFile(files[1], []byte(old), 0600))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err = importer.ImportMbox(t.Context(), st, files[1], importer.MboxImportOptions{Identifier: "archive@example.com", NoResume: true})
+	require.NoError(t, err)
+	info, err := os.Stat(files[1])
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	require.NoError(t, os.WriteFile(files[1], []byte(replacement), 0600))
+	modified := info.ModTime().Add(2 * time.Second)
+	require.NoError(t, os.Chtimes(files[1], modified, modified))
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	require.NoError(t, importMboxCmd.RunE(cmd, []string{"archive@example.com", zipPath}))
+	st, err = store.Open(cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = 'New'`).Scan(&count))
+	assert.Equal(t, 1, count)
 }

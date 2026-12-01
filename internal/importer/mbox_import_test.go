@@ -323,7 +323,7 @@ func TestImportMbox_IdenticalRawMessagesAreImportedOnce(t *testing.T) {
 	if !strings.HasSuffix(string(raw), "\n") {
 		mboxData.WriteString("\n")
 	}
-	mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:01 2024\n")
+	mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
 	mboxData.Write(raw)
 	if !strings.HasSuffix(string(raw), "\n") {
 		mboxData.WriteString("\n")
@@ -755,7 +755,7 @@ func TestImportMbox_InvalidResumeOffsetBeyondEOF_FailsSync(t *testing.T) {
 	require.NoError(err, "start sync")
 
 	cp := store.Checkpoint{}
-	require.NoError(saveMboxCheckpoint(st, syncID, absPath, fi.Size()+1, 0, &cp), "save checkpoint")
+	require.NoError(saveMboxCheckpoint(st, syncID, absPath, fi, fi.Size()+1, 0, &cp), "save checkpoint")
 	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 
 	_, err = ImportMbox(t.Context(), st, absPath, MboxImportOptions{
@@ -813,8 +813,10 @@ func TestImportMbox_ResumesCheckpointAfterWorkerExit(t *testing.T) {
 	require.NoError(err)
 	runID, err := first.StartSync(src.ID, "import-mbox")
 	require.NoError(err)
+	fi, err := os.Stat(mboxPath)
+	require.NoError(err)
 	require.NoError(saveMboxCheckpoint(
-		first, runID, mboxPath, int64(len(mboxData)), 1,
+		first, runID, mboxPath, fi, int64(len(mboxData)), 1,
 		&store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1},
 	))
 	require.NoError(first.Close())
@@ -1052,4 +1054,100 @@ func TestImportMbox_DuplicatesAcrossBatchesAndFiles(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&labels))
 	assert.Equal(t, 1, messages)
 	assert.Equal(t, 2, labels)
+}
+
+func TestReviewDistinctEnvelopeDates(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	raw := "From: a@example.com\nSubject: Same\n\nBody\n"
+	one := "From a@example.com Mon Jan 1 12:00:00 2024\n" + raw
+	two := "From a@example.com Tue Jan 2 12:00:00 2024\n" + raw
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true}
+	require.NoError(t, os.WriteFile(path, []byte(one), 0600))
+	first, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), first.MessagesAdded)
+	require.NoError(t, os.WriteFile(path, []byte(two+one), 0600))
+	second, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), second.MessagesAdded)
+	assert.Equal(t, int64(1), second.MessagesSkipped)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 2, count)
+}
+
+func TestReviewReorderedExportAfterInterruptedImport(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	message := func(subject string) string {
+		return "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: " + subject + "\n\nBody\n"
+	}
+	a, b, c := message("A"), message("B"), message("C")
+	require.NoError(t, os.WriteFile(path, []byte(a+b), 0600))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fn := func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+		cancel()
+		return err
+	}
+	_, err := ImportMbox(ctx, st, path, MboxImportOptions{Identifier: "me@example.com", CheckpointInterval: 1, IngestFunc: fn})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(c+b+a), 0600))
+	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Zero(t, summary.Errors)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 3, count)
+}
+
+func TestImportMbox_ReorderedLegacyKeys(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	message := func(subject string) string {
+		return "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: " + subject + "\n\nBody\n"
+	}
+	a, b := message("A"), message("B")
+	require.NoError(t, os.WriteFile(path, []byte(a+b), 0600))
+	src, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(t, err)
+	reader := mbox.NewReader(strings.NewReader(a + b))
+	for seq := 1; seq <= 2; seq++ {
+		msg, err := reader.Next()
+		require.NoError(t, err)
+		sum := sha256.Sum256(msg.Raw)
+		hash := hex.EncodeToString(sum[:])
+		key := fmt.Sprintf("mbox-%s-%d", hash, seq)
+		require.NoError(t, ingestRawEmail(t.Context(), st, src.ID, "me@example.com", "", nil, key, hash, msg, slog.Default()))
+	}
+	require.NoError(t, os.WriteFile(path, []byte(b+a), 0600))
+	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com", NoResume: true})
+	require.NoError(t, err)
+	assert.Zero(t, summary.MessagesAdded)
+	assert.Equal(t, int64(2), summary.MessagesSkipped)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 2, count)
+}
+
+func TestImportMbox_RestartsLegacyCheckpoint(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	data := "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: New\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	src, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(t, err)
+	run, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	cursor, err := json.Marshal(mboxCheckpoint{File: path, Offset: int64(len(data)), Seq: 1})
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: string(cursor)}))
+	require.NoError(t, st.FailSync(run, "interrupted"))
+	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
 }

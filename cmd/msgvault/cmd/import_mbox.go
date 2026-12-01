@@ -26,9 +26,11 @@ var (
 )
 
 type mboxCheckpoint struct {
-	File   string `json:"file"`
-	Offset int64  `json:"offset"`
-	Seq    int64  `json:"seq,omitzero"`
+	File    string `json:"file"`
+	Offset  int64  `json:"offset"`
+	Seq     int64  `json:"seq,omitzero"`
+	Size    int64  `json:"size"`
+	MtimeNs int64  `json:"mtime_ns"`
 }
 
 var importMboxCmd = &cobra.Command{
@@ -178,9 +180,10 @@ Examples:
 						}
 					}
 					if startIdx == -1 {
-						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.File)
+						logger.Info("mbox export changed; restarting import", "file", cp.File)
+					} else {
+						mboxFiles = mboxFiles[startIdx:]
 					}
-					mboxFiles = mboxFiles[startIdx:]
 				}
 			} else if len(mboxFiles) > 1 {
 				// If we don't have an active sync, fall back to the last successful
@@ -226,8 +229,9 @@ Examples:
 							}
 						}
 						if startIdx != -1 {
-							cursorOK := true
-							if st, err := os.Stat(matchedPath); err == nil {
+							cursorOK := false
+							if st, err := os.Stat(matchedPath); err == nil && cp.MtimeNs != 0 && cp.Size == st.Size() && cp.MtimeNs == st.ModTime().UnixNano() {
+								cursorOK = true
 								if cp.Offset == st.Size() {
 									startIdx++
 								} else if cp.Offset > st.Size() {
