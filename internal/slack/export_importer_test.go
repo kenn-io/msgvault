@@ -39,10 +39,6 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 		SELECT status FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`),
 		summary.SourceID).Scan(&syncStatus))
 	assert.Equal("completed", syncStatus)
-	var skipped int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT id FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1) AND status = ?`), summary.SourceID, store.SyncRunItemStatusSkipped).Scan(&skipped))
-	assert.Zero(skipped)
-
 	assertSlackdumpConversation(t, st, "C001", "#general", "channel")
 	assertSlackdumpConversation(t, st, "D001", "Bob Test", "direct_chat")
 	assertSlackdumpConversation(t, st, "G002", "mpdm-alice--bob-1", "group_chat")

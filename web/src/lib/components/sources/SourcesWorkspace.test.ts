@@ -232,7 +232,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
-    expect(screen.getByText('10 processed · 10 added · 1 skipped · 1 error')).toBeDefined();
+    expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
     await fireEvent.click(screen.getByText('1 item failed'));

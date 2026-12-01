@@ -143,13 +143,14 @@ func ImportSlackdump(
 			return summary, err
 		}
 		conversation := &conversations[index]
+		title := conversationTitle(conversation, importer.res.displayName)
 		var conversationID int64
 		conversationID, err = scopedStore.EnsureConversationWithTypeContext(
 			ctx,
 			source.ID,
 			conversation.ID,
 			conversationType(conversation),
-			conversationTitle(conversation, importer.res.displayName),
+			title,
 		)
 		if err != nil {
 			return summary, err
@@ -228,7 +229,6 @@ func ImportSlackdump(
 			return summary, err
 		}
 		if !folderExists {
-			title := conversationTitle(conversation, importer.res.displayName)
 			summary.ConversationsWithoutFolder = append(summary.ConversationsWithoutFolder, title)
 			if err = scopedStore.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 				SyncRunID: syncID, SourceMessageID: conversation.ID, Phase: "fetch",
@@ -248,17 +248,13 @@ func ImportSlackdump(
 		}
 		summary.ConversationsProcessed++
 		if opts.Progress != nil {
-			line := fmt.Sprintf(
+			opts.Progress(fmt.Sprintf(
 				"conversation %d/%d (%s): %d messages",
 				index+1,
 				len(conversations),
-				conversationTitle(conversation, importer.res.displayName),
+				title,
 				summary.MessagesProcessed-before,
-			)
-			if !folderExists {
-				line += " (no folder in export)"
-			}
-			opts.Progress(line)
+			))
 		}
 	}
 

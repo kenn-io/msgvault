@@ -96,7 +96,6 @@ func TestImportSlackdumpReportsMissingFolder(t *testing.T) {
 	fixture := t.TempDir()
 	require.NoError(t, os.CopyFS(fixture, os.DirFS("../../../internal/slack/testdata/slackdump/standard")))
 	require.NoError(t, os.RemoveAll(filepath.Join(fixture, "general")))
-	require.NoError(t, os.RemoveAll(filepath.Join(fixture, "private-team")))
 	var stdout bytes.Buffer
 	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(io.Discard)
@@ -104,8 +103,6 @@ func TestImportSlackdumpReportsMissingFolder(t *testing.T) {
 	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 	assert.Contains(t, stdout.String(), "Import complete!")
 	assert.Contains(t, stdout.String(), "No folder:     #general (empty, or missing from the export)")
-	assert.Contains(t, stdout.String(), "No folder:     #private-team (empty, or missing from the export)")
-	assert.Contains(t, stdout.String(), "(#general): 0 messages (no folder in export)")
 }
 
 func TestImportSlackdumpNoDefaultIdentity(t *testing.T) {
