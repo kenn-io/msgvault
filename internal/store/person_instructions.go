@@ -78,10 +78,25 @@ type PersonInstructionFilter struct {
 const personInstructionScopeMissing = `(i.scope_key <> '' AND NOT EXISTS(SELECT 1 FROM person_contact_points cp
  WHERE cp.id=i.contact_point_id AND cp.person_id=i.person_id AND cp.superseded_at IS NULL AND cp.active_until IS NULL))`
 
-const personInstructionSelect = `SELECT i.id,i.person_id,i.instruction_key,i.kind,i.scope_key,i.contact_point_id,
- i.original_text,i.normalized_text,i.value_text,i.status,i.review_state,i.valid_from,i.valid_until,
+// Effective conflict membership uses the same instant for both alternatives.
+// Stored expiry remains lazy; read projections never mutate lifecycle history.
+const personInstructionConflict = `(i.status='active' AND i.valid_from<=?
+ AND (i.valid_until IS NULL OR i.valid_until>?) AND EXISTS (
+ SELECT 1 FROM person_instructions other WHERE other.person_id=i.person_id
+ AND other.kind=i.kind AND other.scope_key=i.scope_key AND other.status='active'
+ AND other.valid_from<=? AND (other.valid_until IS NULL OR other.valid_until>?)
+ AND other.instruction_key<>i.instruction_key))`
+
+const personInstructionEffectiveReview = `CASE WHEN i.review_state='conflict' AND NOT ` +
+	personInstructionConflict + ` THEN 'none' ELSE i.review_state END`
+
+const personInstructionSelectPrefix = `SELECT i.id,i.person_id,i.instruction_key,i.kind,i.scope_key,i.contact_point_id,
+ i.original_text,i.normalized_text,i.value_text,i.status,`
+const personInstructionSelectSuffix = `,i.valid_from,i.valid_until,
  i.supersedes_id,i.confirmed_at,i.revision,i.created_at,i.updated_at,
  ` + personInstructionScopeMissing + ` FROM person_instructions i`
+const personInstructionSelect = personInstructionSelectPrefix + `i.review_state` + personInstructionSelectSuffix
+const personInstructionReadSelect = personInstructionSelectPrefix + personInstructionEffectiveReview + personInstructionSelectSuffix
 
 func scanPersonInstruction(sc scanner) (*PersonInstruction, error) {
 	var i PersonInstruction
@@ -96,7 +111,8 @@ func scanPersonInstruction(sc scanner) (*PersonInstruction, error) {
 }
 
 func (s *Store) GetPersonInstructionContext(ctx context.Context, id int64) (*PersonInstruction, error) {
-	return scanPersonInstruction(s.db.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id))
+	now := time.Now().UTC()
+	return scanPersonInstruction(s.db.QueryRowContext(ctx, personInstructionReadSelect+` WHERE i.id=?`, now, now, now, now, id))
 }
 func listPersonInstructionRows(ctx context.Context, q contextRowsQuerier, query string, args ...any) ([]PersonInstruction, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
@@ -125,8 +141,8 @@ func (s *Store) ListPersonInstructionsContext(ctx context.Context, personID int6
 		f.AsOf = time.Now().UTC()
 	}
 	f.AsOf = f.AsOf.UTC()
-	query := personInstructionSelect + ` WHERE i.person_id=?`
-	args := []any{personID}
+	query := personInstructionReadSelect + ` WHERE i.person_id=?`
+	args := []any{f.AsOf, f.AsOf, f.AsOf, f.AsOf, personID}
 	if len(f.Statuses) > 0 {
 		query += ` AND i.status IN (` + strings.TrimSuffix(strings.Repeat("?,", len(f.Statuses)), ",") + `)`
 		for _, status := range f.Statuses {
@@ -152,10 +168,10 @@ func (s *Store) ListPersonInstructionReviewContext(ctx context.Context, limit in
 		return nil, fmt.Errorf("%w: limit must be 1–200", ErrInstructionInvalid)
 	}
 	now := time.Now().UTC()
-	return listPersonInstructionRows(ctx, s.db, personInstructionSelect+` WHERE i.status='active'
+	return listPersonInstructionRows(ctx, s.db, personInstructionReadSelect+` WHERE i.status='active'
 		AND i.valid_from<=? AND (i.valid_until IS NULL OR i.valid_until>?)
-		AND (i.review_state<>'none' OR `+personInstructionScopeMissing+`)
-		ORDER BY i.updated_at,i.id LIMIT ?`, now, now, limit)
+		AND (`+personInstructionEffectiveReview+`<>'none' OR `+personInstructionScopeMissing+`)
+		ORDER BY i.updated_at,i.id LIMIT ?`, now, now, now, now, now, now, now, now, now, now, limit)
 }
 
 func (s *Store) lockPersonInstructionsTx(ctx context.Context, tx *loggedTx, personID int64) error {
@@ -315,6 +331,9 @@ func (s *Store) AddPersonInstructionContext(ctx context.Context, in PersonInstru
 				}
 				return fmt.Errorf("insert person instruction: %w", err)
 			}
+			if err := s.reconcilePersonInstructionConflictsTx(ctx, tx, in.PersonID, in.PersonID, personfacts.InstructionReviewNone); err != nil {
+				return err
+			}
 			result, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id))
 			if err != nil {
 				return err
@@ -446,10 +465,8 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			if count != 1 {
 				return ErrInstructionRevisionConflict
 			}
-			if next.Status != personfacts.InstructionStatusActive {
-				if err := s.reconcilePersonInstructionConflictsTx(ctx, tx, personID, personID, personfacts.InstructionReviewNone); err != nil {
-					return err
-				}
+			if err := s.reconcilePersonInstructionConflictsTx(ctx, tx, personID, personID, personfacts.InstructionReviewNone); err != nil {
+				return err
 			}
 			current, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, current.ID))
 			if err != nil {
@@ -503,36 +520,16 @@ func (s *Store) reconcilePersonInstructionConflictsTx(
 	ctx context.Context, tx *loggedTx, sourceID, newPersonID int64, resolvedReview personfacts.InstructionReviewState,
 ) error {
 	now := personFactPortableTime(time.Now().UTC())
-	_, err := tx.ExecContext(ctx, `UPDATE person_instructions
-		SET review_state = CASE WHEN EXISTS (
-			SELECT 1 FROM person_instructions other
-			WHERE other.person_id = person_instructions.person_id
-			  AND other.kind = person_instructions.kind
-			  AND other.scope_key = person_instructions.scope_key
-			  AND other.status = 'active'
-			  AND other.instruction_key <> person_instructions.instruction_key
-		) THEN 'conflict' ELSE ? END,
-		revision = revision + 1, updated_at = ?
-		WHERE person_id IN (?, ?) AND status = 'active'
-		  AND kind IN ('address_as', 'prefer_channel')
-		  AND (
-			(review_state = 'conflict' AND NOT EXISTS (
-				SELECT 1 FROM person_instructions other
-				WHERE other.person_id = person_instructions.person_id
-				  AND other.kind = person_instructions.kind
-				  AND other.scope_key = person_instructions.scope_key
-				  AND other.status = 'active'
-				  AND other.instruction_key <> person_instructions.instruction_key
-			)) OR
-			(review_state NOT IN ('conflict','unsure') AND EXISTS (
-				SELECT 1 FROM person_instructions other
-				WHERE other.person_id = person_instructions.person_id
-				  AND other.kind = person_instructions.kind
-				  AND other.scope_key = person_instructions.scope_key
-				  AND other.status = 'active'
-				  AND other.instruction_key <> person_instructions.instruction_key
-			))
-		)`, resolvedReview, now, sourceID, newPersonID)
+	_, err := tx.ExecContext(ctx, `WITH conflicts AS (
+ SELECT i.id, CASE WHEN `+personInstructionConflict+` THEN 'conflict'
+ WHEN i.review_state='conflict' THEN ? ELSE i.review_state END AS next_review
+ FROM person_instructions i WHERE i.person_id IN (?,?) AND i.status='active'
+ AND i.kind IN ('address_as','prefer_channel') AND i.review_state<>'unsure'
+ ) UPDATE person_instructions
+ SET review_state=(SELECT next_review FROM conflicts WHERE id=person_instructions.id),
+ revision=revision+1, updated_at=?
+ WHERE id IN (SELECT id FROM conflicts WHERE next_review<>person_instructions.review_state)`,
+		now, now, now, now, resolvedReview, sourceID, newPersonID, now)
 	if err != nil {
 		return fmt.Errorf("reconcile instruction conflicts: %w", err)
 	}

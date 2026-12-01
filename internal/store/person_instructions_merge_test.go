@@ -1042,8 +1042,11 @@ func TestSplitEarlierNestedMergePreservesLaterInstructionDecisionOrder(t *testin
 	assert.Equal(split.NewPerson.ID, restoredBob.PersonID)
 	assert.Equal(bobInstruction.Text, restoredBob.Text)
 	assert.Equal(bobInstruction.ValueText, restoredBob.ValueText)
-	assert.Equal(bobInstruction.ValidUntil, restoredBob.ValidUntil)
-	assert.Equal(carolInstruction.ValidUntil, testInstruction(t, st, aliceInstruction.ID).ValidUntil)
+	require.NotNil(restoredBob.ValidUntil)
+	assert.Equal(bobInstruction.ValidUntil.UTC(), restoredBob.ValidUntil.UTC())
+	remaining := testInstruction(t, st, aliceInstruction.ID)
+	require.NotNil(remaining.ValidUntil)
+	assert.Equal(carolInstruction.ValidUntil.UTC(), remaining.ValidUntil.UTC())
 
 	_, err = mergeInstructionPeople(t.Context(), t, st, alice.ID, split.NewPerson.ID)
 	require.NoError(err)

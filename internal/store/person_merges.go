@@ -2773,12 +2773,10 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 			if err != nil {
 				return fmt.Errorf("read survivor instruction owner decision order: %w", err)
 			}
-			if absorbedDecision.decidedAt.After(survivorDecision.decidedAt) ||
+			if personInstructionOwnerDecisionOrderAfter(absorbedDecision, survivorDecision) ||
 				(absorbedDecision.decidedAt.Equal(survivorDecision.decidedAt) &&
-					(absorbedDecision.eventID > survivorDecision.eventID ||
-						(absorbedDecision.eventID == survivorDecision.eventID &&
-							(row.CreatedAt.After(existing.CreatedAt) ||
-								(row.CreatedAt.Equal(existing.CreatedAt) && row.ID > existing.ID))))) {
+					absorbedDecision.eventID == survivorDecision.eventID &&
+					(row.CreatedAt.After(existing.CreatedAt) || (row.CreatedAt.Equal(existing.CreatedAt) && row.ID > existing.ID))) {
 				source, sourceName = row, "absorbed"
 			}
 			selectedDecision := survivorDecision
@@ -2936,9 +2934,10 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 			}
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE person_instructions SET review_state='conflict',revision=revision+1,updated_at=? WHERE person_id=? AND review_state NOT IN ('conflict','unsure') AND status='active' AND kind IN ('address_as','prefer_channel') AND EXISTS(SELECT 1 FROM person_instructions other WHERE other.person_id=person_instructions.person_id AND other.kind=person_instructions.kind AND other.scope_key=person_instructions.scope_key AND other.status='active' AND other.instruction_key<>person_instructions.instruction_key)`, now, survivorID); err != nil {
-		return fmt.Errorf("flag merged instruction conflicts: %w", err)
+	if err := s.reconcilePersonInstructionConflictsTx(ctx, tx, survivorID, survivorID, personfacts.InstructionReviewMerged); err != nil {
+		return err
 	}
+
 	// Events can outlive the instruction that originally produced them.
 	if _, err = tx.ExecContext(ctx, `UPDATE person_instruction_events SET person_id=? WHERE person_id=? AND action='reject'`, survivorID, absorbedID); err != nil {
 		return fmt.Errorf("inherit detached instruction rejections: %w", err)
