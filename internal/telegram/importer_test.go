@@ -172,7 +172,8 @@ func TestImportReplacementExportAfterFailure(t *testing.T) {
 		require := require.New(t)
 		st := testutil.NewTestStore(t)
 		root := t.TempDir()
-		data := `{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]}]}}`
+		newMessage := `,{"id":2,"type":"message","date_unixtime":"1610909872","text":""}`
+		data := `{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]}]}}` + strings.Repeat(" ", len(newMessage))
 		testutil.WriteFile(t, root, "result.json", []byte(data))
 		info, err := os.Stat(filepath.Join(root, resultFile))
 		require.NoError(err)
@@ -180,19 +181,42 @@ func TestImportReplacementExportAfterFailure(t *testing.T) {
 		defer cancel()
 		_, err = Import(ctx, st, ImportOptions{RootDir: root, Logger: slog.New(slog.NewTextHandler(cancelWriter{cancel}, nil))})
 		require.ErrorIs(err, context.Canceled)
-		testutil.WriteFile(t, root, "result.json", []byte(strings.Replace(data, `"id":1,"type":"message"`, `"id":2,"type":"message"`, 1)))
+		replacement := strings.Replace(strings.TrimRight(data, " "), `"text":""}]`, `"text":""}`+newMessage+`]`, 1)
+		require.Len(replacement, len(data))
+		testutil.WriteFile(t, root, "result.json", []byte(replacement))
 		require.NoError(os.Chtimes(filepath.Join(root, resultFile), info.ModTime(), info.ModTime()))
 		summary, err := Import(t.Context(), st, ImportOptions{RootDir: root})
 		require.NoError(err)
 		assert.False(summary.WasResumed)
 		assert.EqualValues(2, summary.MessagesAdded)
 		var n int
-		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id = 'user2:2'").Scan(&n))
-		assert.Equal(1, n)
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id IN ('user2:1', 'user2:2')").Scan(&n))
+		assert.Equal(2, n)
 		summary, err = Import(t.Context(), st, ImportOptions{RootDir: root})
 		require.NoError(err)
 		assert.EqualValues(0, summary.MessagesAdded)
 	})
+}
+
+func TestImportLegacyCheckpointRestarts(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	testutil.WriteFile(t, root, "result.json", []byte(`{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1","text":""}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1","text":""}]}]}}`))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := Import(ctx, st, ImportOptions{RootDir: root, Logger: slog.New(slog.NewTextHandler(cancelWriter{cancel}, nil))})
+	require.ErrorIs(t, err, context.Canceled)
+	info, err := os.Stat(filepath.Join(root, resultFile))
+	require.NoError(t, err)
+	payload, err := json.Marshal(map[string]any{"version": 1, "root_dir": root, "export_size": info.Size(), "export_mod_time": info.ModTime().UnixNano(), "next_chat": 1})
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE sync_runs SET cursor_before = ?"), string(payload))
+	require.NoError(t, err)
+	summary, err := Import(t.Context(), st, ImportOptions{RootDir: root})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Equal(t, 2, summary.ChatsProcessed)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
 }
 
 func TestImportMediaFilenameContainsWarningWords(t *testing.T) {
@@ -486,7 +510,8 @@ func TestImportFutureCheckpointRefused(t *testing.T) {
 	var payload string
 	var id int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id,cursor_before FROM sync_runs").Scan(&id, &payload))
-	payload = strings.Replace(payload, `"version":1`, `"version":999`, 1)
+	assert.Contains(payload, `"version":2`)
+	payload = strings.Replace(payload, `"version":2`, `"version":999`, 1)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE sync_runs SET cursor_before = ? WHERE id = ?"), payload, id)
 	require.NoError(err)
 	_, err = Import(t.Context(), st, opts)

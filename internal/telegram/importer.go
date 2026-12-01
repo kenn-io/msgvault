@@ -18,7 +18,7 @@ import (
 )
 
 const syncType = "import-telegram"
-const checkpointVersion = 1
+const checkpointVersion = 2
 
 type telegramCheckpoint struct {
 	Version      int    `json:"version"`
