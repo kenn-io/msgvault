@@ -65,7 +65,7 @@ func (s *Store) PersonSweepAppreciationPeers(
 	for _, item := range items {
 		ids = append(ids, item.Ref.MessageID)
 	}
-	current, _, err := s.hydratePersonSweepMessageSet(ctx, personID, peoplesweep.SourceConversationText, ids, throughSequence)
+	current, _, err := s.hydratePersonSweepMessageSet(ctx, personID, peoplesweep.SourceConversationText, ids, throughSequence, true)
 	if err != nil {
 		return nil, fmt.Errorf("rehydrate appreciation peers: %w", err)
 	}
@@ -168,6 +168,10 @@ func (s *Store) PersonSweepAppreciationOwners(
 				where += " AND m.sent_at < ?"
 				args = append(args, *before)
 			}
+			// Only owner messages after the admitted contribution can prove a
+			// later thank-you; apply this before the shared LIMIT.
+			where += " AND m.sent_at > ?"
+			args = append(args, peer.EventTime)
 			args = append(args, boundArgs...)
 			args = append(args, limit-len(owners))
 			rows, err := tx.QueryContext(ctx, `SELECT m.id, COALESCE(m.source_message_id,''), m.sent_at

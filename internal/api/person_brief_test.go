@@ -452,6 +452,36 @@ func TestPersonBriefHTTPReportsMissingCurrentVersion(t *testing.T) {
 	assertions.Contains(invalid.Body.String(), "invalid_person_id")
 }
 
+func TestPersonBriefHTTPFailsClosedForUnknownProgramVersion(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		method string
+		suffix string
+		body   []byte
+	}{
+		{name: "current", method: http.MethodGet},
+		{name: "history", method: http.MethodGet, suffix: "/versions"},
+		{name: "reject", method: http.MethodPost, suffix: "/reject", body: []byte(`{"reason":"synthetic"}`)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newPersonBriefAPIFixture(t)
+			f.seedBrief(t, personBriefAPISeedFor(t, personBriefAPIStructure(),
+				personBriefAPINow, []int64{f.evidence[0].ID}))
+			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+				`UPDATE person_briefs SET program_version = ? WHERE person_id = ? AND status = ?`),
+				"v99", f.personID, store.PersonBriefStatusCurrent)
+			require.NoError(t, err)
+
+			response := doRequest(t, f.server.Router(), test.method,
+				personBriefPath(f.personID, test.suffix), test.body, nil)
+			assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "person_brief_failed")
+			assert.NotContains(t, response.Body.String(), "v99")
+		})
+	}
+}
+
 func TestPersonBriefHTTPListsVersionsNewestFirst(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
