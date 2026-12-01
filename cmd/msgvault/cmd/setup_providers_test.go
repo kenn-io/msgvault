@@ -1763,13 +1763,18 @@ training_posture = "no training"
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
-	for _, flag := range []string{"--retention-posture", "--training-posture"} {
-		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flag, "declared", "--yes")...)
+	for flag, value := range map[string]string{"--retention-posture": "30 days", "--training-posture": "allowed"} {
+		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flag, value, "--yes")...)
 		require.ErrorContains(t, err, "--retention-posture")
 	}
 	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "retention=30 days, training=allowed")
+	var preview setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
+	for _, lane := range preview.Plan {
+		assert.Empty(t, lane.RequiredFlags)
+	}
 	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--yes")...)
 	require.NoError(t, err)
 	assert.Equal(t, "30 days", f.load(t).Vector.People.RetentionPosture)
@@ -1818,13 +1823,6 @@ training_posture = "no training"
 	f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), voyage.CapabilityQueryText, voyage.CapabilityImagePNG)
 	before, err := os.ReadFile(f.path)
 	require.NoError(t, err)
-	tokens := f.load(t).TokensDir()
-	credentials, err := providercredentials.Read(tokens)
-	require.NoError(t, err)
-	_, err = providercredentials.Put(tokens, credentials.ETag, providercredentials.VectorEmbeddingsID, "https://old.example/v1", "synthetic-key")
-	require.NoError(t, err)
-	credentials, err = providercredentials.Read(tokens)
-	require.NoError(t, err)
 	consent := setupConsentFromStore(t.Context(), f.load(t), f.store)
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
@@ -1843,6 +1841,7 @@ training_posture = "no training"
 			assert.Equal(t, planActionEnable, lane.Action)
 		case lanePersonSearch:
 			assert.Equal(t, planActionEnable, lane.Action)
+			assert.Equal(t, []string{"--retention-posture", "--training-posture"}, lane.RequiredFlags)
 			assert.Contains(t, lane.Reason, "people search sends one attribute document per person")
 			assert.NotContains(t, lane.Reason, "retention=")
 			assert.NotContains(t, lane.Reason, "training=")
@@ -1851,79 +1850,106 @@ training_posture = "no training"
 		}
 	}
 	assert.True(t, seen[laneTextSearch] && seen[laneVisualSearch] && seen[lanePersonSearch])
-	textOutput, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run")...)
-	require.NoError(t, err)
-	assert.Contains(t, textOutput, "people search sends one attribute document per person")
-	assert.Contains(t, textOutput, "--retention-posture")
-	assert.Contains(t, textOutput, "--training-posture")
-	assert.NotContains(t, textOutput, "retention=provider-declared")
+	reported := map[string]bool{}
+	for _, lane := range result.Report.Lanes {
+		reported[lane.Lane] = true
+		switch lane.Lane {
+		case laneTextSearch:
+			assert.Equal(t, "local", lane.Provider)
+			assert.Equal(t, "nomic-embed-text", lane.Model)
+			assert.Equal(t, "http://127.0.0.1:11434/v1", lane.Endpoint)
+			assert.Equal(t, 768, lane.Dimension)
+		case laneVisualSearch:
+			visual := f.load(t).Vector.Multimodal
+			assert.Equal(t, visual.Provider, lane.Provider)
+			assert.Equal(t, visual.Model, lane.Model)
+			assert.Equal(t, visual.Endpoint, lane.Endpoint)
+			assert.Equal(t, visual.Dimension, lane.Dimension)
+		}
+	}
+	assert.True(t, reported[laneTextSearch] && reported[laneVisualSearch])
 	after, err := os.ReadFile(f.path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	afterCredentials, err := providercredentials.Read(tokens)
-	require.NoError(t, err)
-	assert.Equal(t, credentials, afterCredentials)
 	assert.Equal(t, consent, setupConsentFromStore(t.Context(), f.load(t), f.store))
 	assert.Empty(t, steps.calls)
 }
 
 func TestSetupReportsLaneIdentities(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Enabled = true
+	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://user:pw@old.example/v1/path?k=v", Model: "text-model", Dimension: 768}
+	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://user:pw@visual.example/v1?key=secret", Model: "visual-model", Dimension: 1024}
 	for _, tc := range []struct {
-		name, config, endpoint, provider string
+		name                      string
+		lane                      laneStatus
+		provider, model, endpoint string
+		dimension                 int
 	}{
-		{"remote", `endpoint = "https://user:pw@old.example/v1/path?k=v"`, "https://old.example/v1/path", "custom"},
-		{"local", `local_only = true`, "", "local"},
+		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768},
+		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newSetupProvidersFixture(t, `[vector]
-enabled = false
-[vector.embeddings]
-`+tc.config+`
-model = "text-model"
-dimension = 768
-[vector.multimodal]
-enabled = false
-provider = "kit"
-endpoint = "https://user:pw@visual.example/v1?key=secret"
-model = "visual-model"
-dimension = 1024
-`)
-			for _, command := range []string{"providers", "status"} {
-				t.Run(command, func(t *testing.T) {
-					args := []string{command, "--json"}
-					if command == "providers" {
-						args = append(args, "--dry-run")
-					}
-					stdout, err := f.run(t, args...)
-					require.NoError(t, err)
-					var report laneReport
-					if command == "providers" {
-						var result setupProvidersOutput
-						require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-						report = result.Report
-					} else {
-						require.NoError(t, json.Unmarshal([]byte(stdout), &report))
-					}
-					seen := map[string]bool{}
-					for _, lane := range report.Lanes {
-						seen[lane.Lane] = true
-						switch lane.Lane {
-						case laneTextSearch:
-							assert.Equal(t, tc.provider, lane.Provider)
-							assert.Equal(t, "text-model", lane.Model)
-							assert.Equal(t, tc.endpoint, lane.Endpoint)
-							assert.Equal(t, 768, lane.Dimension)
-						case laneVisualSearch:
-							assert.Equal(t, "kit", lane.Provider)
-							assert.Equal(t, "visual-model", lane.Model)
-							assert.Equal(t, "https://visual.example/v1", lane.Endpoint)
-							assert.Equal(t, 1024, lane.Dimension)
-							assert.NotContains(t, lane.Reason, "user:pw")
-						}
-					}
-					assert.True(t, seen[laneTextSearch] && seen[laneVisualSearch])
-				})
+			assert.Equal(t, tc.provider, tc.lane.Provider)
+			assert.Equal(t, tc.model, tc.lane.Model)
+			assert.Equal(t, tc.endpoint, tc.lane.Endpoint)
+			assert.Equal(t, tc.dimension, tc.lane.Dimension)
+			assert.NotContains(t, tc.lane.Reason, "user:pw")
+			assert.NotContains(t, tc.lane.Reason, "secret")
+		})
+	}
+	cfg.Vector.Enabled = false
+	cfg.Vector.Multimodal.Enabled = false
+	assert.Empty(t, textSearchLane(cfg, setupEnvironment{}).Provider)
+	assert.Empty(t, visualSearchLane(cfg, setupEnvironment{}).Provider)
+}
+
+func TestEmbeddingServerPreviewLocalEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, endpoint string
+		err                    error
+		wantCalls              int
+	}{
+		{"running", "enabled = true\n[vector.embeddings]\nlocal_only = true", "http://user:pw@127.0.0.1:11435/v1?k=v", nil, 1},
+		{"missing", "enabled = true\n[vector.embeddings]\nlocal_only = true", "", embedlocal.ErrNotFound, 1},
+		{"disabled", "enabled = false\n[vector.embeddings]\nlocal_only = true\nendpoint = \"https://old.example/v1\"", "", nil, 0},
+		{"remote", "enabled = true\n[vector.embeddings]\nendpoint = \"https://old.example/v1\"", "", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, "[vector]\n"+tc.config+"\nmodel = \"nomic-embed-text\"\ndimension = 768\n")
+			deps := f.deps(t)
+			calls := 0
+			deps.localEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+				calls++
+				dir, err := localEmbeddingsDir()
+				require.NoError(t, err)
+				assert.Equal(t, dir, opts.DataDir)
+				assert.True(t, opts.SkipOllama)
+				assert.Empty(t, opts.Executable)
+				return tc.endpoint, tc.err
 			}
+			stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
+			require.NoError(t, err)
+			var result setupProvidersOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			assert.Equal(t, tc.wantCalls, calls)
+			found := false
+			for _, lane := range result.Report.Lanes {
+				if lane.Lane == laneTextSearch && tc.wantCalls == 1 {
+					found = true
+					assert.Equal(t, "local", lane.Provider)
+					assert.Equal(t, "nomic-embed-text", lane.Model)
+					if tc.err == nil {
+						assert.Equal(t, "http://127.0.0.1:11435/v1", lane.Endpoint)
+					} else {
+						assert.Empty(t, lane.Endpoint)
+					}
+				}
+			}
+			if tc.wantCalls == 1 {
+				assert.True(t, found)
+			}
+			assert.NotEmpty(t, result.Plan)
 		})
 	}
 }

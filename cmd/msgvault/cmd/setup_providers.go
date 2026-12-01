@@ -338,17 +338,20 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 // setupLanePlan is one lane's decision. The edits and next steps are
 // attached so the plan can be printed before anything is written.
 type setupLanePlan struct {
-	Lane     string `json:"lane"`
-	Label    string `json:"label"`
-	Action   string `json:"action"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Reason   string `json:"reason"`
-	Gate     string `json:"consent_gate,omitempty"`
-	local    bool
-	edits    []config.TableEdit
-	next     []string
+	Lane          string   `json:"lane"`
+	Label         string   `json:"label"`
+	Action        string   `json:"action"`
+	Provider      string   `json:"provider,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Reason        string   `json:"reason"`
+	Gate          string   `json:"consent_gate,omitempty"`
+	RequiredFlags []string `json:"required_flags,omitempty"`
+	local         bool
+	edits         []config.TableEdit
+	next          []string
 }
+
+var requiredPostureFlags = []string{"--retention-posture", "--training-posture"}
 
 // setupInferencePlan onboards one people-sweep provider profile through the
 // same add, check, consent, and use path the CLI exposes.
@@ -639,7 +642,8 @@ func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options s
 		lane.Action, lane.Gate = planActionEnable, gateServer
 		lane.Reason = "people search sends one attribute document per person; "
 		if options.missingPeoplePostures {
-			lane.Reason += "switching requires explicit --retention-posture and --training-posture for the embedding server"
+			lane.RequiredFlags = requiredPostureFlags
+			lane.Reason += "switching requires explicit " + strings.Join(requiredPostureFlags, " and ") + " for the embedding server"
 		} else {
 			lane.Reason += "retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
 		}
@@ -1239,6 +1243,17 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
+	if loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly && deps.localEndpoint != nil {
+		if dir, err := localEmbeddingsDir(); err == nil {
+			if endpoint, err := deps.localEndpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true}); err == nil {
+				for i := range report.Lanes {
+					if report.Lanes[i].Lane == laneTextSearch {
+						report.Lanes[i].Endpoint = consentEndpoint(endpoint, false)
+					}
+				}
+			}
+		}
+	}
 	for _, lane := range plan.Lanes {
 		if lane.local && lane.Action == planActionPending && !loaded.Vector.Enabled {
 			for i := range report.Lanes {

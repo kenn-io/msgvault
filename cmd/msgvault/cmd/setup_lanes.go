@@ -359,14 +359,14 @@ func buildLaneReport(cfg *config.Config, env setupEnvironment) laneReport {
 func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneTextSearch, Label: "Search by meaning (messages, chats, meetings)"}
 	embeddings := cfg.Vector.Embeddings
-	lane.Provider = textEmbeddingProviderName(embeddings)
-	lane.Model = embeddings.Model
-	lane.Dimension = embeddings.Dimension
-	if !embeddings.LocalOnly {
-		lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
-	}
 	if cfg.Vector.Enabled {
 		lane.State = laneStateOn
+		lane.Provider = textEmbeddingProviderName(embeddings)
+		lane.Model = embeddings.Model
+		lane.Dimension = embeddings.Dimension
+		if !embeddings.LocalOnly {
+			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
+		}
 		lane.Schedule = embedScheduleSummary(cfg.Vector.Embed.Schedule)
 		if embeddings.EffectiveAPIFormat() == vector.APIFormatVoyageContextual {
 			lane.Reason = "conversation windows and turn-aware meeting chunks share one contextual generation"
@@ -427,12 +427,12 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneVisualSearch, Label: "Visual attachment search"}
 	multimodal := cfg.Vector.Multimodal
-	lane.Provider = multimodal.Provider
-	lane.Model = multimodal.Model
-	lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
-	lane.Dimension = multimodal.Dimension
 	if multimodal.Enabled {
 		lane.State = laneStateOn
+		lane.Provider = multimodal.Provider
+		lane.Model = multimodal.Model
+		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
+		lane.Dimension = multimodal.Dimension
 		lane.Schedule = embedScheduleSummary(multimodal.Schedule)
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.Visual })
 		if _, unavailable := setupVectorBackend(cfg); unavailable != "" {
@@ -478,7 +478,7 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	}
 	lane.State = laneStateOff
 	if multimodal.UsesKit() {
-		lane.Reason = "Endpoint: " + lane.Endpoint
+		lane.Reason = "Endpoint: " + multimodal.Endpoint
 		return lane
 	}
 	if err := multimodal.Validate(); err != nil {
