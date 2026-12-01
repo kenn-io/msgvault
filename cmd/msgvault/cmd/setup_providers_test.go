@@ -1754,7 +1754,7 @@ retention_posture = "no retention"
 training_posture = "no training"
 `)
 	_, err := runServerSetup(t, sameEndpoint.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--yes")...)
-	require.ErrorContains(t, err, "--retention-posture")
+	require.NoError(t, err)
 	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.people]
 enabled = true
 retention_posture = "no retention"
@@ -1763,8 +1763,10 @@ training_posture = "no training"
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
-	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
-	require.ErrorContains(t, err, "--retention-posture")
+	for _, flag := range []string{"--retention-posture", "--training-posture"} {
+		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flag, "declared", "--yes")...)
+		require.ErrorContains(t, err, "--retention-posture")
+	}
 	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "retention=30 days, training=allowed")
@@ -1805,6 +1807,115 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	snapshot, err = providercredentials.Read(tokens)
 	require.NoError(t, err)
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
+}
+
+func TestEmbeddingServerPeoplePreviewWithoutPostures(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText+serverSetupVoyagePhotos+`[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+`)
+	f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), voyage.CapabilityQueryText, voyage.CapabilityImagePNG)
+	before, err := os.ReadFile(f.path)
+	require.NoError(t, err)
+	tokens := f.load(t).TokensDir()
+	credentials, err := providercredentials.Read(tokens)
+	require.NoError(t, err)
+	_, err = providercredentials.Put(tokens, credentials.ETag, providercredentials.VectorEmbeddingsID, "https://old.example/v1", "synthetic-key")
+	require.NoError(t, err)
+	credentials, err = providercredentials.Read(tokens)
+	require.NoError(t, err)
+	consent := setupConsentFromStore(t.Context(), f.load(t), f.store)
+	deps := f.deps(t)
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	var result setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	assert.True(t, result.DryRun)
+	assert.False(t, result.Applied)
+	seen := map[string]bool{}
+	for _, lane := range result.Plan {
+		seen[lane.Lane] = true
+		switch lane.Lane {
+		case laneTextSearch, laneVisualSearch:
+			assert.Equal(t, planActionEnable, lane.Action)
+		case lanePersonSearch:
+			assert.Contains(t, lane.Reason, "--retention-posture")
+			assert.Contains(t, lane.Reason, "--training-posture")
+		}
+	}
+	assert.True(t, seen[laneTextSearch] && seen[laneVisualSearch] && seen[lanePersonSearch])
+	after, err := os.ReadFile(f.path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	afterCredentials, err := providercredentials.Read(tokens)
+	require.NoError(t, err)
+	assert.Equal(t, credentials, afterCredentials)
+	assert.Equal(t, consent, setupConsentFromStore(t.Context(), f.load(t), f.store))
+	assert.Empty(t, steps.calls)
+}
+
+func TestSetupReportsLaneIdentities(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, endpoint, provider string
+	}{
+		{"remote", `endpoint = "https://user:pw@old.example/v1/path?k=v"`, "https://old.example/v1/path", "custom"},
+		{"local", `local_only = true`, "", "local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, `[vector]
+enabled = false
+[vector.embeddings]
+`+tc.config+`
+model = "text-model"
+dimension = 768
+[vector.multimodal]
+enabled = false
+provider = "kit"
+endpoint = "https://user:pw@visual.example/v1?key=secret"
+model = "visual-model"
+dimension = 1024
+`)
+			for _, command := range []string{"providers", "status"} {
+				t.Run(command, func(t *testing.T) {
+					args := []string{command, "--json"}
+					if command == "providers" {
+						args = append(args, "--dry-run")
+					}
+					stdout, err := f.run(t, args...)
+					require.NoError(t, err)
+					var report laneReport
+					if command == "providers" {
+						var result setupProvidersOutput
+						require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+						report = result.Report
+					} else {
+						require.NoError(t, json.Unmarshal([]byte(stdout), &report))
+					}
+					seen := map[string]bool{}
+					for _, lane := range report.Lanes {
+						seen[lane.Lane] = true
+						switch lane.Lane {
+						case laneTextSearch:
+							assert.Equal(t, tc.provider, lane.Provider)
+							assert.Equal(t, "text-model", lane.Model)
+							assert.Equal(t, tc.endpoint, lane.Endpoint)
+							assert.Equal(t, 768, lane.Dimension)
+						case laneVisualSearch:
+							assert.Equal(t, "kit", lane.Provider)
+							assert.Equal(t, "visual-model", lane.Model)
+							assert.Equal(t, "https://visual.example/v1", lane.Endpoint)
+							assert.Equal(t, 1024, lane.Dimension)
+							assert.NotContains(t, lane.Reason, "user:pw")
+						}
+					}
+					assert.True(t, seen[laneTextSearch] && seen[laneVisualSearch])
+				})
+			}
+		})
+	}
 }
 
 func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {

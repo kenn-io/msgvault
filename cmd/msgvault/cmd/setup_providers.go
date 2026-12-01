@@ -1005,7 +1005,8 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	if options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture")) {
+	missingPeoplePostures := options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	if missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
 	if options.providerID != "" && loaded.People.Sweep.Enabled {
@@ -1028,6 +1029,13 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	detection := detectSetupProviders(ctx, loaded, deps, options)
 	detection.configKeys = keys
 	plan := planSetupProviders(loaded, detection, options, now)
+	if missingPeoplePostures {
+		for i := range plan.Lanes {
+			if plan.Lanes[i].Lane == lanePersonSearch {
+				plan.Lanes[i].Reason = "switching people search requires explicit --retention-posture and --training-posture for the embedding server"
+			}
+		}
+	}
 	if options.embeddingServer != "" {
 		if err := planServerCredentialRemoval(loaded, &plan); err != nil {
 			return err
