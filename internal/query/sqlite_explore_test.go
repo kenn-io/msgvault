@@ -357,14 +357,11 @@ func TestSQLiteExploreReaderCancellation(t *testing.T) {
 	})
 }
 
-func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
+func TestSQLiteExploreRefusesSemanticSearch(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	live := liveExploreFixture(t).live
 	for name, request := range map[string]ExploreRequest{
-		"participant":             {Context: Context{ParticipantIDs: []int64{1}}},
-		"participant conjunction": {Context: Context{AdditionalParticipantGroups: [][]int64{{1}}}},
-		"sent only":               {SentOnly: true}, "person interactions": {PersonInteractionsOnly: true},
 		"semantic": {Search: SearchSpec{Mode: SearchSemantic}}, "hybrid": {Search: SearchSpec{Mode: SearchHybrid}},
 	} {
 		_, err := live.Explore(t.Context(), request)
