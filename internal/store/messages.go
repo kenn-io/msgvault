@@ -546,7 +546,7 @@ func (s *Store) ResolveMboxKeys(ctx context.Context, sourceID int64, keys []stri
 	if err != nil {
 		return nil, fmt.Errorf("resolve mbox keys: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
 		var stored string
