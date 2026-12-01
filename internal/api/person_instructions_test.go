@@ -35,7 +35,6 @@ func TestPersonInstructionsHTTPOwnerRoundTrip(t *testing.T) {
 	var row store.PersonInstruction
 	require.NoError(json.Unmarshal(added.Body.Bytes(), &row))
 	require.Positive(row.ID)
-	assert.Equal("owner_entered", row.ContentTrust)
 	assert.Equal("no-store", added.Header().Get("Cache-Control"))
 	listed := doRequest(t, srv.Router(), http.MethodGet, path, nil, nil)
 	require.Equal(http.StatusOK, listed.Code, listed.Body.String())
@@ -64,9 +63,7 @@ func TestPersonInstructionsHTTPOwnerRoundTrip(t *testing.T) {
 	var result store.PersonInstructionDecisionResult
 	require.NoError(json.Unmarshal(decided.Body.Bytes(), &result))
 	assert.Equal(personfacts.InstructionStatusActive, result.Instruction.Status)
-	assert.Equal("owner_entered", result.Instruction.ContentTrust)
 	assert.Equal([]store.PersonInstructionFollowOn{{Kind: "save_nickname", Value: "Vale"}}, result.FollowOns)
-	assert.Equal("owner", *result.Instruction.ConfirmedBy)
 	rejected := doRequest(t, srv.Router(), http.MethodPost, fmt.Sprintf("/api/v1/person-instructions/%d/decisions", proposalID), []byte(`{"action":"reject","expected_revision":3}`), nil)
 	require.Equal(http.StatusOK, rejected.Code, rejected.Body.String())
 	var rejectedResult store.PersonInstructionDecisionResult

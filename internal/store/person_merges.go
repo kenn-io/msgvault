@@ -2744,7 +2744,7 @@ func expirePersonInstructionsBeforeMergeTx(
 ) error {
 	expired, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+
 		` WHERE i.person_id=? AND i.status='active' AND i.valid_until<=? ORDER BY i.id`,
-		now, personID, now,
+		personID, now,
 	)
 	if err != nil {
 		return err
@@ -2770,11 +2770,11 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 	if err := expirePersonInstructionsBeforeMergeTx(ctx, tx, absorbedID, now); err != nil {
 		return err
 	}
-	absorbed, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, now, absorbedID)
+	absorbed, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, absorbedID)
 	if err != nil {
 		return err
 	}
-	survivor, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, now, survivorID)
+	survivor, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, survivorID)
 	if err != nil {
 		return err
 	}
@@ -2856,7 +2856,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 			if contactPointRef.Valid {
 				contactPointID = contactPointRef.Int64
 			}
-			_, err = tx.ExecContext(ctx, `UPDATE person_instructions SET original_text=?,value_text=?,contact_point_id=?,origin=?,status=?,valid_from=?,valid_until=?,confirmed_at=?,confirmed_by=?,review_state=?,revision=revision+1,updated_at=? WHERE id=?`, source.Text, source.ValueText, contactPointID, source.Origin, source.Status, source.ValidFrom, source.ValidUntil, source.ConfirmedAt, source.ConfirmedBy, reviewState, now, existing.ID)
+			_, err = tx.ExecContext(ctx, `UPDATE person_instructions SET original_text=?,value_text=?,contact_point_id=?,status=?,valid_from=?,valid_until=?,confirmed_at=?,review_state=?,revision=revision+1,updated_at=? WHERE id=?`, source.Text, source.ValueText, contactPointID, source.Status, source.ValidFrom, source.ValidUntil, source.ConfirmedAt, reviewState, now, existing.ID)
 			if err != nil {
 				return fmt.Errorf("reconcile merged instruction: %w", err)
 			}
@@ -2912,7 +2912,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 		}
 	}
 	for id := range moved {
-		row, err := scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id), now)
+		row, err := scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id))
 		if err != nil {
 			return err
 		}
@@ -2961,7 +2961,7 @@ func (s *Store) movePersonInstructionsTx(ctx context.Context, tx *loggedTx, merg
 			}
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE person_instructions SET review_state='conflict',revision=revision+1,updated_at=? WHERE person_id=? AND review_state<>'conflict' AND status='active' AND kind IN ('address_as','prefer_channel') AND EXISTS(SELECT 1 FROM person_instructions other WHERE other.person_id=person_instructions.person_id AND other.kind=person_instructions.kind AND other.scope_key=person_instructions.scope_key AND other.status='active' AND other.instruction_key<>person_instructions.instruction_key)`, now, survivorID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE person_instructions SET review_state='conflict',revision=revision+1,updated_at=? WHERE person_id=? AND review_state NOT IN ('conflict','unsure') AND status='active' AND kind IN ('address_as','prefer_channel') AND EXISTS(SELECT 1 FROM person_instructions other WHERE other.person_id=person_instructions.person_id AND other.kind=person_instructions.kind AND other.scope_key=person_instructions.scope_key AND other.status='active' AND other.instruction_key<>person_instructions.instruction_key)`, now, survivorID); err != nil {
 		return fmt.Errorf("flag merged instruction conflicts: %w", err)
 	}
 	// Events can outlive the instruction that originally produced them.

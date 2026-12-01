@@ -33,7 +33,8 @@ instructions require `email`, `phone`, `sms`, `chat`, or `in_person` as their
 value. `avoid_address` requires `--contact-point`.
 
 Keep text to one statement of at most 280 characters. Values may contain up to
-64 characters. The ledger normalizes text for identity: capitalization,
+64 characters. Semicolons, line breaks, and NUL characters are not accepted.
+The ledger normalizes text for identity: capitalization,
 compatibility characters, extra whitespace, and trailing punctuation do not
 create a distinct instruction.
 
@@ -85,7 +86,8 @@ for the ended active row before using that key. The old row remains in history.
 
 Use `list 42 --all` to include every lifecycle status and expired rows. Add
 `--json` to any instruction command for structured output. Owner decisions and
-merge or split changes leave events in the ledger.
+merge or split changes leave events in the ledger. Event history is retained for
+recovery and audit; a separate event-history reader is outside this owner phase.
 
 ## Merges and splits
 
@@ -111,6 +113,9 @@ and reports absorbed-origin rows as ambiguous.
 | Review queue | `GET /api/v1/person-instructions/review?limit=50` |
 | Record an owner decision | `POST /api/v1/person-instructions/{id}/decisions` |
 
+The status filter and expiry filter are independent. To read expired history,
+including with an explicit status, pass `include_expired=true`.
+
 An add request accepts `kind`, `text`, `value`, `contact_point_id`, and
 `valid_until` (an RFC 3339 timestamp). A decision accepts `action`,
 `expected_revision`, `reason`, and an optional `edit` containing `kind`, `text`,
@@ -120,3 +125,7 @@ Invalid instruction content returns `400 instruction_invalid`. Missing people
 or instructions return 404. Duplicate live keys, stale revisions, and invalid
 lifecycle transitions return `409 instruction_conflict`. An unavailable ledger
 returns 503. Responses use `Cache-Control: no-store`.
+
+Subset exports remap current contact scopes and instruction identities. Historical
+event keys and payloads remain unchanged audit identities from the source archive.
+They are not lookup keys for the destination archive.

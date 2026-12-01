@@ -21,29 +21,25 @@ var (
 )
 
 type PersonInstruction struct {
-	ID              int64                              `json:"id"`
-	PersonID        int64                              `json:"person_id"`
-	InstructionKey  string                             `json:"instruction_key"`
-	Kind            personfacts.InstructionKind        `json:"kind"`
-	ScopeKey        string                             `json:"scope_key"`
-	ContactPointID  *int64                             `json:"contact_point_id,omitzero"`
-	Text            string                             `json:"text"`
-	NormalizedText  string                             `json:"normalized_text"`
-	ValueText       string                             `json:"value_text"`
-	Origin          personfacts.InstructionOrigin      `json:"origin"`
-	Status          personfacts.InstructionStatus      `json:"status"`
-	ReviewState     personfacts.InstructionReviewState `json:"review_state"`
-	ValidFrom       time.Time                          `json:"valid_from"`
-	ValidUntil      *time.Time                         `json:"valid_until,omitzero"`
-	SupersedesID    *int64                             `json:"supersedes_id,omitzero"`
-	ConfirmedAt     *time.Time                         `json:"confirmed_at,omitzero"`
-	ConfirmedBy     *string                            `json:"confirmed_by,omitzero"`
-	Revision        int64                              `json:"revision"`
-	CreatedAt       time.Time                          `json:"created_at"`
-	UpdatedAt       time.Time                          `json:"updated_at"`
-	ContentTrust    string                             `json:"content_trust"`
-	VisibleToAgents bool                               `json:"visible_to_agents"`
-	ScopeMissing    bool                               `json:"scope_missing"`
+	ID             int64                              `json:"id"`
+	PersonID       int64                              `json:"person_id"`
+	InstructionKey string                             `json:"instruction_key"`
+	Kind           personfacts.InstructionKind        `json:"kind"`
+	ScopeKey       string                             `json:"scope_key"`
+	ContactPointID *int64                             `json:"contact_point_id,omitzero"`
+	Text           string                             `json:"text"`
+	NormalizedText string                             `json:"normalized_text"`
+	ValueText      string                             `json:"value_text"`
+	Status         personfacts.InstructionStatus      `json:"status"`
+	ReviewState    personfacts.InstructionReviewState `json:"review_state"`
+	ValidFrom      time.Time                          `json:"valid_from"`
+	ValidUntil     *time.Time                         `json:"valid_until,omitzero"`
+	SupersedesID   *int64                             `json:"supersedes_id,omitzero"`
+	ConfirmedAt    *time.Time                         `json:"confirmed_at,omitzero"`
+	Revision       int64                              `json:"revision"`
+	CreatedAt      time.Time                          `json:"created_at"`
+	UpdatedAt      time.Time                          `json:"updated_at"`
+	ScopeMissing   bool                               `json:"scope_missing"`
 }
 type PersonInstructionInput struct {
 	PersonID        int64
@@ -83,28 +79,26 @@ const personInstructionScopeMissing = `(i.scope_key <> '' AND NOT EXISTS(SELECT 
  WHERE cp.id=i.contact_point_id AND cp.person_id=i.person_id AND cp.superseded_at IS NULL AND cp.active_until IS NULL))`
 
 const personInstructionSelect = `SELECT i.id,i.person_id,i.instruction_key,i.kind,i.scope_key,i.contact_point_id,
- i.original_text,i.normalized_text,i.value_text,i.origin,i.status,i.review_state,i.valid_from,i.valid_until,
- i.supersedes_id,i.confirmed_at,i.confirmed_by,i.revision,i.created_at,i.updated_at,
+ i.original_text,i.normalized_text,i.value_text,i.status,i.review_state,i.valid_from,i.valid_until,
+ i.supersedes_id,i.confirmed_at,i.revision,i.created_at,i.updated_at,
  ` + personInstructionScopeMissing + ` FROM person_instructions i`
 
-func scanPersonInstruction(sc scanner, asOf time.Time) (*PersonInstruction, error) {
+func scanPersonInstruction(sc scanner) (*PersonInstruction, error) {
 	var i PersonInstruction
-	err := sc.Scan(&i.ID, &i.PersonID, &i.InstructionKey, &i.Kind, &i.ScopeKey, &i.ContactPointID, &i.Text, &i.NormalizedText, &i.ValueText, &i.Origin, &i.Status, &i.ReviewState, &i.ValidFrom, &i.ValidUntil, &i.SupersedesID, &i.ConfirmedAt, &i.ConfirmedBy, &i.Revision, &i.CreatedAt, &i.UpdatedAt, &i.ScopeMissing)
+	err := sc.Scan(&i.ID, &i.PersonID, &i.InstructionKey, &i.Kind, &i.ScopeKey, &i.ContactPointID, &i.Text, &i.NormalizedText, &i.ValueText, &i.Status, &i.ReviewState, &i.ValidFrom, &i.ValidUntil, &i.SupersedesID, &i.ConfirmedAt, &i.Revision, &i.CreatedAt, &i.UpdatedAt, &i.ScopeMissing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrInstructionNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan person instruction: %w", err)
 	}
-	i.ContentTrust = "owner_entered"
-	i.VisibleToAgents = i.Status == personfacts.InstructionStatusActive && !asOf.Before(i.ValidFrom) && (i.ValidUntil == nil || asOf.Before(*i.ValidUntil))
 	return &i, nil
 }
 
 func (s *Store) GetPersonInstructionContext(ctx context.Context, id int64) (*PersonInstruction, error) {
-	return scanPersonInstruction(s.db.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id), time.Now().UTC())
+	return scanPersonInstruction(s.db.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id))
 }
-func listPersonInstructionRows(ctx context.Context, q contextRowsQuerier, query string, asOf time.Time, args ...any) ([]PersonInstruction, error) {
+func listPersonInstructionRows(ctx context.Context, q contextRowsQuerier, query string, args ...any) ([]PersonInstruction, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list person instructions: %w", err)
@@ -112,7 +106,7 @@ func listPersonInstructionRows(ctx context.Context, q contextRowsQuerier, query 
 	defer func() { _ = rows.Close() }()
 	result := []PersonInstruction{}
 	for rows.Next() {
-		i, err := scanPersonInstruction(rows, asOf)
+		i, err := scanPersonInstruction(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -151,7 +145,7 @@ func (s *Store) ListPersonInstructionsContext(ctx context.Context, personID int6
 		query += ` AND (i.valid_until IS NULL OR i.valid_until>?)`
 		args = append(args, f.AsOf)
 	}
-	return listPersonInstructionRows(ctx, s.db, query+` ORDER BY i.kind,i.scope_key,i.id`, f.AsOf, args...)
+	return listPersonInstructionRows(ctx, s.db, query+` ORDER BY i.kind,i.scope_key,i.id`, args...)
 }
 func (s *Store) ListPersonInstructionReviewContext(ctx context.Context, limit int) ([]PersonInstruction, error) {
 	if limit < 1 || limit > 200 {
@@ -161,7 +155,7 @@ func (s *Store) ListPersonInstructionReviewContext(ctx context.Context, limit in
 	return listPersonInstructionRows(ctx, s.db, personInstructionSelect+` WHERE i.status='active'
 		AND i.valid_from<=? AND (i.valid_until IS NULL OR i.valid_until>?)
 		AND (i.review_state<>'none' OR `+personInstructionScopeMissing+`)
-		ORDER BY i.updated_at,i.id LIMIT ?`, now, now, now, limit)
+		ORDER BY i.updated_at,i.id LIMIT ?`, now, now, limit)
 }
 
 func (s *Store) lockPersonInstructionsTx(ctx context.Context, tx *loggedTx, personID int64) error {
@@ -239,14 +233,14 @@ func appendPersonInstructionEventTx(ctx context.Context, tx *loggedTx, i *Person
 }
 func instructionLiveKeyExistsTx(ctx context.Context, tx *loggedTx, personID int64, key string, exceptID int64) (bool, error) {
 	var exists bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_instructions WHERE person_id=? AND instruction_key=? AND id<>? AND status IN ('active'))`, personID, key, exceptID).Scan(&exists)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_instructions WHERE person_id=? AND instruction_key=? AND id<>? AND status='active')`, personID, key, exceptID).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("check live instruction key: %w", err)
 	}
 	return exists, nil
 }
 func expirePersonInstructionKeyTx(ctx context.Context, tx *loggedTx, personID int64, key string, exceptID int64, now time.Time) error {
-	rows, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.instruction_key=? AND i.id<>? AND i.status='active' AND i.valid_until<=? ORDER BY i.id`, now, personID, key, exceptID, now)
+	rows, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.instruction_key=? AND i.id<>? AND i.status='active' AND i.valid_until<=? ORDER BY i.id`, personID, key, exceptID, now)
 	if err != nil {
 		return err
 	}
@@ -302,7 +296,7 @@ func (s *Store) AddPersonInstructionContext(ctx context.Context, in PersonInstru
 			}
 			var supersedes *int64
 			if personfacts.SingleValuedInstructionKind(in.Kind) {
-				previous, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.kind=? AND i.scope_key=? AND i.status='active' ORDER BY i.id`, now, in.PersonID, in.Kind, scope)
+				previous, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.kind=? AND i.scope_key=? AND i.status='active' ORDER BY i.id`, in.PersonID, in.Kind, scope)
 				if err != nil {
 					return err
 				}
@@ -314,18 +308,18 @@ func (s *Store) AddPersonInstructionContext(ctx context.Context, in PersonInstru
 				}
 			}
 			var id int64
-			err = tx.QueryRowContext(ctx, `INSERT INTO person_instructions(person_id,instruction_key,kind,scope_key,contact_point_id,original_text,normalized_text,value_text,origin,status,valid_from,valid_until,supersedes_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'owner','active',?,?,?,?,?) RETURNING id`, in.PersonID, key, in.Kind, scope, in.ContactPointID, in.Text, personfacts.NormalizeInstructionText(in.Text), strings.TrimSpace(in.ValueText), now, in.ValidUntil, supersedes, now, now).Scan(&id)
+			err = tx.QueryRowContext(ctx, `INSERT INTO person_instructions(person_id,instruction_key,kind,scope_key,contact_point_id,original_text,normalized_text,value_text,status,valid_from,valid_until,supersedes_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'active',?,?,?,?,?) RETURNING id`, in.PersonID, key, in.Kind, scope, in.ContactPointID, in.Text, personfacts.NormalizeInstructionText(in.Text), strings.TrimSpace(in.ValueText), now, in.ValidUntil, supersedes, now, now).Scan(&id)
 			if err != nil {
 				if s.dialect.IsConflictError(err) {
 					return ErrInstructionDuplicate
 				}
 				return fmt.Errorf("insert person instruction: %w", err)
 			}
-			result, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id), now)
+			result, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, id))
 			if err != nil {
 				return err
 			}
-			return appendPersonInstructionEventTx(ctx, tx, result, personfacts.InstructionActionPropose, in.Actor, now, map[string]string{"origin": "owner", "text": in.Text})
+			return appendPersonInstructionEventTx(ctx, tx, result, personfacts.InstructionActionPropose, in.Actor, now, map[string]string{"text": in.Text})
 		})
 		return result, err
 	})
@@ -361,7 +355,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 				return err
 			}
 			now := personFactPortableTime(time.Now().UTC())
-			current, err := scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, d.InstructionID), now)
+			current, err := scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, d.InstructionID))
 			if err != nil {
 				return err
 			}
@@ -374,7 +368,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			if d.Action == personfacts.InstructionActionConfirm && current.ValidUntil != nil && !now.Before(*current.ValidUntil) {
 				return fmt.Errorf("%w: expired", ErrInstructionInvalid)
 			}
-			next, err := personfacts.NextInstructionState(personfacts.InstructionState{Status: current.Status, ReviewState: current.ReviewState, Origin: current.Origin, Confirmed: current.ConfirmedAt != nil}, d.Action, true)
+			next, err := personfacts.NextInstructionState(personfacts.InstructionState{Status: current.Status, ReviewState: current.ReviewState}, d.Action)
 			if err != nil {
 				return err
 			}
@@ -413,9 +407,8 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			}
 			if d.Action == personfacts.InstructionActionConfirm {
 				current.ConfirmedAt = &now
-				current.ConfirmedBy = &d.Actor
 				if current.SupersedesID != nil {
-					old, err := scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=? AND i.person_id=?`, *current.SupersedesID, personID), now)
+					old, err := scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=? AND i.person_id=?`, *current.SupersedesID, personID))
 					if err != nil && !errors.Is(err, ErrInstructionNotFound) {
 						return err
 					}
@@ -433,7 +426,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			if d.Action == personfacts.InstructionActionConfirm && personfacts.SingleValuedInstructionKind(current.Kind) {
 				// Owner selection wins over every currently active alternative,
 				// including one added after this instruction was first recorded.
-				alternatives, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.kind=? AND i.scope_key=? AND i.status='active' AND i.id<>? ORDER BY i.id`, now, personID, current.Kind, current.ScopeKey, current.ID)
+				alternatives, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? AND i.kind=? AND i.scope_key=? AND i.status='active' AND i.id<>? ORDER BY i.id`, personID, current.Kind, current.ScopeKey, current.ID)
 				if err != nil {
 					return err
 				}
@@ -443,7 +436,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 					}
 				}
 			}
-			updated, err := tx.ExecContext(ctx, `UPDATE person_instructions SET kind=?,original_text=?,normalized_text=?,value_text=?,instruction_key=?,status=?,review_state=?,confirmed_at=?,confirmed_by=?,supersedes_id=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, current.Kind, current.Text, current.NormalizedText, current.ValueText, current.InstructionKey, next.Status, next.ReviewState, current.ConfirmedAt, current.ConfirmedBy, current.SupersedesID, now, current.ID, d.ExpectedRevision)
+			updated, err := tx.ExecContext(ctx, `UPDATE person_instructions SET kind=?,original_text=?,normalized_text=?,value_text=?,instruction_key=?,status=?,review_state=?,confirmed_at=?,supersedes_id=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, current.Kind, current.Text, current.NormalizedText, current.ValueText, current.InstructionKey, next.Status, next.ReviewState, current.ConfirmedAt, current.SupersedesID, now, current.ID, d.ExpectedRevision)
 			if err != nil {
 				if s.dialect.IsConflictError(err) {
 					return ErrInstructionDuplicate
@@ -457,7 +450,7 @@ func (s *Store) DecidePersonInstructionContext(ctx context.Context, d PersonInst
 			if count != 1 {
 				return ErrInstructionRevisionConflict
 			}
-			current, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, current.ID), now)
+			current, err = scanPersonInstruction(tx.QueryRowContext(ctx, personInstructionSelect+` WHERE i.id=?`, current.ID))
 			if err != nil {
 				return err
 			}

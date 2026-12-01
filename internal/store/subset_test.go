@@ -336,6 +336,19 @@ func TestSubsetRemapsPersonInstructionServiceScopeAndHistory(t *testing.T) {
 		ContactPointID: &contactPointID, ValueText: "Alice", Text: "Call me Alice", Actor: "owner",
 	})
 	require.NoError(err)
+	detached, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: person.ID, Kind: personfacts.InstructionKindTopic, ContactPointID: &contactPointID,
+		Text: "Avoid work discussions", Actor: "owner",
+	})
+	require.NoError(err)
+	_, err = source.DecidePersonInstructionContext(ctx, PersonInstructionDecision{
+		InstructionID: detached.ID, ExpectedRevision: detached.Revision,
+		Action: personfacts.InstructionActionReject, Reason: "Incorrect statement", Actor: "owner",
+	})
+	require.NoError(err)
+	// Exercise the schema's supported detached-event state without a live archive.
+	_, err = source.DB().ExecContext(ctx, `DELETE FROM person_instructions WHERE id=?`, detached.ID)
+	require.NoError(err)
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
@@ -356,7 +369,13 @@ func TestSubsetRemapsPersonInstructionServiceScopeAndHistory(t *testing.T) {
 	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT instruction_key
 		FROM person_instruction_events WHERE instruction_id=? AND action='propose'`,
 		instruction.ID).Scan(&eventKey))
-	assert.Equal(copied.InstructionKey, eventKey)
+	assert.Equal(instruction.InstructionKey, eventKey)
+	var detachedKey, detachedActor, detachedDetail string
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT instruction_key,actor,detail_json
+		FROM person_instruction_events WHERE instruction_id IS NULL AND action='reject'`).Scan(&detachedKey, &detachedActor, &detachedDetail))
+	assert.Equal(detached.InstructionKey, detachedKey)
+	assert.Equal("owner", detachedActor)
+	assert.JSONEq(`{"reason":"Incorrect statement"}`, detachedDetail)
 	_, err = destination.AddPersonInstructionContext(ctx, PersonInstructionInput{
 		PersonID: copied.PersonID, Kind: personfacts.InstructionKindAddressAs,
 		ContactPointID: copied.ContactPointID, ValueText: "Alice", Text: "Call me Alice", Actor: "owner",
@@ -6053,77 +6072,6 @@ func TestCopySubsetPreservesSelectedMessageEligibility(t *testing.T) {
 	}
 }
 
-func TestSubsetCopiesPersonInstructionsWithRemappedServiceScope(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	ctx := t.Context()
-	sourcePath := createTestSourceDB(t, t.TempDir(), 10)
-	source, err := Open(sourcePath)
-	require.NoError(err)
-	t.Cleanup(func() {
-		if source != nil {
-			require.NoError(source.Close())
-		}
-	})
-	person, _, err := source.CreatePersonFromParticipant(1)
-	require.NoError(err)
-
-	var sourceServiceID int64
-	require.NoError(source.DB().QueryRowContext(ctx, `INSERT INTO communication_services (
-		id,slug,display_label,scope_policy,normalization,normalization_version
-	) VALUES (9001,'subset-test-scope','Subset Test Scope','none','none',1) RETURNING id`).Scan(&sourceServiceID))
-	var contactPointID int64
-	require.NoError(source.DB().QueryRowContext(ctx, `INSERT INTO person_contact_points (
-		person_id,address_kind,service_id,original_value,normalized_value,normalization,source
-	) VALUES (?, 'email', ?, 'contact@example.com', 'contact@example.com', 'email', 'user')
-	RETURNING id`, person.ID, sourceServiceID).Scan(&contactPointID))
-	instruction, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
-		PersonID: person.ID, Kind: personfacts.InstructionKindAvoidAddress,
-		ContactPointID: &contactPointID, Text: "Do not contact me at this address", Actor: "owner",
-	})
-	require.NoError(err)
-	require.NoError(source.Close())
-	source = nil
-
-	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 10, CopySubsetOptions{
-		IncludeIdentity: true, IncludeProfiles: true,
-	})
-	require.NoError(err)
-	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(destination.Close()) })
-
-	copied, err := destination.GetPersonInstructionContext(ctx, instruction.ID)
-	require.NoError(err)
-	assert.Equal(person.ID, copied.PersonID)
-	require.NotNil(copied.ContactPointID)
-	assert.Equal(contactPointID, *copied.ContactPointID)
-	var destinationServiceID int64
-	require.NoError(destination.DB().QueryRowContext(ctx, destination.Rebind(
-		`SELECT service_id FROM person_contact_points WHERE id=?`,
-	), contactPointID).Scan(&destinationServiceID))
-	assert.NotEqual(sourceServiceID, destinationServiceID)
-
-	var scope struct {
-		ServiceID *int64 `json:"service_id"`
-	}
-	require.NoError(json.Unmarshal([]byte(copied.ScopeKey), &scope))
-	require.NotNil(scope.ServiceID)
-	assert.Equal(destinationServiceID, *scope.ServiceID)
-	assert.NotEqual(instruction.InstructionKey, copied.InstructionKey)
-	assert.Equal(
-		personfacts.InstructionKey(copied.Kind, copied.ScopeKey, copied.ValueText, copied.Text),
-		copied.InstructionKey,
-	)
-	var eventKey string
-	require.NoError(destination.DB().QueryRowContext(ctx, destination.Rebind(
-		`SELECT instruction_key FROM person_instruction_events
-			WHERE instruction_id=? AND action='propose'`,
-	), instruction.ID).Scan(&eventKey))
-	assert.Equal(copied.InstructionKey, eventKey)
-}
-
 func TestSubsetRemapsOverlappingPersonInstructionServiceIDs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -6215,9 +6163,10 @@ func TestSubsetRemapsOverlappingPersonInstructionServiceIDs(t *testing.T) {
 	for _, copied := range []struct {
 		instruction *PersonInstruction
 		serviceID   int64
+		sourceKey   string
 	}{
-		{instruction: copiedA, serviceID: destinationServiceA},
-		{instruction: copiedB, serviceID: destinationServiceB},
+		{instruction: copiedA, serviceID: destinationServiceA, sourceKey: instructionA.InstructionKey},
+		{instruction: copiedB, serviceID: destinationServiceB, sourceKey: instructionB.InstructionKey},
 	} {
 		var scope struct {
 			ServiceID *int64 `json:"service_id"`
@@ -6230,7 +6179,7 @@ func TestSubsetRemapsOverlappingPersonInstructionServiceIDs(t *testing.T) {
 			`SELECT instruction_key FROM person_instruction_events
 				WHERE instruction_id=? AND action='propose'`,
 		), copied.instruction.ID).Scan(&eventKey))
-		assert.Equal(copied.instruction.InstructionKey, eventKey)
+		assert.Equal(copied.sourceKey, eventKey)
 	}
 }
 
@@ -6361,15 +6310,7 @@ func TestSubsetPreservesInstructionHistoryAndMissingScope(t *testing.T) {
 	assert.Equal(personfacts.InstructionKey(copied.Kind, copied.ScopeKey, copied.ValueText, copied.Text), copied.InstructionKey)
 
 	copiedEvents := readEvents(destination)
-	assert.Equal(sourceEvents[string(personfacts.InstructionActionPropose)].key,
-		copiedEvents[string(personfacts.InstructionActionPropose)].key)
-	assert.Equal(sourceEvents[string(personfacts.InstructionActionEdit)].key,
-		copiedEvents[string(personfacts.InstructionActionEdit)].key)
-	assert.NotEqual(copied.InstructionKey, copiedEvents[string(personfacts.InstructionActionEdit)].key)
-	assert.Equal(copied.InstructionKey, copiedEvents[string(personfacts.InstructionActionConfirm)].key)
-	var copiedEditDetails map[string]string
-	require.NoError(json.Unmarshal(copiedEvents[string(personfacts.InstructionActionEdit)].detail, &copiedEditDetails))
-	assert.Equal(copied.InstructionKey, copiedEditDetails["new_key"])
+	assert.Equal(sourceEvents, copiedEvents, "historical keys and payloads remain source audit identities")
 }
 
 func TestSubsetCopiesLoopDecisions(t *testing.T) {

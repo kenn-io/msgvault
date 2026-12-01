@@ -13180,17 +13180,11 @@ components:
           type:
             - string
             - "null"
-        confirmed_by:
-          type:
-            - string
-            - "null"
         contact_point_id:
           format: int64
           type:
             - integer
             - "null"
-        content_trust:
-          type: string
         created_at:
           format: date-time
           type: string
@@ -13202,8 +13196,6 @@ components:
         kind:
           type: string
         normalized_text:
-          type: string
-        origin:
           type: string
         person_id:
           format: int64
@@ -13239,8 +13231,6 @@ components:
             - "null"
         value_text:
           type: string
-        visible_to_agents:
-          type: boolean
       required:
         - id
         - person_id
@@ -13250,15 +13240,12 @@ components:
         - text
         - normalized_text
         - value_text
-        - origin
         - status
         - review_state
         - valid_from
         - revision
         - created_at
         - updated_at
-        - content_trust
-        - visible_to_agents
         - scope_missing
       type: object
     PersonInstructionDecisionResult:

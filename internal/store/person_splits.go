@@ -1801,7 +1801,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 	preserveInstructionLifecycle := row.TableName == personInstructionsTableName &&
 		personSplitInstructionLifecycleMustPreserve(currentByName, postByName)
 	preserveInstructionContent := row.TableName == personInstructionsTableName &&
-		instructionLifecycleChanged && personSplitInstructionHasTrustedContent(currentByName)
+		instructionLifecycleChanged
 	keyColumns := make(map[string]struct{}, len(spec.keyColumns()))
 	for _, name := range spec.keyColumns() {
 		keyColumns[name] = struct{}{}
@@ -2797,16 +2797,8 @@ func personSplitInstructionContentColumn(name string) bool {
 }
 
 func personSplitInstructionHasConfirmation(columns map[string]personMergeSnapshotValue) bool {
-	confirmedAt, hasConfirmedAt := columns["confirmed_at"]
-	confirmedBy, hasConfirmedBy := columns["confirmed_by"]
-	return hasConfirmedAt && confirmedAt.Kind != personMergeSnapshotNull &&
-		hasConfirmedBy && confirmedBy.Text != nil && *confirmedBy.Text != ""
-}
-
-func personSplitInstructionHasTrustedContent(columns map[string]personMergeSnapshotValue) bool {
-	origin := columns["origin"].Text
-	return personSplitInstructionHasConfirmation(columns) ||
-		(origin != nil && *origin == string(personfacts.InstructionOriginOwner))
+	confirmedAt, ok := columns["confirmed_at"]
+	return ok && confirmedAt.Kind != personMergeSnapshotNull
 }
 
 func personSplitRowKeyWhere(
@@ -2958,7 +2950,7 @@ func (s *Store) markSplitPersonInstructionsTx(ctx context.Context, tx *loggedTx,
 		return fmt.Errorf("reparent split instruction events: %w", err)
 	}
 	now := personFactPortableTime(time.Now().UTC())
-	rows, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, now, newPersonID)
+	rows, err := listPersonInstructionRows(ctx, tx, personInstructionSelect+` WHERE i.person_id=? ORDER BY i.id`, newPersonID)
 	if err != nil {
 		return err
 	}
@@ -3171,7 +3163,7 @@ func (s *Store) reconcilePersonSplitInstructionConflictsTx(
 				  AND other.status = 'active'
 				  AND other.instruction_key <> person_instructions.instruction_key
 			)) OR
-			(review_state <> 'conflict' AND EXISTS (
+			(review_state NOT IN ('conflict','unsure') AND EXISTS (
 				SELECT 1 FROM person_instructions other
 				WHERE other.person_id = person_instructions.person_id
 				  AND other.kind = person_instructions.kind
@@ -3187,10 +3179,10 @@ func (s *Store) reconcilePersonSplitInstructionConflictsTx(
 }
 
 // Lifecycle columns must reverse or retain an owner decision together. In
-// particular, restoring only half of the confirmation pair violates its CHECK.
+// particular, confirmation time and review state describe one owner decision.
 func personSplitInstructionLifecycleColumn(name string) bool {
 	switch name {
-	case "origin", "status", "valid_from", "valid_until", "confirmed_at", "confirmed_by", "review_state":
+	case "status", "valid_from", "valid_until", "confirmed_at", "review_state":
 		return true
 	default:
 		return false

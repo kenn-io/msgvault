@@ -12962,15 +12962,10 @@ components:
           format: date-time
           nullable: true
           type: string
-        confirmed_by:
-          nullable: true
-          type: string
         contact_point_id:
           format: int64
           nullable: true
           type: integer
-        content_trust:
-          type: string
         created_at:
           format: date-time
           type: string
@@ -12982,8 +12977,6 @@ components:
         kind:
           type: string
         normalized_text:
-          type: string
-        origin:
           type: string
         person_id:
           format: int64
@@ -13023,8 +13016,6 @@ components:
           x-oapi-codegen-extra-tags:
             validate: omitempty
           x-omitempty: false
-        visible_to_agents:
-          type: boolean
       required:
         - id
         - person_id
@@ -13034,15 +13025,12 @@ components:
         - text
         - normalized_text
         - value_text
-        - origin
         - status
         - review_state
         - valid_from
         - revision
         - created_at
         - updated_at
-        - content_trust
-        - visible_to_agents
         - scope_missing
       type: object
     PersonInstructionDecisionResult:

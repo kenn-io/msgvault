@@ -1164,24 +1164,22 @@ CREATE TABLE IF NOT EXISTS person_instructions (
     original_text TEXT NOT NULL DEFAULT '',
     normalized_text TEXT NOT NULL,
     value_text TEXT NOT NULL DEFAULT '',
-    origin TEXT NOT NULL,
     status TEXT NOT NULL,
     review_state TEXT NOT NULL DEFAULT 'none',
     valid_from DATETIME NOT NULL,
     valid_until DATETIME,
     supersedes_id INTEGER REFERENCES person_instructions(id) ON DELETE SET NULL,
     confirmed_at DATETIME,
-    confirmed_by TEXT,
     revision INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_person_instructions_live_key
     ON person_instructions(person_id, instruction_key) WHERE status = 'active';
-CREATE INDEX IF NOT EXISTS idx_person_instructions_visible
-    ON person_instructions(person_id, kind, scope_key) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_person_instructions_person
+    ON person_instructions(person_id, kind, scope_key);
 CREATE INDEX IF NOT EXISTS idx_person_instructions_review
-    ON person_instructions(updated_at, id) WHERE review_state <> 'none';
+    ON person_instructions(updated_at, id) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_person_instructions_supersedes
     ON person_instructions(supersedes_id) WHERE supersedes_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_person_instructions_contact
@@ -1197,8 +1195,8 @@ CREATE TABLE IF NOT EXISTS person_instruction_events (
     detail_json JSON NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_person_instruction_events_rejected
-    ON person_instruction_events(person_id, instruction_key) WHERE action = 'reject';
+CREATE INDEX IF NOT EXISTS idx_person_instruction_events_person
+    ON person_instruction_events(person_id, id);
 CREATE INDEX IF NOT EXISTS idx_person_instruction_events_instruction
     ON person_instruction_events(instruction_id, id);
 

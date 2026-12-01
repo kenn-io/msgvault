@@ -1163,12 +1163,11 @@ func copyPersonInstructions(ctx context.Context, tx *sql.Tx) error {
 	if !hasEvents {
 		return nil
 	}
+	// Event keys are immutable audit identities in the source namespace, not
+	// destination lookup keys. Preserve historical and detached events verbatim.
 	if _, err := copyByName(ctx, tx, "person_instruction_events",
 		`person_id IN (SELECT id FROM persons)`); err != nil {
 		return fmt.Errorf("copy person instruction events: %w", err)
-	}
-	if err := remapSubsetPersonInstructionEventKeys(ctx, tx); err != nil {
-		return err
 	}
 	return nil
 }
@@ -1249,75 +1248,6 @@ func remapSubsetPersonInstructionScopes(ctx context.Context, tx *sql.Tx) error {
 			SET scope_key = ?, instruction_key = ? WHERE id = ?`,
 			remap.scopeKey, remap.instructionKey, remap.id); err != nil {
 			return fmt.Errorf("apply remapped person instruction scope: %w", err)
-		}
-	}
-	return nil
-}
-
-func remapSubsetPersonInstructionEventKeys(ctx context.Context, tx *sql.Tx) error {
-	type copiedEvent struct {
-		id                        int64
-		instructionKey, sourceKey string
-		destinationKey            string
-		detailJSON                []byte
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT instruction_event.id,instruction_event.instruction_key,
-		source_instruction.instruction_key,destination_instruction.instruction_key,
-		instruction_event.detail_json
-	FROM person_instruction_events instruction_event
-	JOIN src.person_instructions source_instruction
-	  ON source_instruction.id = instruction_event.instruction_id
-	JOIN person_instructions destination_instruction
-	  ON destination_instruction.id = instruction_event.instruction_id
-	WHERE instruction_event.person_id IN (SELECT id FROM persons)
-	ORDER BY instruction_event.id`)
-	if err != nil {
-		return fmt.Errorf("load copied person instruction events: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var events []copiedEvent
-	for rows.Next() {
-		var event copiedEvent
-		if err := rows.Scan(&event.id, &event.instructionKey, &event.sourceKey,
-			&event.destinationKey, &event.detailJSON); err != nil {
-			return fmt.Errorf("scan copied person instruction event: %w", err)
-		}
-		events = append(events, event)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate copied person instruction events: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close copied person instruction events: %w", err)
-	}
-	for _, event := range events {
-		if event.sourceKey == event.destinationKey {
-			continue
-		}
-		instructionKey := event.instructionKey
-		changed := false
-		if instructionKey == event.sourceKey {
-			instructionKey = event.destinationKey
-			changed = true
-		}
-		var details map[string]any
-		if err := json.Unmarshal(event.detailJSON, &details); err != nil {
-			return fmt.Errorf("decode copied person instruction event %d details: %w", event.id, err)
-		}
-		if key, ok := details["new_key"].(string); ok && key == event.sourceKey {
-			details["new_key"] = event.destinationKey
-			changed = true
-		}
-		if !changed {
-			continue
-		}
-		encodedDetails, err := json.Marshal(details)
-		if err != nil {
-			return fmt.Errorf("encode copied person instruction event %d details: %w", event.id, err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_instruction_events
-			SET instruction_key=?,detail_json=? WHERE id=?`, instructionKey, string(encodedDetails), event.id); err != nil {
-			return fmt.Errorf("remap copied person instruction event %d identity: %w", event.id, err)
 		}
 	}
 	return nil

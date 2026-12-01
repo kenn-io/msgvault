@@ -208,13 +208,11 @@ func TestMergePersons_PrefersLaterOwnerProposalAfterFractionalConfirmation(t *te
 		Action: personfacts.InstructionActionConfirm, Actor: "owner",
 	})
 	require.NoError(err)
-	assert.Equal(personfacts.InstructionOriginOwner, confirmed.Instruction.Origin)
 	proposal, err := f.Store.AddPersonInstructionContext(ctx, store.PersonInstructionInput{
 		PersonID: absorbed.ID, Kind: personfacts.InstructionKindAddressAs,
 		ValueText: "VEE", Text: "call me VEE", Actor: "owner",
 	})
 	require.NoError(err)
-	assert.Equal(personfacts.InstructionOriginOwner, proposal.Origin)
 	assert.Equal(confirmed.Instruction.InstructionKey, proposal.InstructionKey)
 	proposalAt := proposal.UpdatedAt
 	var proposalEventAt time.Time

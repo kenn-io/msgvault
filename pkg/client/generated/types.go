@@ -13096,29 +13096,25 @@ func (p PersonInboxRow) Validate() error {
 }
 
 type PersonInstruction struct {
-	ConfirmedAt     *time.Time `json:"confirmed_at,omitempty"`
-	ConfirmedBy     *string    `json:"confirmed_by,omitzero"`
-	ContactPointID  *int64     `json:"contact_point_id,omitempty"`
-	ContentTrust    string     `json:"content_trust" validate:"required"`
-	CreatedAt       time.Time  `json:"created_at" validate:"required"`
-	ID              int64      `json:"id"`
-	InstructionKey  string     `json:"instruction_key" validate:"required"`
-	Kind            string     `json:"kind" validate:"required"`
-	NormalizedText  string     `json:"normalized_text" validate:"required"`
-	Origin          string     `json:"origin" validate:"required"`
-	PersonID        int64      `json:"person_id"`
-	ReviewState     string     `json:"review_state" validate:"required"`
-	Revision        int64      `json:"revision"`
-	ScopeKey        string     `json:"scope_key" validate:"omitempty"`
-	ScopeMissing    bool       `json:"scope_missing"`
-	Status          string     `json:"status" validate:"required"`
-	SupersedesID    *int64     `json:"supersedes_id,omitempty"`
-	Text            string     `json:"text" validate:"required"`
-	UpdatedAt       time.Time  `json:"updated_at" validate:"required"`
-	ValidFrom       time.Time  `json:"valid_from" validate:"required"`
-	ValidUntil      *time.Time `json:"valid_until,omitempty"`
-	ValueText       string     `json:"value_text" validate:"omitempty"`
-	VisibleToAgents bool       `json:"visible_to_agents"`
+	ConfirmedAt    *time.Time `json:"confirmed_at,omitempty"`
+	ContactPointID *int64     `json:"contact_point_id,omitempty"`
+	CreatedAt      time.Time  `json:"created_at" validate:"required"`
+	ID             int64      `json:"id"`
+	InstructionKey string     `json:"instruction_key" validate:"required"`
+	Kind           string     `json:"kind" validate:"required"`
+	NormalizedText string     `json:"normalized_text" validate:"required"`
+	PersonID       int64      `json:"person_id"`
+	ReviewState    string     `json:"review_state" validate:"required"`
+	Revision       int64      `json:"revision"`
+	ScopeKey       string     `json:"scope_key" validate:"omitempty"`
+	ScopeMissing   bool       `json:"scope_missing"`
+	Status         string     `json:"status" validate:"required"`
+	SupersedesID   *int64     `json:"supersedes_id,omitempty"`
+	Text           string     `json:"text" validate:"required"`
+	UpdatedAt      time.Time  `json:"updated_at" validate:"required"`
+	ValidFrom      time.Time  `json:"valid_from" validate:"required"`
+	ValidUntil     *time.Time `json:"valid_until,omitempty"`
+	ValueText      string     `json:"value_text" validate:"omitempty"`
 }
 
 func (p PersonInstruction) Validate() error {

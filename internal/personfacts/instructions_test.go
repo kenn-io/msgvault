@@ -94,20 +94,18 @@ func TestInstructionNormalizationIdentityProperty(t *testing.T) {
 	})
 }
 func TestOwnerInstructionTransitions(t *testing.T) {
-	active := InstructionState{Status: InstructionStatusActive, ReviewState: InstructionReviewNone, Origin: InstructionOriginOwner}
-	unsure, err := NextInstructionState(active, InstructionActionUnsure, true)
+	active := InstructionState{Status: InstructionStatusActive, ReviewState: InstructionReviewNone}
+	unsure, err := NextInstructionState(active, InstructionActionUnsure)
 	require.NoError(t, err)
 	assert.Equal(t, InstructionStatusActive, unsure.Status)
 	assert.Equal(t, InstructionReviewUnsure, unsure.ReviewState)
-	confirmed, err := NextInstructionState(unsure, InstructionActionConfirm, true)
+	confirmed, err := NextInstructionState(unsure, InstructionActionConfirm)
 	require.NoError(t, err)
 	assert.Equal(t, InstructionReviewNone, confirmed.ReviewState)
 	for _, action := range []InstructionAction{InstructionActionReject, InstructionActionRevoke} {
-		terminal, err := NextInstructionState(active, action, true)
+		terminal, err := NextInstructionState(active, action)
 		require.NoError(t, err)
-		_, err = NextInstructionState(terminal, InstructionActionConfirm, true)
+		_, err = NextInstructionState(terminal, InstructionActionConfirm)
 		require.ErrorIs(t, err, ErrInstructionTransition)
 	}
-	_, err = NextInstructionState(active, InstructionActionConfirm, false)
-	require.ErrorIs(t, err, ErrInstructionTransition)
 }
