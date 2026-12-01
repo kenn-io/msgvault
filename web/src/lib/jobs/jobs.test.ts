@@ -23,7 +23,7 @@ describe('jobs', () => {
     expect(jobs.map(job => job.target)).toEqual([
       { kind: 'status', authority: 'getVisualAttachmentStatus' },
       { kind: 'setting', target: { settingsCategory: 'search', settingsAuthority: 'semantic_search' } },
-      { kind: 'setting', target: { settingsCategory: 'enrichment', settingsAuthority: '' } },
+      { kind: 'setting', target: { settingsCategory: 'people_catalog', settingsAuthority: '' } },
     ]);
   });
   it('sorts failures first and prioritizes running work over queued work in health', () => {
