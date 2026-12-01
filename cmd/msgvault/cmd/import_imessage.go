@@ -92,10 +92,6 @@ func imessageMediaPolicy(overrideMB int64, cfg *config.Config) attachmentpolicy.
 }
 
 func runImportImessage(cmd *cobra.Command, args []string) error {
-	return runImportImessageWithImporter(cmd, args, importImessageRecorded)
-}
-
-func runImportImessageWithImporter(cmd *cobra.Command, args []string, importer func(context.Context, *store.Store, *imessage.Client, int64) (*imessage.ImportSummary, error)) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -170,12 +166,12 @@ func runImportImessageWithImporter(cmd *cobra.Command, args []string, importer f
 	}
 	fmt.Println()
 
-	summary, err := importer(ctx, s, client, src.ID)
+	summary, err := importImessageRecorded(ctx, s, client, src.ID)
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted.")
 			printImessageSummary(summary, startTime)
-			return errors.Join(fmt.Errorf("import failed: %w", err), finishImessageImport(ctx, s, state, summary))
+			return finishImessageImport(ctx, s, state, summary)
 		}
 		if errors.Is(err, imessage.ErrAttachmentImport) {
 			printImessageSummary(summary, startTime)

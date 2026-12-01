@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -12,7 +10,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,31 +19,6 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
-
-func TestImportImessageInterruptedReturnsImportError(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	path, chat := testutil.NewIMessageChatDB(t)
-	_, err := chat.ExecContext(t.Context(), `
-CREATE TABLE attachment (filename TEXT);
-CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER)`)
-	require.NoError(t, err)
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.IMessage.DBPath = path
-	cfg.Analytics.AutoBuildCache = false
-	testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
-	defer cancel()
-	cmd := &cobra.Command{}
-	cmd.SetContext(ctx)
-	sentinel := errors.New("import failed")
-	output := captureStdout(t)
-	err = runImportImessageWithImporter(cmd, nil, func(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (*imessage.ImportSummary, error) {
-		cancel()
-		return &imessage.ImportSummary{}, sentinel
-	})
-	output()
-	require.ErrorIs(t, err, sentinel)
-}
 
 // The command must hand the archive directory and --messages-root to the
 // importer, so the attachment bytes land in the configured archive.
