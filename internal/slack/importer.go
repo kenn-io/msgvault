@@ -509,7 +509,12 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	if err != nil {
 		return nil, err
 	}
+	var refreshedBeforeFetch bool
+	var beforeMessages int
 	defer func() {
+		if refreshedBeforeFetch && retErr == nil && sum.MessagesProcessed == beforeMessages && !opts.Maintenance {
+			return
+		}
 		_, refreshErr := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, imp.now())
 		retErr = errors.Join(retErr, refreshErr)
 	}()
@@ -521,6 +526,8 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, imp.now()); err != nil {
 		return nil, err
 	}
+	refreshedBeforeFetch = true
+	beforeMessages = sum.MessagesProcessed
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
 		channelID: c.ID, convID: convID, sourceID: sourceID, syncID: syncID,
