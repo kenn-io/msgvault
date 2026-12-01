@@ -34,10 +34,10 @@ type BriefLifeEvent struct {
 	State      BriefEventState       `json:"state"`
 }
 
-// BriefEventMemory is derived brief context stored with the version, not a
-// second observation store. Refs are rehydrated and checked before reuse.
+// BriefEventMemory persists source refs alongside the version. Eligibility
+// restores Highlight from the same row's structured output before reuse.
 type BriefEventMemory struct {
-	Highlight BriefHighlight `json:"highlight"`
+	Highlight BriefHighlight `json:"-"`
 	Sources   []EvidenceRef  `json:"sources"`
 }
 
