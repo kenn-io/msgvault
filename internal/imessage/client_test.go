@@ -399,7 +399,60 @@ func TestImportInvalidDatesRetainsMessages(t *testing.T) {
 	}
 }
 
-func TestImportDateFiltersIgnoreSentinelsInFormatDetection(t *testing.T) {
+func TestImportDateFiltersMixedPrecision(t *testing.T) {
+	cutoff := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+	dates := []time.Time{
+		time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2014, 6, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	for _, tt := range []struct {
+		name    string
+		option  ClientOption
+		indices []int
+	}{
+		{"after", WithAfterDate(cutoff), []int{2, 3}},
+		{"before", WithBeforeDate(cutoff), []int{0, 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			ctx := t.Context()
+			path, db := testutil.NewIMessageChatDB(t)
+			for i, date := range dates {
+				_, err := db.ExecContext(ctx, `INSERT INTO message (date,text) VALUES (?, 'Synthetic message')`, timeToAppleTimestamp(date, i%2 == 1))
+				require.NoError(err)
+			}
+			c, err := NewClient(ctx, path, tt.option)
+			require.NoError(err)
+			t.Cleanup(func() { _ = c.Close() })
+			assert.Equal(int64(2), c.CountFilteredMessages(ctx))
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "local")
+			require.NoError(err)
+			summary, err := c.Import(ctx, st, src.ID)
+			require.NoError(err)
+			assert.Equal(2, summary.MessagesImported)
+			rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id,sent_at FROM messages WHERE source_id = ? ORDER BY source_message_id`), src.ID)
+			require.NoError(err)
+			defer func() { _ = rows.Close() }()
+			var ids []string
+			var sentDates []time.Time
+			for rows.Next() {
+				var id string
+				var sent time.Time
+				require.NoError(rows.Scan(&id, &sent))
+				ids = append(ids, id)
+				sentDates = append(sentDates, sent.UTC())
+			}
+			require.NoError(rows.Err())
+			assert.Equal([]string{strconv.Itoa(tt.indices[0] + 1), strconv.Itoa(tt.indices[1] + 1)}, ids)
+			assert.Equal([]time.Time{dates[tt.indices[0]], dates[tt.indices[1]]}, sentDates)
+		})
+	}
+}
+
+func TestImportDateFiltersIgnoreSentinels(t *testing.T) {
 	for _, useNano := range []bool{false, true} {
 		t.Run(strconv.FormatBool(useNano), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -436,31 +489,6 @@ func TestImportDateFiltersIgnoreSentinelsInFormatDetection(t *testing.T) {
 			assert.Equal(want, internal.Time.UTC())
 		})
 	}
-}
-
-func TestTimestampDetectionWithoutRealPositiveDates(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	for _, dates := range [][]int64{nil, {0, math.MinInt64, math.MaxInt64}} {
-		path, db := testutil.NewIMessageChatDB(t)
-		for _, date := range dates {
-			_, err := db.ExecContext(t.Context(), `INSERT INTO message (date) VALUES (?)`, date)
-			require.NoError(err)
-		}
-		c, err := NewClient(t.Context(), path, WithAfterDate(time.Now()))
-		require.NoError(err)
-		assert.False(c.useNanoseconds)
-		require.NoError(c.Close())
-	}
-}
-
-func TestTimestampDetectionSkippedWithoutFilter(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date) VALUES (725760000000000000)`)
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	assert.False(t, client.useNanoseconds)
 }
 
 func TestNewClientDoesNotRequireHomeWhenAttachmentCaptureIsDisabled(t *testing.T) {

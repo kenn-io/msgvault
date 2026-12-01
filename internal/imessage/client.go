@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +31,6 @@ type Client struct {
 	afterDate         time.Time // only import messages after this date
 	beforeDate        time.Time // only import messages before this date
 	limit             int       // max total messages to import (0 = unlimited)
-	useNanoseconds    bool      // whether chat.db uses nanosecond timestamps
 	ownerHandle       string    // phone/email of device owner (from --me flag)
 	logger            *slog.Logger
 	pageSize          int
@@ -135,13 +133,6 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 		c.messagesRoot = filepath.Join(home, "Library", "Messages")
 	}
 
-	if !c.afterDate.IsZero() || !c.beforeDate.IsZero() {
-		if err := c.detectTimestampFormat(ctx); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("detect timestamp format: %w", err)
-		}
-	}
-
 	return c, nil
 }
 
@@ -150,40 +141,28 @@ func (c *Client) Close() error {
 	return c.db.Close()
 }
 
-// detectTimestampFormat checks whether chat.db uses nanosecond timestamps
-// (macOS High Sierra+) or second timestamps (older macOS).
-func (c *Client) detectTimestampFormat(ctx context.Context) error {
-	var maxDate sql.NullInt64
-	err := c.db.QueryRowContext(
-		ctx,
-		"SELECT MAX(date) FROM message WHERE date > 0 AND date < ?",
-		int64(math.MaxInt64),
-	).Scan(&maxDate)
-	if err != nil {
-		return fmt.Errorf("query max date: %w", err)
+// dateFilter uses the same per-row timestamp threshold as appleTimestampToTime.
+func (c *Client) dateFilter(col string) (string, []any) {
+	date := fmt.Sprintf("(CASE WHEN %[1]s > 1000000000000 OR %[1]s < -1000000000000 THEN %[1]s ELSE %[1]s * 1000000000 END)", col)
+	var clause string
+	var args []any
+	if !c.afterDate.IsZero() {
+		clause += " AND " + date + " >= ?"
+		args = append(args, timeToAppleTimestamp(c.afterDate, true))
 	}
-	if maxDate.Valid {
-		c.useNanoseconds = maxDate.Int64 > 1_000_000_000_000
+	if !c.beforeDate.IsZero() {
+		clause += " AND " + date + " < ?"
+		args = append(args, timeToAppleTimestamp(c.beforeDate, true))
 	}
-	return nil
+	return clause, args
 }
 
 // CountFilteredMessages returns the total count of messages matching
 // the date filters, for progress reporting.
 func (c *Client) CountFilteredMessages(ctx context.Context) int64 {
 	sqlQuery := "SELECT COUNT(*) FROM message WHERE 1=1"
-	var args []any
-
-	if !c.afterDate.IsZero() {
-		appleTS := timeToAppleTimestamp(c.afterDate, c.useNanoseconds)
-		sqlQuery += " AND date >= ?"
-		args = append(args, appleTS)
-	}
-	if !c.beforeDate.IsZero() {
-		appleTS := timeToAppleTimestamp(c.beforeDate, c.useNanoseconds)
-		sqlQuery += " AND date < ?"
-		args = append(args, appleTS)
-	}
+	clause, args := c.dateFilter("date")
+	sqlQuery += clause
 
 	var count int64
 	if err := c.db.QueryRowContext(ctx, sqlQuery, args...).Scan(&count); err != nil {
@@ -387,16 +366,9 @@ func (c *Client) fetchPage(
 		WHERE m.ROWID > ?`
 	args := []any{afterROWID}
 
-	if !c.afterDate.IsZero() {
-		appleTS := timeToAppleTimestamp(c.afterDate, c.useNanoseconds)
-		sqlQuery += " AND m.date >= ?"
-		args = append(args, appleTS)
-	}
-	if !c.beforeDate.IsZero() {
-		appleTS := timeToAppleTimestamp(c.beforeDate, c.useNanoseconds)
-		sqlQuery += " AND m.date < ?"
-		args = append(args, appleTS)
-	}
+	clause, filterArgs := c.dateFilter("m.date")
+	sqlQuery += clause
+	args = append(args, filterArgs...)
 
 	pageSize := c.pageSize
 	if c.limit > 0 {
