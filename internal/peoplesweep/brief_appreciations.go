@@ -158,7 +158,7 @@ func retainedAppreciations(ctx context.Context, archive BriefArchive, request Br
 		if memory.Suggestion.State != "suggested" || retired[memory.Suggestion.Key] {
 			continue
 		}
-		items, err := archive.HydratePersonSweepMessages(ctx, request.PersonID, []int64{memory.PeerRef.MessageID}, request.ThroughSequence)
+		items, err := archive.HydratePersonSweepMessagesForBrief(ctx, request.PersonID, []int64{memory.PeerRef.MessageID}, request.ThroughSequence)
 		if errors.Is(err, ErrPersonSweepMessageUnavailable) {
 			continue
 		}

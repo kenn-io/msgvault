@@ -42,10 +42,15 @@ var briefLanes = []SourceClass{SourceConversationText}
 // saw: a message journaled after that sequence is not part of this window.
 type BriefArchive interface {
 	ContextArchive
-	// HydratePersonSweepMessages reads the named messages, refusing one the
-	// person's change journal first recorded after throughSequence. Zero
-	// leaves the read unbounded.
+	// HydratePersonSweepMessages reads ordinary evidence, excluding native-owner
+	// messages and refusing one the person's change journal first recorded after
+	// throughSequence. Zero leaves the read unbounded.
 	HydratePersonSweepMessages(
+		ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+	) ([]EvidenceItem, error)
+	// HydratePersonSweepMessagesForBrief has the same journal bound but admits
+	// native-owner messages retained by the brief's evidence state.
+	HydratePersonSweepMessagesForBrief(
 		ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
 	) ([]EvidenceItem, error)
 	PersonSweepAppreciationPeers(ctx context.Context, personID int64, items []EvidenceItem, throughSequence int64) ([]BriefAppreciationPeer, error)
@@ -200,7 +205,7 @@ func BuildBriefWindow(
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true, IncludeNativeOwner: true,
+		AuthoredByPerson: true,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)
@@ -472,7 +477,7 @@ func briefLastContactItem(
 	// window continues without. Any other failure is operational, a database
 	// or provenance read that did not complete, and must fail the window
 	// rather than quietly produce a brief without its last contact.
-	items, err := archive.HydratePersonSweepMessages(
+	items, err := archive.HydratePersonSweepMessagesForBrief(
 		ctx, request.PersonID, []int64{state.MessageID}, request.ThroughSequence)
 	if err != nil {
 		if ctx.Err() != nil {

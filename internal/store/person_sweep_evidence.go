@@ -550,17 +550,10 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	boundSQL, boundArgs := personSweepJournalBoundPredicate(request.PersonID, request.ThroughSequence)
 	args = append(args, boundArgs...)
 	args = append(args, request.Limit)
-	// Ordinary extraction excludes native owner messages. Appreciation brief
-	// candidates opt in because the tracked person's own contributions are the
-	// subject of that path.
-	ownerPredicate := ""
-	if !request.IncludeNativeOwner {
-		ownerPredicate = " AND COALESCE(m.source_is_from_me, FALSE) = FALSE"
-	}
 	return s.Rebind(fmt.Sprintf(`SELECT m.id FROM messages m
-		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s%s
+		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s
 		ORDER BY %s DESC,m.id DESC LIMIT ?`, LiveMessagesWhere("m", true), predicate,
-		lanePredicate, authorshipPredicate, datePredicate, boundSQL, ownerPredicate, eventTime)), args, nil
+		lanePredicate, authorshipPredicate, datePredicate, boundSQL, eventTime)), args, nil
 }
 
 func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) string {
@@ -589,13 +582,28 @@ func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) strin
 func (s *Store) HydratePersonSweepMessages(
 	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
 ) ([]peoplesweep.EvidenceItem, error) {
+	return s.hydratePersonSweepMessages(ctx, personID, messageIDs, throughSequence, false)
+}
+
+// HydratePersonSweepMessagesForBrief reads brief evidence, including native-owner
+// messages retained by the brief's appreciation, event, and last-contact state.
+func (s *Store) HydratePersonSweepMessagesForBrief(
+	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+) ([]peoplesweep.EvidenceItem, error) {
+	return s.hydratePersonSweepMessages(ctx, personID, messageIDs, throughSequence, true)
+}
+
+func (s *Store) hydratePersonSweepMessages(
+	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+	includeNativeOwner bool,
+) ([]peoplesweep.EvidenceItem, error) {
 	conversation, foundConversation, err := s.hydratePersonSweepMessageSet(
-		ctx, personID, peoplesweep.SourceConversationText, messageIDs, throughSequence, false)
+		ctx, personID, peoplesweep.SourceConversationText, messageIDs, throughSequence, includeNativeOwner)
 	if err != nil {
 		return nil, err
 	}
 	meeting, foundMeeting, err := s.hydratePersonSweepMessageSet(
-		ctx, personID, peoplesweep.SourceMeetingText, messageIDs, throughSequence, false)
+		ctx, personID, peoplesweep.SourceMeetingText, messageIDs, throughSequence, includeNativeOwner)
 	if err != nil {
 		return nil, err
 	}

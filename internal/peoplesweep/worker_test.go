@@ -266,6 +266,9 @@ func (workerFailureSource) SearchPersonSweepMessages(context.Context, ContextReq
 func (workerFailureSource) HydratePersonSweepMessages(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
 	return nil, nil
 }
+func (workerFailureSource) HydratePersonSweepMessagesForBrief(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
+	return nil, nil
+}
 
 type workerFailureCatalog struct{ catalog personfacts.Catalog }
 
@@ -409,6 +412,9 @@ func (s *workerProductionSource) SearchPersonSweepMessages(_ context.Context, re
 	return append([]EvidenceItem(nil), s.context...), nil
 }
 func (*workerProductionSource) HydratePersonSweepMessages(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
+	return nil, nil
+}
+func (*workerProductionSource) HydratePersonSweepMessagesForBrief(context.Context, int64, []int64, int64) ([]EvidenceItem, error) {
 	return nil, nil
 }
 

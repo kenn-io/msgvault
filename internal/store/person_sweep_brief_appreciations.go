@@ -146,12 +146,20 @@ func (s *Store) PersonSweepAppreciationOwners(
 	if err != nil {
 		return nil, err
 	}
+	cutoffs := make(map[int64]time.Time)
+	for _, peer := range peers {
+		key := peer.ConversationID
+		if current, ok := cutoffs[key]; !ok || peer.EventTime.Before(current) {
+			cutoffs[key] = peer.EventTime
+		}
+	}
 	seen := make(map[int64]bool)
 	for _, peer := range peers {
-		if seen[peer.ConversationID] || len(owners) >= limit {
+		key := peer.ConversationID
+		if seen[key] || len(owners) >= limit || !peer.EventTime.Equal(cutoffs[key]) {
 			continue
 		}
-		seen[peer.ConversationID] = true
+		seen[key] = true
 		err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 			sourceID, ownerParticipantID, ok, err := s.appreciationDirectOwnerTx(ctx, tx, personID, peer.ConversationID, false)
 			if err != nil || !ok || sourceID != peer.Ref.SourceID {
@@ -171,7 +179,7 @@ func (s *Store) PersonSweepAppreciationOwners(
 			// Only owner messages after the admitted contribution can prove a
 			// later thank-you; apply this before the shared LIMIT.
 			where += " AND m.sent_at > ?"
-			args = append(args, peer.EventTime)
+			args = append(args, cutoffs[key])
 			args = append(args, boundArgs...)
 			args = append(args, limit-len(owners))
 			rows, err := tx.QueryContext(ctx, `SELECT m.id, COALESCE(m.source_message_id,''), m.sent_at

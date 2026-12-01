@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -120,4 +121,32 @@ func TestAppreciationOwnerExcludesMessagesBeforePeerContribution(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, owners, 1)
 	assert.Equal(t, newOwner, owners[0].Ref.MessageID)
+}
+
+func TestAppreciationOwnerUsesOldestPeerCutoffPerConversation(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, true, false)
+	require.NoError(t, f.store.EnsureConversationParticipantContext(t.Context(), f.conversationID, f.aliceID, "member"))
+	require.NoError(t, f.store.EnsureConversationParticipantContext(t.Context(), f.conversationID, f.bobID, "member"))
+	require.NoError(t, f.store.SetConversationMemberCountContext(t.Context(), f.conversationID, 2))
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	peerOne := f.insertMessage(t, "peer-one", "chat", f.aliceID, base)
+	ownerThanks := f.insertMessage(t, "owner-thanks", "chat", f.bobID, base.Add(time.Hour))
+	peerTwo := f.insertMessage(t, "peer-two", "chat", f.aliceID, base.Add(2*time.Hour))
+	addSweepBody(t, f, peerOne, "I helped you move.")
+	addSweepBody(t, f, ownerThanks, "Thank you for helping me move.")
+	addSweepBody(t, f, peerTwo, "I sent the recipe.")
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+		`UPDATE messages SET source_is_from_me = TRUE, is_sent = TRUE WHERE id = ?`), ownerThanks)
+	require.NoError(t, err)
+	items, err := f.store.HydratePersonSweepMessages(t.Context(), f.alicePersonID, []int64{peerOne, peerTwo}, 0)
+	require.NoError(t, err)
+	peers, err := f.store.PersonSweepAppreciationPeers(t.Context(), f.alicePersonID, items, 0)
+	require.NoError(t, err)
+	require.Len(t, peers, 2)
+	slices.Reverse(peers) // BuildBriefWindow supplies newest contributions first.
+	profile := peoplesweep.ProviderProfile{AllowSensitive: true, AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText}}
+	owners, err := f.store.PersonSweepAppreciationOwners(t.Context(), f.alicePersonID, peers, profile, 0, 5)
+	require.NoError(t, err)
+	require.Len(t, owners, 1)
+	assert.Equal(t, ownerThanks, owners[0].Ref.MessageID)
 }

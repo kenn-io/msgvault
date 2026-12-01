@@ -478,6 +478,13 @@ func TestPersonBriefHTTPFailsClosedForUnknownProgramVersion(t *testing.T) {
 			assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
 			assert.Contains(t, response.Body.String(), "person_brief_failed")
 			assert.NotContains(t, response.Body.String(), "v99")
+			if test.name == "reject" {
+				var status string
+				require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(
+					`SELECT status FROM person_briefs WHERE person_id = ? AND program_version = ?`),
+					f.personID, "v99").Scan(&status))
+				assert.Equal(t, store.PersonBriefStatusCurrent, status)
+			}
 		})
 	}
 }
