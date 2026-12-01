@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -30,8 +29,7 @@ func TestImportImessageInterruptedReportsRecountFailure(t *testing.T) {
 CREATE TABLE attachment (filename TEXT);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
 INSERT INTO chat VALUES ('any;-;one', '', 'peer@example.test');
-WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000)
-INSERT INTO message (date, text) SELECT 725760000+x, 'message' FROM n;
+INSERT INTO message (date, text) VALUES (725760001, 'first'), (725760002, 'second');
 INSERT INTO chat_message_join SELECT 1, ROWID FROM message`)
 	require.NoError(t, err)
 	cfg := lifecycleTestConfig(t.TempDir())
@@ -40,35 +38,19 @@ INSERT INTO chat_message_join SELECT 1, ROWID FROM message`)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_recount BEFORE UPDATE OF message_count ON conversations BEGIN SELECT RAISE(ABORT, 'synthetic recount failure'); END`)
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(withStoreResolverConfig(t, cfg), 30*time.Second)
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				var n int
-				if st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&n) == nil && n > 0 {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
 	cmd := &cobra.Command{}
 	cmd.SetContext(ctx)
 	output := captureStdout(t)
-	err = runImportImessage(cmd, nil)
+	err = runImportImessageWithImporter(cmd, nil, func(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (*imessage.ImportSummary, error) {
+		return client.ImportWithProgress(ctx, s, sourceID, func(imessage.ImportSummary) { cancel() })
+	})
 	stdout := output()
-	interrupted := ctx.Err()
-	cancel()
-	<-done
-	require.ErrorIs(t, interrupted, context.Canceled)
+	var saved int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&saved))
+	assert.Equal(t, 2, saved)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Contains(t, err.Error(), "synthetic recount failure")
 	assert.Contains(t, stdout, "Import interrupted.")
