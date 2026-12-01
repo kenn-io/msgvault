@@ -94,6 +94,24 @@ func (s *Store) PersonSweepBriefEligibility(
 		return peoplesweep.BriefEligibility{}, false, fmt.Errorf(
 			"decode person %d brief boundary: unsupported event memory version %d", personID, boundary.EventMemoryVersion)
 	}
+	if len(boundary.EventMemory) > 0 {
+		var output peoplesweep.BriefOutput
+		if err := json.Unmarshal(versions[0].Structured, &output); err != nil {
+			return peoplesweep.BriefEligibility{}, false, fmt.Errorf("decode person %d brief events: %w", personID, err)
+		}
+		var events []peoplesweep.BriefHighlight
+		for _, highlight := range output.Highlights {
+			if highlight.LifeEvent != nil {
+				events = append(events, highlight)
+			}
+		}
+		if len(events) != len(boundary.EventMemory) {
+			return peoplesweep.BriefEligibility{}, false, fmt.Errorf("decode person %d brief events: memory count mismatch", personID)
+		}
+		for i := range events {
+			boundary.EventMemory[i].Highlight = events[i]
+		}
+	}
 	eligibility.Boundary = &boundary
 	eligibility.ProgramVersion = versions[0].ProgramVersion
 	eligibility.Version = versions[0].Version
