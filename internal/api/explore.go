@@ -401,7 +401,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		if s.archiveUpgradePending() {
 			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions need the analytical cache."
 			if s.archiveUpgradeFailedFunc != nil && s.archiveUpgradeFailedFunc() {
-				warning = "The archive upgrade failed. Saved results are available but may be out of date. Check the daemon logs, resolve the error, and restart the daemon to retry."
+				warning = "Archive upgrade failed. The daemon will retry after one minute. Saved results may be out of date. Check the daemon log and resolve the cause."
 			}
 		} else if s.analyticsCacheInitializingForContext(r.Context()) {
 			warning = "Showing live archive data while the analytical cache rebuilds. Grouping, person filters, semantic search, and bulk actions return when it finishes."

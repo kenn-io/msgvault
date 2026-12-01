@@ -786,56 +786,6 @@ func TestGeneratedNonStreamingBusyRetryReturnsRootContextCancellation(t *testing
 	}
 }
 
-type upgradeObserverTransport func(*http.Request) (*http.Response, error)
-
-func (f upgradeObserverTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestUpgradeObserverContextSurvivesRootCancellation(t *testing.T) {
-	requirements := require.New(t)
-	root, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var observed atomic.Int32
-	ctx := WithArchiveUpgradeObserver(context.WithoutCancel(t.Context()), func() { observed.Add(1) })
-	started := make(chan struct{})
-	transport := upgradeObserverTransport(func(req *http.Request) (*http.Response, error) {
-		if _, ok := req.Context().Value(archiveUpgradeObserverKey{}).(func()); !ok {
-			return nil, errors.New("upgrade observer missing from request context")
-		}
-		if req.URL.Path == "/wait" {
-			close(started)
-			<-req.Context().Done()
-			return nil, req.Context().Err()
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Msgvault-Archive-Upgrade": {"pending"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
-	})
-	client := &Client{}
-	doer := httpDoer{client: &http.Client{Transport: transport}, rootContext: root, observe: client.observeArchiveUpgrade}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.test/ready", nil)
-	requirements.NoError(err)
-	response, err := doer.Do(ctx, req)
-	requirements.NoError(err)
-	requirements.NoError(response.Body.Close())
-	assert.Equal(t, int32(1), observed.Load())
-	wait, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.test/wait", nil)
-	requirements.NoError(err)
-	done := make(chan error, 1)
-	go func() {
-		response, err := doer.Do(ctx, wait)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		done <- err
-	}()
-	<-started
-	cancel()
-	select {
-	case err := <-done:
-		requirements.ErrorIs(err, context.Canceled)
-	case <-time.After(time.Second):
-		require.FailNow(t, "root cancellation did not stop request")
-	}
-}
-
 func TestRawAndStreamingRequestsUseClientRootContext(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -656,7 +656,7 @@ alone, so bump the version by hand for one. SQLite and PostgreSQL use the
 versions before DDL and stamps this version only after its required steps succeed,
 using the caller's context. Keep optional and best-effort maintenance behavior separate from that
 completion guarantee.
-On an older archive, the daemon can serve reads after runtime prerequisites finish while secondary indexes and resumable projections finish in the background. The response header `X-Msgvault-Archive-Upgrade: pending` identifies this interval. Writes wait while an upgrade pass runs. If a pass fails, writes resume and the next start finishes the upgrade. Direct and embedded readers still require completed setup at the expected schema version.
+On an older archive, the daemon can serve reads after runtime prerequisites finish while secondary indexes and resumable projections finish in the background. The response header `X-Msgvault-Archive-Upgrade: pending` identifies this interval. Writes wait while an upgrade pass runs. If a pass fails, writes resume and the daemon retries a minute later. Direct and embedded readers still require completed setup at the expected schema version.
 In three paired starts upgrading a synthetic v0.22.0 schema-11 archive with one million email and chat messages to schema 57, median time to health was 327.23s on main and 19.83s with this change (maximum 503.96s and 53.62s). The first Messages API request, using each version’s browser page size, returned in a median of 351.64s and 29.66s after startup (maximum 528.72s and 64.52s). Median upgrade completion was 327.23s and 143.72s (maximum 503.96s and 247.67s).
 Writer opens and daemon start on a current PostgreSQL archive skip the full initializer; `msgvault migrate` and setup run it in full.
 

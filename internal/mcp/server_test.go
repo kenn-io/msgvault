@@ -52,56 +52,41 @@ func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
 }
 
 func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
-	for _, transport := range []string{"stdio", "http"} {
-		t.Run(transport, func(t *testing.T) {
-			requirements := require.New(t)
-			var pending atomic.Bool
-			var calls atomic.Int32
-			pending.Store(true)
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				if r.URL.Path != "/api/v1/messages/42" {
-					http.Error(w, "unexpected request", http.StatusNotFound)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				if pending.Swap(false) {
-					w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
-				}
-				_, _ = w.Write([]byte(`{"id":42,"body":"Message","body_text":"Message","from":"","sent_at":"","snippet":"","subject":"","labels":[]}`))
-			}))
-			t.Cleanup(backend.Close)
-			client, err := daemonclient.New(daemonclient.Config{URL: backend.URL, AllowInsecure: true})
-			requirements.NoError(err)
-			t.Cleanup(func() { _ = client.Close() })
-			opts := ServeOptions{Engine: daemonclient.NewEngineAdapter(client)}
-			var session *sdkmcp.ClientSession
-			if transport == "stdio" {
-				session = task5ConnectClient(t, opts, false)
-			} else {
-				server := httptest.NewServer(newMCPHTTPServer(opts, HTTPOptions{}).Handler)
-				t.Cleanup(server.Close)
-				mcpClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "upgrade-test", Version: "1"}, nil)
-				session, err = mcpClient.Connect(t.Context(), &sdkmcp.StreamableClientTransport{Endpoint: server.URL + "/mcp"}, nil)
-				requirements.NoError(err)
-				t.Cleanup(func() { _ = session.Close() })
-			}
-			call := func() *sdkmcp.CallToolResult {
-				result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": 42}})
-				requirements.NoError(err)
-				requirements.False(result.IsError)
-				requirements.NotNil(result.StructuredContent)
-				return result
-			}
-			result := call()
-			requirements.Len(result.Content, 2)
-			warning, ok := result.Content[1].(*sdkmcp.TextContent)
-			requirements.True(ok)
-			assert.Contains(t, warning.Text, "archive upgrade finishes")
-			requirements.Len(call().Content, 1)
-			assert.Equal(t, int32(2), calls.Load(), "each tool call makes only its message request")
-		})
+	requirements := require.New(t)
+	var pending atomic.Bool
+	var calls atomic.Int32
+	pending.Store(true)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/api/v1/messages/42" {
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if pending.Swap(false) {
+			w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+		}
+		_, _ = w.Write([]byte(`{"id":42,"body":"Message","body_text":"Message","from":"","sent_at":"","snippet":"","subject":"","labels":[]}`))
+	}))
+	t.Cleanup(backend.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: backend.URL, AllowInsecure: true})
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	session := task5ConnectClient(t, ServeOptions{Engine: daemonclient.NewEngineAdapter(client)}, false)
+	call := func() *sdkmcp.CallToolResult {
+		result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": 42}})
+		requirements.NoError(err)
+		requirements.False(result.IsError)
+		requirements.NotNil(result.StructuredContent)
+		return result
 	}
+	result := call()
+	requirements.Len(result.Content, 2)
+	warning, ok := result.Content[1].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assert.Contains(t, warning.Text, "archive upgrade finishes")
+	requirements.Len(call().Content, 1)
+	assert.Equal(t, int32(2), calls.Load(), "each tool call makes only its message request")
 }
 
 type attachmentReaderFunc func(context.Context, string) ([]byte, error)

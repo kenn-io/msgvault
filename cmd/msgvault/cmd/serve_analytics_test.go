@@ -261,7 +261,7 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 		synctest.Wait()
 		select {
 		case <-started:
-			t.Fatal("cache build started before archive upgrade completed")
+			require.FailNow(t, "cache build started before archive upgrade completed")
 		default:
 		}
 		assert.IsType(t, &query.LiveExploreEngine{}, srv.QueryEngine())

@@ -147,7 +147,7 @@ func TestLiveExploreNoticeAfterUpgradeFailure(t *testing.T) {
 	for _, tc := range []struct {
 		failed  bool
 		message string
-	}{{false, "upgrade finishes"}, {true, "restart the daemon"}} {
+	}{{false, "upgrade finishes"}, {true, "retry after one minute"}} {
 		failed = tc.failed
 		response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())

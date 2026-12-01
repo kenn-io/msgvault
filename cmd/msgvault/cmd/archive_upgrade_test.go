@@ -14,49 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 )
 
-func TestArchiveUpgradeReleasesGate(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		failure bool
-	}{{"failure", true}, {"success", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				gate := api.NewSerialOperationGate()
-				release, ok := gate.BeginLabeledWorkContext(ctx, "archive upgrade")
-				require.True(t, ok)
-				var pending, failed atomic.Bool
-				pending.Store(true)
-				ready := make(chan struct{})
-				var attempts atomic.Int32
-				done := startArchiveUpgrade(ctx, func(context.Context) error {
-					attempts.Add(1)
-					if tc.failure {
-						return errors.New("injected failure")
-					}
-					return nil
-				}, gate, release, nil, &pending, &failed, ready, slog.New(slog.DiscardHandler))
-				synctest.Wait()
-				assert.Equal(t, int32(1), attempts.Load())
-				assert.Equal(t, tc.failure, pending.Load())
-				assert.Equal(t, tc.failure, failed.Load())
-				select {
-				case <-ready:
-					assert.False(t, tc.failure, "failed upgrade reported ready")
-				default:
-					assert.True(t, tc.failure, "completed upgrade did not report ready")
-				}
-				writer, ok := gate.BeginRequestWorkContext(ctx, "writer")
-				require.True(t, ok)
-				writer()
-				cancel()
-				<-done
-			})
-		})
-	}
-}
-
 func TestArchiveUpgradeRetriesAfterFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -103,6 +60,10 @@ func TestArchiveUpgradeRetriesAfterFailure(t *testing.T) {
 		<-done
 		assert.Equal(t, int32(2), attempts.Load())
 		assert.False(t, pending.Load())
+		assert.False(t, failed.Load())
+		writer, ok = gate.BeginRequestWorkContext(ctx, "writer")
+		require.True(t, ok, "successful retry kept the gate")
+		writer()
 		select {
 		case <-ready:
 		default:
