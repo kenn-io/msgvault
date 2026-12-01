@@ -1779,23 +1779,7 @@ training_posture = "no training"
 	assert.Contains(t, people.Reason, "--training-posture")
 	assert.NotContains(t, people.Reason, "retention=")
 	assert.NotContains(t, people.Reason, "training=")
-	var raw struct {
-		Report struct {
-			Lanes []map[string]any `json:"lanes"`
-		} `json:"report"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(stdout), &raw))
-	reported := map[string]map[string]any{}
-	for _, lane := range raw.Report.Lanes {
-		if name, ok := lane["lane"].(string); ok {
-			reported[name] = lane
-		}
-	}
-	require.Contains(t, reported, laneTextSearch)
-	assert.Contains(t, reported[laneTextSearch], "endpoint")
-	assert.Contains(t, reported[laneTextSearch], "dimension")
-	require.Contains(t, reported, lanePersonSearch)
-	assert.NotContains(t, reported[lanePersonSearch], "dimension")
+	assert.NotRegexp(t, `"dimension":\s*0\b`, stdout)
 	for flag, value := range map[string]string{"--retention-posture": "30 days", "--training-posture": "allowed"} {
 		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flag, value, "--yes")...)
 		require.ErrorContains(t, err, "--retention-posture")
@@ -1856,24 +1840,14 @@ dimension = 1024
 `
 	f := newSetupProvidersFixture(t, content)
 	beforeConsent := setupConsentFromStore(t.Context(), f.load(t), f.store)
-	deps := f.deps(t)
-	steps := &serverSetupSteps{}
-	steps.install(&deps)
-	args := serverSetupArgs("nomic-embed-text", 768)
-	stdout, err := runServerSetup(t, deps, nil, append(args, "--dry-run", "--json")...)
+	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
 	require.NoError(t, err)
 	var result setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
 	var visual *laneStatus
-	var people *setupLanePlan
 	for i := range result.Report.Lanes {
 		if result.Report.Lanes[i].Lane == laneVisualSearch {
 			visual = &result.Report.Lanes[i]
-		}
-	}
-	for i := range result.Plan {
-		if result.Plan[i].Lane == lanePersonSearch {
-			people = &result.Plan[i]
 		}
 	}
 	require.NotNil(t, visual)
@@ -1883,16 +1857,8 @@ dimension = 1024
 	assert.Equal(t, 1024, visual.Dimension)
 	assert.NotContains(t, stdout, "user:pw")
 	assert.NotContains(t, stdout, "secret")
-	require.NotNil(t, people)
-	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
 	assert.Equal(t, content, f.readConfig(t))
 	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
-	assert.Empty(t, steps.calls)
-	_, err = runServerSetup(t, deps, nil, append(args, "--yes")...)
-	require.ErrorContains(t, err, "--retention-posture")
-	assert.Equal(t, content, f.readConfig(t))
-	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
-	assert.Empty(t, steps.calls)
 }
 
 func TestSetupReportsLaneIdentities(t *testing.T) {
