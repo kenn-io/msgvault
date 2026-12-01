@@ -225,7 +225,7 @@ it('shows port forwarding instructions for a remote browser', async () => {
     await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
     await screen.findByText(/Using msgvault from another computer/);
-    expect(screen.getByText(/ssh -L 8089:localhost:8089/)).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Copy ssh -L 8089:localhost:8089 user@server' })).toBeDefined();
   } finally {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
   }
