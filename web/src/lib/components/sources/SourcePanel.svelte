@@ -160,7 +160,7 @@
               <ul>
                 {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
               </ul>
-              <Pager offset={cursors.length * 100} count={unresolved.items.length} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
+              <Pager offset={cursors.length * 100} count={unresolved.items.length} total={count} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
           {/if}
         {:else if latest?.item_errors?.length}
@@ -177,13 +177,23 @@
     cursor: pointer;
   }
 
+  .panel :global(.item-errors) {
+    justify-self: stretch;
+  }
+
   .panel :global(.item-errors ul) {
     display: grid;
     gap: var(--space-1);
     margin: var(--space-2) 0 0;
-    padding-left: var(--space-4);
-    color: var(--text-danger);
-    font-size: var(--font-size-xs);
+    padding: 0;
+    list-style: none;
+    color: var(--text-secondary);
+    font-size: var(--type-small-size);
+    line-height: var(--type-small-line);
+  }
+
+  .panel :global(.item-errors li .muted) {
+    font-size: inherit;
   }
 
   .panel {
