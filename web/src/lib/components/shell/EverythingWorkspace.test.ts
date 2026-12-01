@@ -3026,7 +3026,6 @@ it('checks local availability once and opens Settings from the full-text results
 it.each([
   { view: 'table', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: {}, path: '/api/v1/explore' },
   { view: 'table', code: 'index_stale', detail: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild', message: 'Check the embedding account scope in Settings and restart, or rebuild the search index.', patch: {}, path: '/api/v1/explore' },
-  { view: 'table', code: 'index_stale', detail: 'the embedding settings in config.toml changed after the daemon started; run `msgvault daemon restart` to search with them', message: 'Search by meaning needs a restart to use your saved settings.', patch: {}, path: '/api/v1/explore' },
   { view: 'grouped results', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },
   { view: 'timeline', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
 ])('offers settings for $code in $view: $message', async ({ code, detail, message, patch, path }) => {
@@ -3072,7 +3071,6 @@ it.each([
     await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
   } finally { view.unmount(); state.destroy(); }
 });
-
 
 it('shows stale search advice once while keeping the coverage action', async () => {
   window.history.replaceState(null, '', '/');

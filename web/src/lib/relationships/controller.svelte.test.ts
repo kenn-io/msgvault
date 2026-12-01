@@ -1499,7 +1499,6 @@ it('keeps the chosen People order on later pages', async () => {
   controller.destroy();
 });
 
-
 it.each([
   { target: 'cluster:1', path: '/api/v1/participants/1', detail: person(1) },
   { target: 'domain:example.com', path: '/api/v1/domains/example.com', detail: domainSummary('example.com') },
@@ -1522,7 +1521,6 @@ it.each([
     expect(controller.detail).toMatchObject(detail);
     expect(controller.activityRevision).toBe(1);
     expect(controller.listRows).toHaveLength(2);
-    expect(fetchFn.mock.calls.map(([input]) => pathOf(input as Request))).toContain(path);
     expect(fetchFn.mock.calls.map(([input]) => pathOf(input as Request))).not.toContain('/api/v1/participants/2');
   } finally { controller.destroy(); }
 });

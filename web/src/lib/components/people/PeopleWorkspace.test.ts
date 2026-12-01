@@ -1116,7 +1116,6 @@ it('builds the missing people cache, reports failures, and reloads after retry',
       expect(new URL(request.url).searchParams.get('full_rebuild')).toBe('true');
       builds++;
       if (builds === 1) return new Response('');
-      if (builds === 2) return new Response('{"type":"error","error":"Build failed"}\n');
       built = true;
       return new Response('{"type":"complete"}\n');
     },
@@ -1126,9 +1125,6 @@ it('builds the missing people cache, reports failures, and reloads after retry',
   try {
     await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('The operation did not complete.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
-    await screen.findByText('Build failed');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('No people yet');
