@@ -1117,12 +1117,14 @@ func TestImportMbox_ReorderedLegacyKeys(t *testing.T) {
 	src, err := st.GetOrCreateSource("mbox", "me@example.com")
 	require.NoError(t, err)
 	reader := mbox.NewReader(strings.NewReader(a + b))
-	for seq := 1; seq <= 2; seq++ {
+	legacyKeys := []string{
+		"mbox-7cf8b6cae822eb536a3d5e38d5fd4edfeed7f255a6a7d08cb11d2a09ee5a6bff-1",
+		"mbox-dba18022a9c29139ea3d45156b862e2d63364845e664ee7dddf4ff660a988d1c-2",
+	}
+	for _, key := range legacyKeys {
 		msg, err := reader.Next()
 		require.NoError(t, err)
-		sum := sha256.Sum256(msg.Raw)
-		hash := hex.EncodeToString(sum[:])
-		key := fmt.Sprintf("mbox-%s-%d", hash, seq)
+		hash := key[len("mbox-") : len("mbox-")+64]
 		require.NoError(t, ingestRawEmail(t.Context(), st, src.ID, "me@example.com", "", nil, key, hash, msg, slog.Default()))
 	}
 	require.NoError(t, os.WriteFile(path, []byte(b+a), 0600))
@@ -1205,4 +1207,18 @@ func TestImportMbox_RescansReplacementWithSameMetadata(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
+}
+
+func TestImportMbox_RejectsFutureCheckpointVersion(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nSubject: Test\n\nBody\n"), 0600))
+	src, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(t, err)
+	run, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: `{"offset":"new format","version":999}`}))
+	require.NoError(t, st.FailSync(run, "interrupted"))
+	_, err = ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+	require.ErrorContains(t, err, "unsupported mbox checkpoint version")
 }

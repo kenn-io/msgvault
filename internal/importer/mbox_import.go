@@ -77,6 +77,7 @@ type MboxImportSummary struct {
 }
 
 type mboxCheckpoint struct {
+	Version int    `json:"version"`
 	File    string `json:"file"`
 	Offset  int64  `json:"offset"`
 	Seq     int64  `json:"seq,omitzero"`
@@ -169,8 +170,16 @@ func ImportMbox(
 			return nil, fmt.Errorf("check resumable sync: %w", err)
 		}
 		if active != nil && active.CursorBefore.Valid {
+			var header struct {
+				Version int `json:"version"`
+			}
+			_ = json.Unmarshal([]byte(active.CursorBefore.String), &header)
+			if header.Version > 1 {
+				return nil, fmt.Errorf("unsupported mbox checkpoint version %d", header.Version)
+			}
 			var mcp mboxCheckpoint
-			if json.Unmarshal([]byte(active.CursorBefore.String), &mcp) == nil && mcp.File == cpFile && mcp.Hash != "" && mcp.Hash == fileHash && mcp.Offset > 0 {
+			decodeErr := json.Unmarshal([]byte(active.CursorBefore.String), &mcp)
+			if decodeErr == nil && mcp.File == cpFile && mcp.Hash != "" && mcp.Hash == fileHash && mcp.Offset > 0 {
 				cp.MessagesProcessed, cp.MessagesAdded = active.MessagesProcessed, active.MessagesAdded
 				cp.MessagesUpdated, cp.ErrorsCount = active.MessagesUpdated, active.ErrorsCount
 				offset, seq = mcp.Offset, mcp.Seq
@@ -592,7 +601,7 @@ func hashMboxFile(path string) (string, error) {
 }
 
 func saveMboxCheckpoint(st *store.Store, syncID int64, file, hash string, offset int64, seq int64, cp *store.Checkpoint) error {
-	mcp := mboxCheckpoint{File: file, Offset: offset, Seq: seq, Hash: hash}
+	mcp := mboxCheckpoint{Version: 1, File: file, Offset: offset, Seq: seq, Hash: hash}
 	b, err := json.Marshal(mcp, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("marshal checkpoint: %w", err)

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,18 @@ import (
 )
 
 func TestMboxKeyByHash(t *testing.T) {
+	testMboxKeyByHash(t)
+}
+
+func TestMboxKeyByHashPostgres(t *testing.T) {
+	if !strings.HasPrefix(os.Getenv("MSGVAULT_TEST_DB"), "postgres") {
+		t.Skip("requires MSGVAULT_TEST_DB with PostgreSQL")
+	}
+	testMboxKeyByHash(t)
+}
+
+func testMboxKeyByHash(t *testing.T) {
+	t.Helper()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("mbox", "a@example.com")
 	require.NoError(t, err)
