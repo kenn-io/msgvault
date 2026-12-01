@@ -158,11 +158,11 @@ it('shows the restart cue before saving only while a restart-required draft is p
   const doc = settingsDoc();
   doc.settings.push(setting('log.enabled', 'server', 'boolean', false, { restart_required: true }));
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
   await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
   const footer = screen.getByText('1 unsaved change').parentElement!;
   expect(within(footer).queryByText('Restart required after saving.')).toBeNull();
-  await fireEvent.click(screen.getByRole('button', { name: 'Server' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
   await fireEvent.click(await screen.findByRole('switch', { name: 'Keep logs' }));
   expect(within(footer).getByText('Restart required after saving.')).toBeDefined();
   expect(within(footer).getByText('2 unsaved changes.')).toBeDefined();
@@ -176,17 +176,17 @@ it('shows restart guidance after saving a restart-required setting', async () =>
   const doc = settingsDoc();
   doc.settings.push(setting('log.enabled', 'server', 'boolean', false, { restart_required: true }));
   const { client, operationsController, onStatusChange } = fixture(doc);
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   await fireEvent.click(await screen.findByRole('switch', { name: 'Keep logs' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText(/Restart pending/);
 });
 
 it.each([
-  [true, false, 'server'],
-  [false, true, 'server'],
-  [true, true, 'enrichment'],
-  [false, false, 'enrichment']
+  [true, false, 'advanced'],
+  [false, true, 'advanced'],
+  [true, true, 'people_catalog'],
+  [false, false, 'people_catalog']
 ])('renders restart guidance for settings %s and inference %s in %s', async (settingsPending, inferencePending, category) => {
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ pending_restart: settingsPending }), request => {
     if (new URL(request.url).pathname.includes('/settings/people-inference')) {
@@ -195,7 +195,7 @@ it.each([
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category });
   await waitFor(() => expect(seen.some(request => request.path.includes('/settings/people-inference'))).toBe(true));
-  if (inferencePending && category === 'enrichment') await screen.findByText(/running daemon still uses/);
+  if (inferencePending && category === 'people_catalog') await screen.findByText(/running daemon still uses/);
   if (!settingsPending && !inferencePending) {
     await screen.findByText('Add a profile');
     expect(screen.queryByText('msgvault daemon restart')).toBeNull();
@@ -220,7 +220,7 @@ it('warns before leaving with drafts, keeps them on Stay, and discards before co
   let hold: ((leave: () => void, stay?: () => void) => boolean) | undefined;
   let cancel: (() => void) | undefined;
   const { unmount, rerender } = render(SettingsWorkspace, {
-    props: { client, operationsController, onStatusChange, category: 'server' },
+    props: { client, operationsController, onStatusChange, category: 'advanced' },
     context: new Map([['msgvault:hold-settings-leave', (next: typeof hold, nextCancel: typeof cancel) => {
       hold = next; cancel = nextCancel;
       return () => { if (hold === next) hold = undefined; cancel = undefined; };
@@ -250,14 +250,14 @@ it('warns before leaving with drafts, keeps them on Stay, and discards before co
   expect(screen.queryByRole('button', { name: 'Discard and leave' })).toBeNull();
   expect(railStay).toHaveBeenCalledOnce();
   expect(leave).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole('button', { name: 'Server' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
   expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '15m');
   expect(hold?.(leave)).toBe(true);
   await screen.findByRole('button', { name: 'Discard and leave' });
   await rerender({ category: 'carddav' });
   expect(screen.queryByRole('button', { name: 'Discard and leave' })).toBeNull();
   expect(leave).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole('button', { name: 'Server' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
   expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '15m');
   await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
   expect(hold?.(firstLeave)).toBe(true);
@@ -270,7 +270,7 @@ it('warns before leaving with drafts, keeps them on Stay, and discards before co
   await fireEvent.click(await screen.findByRole('button', { name: 'Discard and leave' }));
   expect(firstLeave).not.toHaveBeenCalled();
   expect(latestLeave).toHaveBeenCalledOnce();
-  await fireEvent.click(screen.getByRole('button', { name: 'Server' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
   expect(screen.getByLabelText('Stop when idle after')).toHaveProperty('value', '20m0s');
   expect(hold?.(firstLeave)).toBe(false);
   unmount();
@@ -279,7 +279,7 @@ it('warns before leaving with drafts, keeps them on Stay, and discards before co
 
 it('blocks reload only while Settings has unsaved drafts', async () => {
   const { client, operationsController, onStatusChange } = fixture();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   const field = await screen.findByLabelText('Stop when idle after');
   const clean = new Event('beforeunload', { cancelable: true });
   window.dispatchEvent(clean);
@@ -330,8 +330,8 @@ it('refreshes shared Contacts status after saving a disabled account', async () 
 });
 
 it.each([
-  ['provider settings', 'enrichment', 'primary endpoint'],
-  ['People sweep profile', 'enrichment', 'Model ID'],
+  ['provider settings', 'people_catalog', 'primary endpoint'],
+  ['People sweep profile', 'people_catalog', 'Model ID'],
   ['contact account', 'carddav', 'Base URL'],
 ] as const)('warns before leaving with an unsaved %s and drops it on leave', async (_form, category, label) => {
   const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
@@ -380,7 +380,7 @@ it('keeps a People provider check through an unrelated settings save', async () 
     }
   });
   const profileReads = () => seen.filter(request => request.method === 'GET' && request.path.endsWith('/settings/people-inference')).length;
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'enrichment' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
   await fireEvent.click(await screen.findByRole('button', { name: 'Check provider' }));
   await fireEvent.click(await screen.findByLabelText('I confirm this exact disclosure'));
   const readsBeforeSave = profileReads();
@@ -409,7 +409,7 @@ it('drops a People provider check after another tab replaces its key', async () 
       }, { headers: { ETag: '"s1"' } });
     }
   });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'enrichment' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
   await fireEvent.click(await screen.findByRole('button', { name: 'Check provider' }));
   await fireEvent.click(await screen.findByLabelText('I confirm this exact disclosure'));
   // Replacing the key elsewhere revokes the check; the policy fingerprint stays the same.
@@ -450,7 +450,7 @@ it('keeps a failed Overview action error on Overview', async () => {
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Sync now, Contacts' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
-  await fireEvent.click(screen.getByRole('button', { name: 'Server' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
   expect(screen.queryByRole('alert')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
@@ -486,23 +486,103 @@ describe('SettingsWorkspace', () => {
     expect(within(sidebar).getByRole('heading', { name: 'Settings', level: 2 })).toBeDefined();
     const names = [...window.document.querySelectorAll('.kit-settings__nav-item')].map((item) => item.textContent?.trim());
     expect(names).toEqual([
-      'Overview', 'Server', 'Search & AI', 'People lookups', 'People', 'Tasks', 'Contacts', 'Sources', 'Advanced'
+      'Overview', 'Appearance', 'Search by meaning', 'People', 'Connections', 'Contacts', 'Sources', 'Advanced'
     ]);
   });
 
-  it('shows the plain-HTTP warning on Server only', async () => {
+  it('opens People when setting up People lookups from Overview', async () => {
+    const { client, operationsController } = fixture();
+    const onCategoryChange = vi.fn();
+    render(SettingsWorkspace, { client, operationsController, onCategoryChange });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Set up People lookups' }));
+    expect(onCategoryChange).toHaveBeenCalledWith('people_catalog');
+    await screen.findByRole('heading', { name: 'People', level: 2 });
+  });
+
+  it('updates tracked field names after editing a field on People', async () => {
+    const definitions = [
+      { id: 41, slug: 'favorite_color', label: 'Favorite color', description: 'A preferred color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+      { id: 42, slug: 'favorite_plant', label: 'Favorite plant', description: 'A preferred plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
+    ];
+    const { client, operationsController } = fixture(settingsDoc(), async request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/attribute-definitions')) return Response.json({ definitions });
+      if (path.endsWith('/attribute-definitions/41')) {
+        if (request.method === 'PATCH') Object.assign(definitions[0]!, await request.json());
+        return Response.json(definitions[0], { headers: { ETag: '"field-41"' } });
+      }
+      if (path.endsWith('/person-fact-targets')) return Response.json({ targets: definitions.map(field => ({
+        key: `field:${field.slug}`, kind: 'attribute', slug: field.slug, description: field.description, sensitive: false
+      })) });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'people_catalog' });
+    const tracked = await screen.findByRole('region', { name: 'Fields kept updated' });
+    await within(tracked).findByText('Favorite color');
+    await within(tracked).findByText('Favorite plant');
+    const edit = await screen.findByRole('button', { name: 'Edit Favorite color' });
+    const disclosure = within(tracked).getByText('Show sensitive fields').closest('details')!;
+    await fireEvent.click(within(tracked).getByText('Show sensitive fields'));
+    await within(tracked).findByText('No sensitive fields');
+    expect(disclosure.open).toBe(true);
+    await fireEvent.click(edit);
+    await fireEvent.input(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Preferred color' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await within(tracked).findByText('Preferred color');
+    expect(within(tracked).getByText('Favorite plant')).toBeDefined();
+    expect(within(tracked).queryByText('Favorite color')).toBeNull();
+    expect(disclosure.open).toBe(true);
+  });
+
+  it('removes a newly sensitive field from the tracked list when the target refresh fails', async () => {
+    const definitions = [
+      { id: 41, slug: 'favorite_color', label: 'Favorite color', description: 'A preferred color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+      { id: 42, slug: 'favorite_plant', label: 'Favorite plant', description: 'A preferred plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
+    ];
+    let saved = false;
+    const { client, operationsController } = fixture(settingsDoc(), async request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/attribute-definitions')) return Response.json({ definitions });
+      if (path.endsWith('/attribute-definitions/41')) {
+        if (request.method === 'PATCH') {
+          Object.assign(definitions[0]!, await request.json());
+          saved = true;
+        }
+        return Response.json(definitions[0], { headers: { ETag: '"field-41"' } });
+      }
+      if (path.endsWith('/person-fact-targets')) {
+        if (saved) return Response.json({ message: 'Synthetic lookup unavailable' }, { status: 503 });
+        return Response.json({ targets: definitions.map(field => ({
+          key: `field:${field.slug}`, kind: 'attribute', slug: field.slug, description: field.description, sensitive: field.is_sensitive
+        })) });
+      }
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'people_catalog' });
+    const tracked = await screen.findByRole('region', { name: 'Fields kept updated' });
+    await within(tracked).findByText('Favorite color');
+    await within(tracked).findByText('Favorite plant');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Favorite color' }));
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Sensitive' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await within(tracked).findByText("Couldn't load the fields kept updated.");
+    expect(definitions[0]!.is_sensitive).toBe(true);
+    const nonsensitive = within(tracked.querySelector('ul')!);
+    expect(nonsensitive.getByText('Favorite plant')).toBeDefined();
+    expect(nonsensitive.queryByText('Favorite color')).toBeNull();
+  });
+
+  it('shows the plain-HTTP warning on Advanced only', async () => {
     const { client, operationsController, onStatusChange } = fixture();
-    const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced', plainHTTPWarning: true });
-    await screen.findByRole('heading', { name: 'Advanced', level: 2 });
+    const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', plainHTTPWarning: true });
+    await screen.findByRole('heading', { name: 'Appearance', level: 2 });
     expect(screen.queryByText(/plain HTTP/)).toBeNull();
-    await view.rerender({ client, category: 'server', plainHTTPWarning: true });
+    await view.rerender({ client, category: 'advanced', plainHTTPWarning: true });
     expect(await screen.findByText(/plain HTTP/)).toBeDefined();
   });
 
   it('keeps tuning behind Advanced and host values behind Set in config.toml', async () => {
     const { client, operationsController, onStatusChange } = fixture();
-    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
-    await screen.findByRole('heading', { name: 'Server' });
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+    await screen.findByRole('heading', { name: 'Advanced' });
     expect(screen.getByLabelText('Stop when idle after')).toBeDefined();
     const advanced = screen.getByText('Advanced', { selector: '.kit-disclosure__title' }).closest('details')!;
     expect(within(advanced).getByRole('switch', { name: 'Trace every SQL statement' })).toBeDefined();
@@ -510,9 +590,7 @@ describe('SettingsWorkspace', () => {
     expect(within(config).getByText('Bind address')).toBeDefined();
     expect(within(config).getByText('127.0.0.1')).toBeDefined();
     expect(within(config).getByText('The daemon picks a free port')).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-    const archiveTuning = screen.getByText('Advanced', { selector: '.kit-disclosure__title' }).closest('details')!;
-    expect(within(archiveTuning).getByLabelText('Builder threads')).toBeDefined();
+    expect(within(advanced).getByLabelText('Builder threads')).toBeDefined();
   });
 
   it('lets the browser allow staged deletions to reach the source server', async () => {
@@ -532,7 +610,7 @@ describe('SettingsWorkspace', () => {
       if (request.method === 'GET' && request.url.endsWith('/settings')) return Response.json(doc, { headers: { ETag: conflicts ? '"s1"' : '"s-reloaded"' } });
       if (request.method === 'PATCH' && conflicts-- > 0) return Response.json({ error: 'conflict' }, { status: 412 });
     });
-    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
     await fireEvent.click(await screen.findByRole('switch', { name: 'Trace every SQL statement' }));
     await fireEvent.click(screen.getByRole('switch', { name: 'Trace every SQL statement' }));
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
@@ -582,7 +660,7 @@ describe('SettingsWorkspace', () => {
       client, operationsController, onStatusChange, category: 'search', onCategoryChange,
       navigationTarget: { authority: 'semantic_search', categoryID: 'search', settingKey: 'vector.enabled' }
     });
-    await screen.findByRole('heading', { name: 'Search & AI' });
+    await screen.findByRole('heading', { name: 'Search by meaning' });
     await waitFor(() => expect((window.document.activeElement as HTMLElement | null)?.dataset['settingKey'])
       .toBe('vector.enabled'));
     expect(onCategoryChange).not.toHaveBeenCalled();
@@ -614,11 +692,12 @@ it.each([
 ] as const)('validates Exa provider %s', async (name, error) => {
   const doc = settingsDoc({ person_enrichment_providers: [{ name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' }, ...providerDefaults }] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'enrichment' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
   await fireEvent.click(await screen.findByRole('button', { name: 'Add Exa' }));
   await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: name } });
-  await fireEvent.submit(screen.getByRole('form', { name: 'Add Exa' }));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(error));
+  const form = screen.getByRole('form', { name: 'Add Exa' });
+  await fireEvent.submit(form);
+  await waitFor(() => expect(within(form).getByRole('alert').textContent).toContain(error));
   expect(seen.filter(request => request.method !== 'GET')).toEqual([]);
 });
 
@@ -629,7 +708,7 @@ it('locks fields and newly mounted category controls without holding leave while
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => request.method === 'PATCH' ? pending : undefined);
   let hold: ((leave: () => void) => boolean) | undefined;
   render(SettingsWorkspace, {
-    props: { client, operationsController, onStatusChange, category: 'server' },
+    props: { client, operationsController, onStatusChange, category: 'advanced' },
     context: new Map([['msgvault:hold-settings-leave', (next: typeof hold) => { hold = next; }]])
   });
   await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
@@ -639,11 +718,12 @@ it('locks fields and newly mounted category controls without holding leave while
     expect(hold?.(vi.fn())).toBe(false);
     expect(screen.queryByText('Leave Settings and discard unsaved changes?')).toBeNull();
     expect(screen.getByLabelText('Stop when idle after').matches(':disabled')).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-    expect(screen.getByLabelText('Builder threads').matches(':disabled')).toBe(true);
+    await fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
+    expect((await screen.findByLabelText('Beeper schedule')).matches(':disabled')).toBe(true);
   } finally {
     finish(Response.json(doc, { headers: { ETag: '"s2"' } }));
   }
+  await waitFor(() => expect(screen.getByLabelText('Beeper schedule').matches(':disabled')).toBe(false));
 });
 
 it('holds leave for a self-saving form while an ordinary save waits', async () => {
@@ -654,7 +734,7 @@ it('holds leave for a self-saving form while an ordinary save waits', async () =
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => request.method === 'PATCH' ? pending : undefined);
   let hold: ((leave: () => void) => boolean) | undefined;
   render(SettingsWorkspace, {
-    props: { client, operationsController, onStatusChange, category: 'enrichment' },
+    props: { client, operationsController, onStatusChange, category: 'people_catalog' },
     context: new Map([['msgvault:hold-settings-leave', (next: typeof hold) => { hold = next; }]])
   });
   await fireEvent.input(await screen.findByLabelText('primary endpoint'), { target: { value: 'https://changed.example.test' } });
@@ -686,7 +766,7 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
 
-  await fireEvent.click(screen.getByRole('button', { name: 'People lookups' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'People' }));
   await fireEvent.input(await screen.findByLabelText('primary endpoint'), { target: { value: 'https://changed.example.test' } });
   expect(screen.getByText('Save provider settings first before changing this credential.')).toBeDefined();
   await fireEvent.click(screen.getByRole('switch', { name: 'Look people up' }));
@@ -762,7 +842,7 @@ it.each(['full_text', 'semantic'])('offers approved search defaults and preserve
   doc.settings.find(item => item.key === 'web.default_search_mode')!.value = typed(stored);
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
   const onAppearanceSaved = vi.fn();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced', onAppearanceSaved });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', onAppearanceSaved });
   const trigger = await screen.findByRole('combobox', { name: /^Search opens in:/ });
   expect(trigger.textContent).toContain(stored === 'semantic' ? 'Semantic' : 'Exact words');
   expect(screen.queryByText('1 unsaved change')).toBeNull();
@@ -840,16 +920,16 @@ it.each([
       }, { headers: { ETag: revision } });
     }
   });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'enrichment' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
   await screen.findByText('model-one');
   await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
   await screen.findByLabelText('I confirm this exact disclosure');
   if (trigger === 'Server settings save and return') {
-    await fireEvent.click(screen.getByRole('button', { name: 'Server' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
     await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
-    await fireEvent.click(screen.getByRole('button', { name: 'People lookups' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'People' }));
   } else if (trigger === 'settings save' || trigger === 'settings conflict') {
     await fireEvent.click(screen.getByRole('switch', { name: 'Look people up' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -904,9 +984,9 @@ it('refreshes the shared config revision when creating a profile succeeds before
     }
     if (request.method === 'PATCH' && request.headers.get('If-Match') !== revision) return Response.json({ message: 'Config changed' }, { status: 412 });
   });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'People lookups' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'People' }));
   for (const [label, value] of [['Profile name', 'primary'], ['Model ID', 'model-one'], ['API key', 'synthetic-profile-key'], ['Archive data since (YYYY-MM-DD)', '2025-01-01'], ['Retention statement', 'No retention'], ['Training statement', 'No training']]) {
     await fireEvent.input(await screen.findByLabelText(label), { target: { value } });
   }
@@ -925,7 +1005,7 @@ it('clears the settings load error after a successful Retry', async () => {
       return Response.json({ message: 'Temporary settings read failure' }, { status: 503 });
     }
   });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
   await screen.findByText("Can't load settings");
   await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await screen.findByLabelText('Theme');
@@ -946,7 +1026,7 @@ it('marks failed coverage refreshes unavailable without hiding Overview', async 
   await screen.findByRole('button', { name: 'Build index, Search by meaning' });
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   const features = screen.getByRole('list', { name: 'Features' });
-  const row = within(features).getByText('Search by meaning').closest('li')!;
+  const row = features.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await waitFor(() => expect(within(row).queryByRole('button', { name: 'Build index, Search by meaning' })).toBeNull());
   expect(within(row).getByText('Unavailable')).toBeDefined();
   expect(within(features).getByText('Source sync')).toBeDefined();
@@ -966,7 +1046,7 @@ it.each([
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await screen.findByRole('list', { name: 'Features' });
-  const row = screen.getByText(name).closest('li')!;
+  const row = document.querySelector<HTMLElement>(`[data-feature="${kind}"]`)!;
   await within(row).findByText('Building 2 of 10');
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   expect(await within(row).findByText('Running')).toBeDefined();
@@ -993,7 +1073,7 @@ it('refreshes a pending message rebuild and keeps Contacts available', async () 
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
     await waitFor(() => expect(seen.some(request => request.path === '/api/v1/cli/run')).toBe(true));
-    const row = screen.getByText('Search by meaning').closest('li')!;
+    const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
     await waitFor(() => {
       expect(within(row).getByText('Running')).toBeDefined();
       const button = within(row).getByRole('button', { name: 'Build index, Search by meaning' });
@@ -1025,12 +1105,12 @@ it.each(['http 503', 'network'] as const)('shows status diagnostics and refreshe
   });
   render(SettingsWorkspace, { client, operationsController });
   await screen.findByRole('button', { name: 'Set up Search by meaning' });
-  const generic = screen.getByText('Search by meaning').closest('li')!;
+  const generic = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   expect(within(generic).queryByRole('button', { name: 'Turn on' })).toBeNull();
   if (failure === 'http 503') expect((await within(generic).findByRole('alert')).textContent).toBe('sqlite-vec support is not compiled in; rebuild with `make build`, then re-run setup.');
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   await screen.findByRole('progressbar', { name: 'Search by meaning setup' });
-  const row = screen.getByText('Search by meaning').closest('li')!;
+  const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   expect((await within(row).findByRole('alert', {}, { timeout: 3000 })).textContent).toBe('toml: line 3: expected value but found "=" instead.');
   expect(within(row).queryByRole('progressbar', { name: 'Search by meaning setup' })).toBeNull();
   expect(within(row).getByRole('button', { name: 'Turn on' })).toBeDefined();
@@ -1061,7 +1141,7 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
     }
     return Response.json(localStatus({ enabled, provider: enabled ? 'builtin' : '', phase, running: phase !== 'idle' }));
   });
-  render(SettingsWorkspace, { client, operationsController, category: 'advanced' });
+  render(SettingsWorkspace, { client, operationsController, category: 'browser' });
   await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   const turnOn = await screen.findByRole('button', { name: 'Turn on' });

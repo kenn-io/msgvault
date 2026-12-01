@@ -11,7 +11,7 @@
   import OrganizationsSettings from './OrganizationsSettings.svelte';
   import { valueTypeOptions } from '../../directory/field-options';
   import InlineNotice from '../common/InlineNotice.svelte';
-  let { client, onDirectoryChange, onOpenPerson }: { client: APIClient; onDirectoryChange?: () => void | Promise<void>; onOpenPerson?: (personID: number) => void } = $props();
+  let { client, onDirectoryChange, onOpenPerson, onFieldsChanged }: { client: APIClient; onDirectoryChange?: () => void | Promise<void>; onOpenPerson?: (personID: number) => void; onFieldsChanged?: (saved?: { slug: string; sensitive: boolean }) => void } = $props();
   const entities = new DirectoryEntityController(untrack(() => client), 0, { onDirectoryChange: () => onDirectoryChange?.() });
   const fields = new DirectoryProfileController(untrack(() => client), 0, { etags: {}, errors: {} });
   let query = $state('');
@@ -49,6 +49,7 @@
   let pending = $state(false);
   let error = $state('');
   onMount(() => { void Promise.all([fields.reloadDefinitions(), loadTargets()]).finally(() => loading = false); void entities.refreshRelationshipTypes(); });
+  $effect(() => { if (fields.createdDefinition) untrack(() => onFieldsChanged?.()); });
   onDestroy(() => { catalogAbort.abort(); fields.destroy(); entities.destroy(); });
   async function edit(field: AttributeDefinition): Promise<void> {
     if (pending) return;
@@ -70,6 +71,7 @@
       const response = remove ? await deleteAttributeDefinition({ id: editing.id }, options)
         : await patchAttributeDefinition({ id: editing.id }, { label: label.trim(), description, is_sensitive: sensitive, is_active: active }, options);
       if (!response.response.ok) throw new Error(response.error?.message ?? 'Could not save field.');
+      onFieldsChanged?.(remove ? undefined : { slug: editing.slug, sensitive });
       editing = undefined;
       await fields.reloadDefinitions();
     } catch (cause) { error = cause instanceof Error ? cause.message : 'Could not save field.'; }

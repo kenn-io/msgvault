@@ -140,7 +140,7 @@ test('Directory profile updates offer Set up… while people lookups are off', a
   await page.goto(directoryURL(42));
   await page.getByRole('button', { name: 'More actions' }).click();
   await page.getByRole('menuitem', { name: /Keep this profile updated/ }).click();
-  await expect(page).toHaveURL(/settingsCategory%22%3A%22enrichment/);
+  await expect(page).toHaveURL(/settingsCategory%22%3A%22people_catalog/);
 });
 
 test('Directory lets an enrolled person stop updates while people lookups are off', async ({ page }) => {

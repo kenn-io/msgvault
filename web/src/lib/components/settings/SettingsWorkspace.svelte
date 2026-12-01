@@ -115,6 +115,7 @@
   let error = $state('');
   let buildError = $state('');
   let activeCategory = $state(untrack(() => category));
+  let peopleInference = $state<PeopleInferenceSettings>();
   let root = $state<HTMLElement>();
   let embeddingStatus = $state<EmbeddingStatus>();
   let localStatus = $state<LocalEmbeddingsStatus>();
@@ -630,7 +631,7 @@
     >
       {#snippet panel(activeId)}
         <div class="notices">
-          {#if plainHTTPWarning && activeId === 'server'}
+          {#if plainHTTPWarning && activeId === 'advanced'}
             <InlineNotice tone="warning" message="This connection uses plain HTTP. Use HTTPS for remote access." />
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
@@ -660,8 +661,6 @@
               {localError} onLocalSearch={() => void turnOnLocalSearch()}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}
-        {:else if activeId === 'people_catalog'}
-          <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} />
         {:else if activeId === 'carddav'}
           <CardDAVSettingsWorkspace
             {onStatusChange}
@@ -677,7 +676,7 @@
         {:else}
           {@render blocks(layout.blocks)}
 
-          {#if activeId === 'enrichment'}
+          {#if activeId === 'people_catalog'}
             <section class="block" aria-label="Providers">
               <h3>Providers</h3>
               <div class="provider-list">
@@ -707,7 +706,8 @@
                 </div>
               </div>
             </section>
-            <PeopleInferenceSettings {client} controller={inference} />
+            <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
+            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
           {/if}
 
           {#if layout.advanced.length > 0 || layout.config.length > 0}

@@ -25,11 +25,11 @@ test('Location shows the saved value above its competing claim', async ({ page }
   expect(await saved.evaluate((element, following) => Boolean(element.compareDocumentPosition(following) & Node.DOCUMENT_POSITION_FOLLOWING), await claim.elementHandle())).toBe(true);
 });
 
-test('Manage fields opens the Fields page', async ({ page }) => {
+test('Manage fields opens Fields in People settings', async ({ page }) => {
   const facts = await startFacts(page);
   await facts.getByRole('button', { name: 'Search fields: All fields' }).click();
   await page.getByRole('option', { name: 'Manage fields…' }).click();
-  await expect(page.getByRole('heading', { name: 'Fields', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Fields', exact: true })).toBeVisible();
 });
 
 test('a claim links to its decision', async ({ page }) => {

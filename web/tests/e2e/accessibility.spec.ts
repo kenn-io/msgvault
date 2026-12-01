@@ -134,7 +134,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.keyboard.press('Escape');
 
     await selectWorkspace(page, 'Settings');
-    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     await selectKitOption(page, 'Theme', theme === 'light' ? 'Dark' : 'Light');
     await expect(page.getByRole('button', { name: 'Save changes' })).toBeVisible();
     const nav = page.getByRole('main', { name: 'Settings' }).getByRole('navigation');
