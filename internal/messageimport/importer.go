@@ -57,8 +57,6 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var priorID int64
-	checked := false
 	// A newly confirmed address also re-attributes this source's earlier
 	// messages, including the one being retried, so an unchanged retry needs
 	// no rewrite to pick it up.
@@ -76,16 +74,12 @@ func (i *Importer) Import(ctx context.Context, req Request) (Result, error) {
 				return 0, false, fmt.Errorf("lookup existing message: %w", err)
 			}
 			prior, ok := existing[snapshot.SourceMessageID]
-			priorID, checked = prior.ID, true
 			if ok && storedMatches(ctx, st, prior, snapshot) {
 				return prior.ID, true, recomputeStats(ctx, st, prior.ID, 0)
 			}
 			return prior.ID, false, nil
 		},
 		Write: func(ctx context.Context, st *store.Store, sourceID int64) (apiimport.Write, error) {
-			if checked {
-				return persistChanged(ctx, st, sourceID, snapshot, priorID)
-			}
 			return persist(ctx, st, sourceID, snapshot)
 		},
 	})
@@ -105,13 +99,9 @@ func persist(ctx context.Context, st *store.Store, sourceID int64, snapshot Snap
 		write := apiimport.Write{MessageID: prior.ID}
 		return write, recomputeStats(ctx, st, prior.ID, 0)
 	}
-	return persistChanged(ctx, st, sourceID, snapshot, prior.ID)
-}
-
-func persistChanged(ctx context.Context, st *store.Store, sourceID int64, snapshot Snapshot, priorID int64) (apiimport.Write, error) {
 	var priorConversationID int64
-	if priorID != 0 {
-		ref, err := st.MessageConversation(ctx, priorID)
+	if existed {
+		ref, err := st.MessageConversation(ctx, prior.ID)
 		if err != nil {
 			return apiimport.Write{}, fmt.Errorf("lookup existing message conversation: %w", err)
 		}
@@ -170,7 +160,7 @@ func persistChanged(ctx context.Context, st *store.Store, sourceID int64, snapsh
 	if err != nil {
 		return apiimport.Write{}, fmt.Errorf("persist message: %w", err)
 	}
-	write := apiimport.Write{MessageID: messageID, Created: priorID == 0, Changed: true}
+	write := apiimport.Write{MessageID: messageID, Created: !existed, Changed: true}
 	// The write has committed. Only this call knows the conversation a
 	// replacement left, so a canceled request must not skip its refresh.
 	return write, recomputeStats(context.WithoutCancel(ctx), st, messageID, priorConversationID)
