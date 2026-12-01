@@ -403,11 +403,18 @@ describe('Explore URL state', () => {
     ['server', 'advanced'],
     ['archive', 'advanced'],
     ['enrichment', 'people_catalog'],
-    ['people', 'people_catalog'],
-    ['browser', 'appearance']
+    ['people', 'people_catalog']
   ])('opens an old Settings link for %s in %s', (category, expected) => {
     const details = encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: category }));
     expect(parseExploreURLState(`?workspace=settings&explore=${details}`).settingsCategory).toBe(expected);
+  });
+
+  it('shares Appearance using the browser category', () => {
+    const link = serializeExploreURLState({
+      ...defaultExploreURLState, workspace: 'settings', settingsCategory: 'browser'
+    });
+    expect(JSON.parse(new URLSearchParams(link).get('explore')!).settingsCategory).toBe('browser');
+    expect(parseExploreURLState(link).settingsCategory).toBe('browser');
   });
 
   it('lets a Settings authority choose its category', () => {

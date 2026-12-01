@@ -158,7 +158,7 @@ it('shows the restart cue before saving only while a restart-required draft is p
   const doc = settingsDoc();
   doc.settings.push(setting('log.enabled', 'server', 'boolean', false, { restart_required: true }));
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'appearance' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
   await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
   const footer = screen.getByText('1 unsaved change').parentElement!;
   expect(within(footer).queryByText('Restart required after saving.')).toBeNull();
@@ -499,9 +499,18 @@ describe('SettingsWorkspace', () => {
     await screen.findByRole('heading', { name: 'People', level: 2 });
   });
 
+  it('navigates to Appearance with the browser category', async () => {
+    const { client, operationsController } = fixture();
+    const onCategoryChange = vi.fn();
+    render(SettingsWorkspace, { client, operationsController, onCategoryChange });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Appearance' }));
+    expect(onCategoryChange).toHaveBeenCalledWith('browser');
+    await screen.findByRole('heading', { name: 'Appearance', level: 2 });
+  });
+
   it('shows the plain-HTTP warning on Advanced only', async () => {
     const { client, operationsController, onStatusChange } = fixture();
-    const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'appearance', plainHTTPWarning: true });
+    const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', plainHTTPWarning: true });
     await screen.findByRole('heading', { name: 'Appearance', level: 2 });
     expect(screen.queryByText(/plain HTTP/)).toBeNull();
     await view.rerender({ client, category: 'advanced', plainHTTPWarning: true });
@@ -770,7 +779,7 @@ it.each(['full_text', 'semantic'])('offers approved search defaults and preserve
   doc.settings.find(item => item.key === 'web.default_search_mode')!.value = typed(stored);
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
   const onAppearanceSaved = vi.fn();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'appearance', onAppearanceSaved });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', onAppearanceSaved });
   const trigger = await screen.findByRole('combobox', { name: /^Search opens in:/ });
   expect(trigger.textContent).toContain(stored === 'semantic' ? 'Semantic' : 'Exact words');
   expect(screen.queryByText('1 unsaved change')).toBeNull();
@@ -933,7 +942,7 @@ it('clears the settings load error after a successful Retry', async () => {
       return Response.json({ message: 'Temporary settings read failure' }, { status: 503 });
     }
   });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'appearance' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
   await screen.findByText("Can't load settings");
   await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await screen.findByLabelText('Theme');
@@ -1069,7 +1078,7 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
     }
     return Response.json(localStatus({ enabled, provider: enabled ? 'builtin' : '', phase, running: phase !== 'idle' }));
   });
-  render(SettingsWorkspace, { client, operationsController, category: 'appearance' });
+  render(SettingsWorkspace, { client, operationsController, category: 'browser' });
   await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   const turnOn = await screen.findByRole('button', { name: 'Turn on' });

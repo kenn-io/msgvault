@@ -3,7 +3,7 @@ import { groupSettings, type SettingGroupState, type SettingState } from './cata
 /** Settings categories in navigation order. */
 export const RAIL = [
   { id: 'overview', label: 'Overview' },
-  { id: 'appearance', label: 'Appearance' },
+  { id: 'browser', label: 'Appearance' },
   { id: 'search', label: 'Search by meaning' },
   { id: 'people_catalog', label: 'People' },
   { id: 'tasks', label: 'Connections' },
@@ -24,7 +24,7 @@ export interface Block {
 
 /** The settings each category shows up front. Everything else it owns lands in Advanced. */
 export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
-  appearance: [{ rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
+  browser: [{ rows: [['web.theme', 'web.density'], 'web.default_search_mode'] }],
   search: [
     { rows: ['vector.enabled'] },
     {
@@ -129,7 +129,7 @@ export function categoryOf(setting: SettingState): CategoryID {
 export function normalizeCategory(id: string, fallback: CategoryID = 'overview'): CategoryID {
   // Daemon groups and the IDs of retired pages open the page that now holds them.
   const aliases: Record<string, CategoryID> = {
-    browser: 'appearance', server: 'advanced', archive: 'advanced', integrations: 'tasks',
+    server: 'advanced', archive: 'advanced', integrations: 'tasks',
     attachments: 'sources', enrichment: 'people_catalog', people: 'people_catalog',
   };
   return RAIL.some(category => category.id === id) ? id as CategoryID : Object.hasOwn(aliases, id) ? aliases[id]! : fallback;
