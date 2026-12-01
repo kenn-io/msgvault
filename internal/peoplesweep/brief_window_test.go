@@ -214,6 +214,10 @@ func (a *briefFakeArchive) SearchPersonSweepMessages(
 func (a *briefFakeArchive) HydratePersonSweepMessages(
 	_ context.Context, _ int64, messageIDs []int64, throughSequence int64,
 ) ([]EvidenceItem, error) {
+	return a.hydratePersonSweepMessages(messageIDs, throughSequence)
+}
+
+func (a *briefFakeArchive) hydratePersonSweepMessages(messageIDs []int64, throughSequence int64) ([]EvidenceItem, error) {
 	a.hydrateCalls = append(a.hydrateCalls, throughSequence)
 	out := make([]EvidenceItem, 0, len(messageIDs))
 	for _, id := range messageIDs {
@@ -235,9 +239,9 @@ func (a *briefFakeArchive) HydratePersonSweepMessages(
 }
 
 func (a *briefFakeArchive) HydratePersonSweepMessagesForBrief(
-	ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
+	_ context.Context, _ int64, messageIDs []int64, throughSequence int64,
 ) ([]EvidenceItem, error) {
-	return a.HydratePersonSweepMessages(ctx, personID, messageIDs, throughSequence)
+	return a.hydratePersonSweepMessages(messageIDs, throughSequence)
 }
 
 func (a *briefFakeArchive) PersonSweepLastContact(

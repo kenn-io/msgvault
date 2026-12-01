@@ -550,10 +550,14 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	boundSQL, boundArgs := personSweepJournalBoundPredicate(request.PersonID, request.ThroughSequence)
 	args = append(args, boundArgs...)
 	args = append(args, request.Limit)
+	ownerPredicate := ""
+	if !request.IncludeNativeOwner {
+		ownerPredicate = " AND COALESCE(m.source_is_from_me, FALSE) = FALSE"
+	}
 	return s.Rebind(fmt.Sprintf(`SELECT m.id FROM messages m
-		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s
+		JOIN conversations c ON c.id=m.conversation_id WHERE %s AND (%s) AND (%s)%s%s%s%s
 		ORDER BY %s DESC,m.id DESC LIMIT ?`, LiveMessagesWhere("m", true), predicate,
-		lanePredicate, authorshipPredicate, datePredicate, boundSQL, eventTime)), args, nil
+		lanePredicate, authorshipPredicate, datePredicate, boundSQL, ownerPredicate, eventTime)), args, nil
 }
 
 func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) string {

@@ -42,12 +42,6 @@ var briefLanes = []SourceClass{SourceConversationText}
 // saw: a message journaled after that sequence is not part of this window.
 type BriefArchive interface {
 	ContextArchive
-	// HydratePersonSweepMessages reads ordinary evidence, excluding native-owner
-	// messages and refusing one the person's change journal first recorded after
-	// throughSequence. Zero leaves the read unbounded.
-	HydratePersonSweepMessages(
-		ctx context.Context, personID int64, messageIDs []int64, throughSequence int64,
-	) ([]EvidenceItem, error)
 	// HydratePersonSweepMessagesForBrief has the same journal bound but admits
 	// native-owner messages retained by the brief's evidence state.
 	HydratePersonSweepMessagesForBrief(
@@ -205,7 +199,7 @@ func BuildBriefWindow(
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true,
+		AuthoredByPerson: true, IncludeNativeOwner: true,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)

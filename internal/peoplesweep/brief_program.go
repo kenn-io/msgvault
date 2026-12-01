@@ -30,10 +30,10 @@ const (
 // writer constant so a version bump cannot silently leave readers behind.
 func SupportedBriefProgramVersion(version string) bool {
 	switch version {
-	case "v1", "v2", BriefProgramVersion:
+	case "v1", "v2", "v3":
 		return true
 	default:
-		return false
+		return version == BriefProgramVersion
 	}
 }
 
