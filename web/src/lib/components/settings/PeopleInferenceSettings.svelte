@@ -8,7 +8,7 @@
 
   let { client, controller }: { client: APIClient; controller: PeopleInferenceController } = $props();
   let trackedFields = $state<TrackedFieldsList>();
-  export function refreshFields(): void { trackedFields?.refresh(); }
+  export function refreshFields(saved?: { slug: string; sensitive: boolean }): void { trackedFields?.refresh(saved); }
   let provider = $state<PeopleInferencePresetCreateRequest['preset_id']>('openai');
   let name = $state('');
   let model = $state('');

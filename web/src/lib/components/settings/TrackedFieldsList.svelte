@@ -31,7 +31,7 @@
       .then(({ data, response }) => { if (abort.signal.aborted) return; if (data) labels = new Map((data.definitions ?? []).map(definition => [definition.slug, definition.label])); else namesError = `The server answered ${response.status}.`; })
       .catch((cause: unknown) => { if (!abort.signal.aborted) namesError = cause instanceof Error && cause.message ? cause.message : "Couldn't reach msgvault."; });
   }
-  export function refresh(): void { loadNames(); void loadCatalog(sensitiveOpen); }
+  export function refresh(saved?: { slug: string; sensitive: boolean }): void { if (saved) targets = targets.map(target => target.kind === 'attribute' && target.slug === saved.slug ? { ...target, sensitive: saved.sensitive } : target); loadNames(); void loadCatalog(sensitiveOpen); }
   onMount(() => { void loadCatalog(false); loadNames(); });
   onDestroy(() => { namesAbort?.abort(); disposed = true; catalogAbort?.abort(); });
 

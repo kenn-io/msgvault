@@ -707,7 +707,7 @@
               </div>
             </section>
             <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
-            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={() => peopleInference?.refreshFields()} />
+            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
           {/if}
 
           {#if layout.advanced.length > 0 || layout.config.length > 0}
