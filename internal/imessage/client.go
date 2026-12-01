@@ -143,16 +143,18 @@ func (c *Client) Close() error {
 
 // dateFilter uses the same per-row timestamp threshold as appleTimestampToTime.
 func (c *Client) dateFilter(col string) (string, []any) {
-	date := fmt.Sprintf("(CASE WHEN %[1]s > 1000000000000 OR %[1]s < -1000000000000 THEN %[1]s ELSE %[1]s * 1000000000 END)", col)
+	nano := fmt.Sprintf("(%[1]s > %[2]d OR %[1]s < -%[2]d)", col, appleNanosecondThreshold)
+	// SQLite integer division truncates toward zero; normalize negative fractions.
+	date := fmt.Sprintf("(CASE WHEN %[2]s THEN %[1]s / 1000000000 - (%[1]s %% 1000000000 < 0) ELSE %[1]s END, CASE WHEN %[2]s THEN (%[1]s %% 1000000000 + 1000000000) %% 1000000000 ELSE 0 END)", col, nano)
 	var clause string
 	var args []any
 	if !c.afterDate.IsZero() {
-		clause += " AND " + date + " >= ?"
-		args = append(args, timeToAppleTimestamp(c.afterDate, true))
+		clause += " AND " + date + " >= (?, ?)"
+		args = append(args, timeToAppleTimestamp(c.afterDate, false), c.afterDate.Nanosecond())
 	}
 	if !c.beforeDate.IsZero() {
-		clause += " AND " + date + " < ?"
-		args = append(args, timeToAppleTimestamp(c.beforeDate, true))
+		clause += " AND " + date + " < (?, ?)"
+		args = append(args, timeToAppleTimestamp(c.beforeDate, false), c.beforeDate.Nanosecond())
 	}
 	return clause, args
 }
