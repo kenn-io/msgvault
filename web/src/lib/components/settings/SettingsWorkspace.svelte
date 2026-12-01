@@ -46,7 +46,6 @@
     OPTION_LABELS,
     RAIL,
     layoutCategory,
-    normalizeCategory,
     type Block,
     type CategoryID,
   } from '../../settings/layout';
@@ -225,7 +224,7 @@
   });
   function selectCategory(categoryID: string): void {
     stay();
-    onCategoryChange(activeCategory = normalizeCategory(categoryID));
+    onCategoryChange(activeCategory = categoryID);
   }
 
   // Refresh index counts when a build starts or ends.
