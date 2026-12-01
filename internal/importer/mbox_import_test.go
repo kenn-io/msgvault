@@ -764,6 +764,30 @@ func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {
 	assert.NotZero(errorsCount, "errorsCount")
 }
 
+func TestImportMbox_UnchangedReaderErrorRecorded(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "archive.mbox")
+	data := "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n" +
+		"From sender@example.com Mon Jan 1 00:00:01 2024\nSubject: One\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", MaxMessageBytes: 128}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.MessagesSkipped)
+	assert.Equal(t, int64(1), summary.Errors)
+	assert.False(t, summary.HardErrors)
+	var runs, recordedErrors int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+	assert.Equal(t, 2, runs)
+	var status, cursor string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status, errors_count, cursor_after FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status, &recordedErrors, &cursor))
+	assert.Equal(t, store.SyncStatusCompleted, status)
+	assert.Equal(t, 1, recordedErrors)
+	assert.Contains(t, cursor, "errors:1")
+}
+
 func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
@@ -1013,7 +1037,7 @@ func TestImportMbox_ResumeAfterReadErrorDuringBufferedIngest(t *testing.T) {
 	require.NoError(t, err)
 	var after int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&after))
-	assert.Equal(t, runs, after)
+	assert.Equal(t, runs+1, after)
 }
 
 func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {

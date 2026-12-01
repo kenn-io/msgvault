@@ -583,7 +583,7 @@ func ImportMbox(
 	summary.Duration = time.Since(start)
 
 	summary.HardErrors = hardErrors
-	if hardErrors && syncID == 0 {
+	if (hardErrors || summary.Errors > 0) && syncID == 0 {
 		if err := startRun(); err != nil {
 			return summary, err
 		}
