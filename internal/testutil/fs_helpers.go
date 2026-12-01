@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,50 +58,5 @@ func WriteFile(t *testing.T, dir, name string, content []byte) string {
 	path := filepath.Join(dir, filepath.Clean(name))
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755), "create dir")
 	require.NoError(t, os.WriteFile(path, content, 0644), "write file") //nolint:gosec // shared test-fixture writer; 0644 fixtures are not a real-world threat
-	return path
-}
-
-// ReadFile reads a file and fails the test on error.
-func ReadFile(t *testing.T, path string) []byte {
-	t.Helper()
-
-	content, err := os.ReadFile(path)
-	require.NoErrorf(t, err, "read file %s", path)
-	return content
-}
-
-// AssertFileContent reads the file at path and asserts its content matches expected.
-func AssertFileContent(t *testing.T, path string, expected string) {
-	t.Helper()
-
-	content := ReadFile(t, path)
-	assert.Equalf(t, expected, string(content), "file content mismatch")
-}
-
-// MustExist fails the test if the path does not exist or cannot be accessed.
-func MustExist(t *testing.T, path string) {
-	t.Helper()
-
-	_, err := os.Stat(path)
-	require.NoErrorf(t, err, "expected %s to exist", path)
-}
-
-// MustNotExist fails the test if the path exists or if there's an error
-// other than "not exist" (e.g., permission denied).
-func MustNotExist(t *testing.T, path string) {
-	t.Helper()
-
-	_, err := os.Stat(path)
-	require.Errorf(t, err, "expected %s to not exist", path)
-	require.Truef(t, os.IsNotExist(err), "unexpected error checking %s: %v", path, err)
-}
-
-// WriteAndVerifyFile writes content to a file, asserts it exists, and verifies
-// its content matches. Returns the full path to the written file.
-func WriteAndVerifyFile(t *testing.T, dir, rel string, content []byte) string {
-	t.Helper()
-	path := WriteFile(t, dir, rel, content)
-	MustExist(t, path)
-	AssertFileContent(t, path, string(content))
 	return path
 }

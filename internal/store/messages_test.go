@@ -2014,6 +2014,34 @@ func TestMessageSourceIDsInSnowflakeIntervalPageAndMaximum(t *testing.T) {
 	)
 	require.NoError(err)
 	assert.Equal([]string{"100"}, last)
+
+	// Empty and cursor-clamped boundary cases.
+	emptyEqual, err := st.MessageSourceIDsInSnowflakeInterval(source.ID, conversationID, "104", "104")
+	require.NoError(err)
+	assert.Empty(emptyEqual)
+	emptyPageEqual, err := st.MessageSourceIDsInSnowflakeIntervalPage(source.ID, conversationID, "104", "104", "", 2)
+	require.NoError(err)
+	assert.Empty(emptyPageEqual)
+	beforeAtLower, err := st.MessageSourceIDsInSnowflakeIntervalPage(source.ID, conversationID, "100", "104", "100", 2)
+	require.NoError(err)
+	assert.Empty(beforeAtLower)
+	beforeAboveUpper, err := st.MessageSourceIDsInSnowflakeIntervalPage(source.ID, conversationID, "99", "103", "104", 2)
+	require.NoError(err)
+	assert.Equal([]string{"103", "102"}, beforeAboveUpper)
+
+	// Cross-length paging spans 20-digit, 19-digit, and 3-digit snowflakes in exact numeric order.
+	insertStoreTestMessage(t, st, source.ID, conversationID, "9223372036854775808")
+	insertStoreTestMessage(t, st, source.ID, conversationID, "10000000000000000000")
+	crossFirst, err := st.MessageSourceIDsInSnowflakeIntervalPage(
+		source.ID, conversationID, "99", "18446744073709551615", "", 2,
+	)
+	require.NoError(err)
+	assert.Equal([]string{"10000000000000000000", "9223372036854775808"}, crossFirst)
+	crossSecond, err := st.MessageSourceIDsInSnowflakeIntervalPage(
+		source.ID, conversationID, "99", "18446744073709551615", crossFirst[len(crossFirst)-1], 2,
+	)
+	require.NoError(err)
+	assert.Equal([]string{"104", "103"}, crossSecond)
 }
 
 func TestMessageSourceIDsInSnowflakeIntervalRejectsUnsafeBounds(t *testing.T) {
@@ -2060,8 +2088,18 @@ func TestClearMessageDeletedFromSource(t *testing.T) {
 	insertStoreTestMessage(t, st, otherSource.ID, otherConversationID, "345678901234567890")
 	require.NoError(st.MarkMessageDeleted(otherSource.ID, "345678901234567890"))
 
+	var messageID, baseline int64
+	if !st.IsPostgreSQL() {
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "345678901234567890").Scan(&messageID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
+	}
 	require.NoError(st.ClearMessageDeletedFromSource(source.ID, "345678901234567890"))
 	assertSourceMessageIDNotDeleted(t, st, source.ID, "345678901234567890")
+	if !st.IsPostgreSQL() {
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM cache_related_change_journal WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`), baseline, messageID).Scan(&count))
+		assert.Positive(count)
+	}
 
 	var otherDeletedAt sql.NullTime
 	err = st.DB().QueryRowContext(
@@ -2071,6 +2109,13 @@ func TestClearMessageDeletedFromSource(t *testing.T) {
 	).Scan(&otherDeletedAt)
 	require.NoError(err)
 	assert.True(otherDeletedAt.Valid)
+	if !st.IsPostgreSQL() {
+		require.NoError(st.MarkMessageDeleted(source.ID, "345678901234567890"))
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_restore_journal BEFORE INSERT ON cache_related_change_journal BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`)
+		require.NoError(err)
+		require.Error(st.ClearMessageDeletedFromSourceContext(t.Context(), source.ID, "345678901234567890"))
+		assertMessageDeletedFromSource(t, st, source.ID, "345678901234567890", true)
+	}
 }
 
 func TestReconcileSourceMessageSnapshotIsSourceScopedAndGenerationFenced(t *testing.T) {

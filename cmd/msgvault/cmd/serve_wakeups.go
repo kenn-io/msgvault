@@ -9,12 +9,13 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/wakeups"
 )
 
-func configureWakeupJob(ctx context.Context, sched *scheduler.Scheduler, gate api.LabeledOperationGate, st *store.Store, cfg *config.Config, logger *slog.Logger) error {
+func configureWakeupJob(ctx context.Context, sched *scheduler.Scheduler, gate api.LabeledOperationGate, st *store.Store, cfg *config.Config, logger *slog.Logger, events *mcpevents.Service) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -56,8 +57,12 @@ func configureWakeupJob(ctx context.Context, sched *scheduler.Scheduler, gate ap
 			logger.Warn("wakeup setup unavailable", "category", category)
 		}
 	}
-	if len(subs) == 0 {
+	native := events != nil && events.Available(ctx)
+	if len(subs) == 0 && !native {
 		return nil
+	}
+	if native {
+		engine.Native = events.Native
 	}
 	return sched.AddJob(scheduler.Job{Name: "wakeups", Interval: 15 * time.Second, Background: true, Run: engine.RunPass})
 }

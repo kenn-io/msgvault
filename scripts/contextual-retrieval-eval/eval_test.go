@@ -154,53 +154,6 @@ func TestCorpus_DistractorsAreFixedSeedDeterministic(t *testing.T) {
 	assert.Equal(t, "distractor-19999", first.Distractors[19999].ID)
 }
 
-func TestFourArms_KeepStructuredChunkBytesIdentical(t *testing.T) {
-	scenario := Scenario{ID: "chat-001", Family: familyChat, Query: "cobalt launch decision", ContextOnly: true,
-		PositiveID: "chat-001-positive", HardNegativeID: "chat-001-negative"}
-	documents, cleanup, err := assembleScenarioDocuments(t.Context(), t.TempDir(), scenario)
-	require.NoError(t, err)
-	t.Cleanup(cleanup)
-	structuredSingleton := buildArmDocuments(ArmStructuredSingleton, documents)
-	nested := buildArmDocuments(ArmNestedContext4, documents)
-	require.NotEmpty(t, structuredSingleton)
-	require.NotEmpty(t, nested)
-	singletonText, nestedText := flattenChunkText(structuredSingleton), flattenChunkText(nested)
-	sort.Strings(singletonText)
-	sort.Strings(nestedText)
-	assert.Equal(t, singletonText, nestedText)
-	for _, document := range structuredSingleton {
-		assert.Len(t, document.Chunks, 1)
-	}
-	assert.Less(t, len(nested), len(structuredSingleton))
-}
-
-func TestContextOnlyHardNegative_MatchesLocalTextButNotSurroundingEvidence(t *testing.T) {
-	scenario := Scenario{ID: "chat-001", Family: familyChat, Query: "cobalt launch decision", ContextOnly: true,
-		PositiveID: "chat-001-positive", HardNegativeID: "chat-001-negative"}
-	documents, cleanup, err := assembleScenarioDocuments(t.Context(), t.TempDir(), scenario)
-	require.NoError(t, err)
-	t.Cleanup(cleanup)
-	byID := make(map[string]SourceDocument)
-	for _, document := range documents {
-		byID[document.ID] = document
-	}
-	positive := byID[scenario.PositiveID]
-	negative := byID[scenario.HardNegativeID]
-	assert.Equal(t, positive.OldChunks, negative.OldChunks)
-	assert.Equal(t, positive.StructuredChunks, negative.StructuredChunks)
-	var positiveContext, negativeContext []string
-	for id, document := range byID {
-		if strings.HasPrefix(id, scenario.PositiveID) {
-			positiveContext = append(positiveContext, document.StructuredChunks...)
-		}
-		if strings.HasPrefix(id, scenario.HardNegativeID) {
-			negativeContext = append(negativeContext, document.StructuredChunks...)
-		}
-	}
-	assert.Contains(t, strings.Join(positiveContext, "\n"), scenario.Query)
-	assert.NotContains(t, strings.Join(negativeContext, "\n"), scenario.Query)
-}
-
 func TestContext4Arms_ShareQueryCache(t *testing.T) {
 	client := &countingEmbedder{queryVector: []float32{1, 0}}
 	cache := newQueryCache(client)

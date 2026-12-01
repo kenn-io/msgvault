@@ -276,8 +276,8 @@ func supportedRule(opt *rrule.ROption, seen map[string]bool, start time.Time) er
 			return fmt.Errorf("rule parameter %s is not supported for this frequency", key)
 		}
 	}
-	if opt.Freq == rrule.MONTHLY && (seen["BYMONTHDAY"] && (seen["BYDAY"] || seen["BYSETPOS"]) || seen["BYSETPOS"] && !seen["BYDAY"]) {
-		return errors.New("monthly recurrence requires BYMONTHDAY or BYDAY with optional BYSETPOS")
+	if opt.Freq == rrule.MONTHLY && (seen["BYMONTHDAY"] && seen["BYDAY"] || seen["BYSETPOS"] && !seen["BYDAY"] && !seen["BYMONTHDAY"]) {
+		return errors.New("monthly recurrence requires BYMONTHDAY or BYDAY, each with optional BYSETPOS")
 	}
 	if opt.Freq == rrule.YEARLY && (seen["BYMONTHDAY"] || seen["BYDAY"]) &&
 		(!seen["BYMONTH"] || seen["BYMONTHDAY"] && seen["BYDAY"]) {
@@ -547,7 +547,7 @@ func (s Set) parseDates(line string) ([]Identity, string, error) {
 		if dateValue || strings.HasSuffix(v, "Z") {
 			d, err = time.Parse(layout, v)
 		} else {
-			d, err = parseLocalDateTime(layout, v, valueLoc)
+			d, err = ParseLocalDateTime(layout, v, valueLoc)
 		}
 		if err != nil {
 			return nil, "", fmt.Errorf("parse recurrence value: %w", err)
@@ -564,7 +564,9 @@ func (s Set) parseDates(line string) ([]Identity, string, error) {
 	return ids, property, nil
 }
 
-func parseLocalDateTime(layout, value string, loc *time.Location) (time.Time, error) {
+// ParseLocalDateTime resolves an explicit RFC 5545 local time. Folds use the
+// first occurrence; gaps use the offset before the transition.
+func ParseLocalDateTime(layout, value string, loc *time.Location) (time.Time, error) {
 	anchor, err := time.Parse(layout, value)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("parse local recurrence time: %w", err)

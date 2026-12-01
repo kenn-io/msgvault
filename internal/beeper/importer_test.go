@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -111,7 +114,7 @@ func newHandlerTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Stor
 	return NewImporter(st, client), st
 }
 
-func TestIncrementalSyncRepairsQuietLegacyRoster(t *testing.T) {
+func TestImporterColdPolicyQuietLegacyRosterRepair(t *testing.T) {
 	t.Parallel()
 	for _, unknown := range []bool{false, true} {
 		t.Run(strconv.FormatBool(unknown), func(t *testing.T) {
@@ -126,8 +129,10 @@ func TestIncrementalSyncRepairsQuietLegacyRoster(t *testing.T) {
 			f.addChat(active)
 			imp, st, done := newTestImporter(t, f)
 			defer done()
+			_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+			requirements.NoError(err)
 			opts := ImportOptions{AccountID: "signal", NoMedia: true}
-			_, err := imp.Import(t.Context(), opts)
+			_, err = imp.Import(t.Context(), opts)
 			requirements.NoError(err)
 			before := *latestBeeperState(t, imp).Chats[chat.ID]
 			requirements.True(before.Done)
@@ -138,14 +143,24 @@ func TestIncrementalSyncRepairsQuietLegacyRoster(t *testing.T) {
 			} else {
 				requirements.NoError(st.SetConversationMetadata(conversationID, sql.NullString{String: "{}", Valid: true}))
 			}
+			richParticipant, err := st.EnsureParticipant("repaired@example.test", "Independent contact", "example.test")
+			requirements.NoError(err)
 			f.mu.Lock()
 			chat.Participants = append(chat.Participants, map[string]any{
-				"id": "@signal_bob:beeper.local", "fullName": "Bob",
+				"id": "@signal_bob:beeper.local", "fullName": "Bob", "email": "repaired@example.test",
 			})
 			f.mu.Unlock()
+			requirements.NoError(st.SetConversationRosterRepairPendingContext(t.Context(), conversationID, true))
+			_, err = st.RefreshConversationPolicy(t.Context(), []int64{conversationID}, time.Now())
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, chat.ID))
 			f.resetRequests()
 			_, err = imp.Import(t.Context(), opts)
 			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, chat.ID))
+			replayedParticipant, _, err := st.ParticipantByIdentifier("beeper", beeperidentity.Fallback("signal", "@signal_bob:beeper.local"))
+			requirements.NoError(err)
+			assertions.Equal(richParticipant, replayedParticipant, "quiet repair promotion must replay fetched rich roster")
 			membership, err := st.AttachmentConversationMembershipContext(t.Context(), messageID)
 			requirements.NoError(err)
 			assertions.True(membership.RosterArchived)
@@ -162,6 +177,7 @@ func TestIncrementalSyncRepairsQuietLegacyRoster(t *testing.T) {
 			assertions.True(after.Done)
 			isChatProbe := func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+chat.ID }
 			assertions.True(slices.ContainsFunc(f.requests(), isChatProbe))
+			assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool { return strings.HasPrefix(req, "/v1/chats/"+chat.ID+"/messages?") }), "quiet repair and promotion must not fetch message history")
 			f.resetRequests()
 			_, err = imp.Import(t.Context(), opts)
 			requirements.NoError(err)
@@ -170,7 +186,7 @@ func TestIncrementalSyncRepairsQuietLegacyRoster(t *testing.T) {
 	}
 }
 
-func TestQuietRosterRepairRetriesAfterParticipantReplacementFails(t *testing.T) {
+func TestImporterColdPolicyActiveRosterRepairAfterFailure(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
 	f := newFakeBeeper(t)
@@ -236,6 +252,7 @@ func TestQuietRosterRepairRetriesAfterParticipantReplacementFails(t *testing.T) 
 	ids, err = st.ListUnresolvedConversationIDs(t.Context(), source.ID)
 	requirements.NoError(err)
 	assertions.Empty(ids, "the next run must finish the pending quiet-room repair")
+	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, quiet.ID))
 	assertions.Len(rosterMembers(t, st, source.ID, quiet.ID), 3)
 }
 
@@ -284,6 +301,15 @@ func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	f.addChat(active)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
+	provider := f.handler()
+	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/accounts/signal" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
+			return
+		}
+		provider(w, r)
+	}))
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
 	_, err := imp.Import(t.Context(), opts)
 	requirements.NoError(err)
@@ -292,7 +318,33 @@ func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	var conversationID int64
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations
 		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID).Scan(&conversationID))
-	requirements.NoError(st.MarkConversationMemberCountUnknown(conversationID))
+	peer := participantForBeeperUser(t, st, "@signal_ann:beeper.local")
+	person, _, err := st.CreatePersonFromParticipant(peer)
+	requirements.NoError(err)
+	query := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID}
+	quietRoute := func() store.MessagingRoute {
+		routes, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
+		requirements.NoError(err)
+		for _, route := range routes.Routes.Items {
+			if route.ConversationID == conversationID {
+				return route
+			}
+		}
+		requirements.FailNow("quiet route not found")
+		return store.MessagingRoute{}
+	}
+	requirements.Equal("archive_verified", quietRoute().Status)
+	run, err := st.GetLastSuccessfulSync(source.ID)
+	requirements.NoError(err)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	requirements.NoError(err)
+	requirements.True(state.Chats[quiet.ID].RosterWork.Verified)
+	state.Chats[quiet.ID].RosterWork.Phase = "matching"
+	state.Chats[quiet.ID].RosterWork.Next = 1
+	cursor, err := state.Marshal()
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), cursor, run.ID)
+	requirements.NoError(err)
 	f.mu.Lock()
 	f.goneChatGets = map[string]bool{quiet.ID: true}
 	f.mu.Unlock()
@@ -300,6 +352,7 @@ func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
 	assertions.True(latestBeeperState(t, imp).Chats[quiet.ID].Gone)
+	assertions.Equal("unresolved", quietRoute().Status)
 	var raw string
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT CAST(metadata AS TEXT) FROM conversations WHERE id = ?`), conversationID).Scan(&raw))
 	var metadata struct {

@@ -14,6 +14,7 @@ import (
 // Sync calls it with incomplete evidence before roster writes, then with the
 // exact completed roster afterward. Discovery never calls this write method.
 func (s *Store) SetConversationMessagingRouteEvidence(ctx context.Context, conversationID int64, e MessagingRouteEvidence) error {
+	e.SelfParticipantIDsComplete = len(e.SelfParticipantIDs) <= maxRouteEvidenceIDs
 	for _, ids := range []*[]int64{&e.ParticipantIDs, &e.SelfParticipantIDs} {
 		*ids = slices.Clone(*ids)
 		slices.Sort(*ids)
@@ -28,28 +29,16 @@ func (s *Store) SetConversationMessagingRouteEvidence(ctx context.Context, conve
 		e.Truncated = true
 		e.MemberChatIDs = e.MemberChatIDs[:maxRouteEvidenceIDs]
 	}
-	return s.withSyncConversationWriteContext(ctx, conversationID, func(q querier) error {
-		var raw sql.NullString
-		if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id=?`, conversationID).Scan(&raw); err != nil {
-			return fmt.Errorf("read route metadata: %w", err)
-		}
-		metadata := map[string]jsontext.Value{}
-		if raw.Valid && raw.String != "" {
-			if err := json.Unmarshal([]byte(raw.String), &metadata); err != nil {
-				return fmt.Errorf("decode route metadata: %w", err)
-			}
-		}
-		value, err := json.Marshal(e, json.Deterministic(true))
-		if err != nil {
-			return err
+	value, err := json.Marshal(e, json.Deterministic(true))
+	if err != nil {
+		return err
+	}
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		if existing, ok := metadata["messaging_route"]; ok && sameJSONValue(existing, value) {
+			return false, nil
 		}
 		metadata["messaging_route"] = value
-		encoded, err := json.Marshal(metadata, json.Deterministic(true))
-		if err != nil {
-			return err
-		}
-		_, err = q.Exec(`UPDATE conversations SET metadata=`+s.dialect.JSONBindExpr()+` WHERE id=?`, string(encoded), conversationID)
-		return err
+		return true, nil
 	})
 }
 
@@ -65,14 +54,28 @@ func (s *Store) SetSourceMessagingRouteFailureContext(ctx context.Context, sourc
 	default:
 		return errors.New("invalid source messaging route failure")
 	}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	// The marker dirties every room of the source, so take the policy fence
+	// before any row lock, as reply repair does.
+	err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
+		var result sql.Result
+		var err error
 		if failure == "" {
-			_, err := tx.ExecContext(ctx, `DELETE FROM source_messaging_route_failures WHERE source_id=?`, sourceID)
+			result, err = tx.ExecContext(ctx, `DELETE FROM source_messaging_route_failures WHERE source_id=?`, sourceID)
+		} else {
+			result, err = tx.ExecContext(ctx, `INSERT INTO source_messaging_route_failures(source_id,failure) VALUES(?,?)
+ ON CONFLICT(source_id) DO UPDATE SET failure=excluded.failure,updated_at=CURRENT_TIMESTAMP WHERE source_messaging_route_failures.failure<>excluded.failure`, sourceID, failure)
+		}
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO source_messaging_route_failures(source_id,failure)
- VALUES (?,?) ON CONFLICT(source_id) DO UPDATE SET failure=excluded.failure,updated_at=CURRENT_TIMESTAMP`, sourceID, failure)
-		return err
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return nil
+		}
+		return s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID)
 	})
 	if err != nil {
 		return fmt.Errorf("set source messaging route failure: %w", err)
@@ -87,31 +90,15 @@ func (s *Store) InvalidateConversationMessagingRouteEvidence(ctx context.Context
 }
 
 func (s *Store) invalidateConversationMessagingRouteEvidence(ctx context.Context, conversationID int64, failure string) error {
-	return s.withSyncConversationWriteContext(ctx, conversationID, func(q querier) error {
-		return s.invalidateMessagingRouteEvidenceWith(q, conversationID, failure)
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		return invalidateMessagingRouteMembership(metadata, failure)
 	})
 }
 
 func (s *Store) invalidateMessagingRouteEvidenceWith(q querier, conversationID int64, failure string) error {
-	var raw sql.NullString
-	if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id=?`, conversationID).Scan(&raw); err != nil {
-		return fmt.Errorf("read route metadata: %w", err)
-	}
-	metadata := map[string]jsontext.Value{}
-	if raw.Valid && raw.String != "" {
-		if err := json.Unmarshal([]byte(raw.String), &metadata); err != nil {
-			return fmt.Errorf("decode route metadata: %w", err)
-		}
-	}
-	if err := invalidateMessagingRouteMembership(metadata, failure); err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(metadata, json.Deterministic(true))
-	if err != nil {
-		return err
-	}
-	_, err = q.Exec(`UPDATE conversations SET metadata=`+s.dialect.JSONBindExpr()+` WHERE id=?`, string(encoded), conversationID)
-	return err
+	return s.updateConversationMetadataWith(q, conversationID, false, func(metadata map[string]jsontext.Value) (bool, error) {
+		return invalidateMessagingRouteMembership(metadata, failure)
+	})
 }
 
 // invalidateEmptiedConversationRouteWith keeps the source-deletion signal after
@@ -163,30 +150,41 @@ func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx co
 	return s.invalidateConversationMessagingRouteEvidence(ctx, conversationID, failure)
 }
 
-func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, failure string) error {
+func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, failure string) (bool, error) {
 	value, ok := metadata["messaging_route"]
 	if !ok {
-		return nil
+		return false, nil
 	}
 	route := map[string]jsontext.Value{}
 	if err := json.Unmarshal(value, &route); err != nil {
-		return fmt.Errorf("decode messaging route evidence for invalidation: %w", err)
+		return false, fmt.Errorf("decode messaging route evidence for invalidation: %w", err)
 	}
 	if route == nil {
-		return nil
+		return false, nil
 	}
-	route["membership_complete"] = jsontext.Value("false")
+	changed := false
+	falseValue := jsontext.Value("false")
+	if existing, exists := route["membership_complete"]; !exists || !sameJSONValue(existing, falseValue) {
+		route["membership_complete"] = falseValue
+		changed = true
+	}
 	if failure != "" {
 		encodedFailure, err := json.Marshal(failure, json.Deterministic(true))
 		if err != nil {
-			return fmt.Errorf("encode route evidence failure: %w", err)
+			return false, fmt.Errorf("encode route evidence failure: %w", err)
 		}
-		route["failure"] = jsontext.Value(encodedFailure)
+		if existing, exists := route["failure"]; !exists || !sameJSONValue(existing, encodedFailure) {
+			route["failure"] = jsontext.Value(encodedFailure)
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
 	}
 	encoded, err := json.Marshal(route, json.Deterministic(true))
 	if err != nil {
-		return fmt.Errorf("encode incomplete messaging route evidence: %w", err)
+		return false, fmt.Errorf("encode incomplete messaging route evidence: %w", err)
 	}
 	metadata["messaging_route"] = encoded
-	return nil
+	return true, nil
 }

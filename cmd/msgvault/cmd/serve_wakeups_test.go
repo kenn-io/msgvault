@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fileutil"
+	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -38,24 +39,24 @@ func TestWakeupJobOnlyForUsableEntries(t *testing.T) {
 	entries := cfg.Wakeups
 	t.Setenv("MISSING_WAKEUP_TEST", "")
 	for _, name := range []string{"bad", "removed"} {
-		ok, err := st.AdvanceWakeupState(t.Context(), name, nil, store.WakeupState{At: time.Now().UTC()})
+		ok, err := st.AdvanceWakeupStateKey(t.Context(), store.WakeupStateKey(name), nil, store.WakeupState{At: time.Now().UTC()})
 		require.NoError(err)
 		require.True(ok)
 	}
-	require.NoError(configureWakeupJob(t.Context(), sched, nil, st, &config.Config{Wakeups: entries[:1]}, nil))
+	require.NoError(configureWakeupJob(t.Context(), sched, nil, st, &config.Config{Wakeups: entries[:1]}, nil, nil))
 	assert.False(sched.IsJobScheduled("wakeups"))
-	_, raw, err := st.LoadWakeupState(t.Context(), "bad")
+	_, raw, err := st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("bad"))
 	require.NoError(err)
 	assert.NotNil(raw)
-	_, raw, err = st.LoadWakeupState(t.Context(), "removed")
+	_, raw, err = st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("removed"))
 	require.NoError(err)
 	assert.Nil(raw)
-	require.NoError(configureWakeupJob(t.Context(), sched, nil, st, cfg, nil))
+	require.NoError(configureWakeupJob(t.Context(), sched, nil, st, cfg, nil, nil))
 	assert.True(sched.IsJobScheduled("wakeups"))
-	_, raw, err = st.LoadWakeupState(t.Context(), "good")
+	_, raw, err = st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("good"))
 	require.NoError(err)
 	assert.NotNil(raw)
-	_, raw, err = st.LoadWakeupState(t.Context(), "file")
+	_, raw, err = st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("file"))
 	require.NoError(err)
 	assert.NotNil(raw)
 }
@@ -85,15 +86,15 @@ func TestWakeupJobRecoversAfterSetupGateFailure(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	gate := &wakeupSetupGate{SerialOperationGate: api.NewSerialOperationGate(), refuse: true}
 	sched := scheduler.New(nil)
-	require.NoError(configureWakeupJob(t.Context(), sched, gate, st, cfg, nil))
+	require.NoError(configureWakeupJob(t.Context(), sched, gate, st, cfg, nil, nil))
 	assert.True(sched.IsJobScheduled("wakeups"))
-	_, raw, err := st.LoadWakeupState(t.Context(), "good")
+	_, raw, err := st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("good"))
 	require.NoError(err)
 	assert.Nil(raw)
 	gate.refuse = false
 	defer func() { <-sched.Stop().Done() }()
 	require.NoError(sched.TriggerJob("wakeups"))
-	_, raw, err = st.LoadWakeupState(t.Context(), "good")
+	_, raw, err = st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("good"))
 	require.NoError(err)
 	assert.NotNil(raw)
 }
@@ -110,9 +111,27 @@ func TestWakeupSetupSafeDiagnostics(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	sched := scheduler.New(nil)
-	require.NoError(configureWakeupJob(t.Context(), sched, nil, testutil.NewTestStore(t), cfg, logger))
+	require.NoError(configureWakeupJob(t.Context(), sched, nil, testutil.NewTestStore(t), cfg, logger, nil))
 	text := logs.String()
 	assert.Contains(text, "category=secret_unavailable")
 	assert.Contains(text, "category=invalid_secret")
 	assert.NotContains(text, "short")
+}
+
+func TestWakeupJobWithOnlyEvents(t *testing.T) {
+	require := Require.New(t)
+	assert := Assert.New(t)
+	st := testutil.NewTestStore(t)
+	service := &mcpevents.Service{Store: st, TokensDir: t.TempDir()}
+
+	withoutEvents := scheduler.New(nil)
+	require.NoError(configureWakeupJob(t.Context(), withoutEvents, nil, st, &config.Config{}, nil, nil))
+	assert.False(withoutEvents.IsJobScheduled("wakeups"))
+	emptyEvents := scheduler.New(nil)
+	require.NoError(configureWakeupJob(t.Context(), emptyEvents, nil, st, &config.Config{}, nil, service))
+	assert.False(emptyEvents.IsJobScheduled("wakeups"))
+	service.Enabled = true
+	enabledEvents := scheduler.New(nil)
+	require.NoError(configureWakeupJob(t.Context(), enabledEvents, nil, st, &config.Config{}, nil, service))
+	assert.True(enabledEvents.IsJobScheduled("wakeups"))
 }

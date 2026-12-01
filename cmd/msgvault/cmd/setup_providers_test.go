@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/document/voyage/voyagetest"
+	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -55,6 +57,7 @@ type setupProvidersFixture struct {
 	input   io.Reader
 	tty     bool
 	confirm bool
+	google  func() error
 }
 
 func newSetupProvidersFixture(t *testing.T, content string) *setupProvidersFixture {
@@ -340,6 +343,7 @@ func (f *setupProvidersFixture) deps(t *testing.T) setupProvidersDeps {
 		readConfigFile: func() (config.ConfigFile, error) {
 			return config.ReadConfigFile(f.path)
 		},
+		googleCredentials: f.google,
 		editConfigTables: func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
 			return config.EditConfigTables(f.path, etag, edits)
 		},
@@ -602,6 +606,7 @@ func TestSetupReportsCheckStoredPeopleCredential(t *testing.T) {
 			}
 			consent := &setupConsentState{PersonInference: true}
 			deps := defaultSetupStatusDeps()
+			deps.agents = nil
 			deps.config = func() *config.Config { return loaded }
 			readEnvironment := deps.environment
 			deps.environment = func(command *cobra.Command, c *config.Config) setupEnvironment {
@@ -1448,4 +1453,498 @@ func TestSetupProvidersDefaultOllamaProbeSelection(t *testing.T) {
 			assert.Equal(t, 1, discoveries)
 		})
 	}
+}
+
+func TestSetupStatusAgents(t *testing.T) {
+	for _, name := range []string{"text", "json", "error", "interrupted", "no_agents"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
+			row := agentsetup.Row{Agent: "claude", AgentName: "Claude Code", Piece: "skills", State: agentsetup.StateOK}
+			if name == "text" {
+				row.Status = agentsetup.Status{State: agentsetup.StateMissing, NextStep: "msgvault agent setup"}
+			}
+			var output, errOutput bytes.Buffer
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			command := newSetupStatusCommand(setupStatusDeps{
+				config: func() *config.Config { return fixture.load(t) },
+				environment: func(*cobra.Command, *config.Config) setupEnvironment {
+					return setupEnvironment{lookupEnv: fixture.lookupEnv, fileExists: defaultFileExists}
+				},
+				agents: func(context.Context) (agentsetup.Report, error) {
+					switch name {
+					case "no_agents":
+						return agentsetup.Report{}, nil
+					case "error":
+						return agentsetup.Report{}, errors.New("agent check failed")
+					case "interrupted":
+						cancel()
+						return agentsetup.Report{}, context.Canceled
+					default:
+						return agentsetup.Report{Rows: []agentsetup.Row{row}}, nil
+					}
+				},
+			})
+			command.SilenceUsage = true
+			command.SetOut(&output)
+			command.SetErr(&errOutput)
+			if name == "json" || name == "error" || name == "interrupted" {
+				command.SetArgs([]string{"--json"})
+			} else {
+				command.SetArgs([]string{})
+			}
+			err := command.ExecuteContext(ctx)
+			if name == "interrupted" {
+				require.ErrorIs(t, err, context.Canceled)
+				assert.Empty(t, output.String())
+				return
+			}
+			require.NoError(t, err)
+			switch name {
+			case "text":
+				text := output.String()
+				assert.Contains(t, text, "Claude Code")
+				assert.Contains(t, text, "msgvault agent setup")
+				assert.NotContains(t, text, "afterwards")
+				assert.Less(t, strings.Index(text, "MCP tools live"), strings.Index(text, "Agents:"))
+				assert.Less(t, strings.Index(text, "Agents:"), strings.Index(text, "Config:"))
+			case "json":
+				var report laneReport
+				require.NoError(t, json.Unmarshal(output.Bytes(), &report))
+				assert.Equal(t, []agentsetup.Row{row}, report.Agents)
+			case "error":
+				assert.Contains(t, errOutput.String(), "check agents: agent check failed\n")
+				assert.NotContains(t, output.String(), `"agents"`)
+			case "no_agents":
+				assert.Empty(t, errOutput.String())
+				assert.NotContains(t, output.String(), "Agents:")
+			}
+		})
+	}
+}
+
+func TestSetupProvidersConfiguredVisualCredentials(t *testing.T) {
+	for _, tt := range []struct {
+		name, provider, keyEnv, keyValue string
+		googleErr                        error
+		enabled                          bool
+		alreadyEnabled                   bool
+	}{
+		{name: "anonymous kit", provider: "kit", enabled: true},
+		{name: "keyed kit", provider: "kit", keyEnv: "EMBED_KEY", keyValue: "key", enabled: true},
+		{name: "missing kit key", provider: "kit", keyEnv: "EMBED_KEY"},
+		{name: "vertex credentials", provider: "vertex", enabled: true},
+		{name: "missing vertex credentials", provider: "vertex", googleErr: errors.New("missing credentials")},
+		{name: "already enabled", provider: "kit", enabled: true, alreadyEnabled: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint, model := "https://embed.example.com/v1", "model"
+			if tt.provider == "vertex" {
+				endpoint = "https://us-central1-aiplatform.googleapis.com/v1/projects/project-a/locations/us-central1/publishers/google/models"
+				model = "gemini-embedding-2"
+			}
+			content := fmt.Sprintf("[vector.multimodal]\nprovider = %q\nendpoint = %q\nmodel = %q\ndimension = 1024\napi_key_env = %q\n", tt.provider, endpoint, model, tt.keyEnv)
+			if tt.alreadyEnabled {
+				content += "enabled = true\n"
+			}
+			fixture := newSetupProvidersFixture(t, content)
+			fixture.google = func() error { return tt.googleErr }
+			if tt.keyValue != "" {
+				fixture.env[tt.keyEnv] = tt.keyValue
+			}
+			output, err := fixture.run(t, "providers", "--yes")
+			require.NoError(t, err)
+			cfg := fixture.load(t)
+			assert.Equal(t, tt.enabled, cfg.Vector.Multimodal.Enabled)
+			assert.Equal(t, tt.provider, cfg.Vector.Multimodal.Provider)
+			if tt.enabled && !tt.alreadyEnabled {
+				assert.Contains(t, output, "msgvault multimodal build --yes")
+			}
+			if tt.alreadyEnabled {
+				assert.Contains(t, output, "already enabled")
+			}
+		})
+	}
+}
+
+const serverSetupOllamaText = `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+dimension = 768
+document_prefix = "search_document: "
+query_prefix = "search_query: "
+`
+
+const serverSetupVoyagePhotos = `[vector.multimodal]
+enabled = true
+capabilities_file = "{{DIR}}/capabilities.json"
+`
+
+func serverSetupArgs(model string, dimensions int, extra ...string) []string {
+	return append([]string{"providers", "--embedding-server", "https://server.example/v1",
+		"--embedding-model", model, "--embedding-dimensions", strconv.Itoa(dimensions)}, extra...)
+}
+
+func serverSetupOptions(model string, dimensions int) setupProvidersOptions {
+	return setupProvidersOptions{embeddingServer: "https://server.example/v1", embeddingModel: model, embeddingDimensions: dimensions}
+}
+
+// serverSetupSteps records the daemon steps a server switch runs, so tests
+// can check their order without a daemon or embedding server.
+type serverSetupSteps struct {
+	calls []string
+	fail  map[string]error
+}
+
+func (s *serverSetupSteps) record(name string) error {
+	s.calls = append(s.calls, name)
+	return s.fail[name]
+}
+
+func (s *serverSetupSteps) install(deps *setupProvidersDeps) {
+	deps.restart = func(*cobra.Command, *config.Config) error { return s.record("restart") }
+	deps.personConsent = func(*cobra.Command) error { return s.record("consent") }
+	deps.textBuild = func(*cobra.Command) error { return s.record("text") }
+	deps.visualBuild = func(*cobra.Command) error { return s.record("visual") }
+}
+
+func runServerSetup(t *testing.T, deps setupProvidersDeps, input io.Reader, args ...string) (string, error) {
+	t.Helper()
+	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
+	setup := &cobra.Command{Use: "setup"}
+	setup.AddCommand(newSetupProvidersCommand(deps))
+	root.AddCommand(setup)
+	root.SetArgs(append([]string{"setup"}, args...))
+	if input == nil {
+		input = strings.NewReader("")
+	}
+	root.SetIn(input)
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	err := root.ExecuteContext(t.Context())
+	return stdout.String(), err
+}
+
+func TestEmbeddingServerPlansEachLane(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		config     string
+		manifest   []string
+		model      string
+		dimensions int
+		wantText   string
+		wantVisual string
+		reason     string
+		doc, query string
+	}{
+		{name: "gemini moves Ollama text and Voyage photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
+			manifest: []string{voyage.CapabilityQueryText, voyage.CapabilityImagePNG}, model: "gemini-embedding-2", dimensions: 1024,
+			wantText: planActionEnable, wantVisual: planActionEnable, doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "text-only model leaves photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
+			manifest: []string{voyage.CapabilityQueryText}, model: "nomic-embed-text", dimensions: 768,
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "does not embed images", doc: setupOllamaDocPrefix, query: setupOllamaQueryPrefix},
+		{name: "3072 dimensions leave photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
+			manifest: []string{voyage.CapabilityQueryText}, model: "gemini-embedding-2", dimensions: 3072,
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "1024", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "still GIF manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
+			manifest: []string{voyage.CapabilityQueryText, voyage.CapabilityImageGIFStill}, model: "gemini-embedding-2", dimensions: 1024,
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "still GIFs", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "unreadable manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
+			model: "gemini-embedding-2", dimensions: 1024,
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
+			wantText: planActionEnable, wantVisual: planActionSkip},
+		{name: "Voyage contextual text stays", config: `[vector]
+enabled = true
+[vector.embeddings]
+api_format = "voyage-contextual"
+endpoint = "https://api.voyageai.com/v1"
+model = "voyage-context-4"
+dimension = 1024
+`, model: "gemini-embedding-2", dimensions: 1024, wantText: planActionKeep, wantVisual: planActionSkip, reason: "contextual"},
+		{name: "disabled vector search stays disabled", config: "[vector]\nenabled = false\n", model: "gemini-embedding-2", dimensions: 1024,
+			wantText: planActionSkip, wantVisual: planActionSkip},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, tc.config)
+			if tc.manifest != nil {
+				f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), tc.manifest...)
+			}
+			plan := planSetupProviders(f.load(t), setupDetection{}, serverSetupOptions(tc.model, tc.dimensions), time.Now())
+			text, visualLane := plan.Lanes[0], plan.Lanes[2]
+			assert.Equal(t, tc.wantText, text.Action, text.Reason)
+			assert.Equal(t, tc.wantVisual, visualLane.Action, visualLane.Reason)
+			if tc.reason != "" {
+				assert.Contains(t, text.Reason+" | "+visualLane.Reason, tc.reason)
+			}
+			if tc.wantText == planActionEnable {
+				assert.NotContains(t, plan.Lanes[1].Reason, "custom hosted provider")
+				require.Len(t, text.edits, 1)
+				values := text.edits[0].Values
+				assert.Equal(t, "kit", values["api_format"])
+				assert.Equal(t, tc.model, values["model"])
+				assert.Equal(t, tc.dimensions, values["dimension"])
+				assert.Equal(t, tc.doc, values["document_prefix"])
+				assert.Equal(t, tc.query, values["query_prefix"])
+			}
+			if tc.wantVisual == planActionEnable {
+				require.Len(t, visualLane.edits, 1)
+				assert.Equal(t, "kit", visualLane.edits[0].Values["provider"])
+				assert.Equal(t, 1024, visualLane.edits[0].Values["dimension"])
+			}
+		})
+	}
+}
+
+func TestEmbeddingServerKeepsKeyEnvOnlyForSameOrigin(t *testing.T) {
+	f := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "https://server.example/old/v1"
+model = "nomic-embed-text"
+dimension = 768
+api_key_env = "SERVER_KEY"
+`)
+	lane := planServerText(f.load(t), serverSetupOptions("nomic-embed-text", 768))
+	assert.Equal(t, "SERVER_KEY", lane.edits[0].Values["api_key_env"])
+	assert.NotContains(t, lane.Reason, "cleared")
+	options := serverSetupOptions("nomic-embed-text", 768)
+	options.embeddingServer = "https://other.example/v1"
+	lane = planServerText(f.load(t), options)
+	assert.Empty(t, lane.edits[0].Values["api_key_env"])
+	assert.Contains(t, lane.Reason, "api_key_env SERVER_KEY is cleared")
+}
+
+func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		wantErr string
+	}{
+		{[]string{"providers", "--embedding-server", "https://server.example/v1"}, "required together"},
+		{[]string{"providers", "--embedding-server", "https://server.example/v1", "--embedding-model", "m"}, "required together"},
+		{serverSetupArgs(" ", 3), "required together"},
+		{serverSetupArgs("m", 0), "required together"},
+		{[]string{"providers", "--embedding-server", "", "--embedding-model", "", "--embedding-dimensions", "0"}, "required together"},
+		{[]string{"providers", "--embedding-server", "https://server.example/v1/embed", "--embedding-model", "m", "--embedding-dimensions", "3"}, "must be a base URL"},
+		{serverSetupArgs("m", 3, "--local-embeddings"), "none of the others can be"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			content := serverSetupOllamaText
+			f := newSetupProvidersFixture(t, content)
+			_, err := f.run(t, append(tc.args, "--yes")...)
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, content, f.readConfig(t))
+		})
+	}
+}
+
+func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
+	sameEndpoint := newSetupProvidersFixture(t, `[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "https://server.example/v1"
+model = "nomic-embed-text"
+dimension = 768
+[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+`)
+	_, err := runServerSetup(t, sameEndpoint.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
+	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+`)
+	deps := f.deps(t)
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
+	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "retention=30 days, training=allowed")
+	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--yes")...)
+	require.NoError(t, err)
+	assert.Equal(t, "30 days", f.load(t).Vector.People.RetentionPosture)
+	assert.Equal(t, "allowed", f.load(t).Vector.People.TrainingPosture)
+	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.NoError(t, err)
+	assert.Equal(t, "30 days", f.load(t).Vector.People.RetentionPosture)
+	assert.Equal(t, "allowed", f.load(t).Vector.People.TrainingPosture)
+}
+
+func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText+serverSetupVoyagePhotos)
+	f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), voyage.CapabilityQueryText, voyage.CapabilityImagePNG)
+	tokens := f.load(t).TokensDir()
+	snapshot, err := providercredentials.Read(tokens)
+	require.NoError(t, err)
+	_, err = providercredentials.Put(tokens, snapshot.ETag, providercredentials.VectorEmbeddingsID, "https://old.example/v1", "synthetic-key")
+	require.NoError(t, err)
+	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("gemini-embedding-2", 1024, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	var result setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	reasons := map[string]string{}
+	for _, lane := range result.Plan {
+		reasons[lane.Lane] = lane.Reason
+	}
+	assert.Contains(t, reasons[laneTextSearch], "https://server.example/v1/embed")
+	assert.Contains(t, reasons[laneTextSearch], "rebuilds")
+	assert.Contains(t, reasons[laneTextSearch], "semantic search is unavailable until it finishes")
+	assert.Contains(t, reasons[laneTextSearch], "stored credential for vector.embeddings will be removed")
+	assert.Contains(t, reasons[laneTextSearch], "msgvault credentials set vector.embeddings --stdin")
+	assert.Contains(t, reasons[laneVisualSearch], "https://server.example/v1/embed")
+	assert.Contains(t, reasons[laneVisualSearch], "120 seconds")
+	assert.Contains(t, reasons[laneVisualSearch], "rebuilds")
+	snapshot, err = providercredentials.Read(tokens)
+	require.NoError(t, err)
+	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
+}
+
+func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText)
+	deps := f.deps(t)
+	deps.isTerminal = func(*cobra.Command) bool { return true }
+	stdout, err := runServerSetup(t, deps, strings.NewReader("n\n"), serverSetupArgs("nomic-embed-text", 768)...)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "An unfinished build with a different recipe or scope may be retired, discarding its progress")
+	assert.Less(t, strings.Index(stdout, "discarding its progress"), strings.Index(stdout, "Enable the server lanes?"))
+}
+
+func TestEmbeddingServerRemovesStaleKeyOnlyAfterSave(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		origin     string
+		decline    bool
+		saveFails  bool
+		change     bool
+		wantStored bool
+		wantErr    string
+	}{
+		{name: "other origin removed", origin: "https://old.example/v1"},
+		{name: "server origin kept", origin: "https://server.example/v1", wantStored: true},
+		{name: "decline keeps key", origin: "https://old.example/v1", decline: true, wantStored: true},
+		{name: "failed save keeps key", origin: "https://old.example/v1", saveFails: true, wantStored: true, wantErr: "save failed"},
+		{name: "changed record is kept", origin: "https://old.example/v1", change: true, wantStored: true, wantErr: "removing stored credentials failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, serverSetupOllamaText)
+			tokens := f.load(t).TokensDir()
+			snapshot, err := providercredentials.Read(tokens)
+			require.NoError(t, err)
+			_, err = providercredentials.Put(tokens, snapshot.ETag, providercredentials.VectorEmbeddingsID, tc.origin, "synthetic-key")
+			require.NoError(t, err)
+			deps := f.deps(t)
+			steps := &serverSetupSteps{}
+			steps.install(&deps)
+			edit := deps.editConfigTables
+			deps.editConfigTables = func(etag string, edits []config.TableEdit) (config.ConfigFile, error) {
+				if tc.saveFails {
+					return config.ConfigFile{}, errors.New("save failed")
+				}
+				result, err := edit(etag, edits)
+				if tc.change {
+					current, readErr := providercredentials.Read(tokens)
+					require.NoError(t, readErr)
+					_, putErr := providercredentials.Put(tokens, current.ETag, providercredentials.VectorEmbeddingsID, tc.origin, "replacement-key")
+					require.NoError(t, putErr)
+				}
+				return result, err
+			}
+			args := serverSetupArgs("nomic-embed-text", 768)
+			var input io.Reader
+			if tc.decline {
+				f.tty = true
+				input = strings.NewReader("n\n")
+			} else {
+				args = append(args, "--yes")
+			}
+			_, err = runServerSetup(t, deps, input, args...)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Empty(t, steps.calls)
+			} else {
+				require.NoError(t, err)
+			}
+			snapshot, err = providercredentials.Read(tokens)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStored, snapshot.Stored(providercredentials.VectorEmbeddingsID))
+		})
+	}
+}
+
+func TestEmbeddingServerRunsStepsInOrder(t *testing.T) {
+	content := serverSetupOllamaText + `[vector.people]
+enabled = true
+retention_posture = "provider-declared"
+training_posture = "provider-declared"
+` + serverSetupVoyagePhotos
+	all := []string{"restart", "consent", "text", "visual"}
+	commands := map[string]string{
+		"restart": "msgvault daemon restart", "consent": "msgvault person provider consent --semantic-embeddings --yes",
+		"text": setupServerTextBuild, "visual": setupServerVisualBuild,
+	}
+	for failed := range len(all) + 1 {
+		name := "success"
+		if failed < len(all) {
+			name = all[failed] + " fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, content)
+			f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), voyage.CapabilityQueryText, voyage.CapabilityImagePNG)
+			deps := f.deps(t)
+			steps := &serverSetupSteps{fail: map[string]error{}}
+			if failed < len(all) {
+				steps.fail[all[failed]] = errors.New("step failed")
+			}
+			steps.install(&deps)
+			stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("gemini-embedding-2", 1024, "--retention-posture", "provider-declared", "--training-posture", "provider-declared", "--yes", "--json")...)
+			var result setupProvidersOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout holds one JSON document")
+			if failed == len(all) {
+				require.NoError(t, err)
+				assert.Equal(t, all, steps.calls)
+				assert.Empty(t, result.FollowUps)
+				return
+			}
+			require.ErrorContains(t, err, commands[all[failed]]+" failed")
+			assert.Contains(t, err.Error(), "run the same `msgvault setup providers` command again")
+			assert.Equal(t, all[:failed+1], steps.calls)
+			for _, step := range all[failed:] {
+				if step == "text" {
+					assert.Contains(t, result.FollowUps, setupServerTextRetry)
+				} else {
+					assert.Contains(t, result.FollowUps, commands[step])
+				}
+			}
+			if failed == 0 {
+				assert.Equal(t, commands["restart"], result.FollowUps[0])
+			}
+			for _, step := range all[:failed] {
+				assert.NotContains(t, result.FollowUps, commands[step])
+			}
+		})
+	}
+}
+
+func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
+	f := newSetupProvidersFixture(t, serverSetupOllamaText)
+	deps := f.deps(t)
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+	args := serverSetupArgs("gemini-embedding-2", 1024, "--yes")
+	_, err := runServerSetup(t, deps, nil, args...)
+	require.NoError(t, err)
+	saved := f.readConfig(t)
+	steps.calls = nil
+	_, err = runServerSetup(t, deps, nil, args...)
+	require.NoError(t, err)
+	assert.Equal(t, saved, f.readConfig(t))
+	assert.Equal(t, []string{"restart", "text"}, steps.calls)
 }

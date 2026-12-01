@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/jsonexact"
@@ -43,19 +44,20 @@ type CLIStats struct {
 type CLICacheStats = cacheops.CacheStats
 
 type CLISyncRequest struct {
-	Full         bool
-	BuildCache   bool
-	NoBuildCache bool
-	Email        string
-	SourceID     int64
-	SourceIDSet  bool
-	Query        string
-	NoResume     bool
-	Before       string
-	After        string
-	Limit        int
-	Folders      []string
-	SkipFolders  []string
+	Full          bool
+	BuildCache    bool
+	NoBuildCache  bool
+	Email         string
+	SourceID      int64
+	SourceIDSet   bool
+	Query         string
+	NoResume      bool
+	RefreshLabels bool
+	Before        string
+	After         string
+	Limit         int
+	Folders       []string
+	SkipFolders   []string
 }
 
 type CLIVerifyRequest struct {
@@ -288,10 +290,9 @@ type CLIAccount struct {
 	Type               string     `json:"type"`
 	DisplayName        string     `json:"display_name"`
 	OAuthApp           string     `json:"oauth_app,omitempty"`
+	AuthMethod         string     `json:"auth_method,omitempty"`
 	MessageCount       int64      `json:"message_count"`
 	SourceDeletedCount int64      `json:"source_deleted_count"`
-	Stale              bool       `json:"stale,omitempty"`
-	AsOf               *time.Time `json:"as_of,omitempty"`
 	LastSync           *time.Time `json:"last_sync"`
 }
 
@@ -444,21 +445,9 @@ func (c *Client) RunCLISync(
 	req CLISyncRequest,
 	output func(stream, data string) error,
 ) error {
-	if req.BuildCache || req.NoBuildCache {
-		version, err := c.APISchemaVersion(ctx)
-		if err != nil {
-			return fmt.Errorf("check daemon sync cache flags capability: %w", err)
-		}
-		if !apiSchemaVersionAtLeast(version, syncCacheFlagsMinAPISchemaVersion) {
-			return fmt.Errorf(
-				"sync cache flags require daemon API schema %s or newer (daemon reports %q); upgrade the daemon",
-				syncCacheFlagsMinAPISchemaVersion, version,
-			)
-		}
-	}
-	if req.SourceIDSet {
-		if err := c.requireSourceIDSyncCapability(ctx); err != nil {
-			return err
+	if req.RefreshLabels {
+		if !req.Full {
+			return errors.New("label refresh requires a full sync")
 		}
 	}
 	path := "/api/v1/cli/sync"
@@ -466,17 +455,18 @@ func (c *Client) RunCLISync(
 		path = "/api/v1/cli/sync-full"
 		return c.runCLIStream(ctx, path, "sync", &generated.SyncFullCLIRequestOptions{
 			Query: &generated.SyncFullCLIQuery{
-				BuildCache:   optionalBool(req.BuildCache),
-				NoBuildCache: optionalBool(req.NoBuildCache),
-				Email:        optionalString(req.Email),
-				SourceID:     optionalCLIIdentitySourceID(req.SourceID, req.SourceIDSet),
-				Query:        optionalString(req.Query),
-				Noresume:     optionalBool(req.NoResume),
-				Before:       optionalString(req.Before),
-				After:        optionalString(req.After),
-				Limit:        optionalPositiveInt64(req.Limit),
-				Folder:       req.Folders,
-				SkipFolder:   req.SkipFolders,
+				BuildCache:    optionalBool(req.BuildCache),
+				NoBuildCache:  optionalBool(req.NoBuildCache),
+				Email:         optionalString(req.Email),
+				SourceID:      optionalCLIIdentitySourceID(req.SourceID, req.SourceIDSet),
+				Query:         optionalString(req.Query),
+				Noresume:      optionalBool(req.NoResume),
+				RefreshLabels: optionalBool(req.RefreshLabels),
+				Before:        optionalString(req.Before),
+				After:         optionalString(req.After),
+				Limit:         optionalPositiveInt64(req.Limit),
+				Folder:        req.Folders,
+				SkipFolder:    req.SkipFolders,
 			},
 		}, output)
 	}
@@ -492,28 +482,6 @@ func (c *Client) RunCLISync(
 	}, output)
 }
 
-const (
-	sourceIDSyncMinAPISchemaVersion    = "2.4.0"
-	syncCacheFlagsMinAPISchemaVersion  = "2.31.0"
-	searchDeletionMinAPISchemaVersion  = "2.12.0"
-	deduplicatePlanMinAPISchemaVersion = "2.13.0"
-	repairMessageMinAPISchemaVersion   = "2.15.0"
-)
-
-func (c *Client) requireSourceIDSyncCapability(ctx context.Context) error {
-	version, err := c.APISchemaVersion(ctx)
-	if err != nil {
-		return fmt.Errorf("check daemon source-ID sync capability: %w", err)
-	}
-	if !apiSchemaVersionAtLeast(version, sourceIDSyncMinAPISchemaVersion) {
-		return fmt.Errorf(
-			"source-ID sync requires daemon API schema %s or newer (daemon reports %q)",
-			sourceIDSyncMinAPISchemaVersion, version,
-		)
-	}
-	return nil
-}
-
 // Health fetches the daemon's health and capability information.
 func (c *Client) Health(ctx context.Context) (*generated.HealthResponse, error) {
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetHealthResp, error) {
@@ -523,31 +491,6 @@ func (c *Client) Health(ctx context.Context) (*generated.HealthResponse, error) 
 		return nil, err
 	}
 	return resp.JSON200, nil
-}
-
-// APISchemaVersion fetches the daemon API schema version, or an empty string
-// when the daemon does not report one.
-func (c *Client) APISchemaVersion(ctx context.Context) (string, error) {
-	health, err := c.Health(ctx)
-	if err != nil {
-		return "", err
-	}
-	version := ""
-	if health != nil && health.APISchemaVersion != nil {
-		version = *health.APISchemaVersion
-	}
-	return version, nil
-}
-
-// SupportsAPISchemaVersion reports whether the daemon implements at least the
-// requested additive HTTP contract. Missing and malformed versions fail
-// closed, as do health-probe errors.
-func (c *Client) SupportsAPISchemaVersion(ctx context.Context, minimum string) (bool, error) {
-	version, err := c.APISchemaVersion(ctx)
-	if err != nil {
-		return false, err
-	}
-	return apiSchemaVersionAtLeast(version, minimum), nil
 }
 
 func apiSchemaVersionAtLeast(version, minimum string) bool {
@@ -620,26 +563,14 @@ func (c *Client) RunCLIRepairMessage(
 	return c.RunCLIRepairMessageWithPreflight(ctx, req, nil, output)
 }
 
-// RunCLIRepairMessageWithPreflight validates the daemon capability before
-// running the caller's credential preflight, then opens the dedicated repair
-// stream. Keeping that order inside the client prevents credential changes
-// when the selected daemon cannot execute the operation.
+// RunCLIRepairMessageWithPreflight runs the caller's credential preflight,
+// then opens the dedicated repair stream.
 func (c *Client) RunCLIRepairMessageWithPreflight(
 	ctx context.Context,
 	req generated.CLIRepairMessageRequest,
 	preflight func(context.Context) error,
 	output func(stream, data string) error,
 ) error {
-	version, err := c.APISchemaVersion(ctx)
-	if err != nil {
-		return fmt.Errorf("check daemon repair-message capability: %w", err)
-	}
-	if !apiSchemaVersionAtLeast(version, repairMessageMinAPISchemaVersion) {
-		return fmt.Errorf(
-			"repair-message requires daemon API schema %s or newer (daemon reports %q)",
-			repairMessageMinAPISchemaVersion, version,
-		)
-	}
 	if preflight != nil {
 		if err := preflight(ctx); err != nil {
 			return err
@@ -800,18 +731,6 @@ func (c *Client) CreateCLIDeletionManifest(
 	if manifest == nil {
 		return nil, errors.New("missing deletion manifest")
 	}
-	if manifest.Version == 2 {
-		version, err := c.APISchemaVersion(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("check daemon deletion manifest capability: %w", err)
-		}
-		if !apiSchemaVersionAtLeast(version, sourceIDSyncMinAPISchemaVersion) {
-			return nil, fmt.Errorf(
-				"version-2 deletion manifests require daemon API schema %s or newer (daemon reports %q)",
-				sourceIDSyncMinAPISchemaVersion, version,
-			)
-		}
-	}
 	body := cliDeletionManifestToGenerated(manifest)
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.CreateCLIDeletionManifestResp, error) {
 		return client.CreateCLIDeletionManifestWithResponse(ctx, &generated.CreateCLIDeletionManifestRequestOptions{
@@ -834,16 +753,6 @@ func (c *Client) PlanCLIDeduplicate(
 	ctx context.Context,
 	req CLIDeduplicatePlanRequest,
 ) (*CLIDeduplicatePlan, error) {
-	version, err := c.APISchemaVersion(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("check daemon deduplicate-plan capability: %w", err)
-	}
-	if !apiSchemaVersionAtLeast(version, deduplicatePlanMinAPISchemaVersion) {
-		return nil, fmt.Errorf(
-			"deduplicate planning requires daemon API schema %s or newer (daemon reports %q)",
-			deduplicatePlanMinAPISchemaVersion, version,
-		)
-	}
 	body := generated.PlanCLIDeduplicateBody{
 		Account:                    optionalString(req.Account),
 		Collection:                 optionalString(req.Collection),
@@ -958,20 +867,8 @@ func (c *Client) GetCLIStats(
 }
 
 func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISearch, error) {
-	if err := c.requireListIDCapability(ctx, search.ParseOR(req.Query), query.MessageFilter{}); err != nil {
+	if err := rejectQueryAccountScopes(search.ParseOR(req.Query)); err != nil {
 		return nil, err
-	}
-	if req.DeletionScope != "" {
-		version, err := c.APISchemaVersion(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("check daemon search deletion-scope capability: %w", err)
-		}
-		if !apiSchemaVersionAtLeast(version, searchDeletionMinAPISchemaVersion) {
-			return nil, fmt.Errorf(
-				"search deletion scope requires daemon API schema %s or newer (daemon reports %q)",
-				searchDeletionMinAPISchemaVersion, version,
-			)
-		}
 	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
@@ -1001,7 +898,7 @@ func (c *Client) GetCLIHybridSearch(
 	ctx context.Context,
 	req CLIHybridSearchRequest,
 ) (*CLIHybridSearch, error) {
-	if err := c.requireListIDCapability(ctx, search.Parse(req.Query), req.Filter); err != nil {
+	if err := rejectQueryAccountScopes(search.Parse(req.Query)); err != nil {
 		return nil, err
 	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchMessagesResp, error) {
@@ -1061,9 +958,6 @@ func (c *Client) FindSimilarMessages(
 	if err := search.ValidateAccountScopes(req.AccountScopes); err != nil {
 		return nil, err
 	}
-	if err := c.requireListIDCapability(ctx, nil, query.MessageFilter{AccountScopes: req.AccountScopes}); err != nil {
-		return nil, err
-	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.FindSimilarMessagesResp, error) {
 		return client.FindSimilarMessagesWithResponse(ctx, &generated.FindSimilarMessagesRequestOptions{
 			Query: &generated.FindSimilarMessagesQuery{
@@ -1098,9 +992,8 @@ func (c *Client) FindSimilarMessages(
 	}, nil
 }
 
-// GetCLIAccounts lists archived accounts. countsPending reports that the
-// daemon's first count refresh is still running, so every count is zero.
-func (c *Client) GetCLIAccounts(ctx context.Context) (accounts []CLIAccount, countsPending bool, err error) {
+// GetCLIAccounts lists archived accounts.
+func (c *Client) GetCLIAccounts(ctx context.Context) ([]CLIAccount, error) {
 	allowPending := func(_ context.Context, req *http.Request) error {
 		req.Header.Set(apiprotocol.AllowPendingCountsHeader, "true")
 		return nil
@@ -1109,9 +1002,9 @@ func (c *Client) GetCLIAccounts(ctx context.Context) (accounts []CLIAccount, cou
 		return client.ListCLIAccountsWithResponse(ctx, allowPending)
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return cliAccountsFromGenerated(resp.JSON200), resp.JSON200 != nil && boolValue(resp.JSON200.CountsPending), nil
+	return cliAccountsFromGenerated(resp.JSON200), nil
 }
 
 // errVirtualAccountsUnavailable means the daemon could not read a current
@@ -1700,4 +1593,31 @@ func (c *Client) messageSummariesWithURLs(ctx context.Context, messages []genera
 		result[i].WebURL = c.messageWebURL(ctx, result[i].ID)
 	}
 	return result
+}
+
+// OpenMessageExport streams msgvault-message-export/1 JSON Lines for the
+// request. The caller closes the body; a stream without the completion record
+// is truncated.
+func (c *Client) OpenMessageExport(ctx context.Context, request export.MessagesRequest) (io.ReadCloser, error) {
+	query := &generated.ExportCLIMessagesQuery{
+		Start:       request.Start.Format(time.RFC3339Nano),
+		End:         request.End.Format(time.RFC3339Nano),
+		MessageType: request.MessageTypes,
+	}
+	for _, selector := range request.Sources {
+		query.Source = append(query.Source, selector.SourceType+":"+selector.Identifier)
+	}
+	if request.PersonID != nil {
+		query.PersonID = request.PersonID
+	}
+	resp, err := c.DoGeneratedRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/messages/export",
+		&generated.ExportCLIMessagesRequestOptions{Query: query})
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer func() { _ = resp.Body.Close() }()
+		return nil, HandleErrorResponse(resp)
+	}
+	return resp.Body, nil
 }

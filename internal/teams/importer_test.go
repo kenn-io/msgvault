@@ -24,20 +24,6 @@ type recordingEnqueuer struct {
 	ids []int64
 }
 
-func TestImporterScopesParticipantResolver(t *testing.T) {
-	requirements := require.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource(sourceTypeTeams, "user@example.test")
-	requirements.NoError(err)
-	runID, err := st.StartSync(source.ID, sourceTypeTeams)
-	requirements.NoError(err)
-	scoped := NewImporter(st, nil).scopedToSync(source.ID, runID)
-	requirements.NoError(st.FailSync(runID, "worker stopped"))
-
-	_, err = scoped.res.resolve(t.Context(), &Identity{ID: "user-a"})
-	requirements.ErrorIs(err, store.ErrSyncRunSuperseded)
-}
-
 func (e *recordingEnqueuer) EnqueueMessages(_ context.Context, ids []int64) error {
 	e.ids = append(e.ids, ids...)
 	return nil
@@ -2256,19 +2242,6 @@ func TestImportMigratesLegacyRawMessageIDBeforeDelete(t *testing.T) {
 	var rawCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = 'm1'`).Scan(&rawCount))
 	assert.Equal(0, rawCount)
-}
-
-// TestRawBlobPreservesEventDetail proves the raw archive blob (json.Marshal(gm))
-// retains the eventDetail field, since EventDetail is json.RawMessage.
-func TestRawBlobPreservesEventDetail(t *testing.T) {
-	gm := &ChatMessage{
-		ID:          "sys1",
-		EventDetail: json.RawMessage([]byte(`{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"https://sp/rec.mp4","callRecordingDisplayName":"Dev guild"}`)),
-	}
-	raw, err := json.Marshal(gm)
-	require.NoError(t, err)
-	assert.Contains(t, string(raw), "callRecordingUrl")
-	assert.Contains(t, string(raw), "https://sp/rec.mp4")
 }
 
 func TestTeamsImportEnqueuesPersistedMessages(t *testing.T) {

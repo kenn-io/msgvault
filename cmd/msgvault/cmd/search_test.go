@@ -168,6 +168,7 @@ func resetSearchFlags() {
 	searchJSON = false
 	searchMode = "fts"
 	searchExplain = false
+	searchIncludeCold = false
 	searchDeletionScope = "active"
 	searchMessageTypes = nil
 	// Cobra remembers per-flag `Changed` state on the global searchCmd
@@ -317,8 +318,9 @@ func TestSearchCmd_MessageTypeFlagAcceptsImportedTypes(t *testing.T) {
 		return root.Execute()
 	}
 
-	require.NoError(run("feed_item"), "an imported type should be forwarded")
-	assert.Equal("feed_item", gotType, "message_type query")
+	// A type no list in msgvault knows: imports choose their own.
+	require.NoError(run("bookmark"), "an imported type should be forwarded")
+	assert.Equal("bookmark", gotType, "message_type query")
 
 	gotType = ""
 	err := run("Feed-Item")

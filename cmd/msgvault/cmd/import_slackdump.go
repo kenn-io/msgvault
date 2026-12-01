@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/slack"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 type slackdumpCLIOptions struct {
@@ -76,6 +74,9 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		return err
 	}
 	defer cleanup()
+	if _, err := st.ConfigureConversationPolicy(cmd.Context(), cfg.ConversationPolicySettings(), time.Now()); err != nil {
+		return err
+	}
 
 	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Slackdump import...")
 	defer stop()
@@ -94,6 +95,10 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 	if summary != nil {
 		postImportErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
 	}
+	// Default identity selection may have just confirmed a self participant.
+	// Drain its activity hints before publishing the refreshed archive cache.
+	_, policyErr := st.ConfigureConversationPolicy(context.WithoutCancel(ctx), cfg.ConversationPolicySettings(), time.Now())
+	postImportErr = errors.Join(postImportErr, policyErr)
 	if importErr != nil {
 		if ctx.Err() != nil {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run the command to import the export again.")
@@ -119,38 +124,6 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:        %d\n", summary.Errors)
 	}
 	return rebuildCacheAfterWrite(ctx, dbPath, state)
-}
-
-func runExportPostImportMigrations(ctx context.Context, out io.Writer, st *store.Store, sourceID int64, noDefaultIdentity bool, state *invocation) error {
-	if sourceID == 0 {
-		return nil
-	}
-	if state == nil || state.logger == nil {
-		return errors.New("invocation state is required")
-	}
-	// An interrupted import has already created the source and committed
-	// messages, so the identity and migration steps run on an uncancelled
-	// context.
-	ctx = context.WithoutCancel(ctx)
-	var identityErr error
-	if !noDefaultIdentity {
-		source, err := st.GetSourceByIDContext(ctx, sourceID)
-		if err != nil {
-			identityErr = fmt.Errorf("read import source: %w", err)
-		} else {
-			confirmDefaultIdentity(
-				ctx,
-				out, st, source.ID,
-				source.Identifier, source.Identifier, "account-identifier",
-				state.logger,
-			)
-		}
-	}
-	migrationErr := runPostSourceCreateMigrationsForInvocation(ctx, st, state)
-	if migrationErr != nil {
-		migrationErr = fmt.Errorf("post-source-create migrations: %w", migrationErr)
-	}
-	return errors.Join(identityErr, migrationErr)
 }
 
 func resolveSlackdumpMediaPolicy(teamID string, overrideMB int64, cfg *config.Config) attachmentpolicy.Policy {

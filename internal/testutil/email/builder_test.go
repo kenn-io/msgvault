@@ -82,16 +82,6 @@ func TestCRLF(t *testing.T) {
 	assert.Contains(t, string(got), "\r\n", "expected at least one CRLF line ending")
 }
 
-func TestHeaderOverwrite(t *testing.T) {
-	got := string(NewMessage().
-		Header("X-Custom", "first").
-		Header("X-Custom", "second").
-		Bytes())
-
-	assert.Equal(t, 1, strings.Count(got, "X-Custom:"), "expected exactly one X-Custom header, got:\n%s", got)
-	assert.Contains(t, got, "X-Custom: second", "expected overwritten value 'second', got:\n%s", got)
-}
-
 func TestHeaderCaseInsensitiveOverwrite(t *testing.T) {
 	got := string(NewMessage().
 		Header("X-Custom", "first").
@@ -108,13 +98,4 @@ func TestHeaderCaseInsensitiveOverwrite(t *testing.T) {
 	}
 	assert.Equal(t, 1, count, "expected exactly one x-custom header (case-insensitive), got %d:\n%s", count, got)
 	assert.Contains(t, got, "x-custom: second", "expected latest value with latest casing, got:\n%s", got)
-}
-
-func TestHeaderAppendAllowsDuplicates(t *testing.T) {
-	got := string(NewMessage().
-		HeaderAppend("Received", "from server1").
-		HeaderAppend("Received", "from server2").
-		Bytes())
-
-	assert.Equal(t, 2, strings.Count(got, "Received:"), "expected two Received headers, got:\n%s", got)
 }

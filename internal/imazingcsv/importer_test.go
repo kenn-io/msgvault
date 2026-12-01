@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -665,6 +666,74 @@ func TestImporterWildcardDuplicatePreservesForcedMatch(t *testing.T) {
 	wildcardID := findArchivedEvidence(t, updated, "", "").messageID
 	assert.Equal(readID, wildcardID)
 	assert.Equal(1, messageLabelCount(t, st, wildcardID, labelID))
+}
+
+func TestReconcileDuplicateOccurrencesSuccessiveWildcardClaims(t *testing.T) {
+	const base = "duplicate-group"
+	existing := make(map[string]store.MessageMetadataRecord)
+	for i, metadata := range []string{
+		`{"status":"Delivered","delivered_date":"d1","read_date":"r1"}`,
+		`{"status":"Delivered","delivered_date":"d2","read_date":"r2"}`,
+		`{"status":"Read","delivered_date":"d2","read_date":"r3"}`,
+	} {
+		existing[duplicateOccurrenceID(base, i)] = store.MessageMetadataRecord{
+			Metadata: sql.NullString{String: metadata, Valid: true},
+		}
+	}
+	// The first row can only claim occurrence 0. That leaves occurrence 1
+	// for the second row, whose claim leaves occurrence 2 for the third.
+	rows := []Row{{ReadDate: "r1"}, {Status: "Delivered"}, {DeliveredDate: "d2"}}
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			plans := make([]*plannedMessage, len(order))
+			for i, occurrence := range order {
+				plans[i] = &plannedMessage{row: rows[occurrence]}
+			}
+			reconcileDuplicateOccurrences(base, plans, existing)
+			for i, occurrence := range order {
+				assert.Equal(t, duplicateOccurrenceID(base, occurrence), plans[i].sourceMessageID)
+			}
+		})
+	}
+	t.Run("claim creates competition", func(t *testing.T) {
+		archived := map[string]store.MessageMetadataRecord{
+			duplicateOccurrenceID(base, 0): existing[duplicateOccurrenceID(base, 0)],
+			duplicateOccurrenceID(base, 1): existing[duplicateOccurrenceID(base, 1)],
+		}
+		plans := []*plannedMessage{
+			{row: Row{DeliveredDate: "d1"}},
+			{row: Row{}},
+			{row: Row{DeliveredDate: "d2"}},
+		}
+		reconcileDuplicateOccurrences(base, plans, archived)
+		// Claiming occurrence 0 leaves the wildcard and the last row
+		// competing for occurrence 1, so both receive new IDs.
+		for i, occurrence := range []int{0, 2, 3} {
+			assert.Equal(t, duplicateOccurrenceID(base, occurrence), plans[i].sourceMessageID)
+		}
+	})
+}
+
+// BenchmarkReconcileDuplicateOccurrencesOmittedStatus measures matching without a timing threshold.
+func BenchmarkReconcileDuplicateOccurrencesOmittedStatus(b *testing.B) {
+	const base = "duplicate-group"
+	const count = 1000
+	plans := make([]*plannedMessage, count)
+	existing := make(map[string]store.MessageMetadataRecord, count)
+	for i := range plans {
+		delivered := fmt.Sprintf("delivery-%04d", i)
+		plans[i] = &plannedMessage{row: Row{DeliveredDate: delivered, Text: "ping"}}
+		existing[duplicateOccurrenceID(base, i)] = store.MessageMetadataRecord{
+			Metadata: sql.NullString{Valid: true, String: fmt.Sprintf(`{"status":"Delivered","delivered_date":%q,"text":"ping"}`, delivered)},
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		reconcileDuplicateOccurrences(base, plans, existing)
+	}
+	for i, plan := range plans {
+		require.Equal(b, duplicateOccurrenceID(base, i), plan.sourceMessageID)
+	}
 }
 
 func TestImporterCompetingDuplicateRows(t *testing.T) {

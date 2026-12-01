@@ -264,13 +264,13 @@ function Initialize-Arm64DuckDB {
         [string]$CompilerDirectory
     )
 
-    # duckdb-go v2.20000.0 uses DuckDB 2.0.0. Keep the native library pins
+    # duckdb-go v2.20001.0 uses DuckDB 2.0.1. Keep the native library pins
     # aligned with the Go binding version checked below.
-    $duckdbVersion = '2.0.0'
-    $duckdbCommit = 'd54cbbe3df17e8e5ce68312f483b4155836112aa'
+    $duckdbVersion = '2.0.1'
+    $duckdbCommit = '8d78114e90a53823803660bf821f6073ac87da8c'
     $duckdbGoVersion = (Invoke-Checked go list -m -f '{{.Version}}' github.com/duckdb/duckdb-go/v2 | Out-String).Trim()
-    if ($duckdbGoVersion -ne 'v2.20000.0') {
-        throw "scripts/build.ps1 expects duckdb-go v2.20000.0, but go.mod uses $duckdbGoVersion. Update the pinned DuckDB version and commit before building."
+    if ($duckdbGoVersion -ne 'v2.20001.0') {
+        throw "scripts/build.ps1 expects duckdb-go v2.20001.0, but go.mod uses $duckdbGoVersion. Update the pinned DuckDB version and commit before building."
     }
     $source = Join-Path $CacheRoot "duckdb-$duckdbVersion"
     $build = Join-Path $source 'build\windows-arm64-static'
@@ -470,7 +470,7 @@ The MinGW-w64 compiler was not found. Install MSYS2, then run:
 
     $version = (& git describe --tags --always --dirty 2>$null | Out-String).Trim()
     if (-not $version) { $version = 'dev' }
-    $commit = (& git rev-parse --short HEAD 2>$null | Out-String).Trim()
+    $commit = (& git rev-parse HEAD 2>$null | Out-String).Trim()
     if (-not $commit) { $commit = 'unknown' }
     $buildDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 

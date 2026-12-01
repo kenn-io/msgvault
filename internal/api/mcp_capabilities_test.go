@@ -50,6 +50,16 @@ func TestMCPCapabilitiesRequiresOwner(t *testing.T) {
 	assertions.Equal("/api/v1/sources/status", routes["listSourceStatus"].Path)
 	assertions.Equal(http.MethodGet, routes["listSourceStatus"].Method)
 	assertions.Contains(routes["listSourceStatus"].QueryParameters, "source_type")
+	for _, tc := range []struct{ id, path string }{
+		{"getOperationStatus", "/api/v1/operations/status"},
+		{"listOperationRuns", "/api/v1/operations/runs"},
+		{"getOperationRun", "/api/v1/operations/runs/{id}"},
+	} {
+		requirements.Contains(routes, tc.id)
+		assertions.Equal(http.MethodGet, routes[tc.id].Method)
+		assertions.Equal(tc.path, routes[tc.id].Path)
+	}
+	assertions.ElementsMatch([]string{"kind", "lane", "state", "started_from", "started_before", "limit", "cursor"}, routes["listOperationRuns"].QueryParameters)
 	assertions.NotContains(routes, "issueAgentToken")
 	assertions.NotContains(routes, "savePeopleProviderAPIKey")
 	delegated := read(false, true)
@@ -58,7 +68,7 @@ func TestMCPCapabilitiesRequiresOwner(t *testing.T) {
 	assertions.NotContains(delegated.Body.String(), agentTokenTestAPIKey)
 }
 
-func TestMCPCapabilitiesDescribeRealRoutes(t *testing.T) {
+func TestMCPCapabilitiesDescribeRealOperationRoutes(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Logger: testLogger()})
@@ -72,8 +82,15 @@ func TestMCPCapabilitiesDescribeRealRoutes(t *testing.T) {
 		routes[route.OperationID] = route
 	}
 	for _, tc := range []struct{ id, method, path string }{
+		{"getPersonStructuredProfile", http.MethodGet, "/api/v1/people/{id}/profile"},
+		{"patchPersonStructuredProfile", http.MethodPatch, "/api/v1/people/{id}/profile"},
+		{"getPersonProfileHistory", http.MethodGet, "/api/v1/people/{id}/profile/history"},
+		{"getPersonProfileMediaContent", http.MethodGet, "/api/v1/people/{id}/profile/media/{media_id}/content"},
+		{"runCLI", http.MethodPost, "/api/v1/cli/run"},
 		{"listChangedMessages", http.MethodGet, "/api/v1/messages/changes"},
 		{"listLoops", http.MethodGet, "/api/v1/loops"},
+		{"listDeletions", http.MethodGet, "/api/v1/deletions"},
+		{"getDeletion", http.MethodGet, "/api/v1/deletions/{id}"},
 		{"markLoopDone", http.MethodPost, "/api/v1/loops/{message_id}/done"},
 		{"snoozeLoop", http.MethodPost, "/api/v1/loops/{message_id}/snooze"},
 		{"reopenLoop", http.MethodPost, "/api/v1/loops/{message_id}/reopen"},
@@ -82,6 +99,9 @@ func TestMCPCapabilitiesDescribeRealRoutes(t *testing.T) {
 		assertions.Equal(tc.method, routes[tc.id].Method)
 		assertions.Equal(tc.path, routes[tc.id].Path)
 	}
+	assertions.ElementsMatch([]string{"names", "contact_points", "addresses", "dates", "categories", "media"}, routes["patchPersonStructuredProfile"].RequestProperties)
+	assertions.Contains(routes["listDeletions"].QueryParameters, "status")
+	assertions.Contains(routes["runCLI"].RequestProperties, "args")
 	assertions.ElementsMatch([]string{"limit", "person_id"}, routes["listLoops"].QueryParameters)
 	for _, param := range []string{"person_id", "source_id", "conversation_id", "incoming_only"} {
 		assertions.Contains(routes["listChangedMessages"].QueryParameters, param)

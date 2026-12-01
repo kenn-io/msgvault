@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -42,7 +43,7 @@ func TestNativeMCPBridge(t *testing.T) {
 			switch r.Method + " " + r.URL.Path {
 			case "GET /api/v1/cli/accounts":
 				assert.Equal("true", r.Header.Get(apiprotocol.AllowPendingCountsHeader))
-				_, err := io.WriteString(w, `{"accounts":[],"counts_pending":true}`)
+				_, err := io.WriteString(w, `{"accounts":[]}`)
 				assert.NoError(err)
 			case "DELETE /api/v1/saved-views/42":
 				assert.NotEmpty(r.Header.Get("If-Match"))
@@ -57,9 +58,8 @@ func TestNativeMCPBridge(t *testing.T) {
 		client, err := newDaemonCLIClient(ctx, daemonclient.Config{URL: nativeMCPOrigin, APIKey: "owner", AllowInsecure: true, HTTPClient: &http.Client{Transport: transport}})
 		require.NoError(err)
 		defer func() { require.NoError(client.Close()) }()
-		_, pending, err := client.GetCLIAccounts(ctx)
+		_, err = client.GetCLIAccounts(ctx)
 		require.NoError(err)
-		assert.True(pending)
 		require.NoError(client.DeleteSavedView(ctx, 42, 1))
 		_, err = client.GetKataIssueContext(ctx, "project#abcd", generated.GetKataIssueContextQuery{})
 		require.NoError(err)
@@ -470,4 +470,37 @@ func TestNativeMCPStartup(t *testing.T) {
 			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		})
 	})
+}
+
+func TestNativeDaemonMCPEventsOverModernHTTP(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	cfg := &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", BindAddr: "127.0.0.1"}, MCPEvents: config.MCPEventsConfig{Enabled: true}}
+	server := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, MCPEvents: &mcpevents.Service{Store: st, TokensDir: cfg.TokensDir(), Enabled: true}, Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(func() { _ = server.Shutdown(context.WithoutCancel(t.Context())) })
+	cmd := &cobra.Command{Use: "serve"}
+	addServeConfigFlags(cmd)
+	require.NoError(t, cmd.Flags().Set("mcp-allow-writes", "true"))
+	require.NoError(t, installServeMCP(t.Context(), cmd, server, &invocation{cfg: cfg}))
+	body := `{"jsonrpc":"2.0","id":1,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
+	for _, tc := range []struct {
+		path   string
+		status int
+		want   string
+	}{
+		{"/mcp", http.StatusNotFound, `"code":-32601`},
+		{"/mcp/writes", http.StatusOK, `"msgvault.messages.changed"`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer owner")
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Accept", "application/json, text/event-stream")
+			r.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+			r.Header.Set("Mcp-Method", "events/list")
+			w := httptest.NewRecorder()
+			server.Router().ServeHTTP(w, r)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.want)
+		})
+	}
 }

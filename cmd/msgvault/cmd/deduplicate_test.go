@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/dedup"
+	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -801,24 +802,31 @@ func newDeduplicateRoutingTestCommand() *cobra.Command {
 }
 
 func TestDeduplicateAccountResolutionExcludesCalendarSources(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f, accountID, _ := setupScopeFixture(t)
-
-	cal, err := f.Store.GetOrCreateSource(sourceTypeCalendar, accountID+"/primary")
-	require.NoError(err, "GetOrCreateSource calendar")
-	cfg, err := json.Marshal(map[string]string{
-		"account_email": accountID,
-		"calendar_id":   "primary",
-	})
-	require.NoError(err, "marshal sync_config")
-	require.NoError(f.Store.UpdateSourceSyncConfig(t.Context(), cal.ID, string(cfg)), "UpdateSourceSyncConfig")
-
-	scope, err := ResolveEmailAccountFlag(t.Context(), f.Store, accountID)
-	require.NoError(err)
-
-	assert.ElementsMatch([]int64{f.Source.ID}, scope.SourceIDs())
-	assert.NotContains(scope.SourceIDs(), cal.ID, "dedup account scope must not include Calendar sources")
+	for _, tc := range []struct {
+		sourceType, suffix string
+		sharedDisplayName  bool
+	}{
+		{sourceTypeCalendar, "/primary", true},
+		{sourceTypeICS, "", false},
+	} {
+		t.Run(tc.sourceType, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			f, accountID, _ := setupScopeFixture(t)
+			calendar, err := f.Store.GetOrCreateSource(tc.sourceType, accountID+tc.suffix)
+			require.NoError(err)
+			selector := accountID
+			if tc.sharedDisplayName {
+				selector = "Shared"
+				require.NoError(f.Store.UpdateSourceDisplayName(f.Source.ID, selector))
+				require.NoError(f.Store.UpdateSourceDisplayName(calendar.ID, selector))
+			}
+			scope, err := ResolveEmailAccountFlag(t.Context(), f.Store, selector)
+			require.NoError(err)
+			assert.ElementsMatch([]int64{f.Source.ID}, scope.SourceIDs())
+			assert.NotContains(scope.SourceIDs(), calendar.ID)
+		})
+	}
 }
 
 // TestDeduplicateCollectionResolution_MultiSource confirms SourceIDs expands
@@ -859,6 +867,15 @@ func TestResolveDeduplicateScopeNonEmailCollectionReturnsInvalidError(t *testing
 	require.Error(err, "expected non-email collection to be rejected")
 	assert.Equal(opserr.KindInvalid, opserr.KindOf(err), "error kind")
 	assert.Contains(err.Error(), `--collection "calendars" has no member accounts`, "error message")
+}
+
+func TestResolveDeduplicateScopeRejectsMicrosoftCalendarSource(t *testing.T) {
+	f := storetest.New(t)
+	calendarSource, err := f.Store.GetOrCreateSource(mscalendar.SourceType, "me@example.com/cal-1")
+	require.NoError(t, err)
+
+	_, err = resolveDeduplicateScope(t.Context(), f.Store, deduplicateScopeRequest{SourceID: calendarSource.ID})
+	assert.Equal(t, opserr.KindInvalid, opserr.KindOf(err), "a calendar is not an email account")
 }
 
 // TestPrintAccumulatedUndoHint asserts the helper's behavior:

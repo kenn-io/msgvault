@@ -34,6 +34,8 @@ type BeginGoogleCardDAVAuthorizationBody = CardDAVGoogleAuthorizeRequest
 
 type CompleteGoogleCardDAVAuthorizationBody = CardDAVGoogleCallbackRequest
 
+type ReconcileCardDAVParticipantBindingsBody = CardDAVParticipantBindingOptions
+
 type ApproveCardDAVPublicationBody = CardDAVPublicationApprovalRequest
 
 type SyncCardDAVBody = CardDAVSyncRequest
@@ -142,9 +144,13 @@ type LinkKataEvidenceBody = KataEvidenceLinkRequest
 
 type SnoozeLoopBody = SnoozeLoopRequest
 
+type McpEventsSubscribeBody = MCPEventsSubscribeRequest
+
 type ListMeetingActionItemsBody = MeetingActionsRequest
 
 type GetMeetingContextBody = MeetingContextRequest
+
+type DecideMeetingLinkBody = MeetingDecisionRequest
 
 type GetMeetingMetricsBody = MeetingMetricsRequest
 
@@ -175,6 +181,8 @@ type GetParticipantContextSummaryBody = ExploreHTTPRequest
 type GetParticipantTimelineBody = ExploreHTTPRequest
 
 type CreatePersonBody = CreatePersonRequest
+
+type CreateStandalonePersonBody = PersonCreateInput
 
 type SearchPeopleBody = PersonSearchRequest
 

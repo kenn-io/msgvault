@@ -113,9 +113,12 @@ func TestFullImportProgressAcrossMidPagePauses(t *testing.T) {
 				var cancel context.CancelCauseFunc
 				calls := 0
 
-				// Interrupt the second row after its message commit, leaving its
-				// failed conversation maintenance retriable on the next pass.
-				_, err = st.DB().Exec(`CREATE TRIGGER synthetic_full_scan_pause BEFORE UPDATE OF message_count ON conversations BEGIN SELECT CASE WHEN synthetic_full_scan_pause() = 1 THEN (WITH RECURSIVE steps(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM steps WHERE x < 1000000000) SELECT SUM(x) FROM steps) ELSE 0 END; END`)
+				// Mark denormalized conversation stats stale so each row's post-commit
+				// maintenance performs a real update and the trigger interrupts the
+				// second row, leaving its maintenance retriable on the next pass.
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET message_count = 0`)
+				require.NoError(err)
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER synthetic_full_scan_pause BEFORE UPDATE OF message_count ON conversations BEGIN SELECT CASE WHEN synthetic_full_scan_pause() = 1 THEN (WITH RECURSIVE steps(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM steps WHERE x < 1000000000) SELECT SUM(x) FROM steps) ELSE 0 END; END`)
 				require.NoError(err)
 				for pass := range passes {
 					calls = 0

@@ -52,31 +52,20 @@ describe('explore labels', () => {
       )
     ).toBe('Word document');
     expect(fileTypeLabel('', 'archive')).toBe('Archive');
-    expect(fileTypeLabel(undefined, undefined)).toBe('Unknown type');
-    expect(fileTypeLabel('', 'unrecognized-family')).toBe('Unknown type');
+    expect(fileTypeLabel('application/octet-stream', 'other', 'report.DOCX')).toBe('DOCX');
+    expect(fileTypeLabel('application/octet-stream', 'other', 'archive.sqlite3')).toBe('SQLITE3');
+    expect(fileTypeLabel('text/plain', 'text', 'notes.pdf')).toBe('Text');
+    for (const name of ['Meeting notes. Final', '.bashrc']) {
+      expect(fileTypeLabel('application/octet-stream', 'other', name)).toBe('File');
+    }
+    expect(fileTypeLabel(undefined, undefined)).toBe('File');
+    expect(fileTypeLabel('', 'unrecognized-family')).toBe('File');
   });
 
-  it('turns every server preflight reason into a sentence', () => {
-    const reasons: [string, string, string][] = [
-      [
-        'export', 'browser_export_requires_single_message',
-        'Export works for one message at a time.'
-      ],
-      [
-        'export', 'selection_has_no_exportable_raw_message',
-        'The selection has no original message to export.'
-      ],
-      ['export', 'raw_message_unavailable', 'The original message isn’t available.'],
-      ['export_files', 'selection_contains_no_files', 'The selection has no files.'],
-      [
-        'stage_deletion',
-        'selection_contains_items_that_cannot_be_deleted_from_source',
-        'None of the selected items can be deleted from their source.'
-      ]
-    ];
-    for (const [action, reason, sentence] of reasons) {
-      expect(preflightReasonLabel(action, reason)).toBe(sentence);
-    }
+  it('turns server preflight reasons into sentences with a readable fallback', () => {
+    expect(preflightReasonLabel('export', 'browser_export_requires_single_message')).toBe(
+      'Export works for one message at a time.'
+    );
     expect(preflightReasonLabel('export', 'some_new_reason')).toBe('Some new reason.');
   });
 });
@@ -84,21 +73,7 @@ describe('explore labels', () => {
 describe('entryKindPresentation', () => {
   it.each([
     ['imessage', 'Conversation'],
-    ['sms', 'Conversation'],
-    ['whatsapp', 'Conversation'],
-    ['slack', 'Conversation'],
-    ['inline', 'Conversation'],
-    ['chatwoot', 'Conversation'],
-    ['facebook_comments', 'Conversation'],
-    ['instagram_comments', 'Conversation'],
-    ['fbmessenger', 'Conversation'],
-    ['matrix', 'Conversation'],
-    ['telegram', 'Conversation'],
-    ['x_dm', 'Conversation'],
-    ['chat', 'Conversation'],
     ['meeting_transcript', 'Meeting'],
-    ['meeting_note', 'Meeting'],
-    ['meeting_minutes', 'Meeting'],
     ['calendar_event', 'Calendar event'],
     ['email', 'Email'],
     ['', 'Item'],

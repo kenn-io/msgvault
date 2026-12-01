@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -220,7 +221,7 @@ func (d *loggedDB) BeginTx(
 	if err != nil {
 		return nil, err
 	}
-	return &loggedTx{Tx: tx, rebind: d.rebind}, nil
+	return &loggedTx{Tx: tx, rebind: d.rebind, ctx: ctx}, nil
 }
 
 // loggedTx mirrors loggedDB for *sql.Tx: it embeds the raw
@@ -229,13 +230,39 @@ func (d *loggedDB) BeginTx(
 type loggedTx struct {
 	*sql.Tx
 
+	// manualConn is set only for a genuine manual-BEGIN transaction. Its owner
+	// retains sole responsibility for COMMIT/ROLLBACK and closing the connection.
+	manualConn *sql.Conn
+
 	rebind func(string) string
+	// ctx is the context BeginTx received; Commit does its own database work
+	// under it.
+	ctx context.Context
 	// attribution records the locks withAttributionTxContext took before the
 	// sync fence; nil for every other transaction.
 	attribution *attributionLockState
+	// isolateJoinedCalls runs each store call that joins this transaction in
+	// its own savepoint. PostgreSQL aborts the whole transaction on any failed
+	// statement, while SQLite needs to roll back earlier writes in a failed call.
+	isolateJoinedCalls bool
+	// accountCatalogChanged is set when this transaction wrote account
+	// attribution; Commit then bumps the catalog revision once.
+	accountCatalogChanged bool
 
 	// Set only after this transaction successfully fences a running sync run.
 	syncGenerationFenced bool
+
+	// conversationPolicyShared is set when this transaction holds the shared
+	// conversation policy fence until it ends, so nested writes reuse it.
+	conversationPolicyShared bool
+}
+
+// callerTransaction never opens a connection or changes transaction ownership.
+func (t *loggedTx) callerTransaction() ConversationPolicyTx {
+	if t.manualConn != nil {
+		return t.manualConn
+	}
+	return t.Tx
 }
 
 // Exec rebinds before delegating. Transaction-scoped queries are
@@ -247,11 +274,36 @@ func (t *loggedTx) Exec(
 	return t.ExecContext(context.Background(), query, args...)
 }
 
+// inSavepoint runs fn in a savepoint when the transaction isolates joined
+// calls, rolling fn's writes back if it fails, and runs fn directly otherwise.
+func (t *loggedTx) inSavepoint(ctx context.Context, fn func() error) error {
+	if !t.isolateJoinedCalls {
+		return fn()
+	}
+	if _, err := t.Tx.ExecContext(ctx, `SAVEPOINT msgvault_call`); err != nil {
+		return fmt.Errorf("open call savepoint: %w", err)
+	}
+	if err := fn(); err != nil {
+		if _, rbErr := t.Tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO SAVEPOINT msgvault_call`); rbErr != nil {
+			if errors.Is(rbErr, sql.ErrTxDone) && t.ctx.Err() != nil {
+				return err
+			}
+			return errors.Join(err, fmt.Errorf("roll back call savepoint: %w", rbErr))
+		}
+		_, _ = t.Tx.ExecContext(context.WithoutCancel(ctx), `RELEASE SAVEPOINT msgvault_call`)
+		return err
+	}
+	if _, err := t.Tx.ExecContext(ctx, `RELEASE SAVEPOINT msgvault_call`); err != nil {
+		return fmt.Errorf("release call savepoint: %w", err)
+	}
+	return nil
+}
+
 // ExecContext rebinds before delegating.
 func (t *loggedTx) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {
-	return t.Tx.ExecContext(ctx, t.rebind(query), args...)
+	return t.callerTransaction().ExecContext(ctx, t.rebind(query), args...)
 }
 
 // Query rebinds and returns *loggedRows so transactional
@@ -271,7 +323,7 @@ func (t *loggedTx) QueryContext(
 	query = t.rebind(query)
 	reqID := RequestIDFromContext(ctx)
 	start := time.Now()
-	rows, err := t.Tx.QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
+	rows, err := t.callerTransaction().QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
 	if err != nil {
 		logStmtWith("query", reqID, query, args, err, time.Since(start))
 		return nil, err
@@ -296,7 +348,7 @@ func (t *loggedTx) QueryRow(
 func (t *loggedTx) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	return t.Tx.QueryRowContext(ctx, t.rebind(query), args...)
+	return t.callerTransaction().QueryRowContext(ctx, t.rebind(query), args...)
 }
 
 // loggedRows wraps *sql.Rows so the timing log emitted for a

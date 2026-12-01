@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/mattn/go-isatty"
@@ -42,43 +44,136 @@ func runSyncFullHTTP(cmd *cobra.Command, args []string) error {
 	if flagErr != nil {
 		return usageErr(cmd, flagErr)
 	}
-	selector, _, err := syncSourceSelector(cmd, args)
+	selector, selectorSet, err := syncSourceSelector(cmd, args)
 	if err != nil {
 		return usageErr(cmd, err)
 	}
+	if syncRefreshLabels && !selectorSet {
+		return usageErr(cmd, errors.New("--refresh-labels requires one explicit Gmail account or --source-id"))
+	}
 	req := daemonclient.CLISyncRequest{
-		BuildCache:   force,
-		NoBuildCache: skip,
-		Full:         true,
-		Query:        syncQuery,
-		NoResume:     syncNoResume,
-		Before:       syncBefore,
-		After:        syncAfter,
-		Limit:        syncLimit,
-		Folders:      parseFolderFilter(syncFolders),
-		SkipFolders:  parseFolderFilter(syncSkipFolders),
-		SourceID:     selector.SourceID,
-		SourceIDSet:  selector.SourceIDSet,
+		BuildCache:    force,
+		NoBuildCache:  skip,
+		Full:          true,
+		Query:         syncQuery,
+		NoResume:      syncNoResume,
+		RefreshLabels: syncRefreshLabels,
+		Before:        syncBefore,
+		After:         syncAfter,
+		Limit:         syncLimit,
+		Folders:       parseFolderFilter(syncFolders),
+		SkipFolders:   parseFolderFilter(syncSkipFolders),
+		SourceID:      selector.SourceID,
+		SourceIDSet:   selector.SourceIDSet,
 	}
 	if len(args) == 1 {
 		req.Email = selector.Account
 	}
-	return runSyncHTTP(cmd, req)
-}
-
-func runSyncHTTP(cmd *cobra.Command, req daemonclient.CLISyncRequest) error {
-	st, info, err := OpenHTTPStore(cmd.Context())
+	resume, err := syncResumeCommand(cmd, args)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = st.Close() }()
+	return runSyncFullWithHint(cmd, resume, req.NoResume, func() (bool, error) {
+		return runSyncHTTPWithOutcome(cmd, req)
+	})
+}
 
-	if err := preflightReauth(cmd.Context(), buildSyncPreflight(st, info, invocationFromCommand(cmd)), req.Email, req.SourceID); err != nil {
+func runSyncFullWithHint(cmd *cobra.Command, resume string, noResume bool, run func() (bool, error)) error {
+	interrupted, err := run()
+	if !interrupted && !errors.Is(err, context.Canceled) {
 		return err
 	}
+	var writeErr error
+	if detail := syncInterruptionDetails(err); detail != "" {
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), detail); err != nil {
+			writeErr = fmt.Errorf("write sync error: %w", err)
+		}
+	}
+	if interrupted {
+		err = errors.Join(ErrSyncInterrupted, err)
+	}
+	cmd.SilenceErrors = true
+	if noResume {
+		explanation := "With --noresume, the sync starts over and skips already-imported messages."
+		if syncRefreshLabels {
+			explanation = "With --noresume, the sync starts over and refreshes archived labels again."
+		}
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), explanation); err != nil {
+			writeErr = errors.Join(writeErr, fmt.Errorf("write sync restart explanation: %w", err))
+		}
+	}
+	return errors.Join(err, writeErr, printSyncResumeCommand(cmd.ErrOrStderr(), resume, runtime.GOOS))
+}
 
+func syncInterruptionDetails(err error) string {
+	if streamErr, ok := errors.AsType[*daemonclient.CLIRunError](err); ok {
+		var details []string
+		for line := range strings.SplitSeq(streamErr.Error(), "\n") {
+			if line != cliSubprocessExitSentinel {
+				details = append(details, line)
+			}
+		}
+		return strings.Join(details, "\n")
+	}
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	return err.Error()
+}
+
+func syncResumeCommand(cmd *cobra.Command, args []string) (string, error) {
+	runArgs, err := cobraCommandArgs(cmd, args, true)
+	if err != nil {
+		return "", err
+	}
+	return formatNativeCommand(runArgs)
+}
+
+func printSyncResumeCommand(w io.Writer, command, goos string) error {
+	message := "Sync interrupted. To run it again, run:"
+	if goos == "windows" {
+		message = "Sync interrupted. In PowerShell 7.3+, run:"
+	}
+	if _, err := fmt.Fprintf(w, "%s\n  %s\n", message, command); err != nil {
+		return fmt.Errorf("write sync instruction: %w", err)
+	}
+	return nil
+}
+
+func runSyncHTTP(cmd *cobra.Command, req daemonclient.CLISyncRequest) error {
+	_, err := runSyncHTTPWithOutcome(cmd, req)
+	return err
+}
+
+func runSyncHTTPWithOutcome(cmd *cobra.Command, req daemonclient.CLISyncRequest) (bool, error) {
+	st, info, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = st.Close() }()
+	if req.RefreshLabels {
+		accounts, err := st.GetCLIAccounts(cmd.Context())
+		if err != nil {
+			return false, fmt.Errorf("resolve Gmail label-refresh source: %w", err)
+		}
+		sourceID, err := gmailLabelRefreshSourceID(accounts, req)
+		if err != nil {
+			return false, err
+		}
+		// Pin account-name selection to the validated identity before reauth
+		// and execution, even if an alias changes while the request is sent.
+		req.Email, req.SourceID, req.SourceIDSet = "", sourceID, true
+	}
+
+	if err := preflightReauth(cmd.Context(), buildSyncPreflight(st, info, invocationFromCommand(cmd)), req.Email, req.SourceID); err != nil {
+		return false, err
+	}
+
+	interrupted := false
 	err = st.RunCLISync(cmd.Context(), req, func(stream, data string) error {
 		switch stream {
+		case "outcome":
+			interrupted = interrupted || data == "interrupted"
 		case cliStreamStdout:
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
 				return fmt.Errorf("write sync stdout: %w", err)
@@ -93,7 +188,32 @@ func runSyncHTTP(cmd *cobra.Command, req daemonclient.CLISyncRequest) error {
 	if err == nil {
 		reportCLISyncFinished(cmd, st)
 	}
-	return err
+	return interrupted, err
+}
+
+func gmailLabelRefreshSourceID(accounts []daemonclient.CLIAccount, req daemonclient.CLISyncRequest) (int64, error) {
+	var candidates []preflightAccount
+	types := make(map[int64]string)
+	for _, account := range accounts {
+		if account.MergedIntoSourceID != 0 || (account.Type != sourceTypeGmail && account.Type != sourceTypeIMAP && account.Type != "") {
+			continue
+		}
+		types[account.ID] = account.Type
+		candidates = append(candidates, preflightAccount{
+			ID: account.ID, Email: account.Email, Alias: account.Alias, DisplayName: account.DisplayName,
+		})
+	}
+	if req.SourceIDSet {
+		candidates = filterPreflightAccountsByID(candidates, req.SourceID)
+	} else if req.Email != "" {
+		candidates = filterPreflightAccounts(candidates, req.Email)
+	} else {
+		candidates = nil
+	}
+	if len(candidates) != 1 || types[candidates[0].ID] != sourceTypeGmail {
+		return 0, errors.New("--refresh-labels requires exactly one configured Gmail source; use --source-id for ambiguous accounts")
+	}
+	return candidates[0].ID, nil
 }
 
 // preflightReauthManager is the subset of oauth.Manager the sync preflight
@@ -156,7 +276,7 @@ func buildSyncPreflight(st *daemonclient.Client, info HTTPStoreInfo, state *invo
 		OAuthConfigured: oauthConfigured,
 		Out:             os.Stdout,
 		ListGmailAccounts: func(ctx context.Context) ([]preflightAccount, error) {
-			accounts, _, err := st.GetCLIAccounts(ctx)
+			accounts, err := st.GetCLIAccounts(ctx)
 			if err != nil {
 				return nil, err
 			}

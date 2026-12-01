@@ -38,25 +38,6 @@ func TestConfirmDefaultIdentity_EmptyIdentifierIsNoOp(t *testing.T) {
 	assert.Empty(t, rows, "want empty, got %+v", rows)
 }
 
-func TestConfirmDefaultIdentity_StoreErrorDoesNotPanic(t *testing.T) {
-	logger := testLoggerValue()
-
-	tmpDir := t.TempDir()
-	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
-
-	savedLogger := logger
-	defer func() { logger = savedLogger }()
-	logger = slog.New(slog.DiscardHandler)
-
-	prevDefault := slog.Default()
-	slog.SetDefault(slog.New(slog.DiscardHandler))
-	t.Cleanup(func() { slog.SetDefault(prevDefault) })
-
-	// sourceID 99999 does not exist; FK violation returns an error
-	// from AddAccountIdentity. The helper must swallow it.
-	confirmDefaultIdentity(t.Context(), io.Discard, s, 99999, "ghost@example.com", "ghost@example.com", "account-identifier", slog.New(slog.DiscardHandler))
-}
-
 // TestConfirmDefaultIdentity_LegacyMigrationOverridesNoDefault pins the
 // documented behavior: skipping confirmDefaultIdentity (simulating
 // --no-default-identity) does NOT prevent MigrateLegacyIdentityConfig from

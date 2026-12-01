@@ -43,7 +43,12 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
+	mediaQueue             *[]pageMedia
 	budgetUsed             int
+	// channelUnreadable is set when a reply fetch finds the conversation
+	// unreadable. A walk that sees it must stop without certifying
+	// coverage, because the threads it queued were dropped unfetched.
+	channelUnreadable bool
 }
 
 type messageRecipient struct {
@@ -279,7 +284,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	if err = imp.res.loadUsers(ctx, imp.client); err != nil {
 		return sum, fmt.Errorf("refresh slack users: %w", err)
 	}
-	searchReplies := slices.Contains(imp.client.scopes, "search:read")
+	searchReplies := imp.client.canRead("search:read")
 	if searchReplies {
 		state.HistoryPass = nil
 	} else if state.HistoryPass == nil || state.HistoryPass.NoThreads != opts.NoThreads ||
@@ -291,7 +296,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	}
 	// File metadata still arrives with channel messages. Without files:read,
 	// keep it pending rather than attempting downloads the token cannot make.
-	if !slices.Contains(imp.client.scopes, "files:read") {
+	if !imp.client.canRead("files:read") {
 		opts.NoMedia = true
 		imp.opts.NoMedia = true
 	}
@@ -352,7 +357,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			// window after each audit before starting another, so limited
 			// runs cannot starve new top-level messages.
 			if cs.Done && !cs.ThreadsPending && len(cs.PendingThreads) == 0 &&
-				cs.BackfillLatest == "" && !tsLess(cs.Cursor, cs.AuditedThrough) {
+				cs.BackfillLatest == "" && !tsLess(cs.Cursor, cs.auditSettledAt()) {
 				cs.ThreadsPending = true
 				cs.AuditPending = true
 			}
@@ -499,16 +504,23 @@ func includeConversation(c *Conversation, opts *ImportOptions) bool {
 // incremental fetch are the same walk). Thread replies are owed by the
 // walks as recorded drain debt (paid before anything else each run) and
 // discovered by the reply sweep thereafter.
-func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int64, c *Conversation, opts ImportOptions, state *SyncState, sum *ImportSummary) (*convScope, error) {
+func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int64, c *Conversation, opts ImportOptions, state *SyncState, sum *ImportSummary) (_ *convScope, retErr error) {
 	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), conversationTitle(c, imp.res.displayName))
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		_, refreshErr := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, imp.now())
+		retErr = errors.Join(retErr, refreshErr)
+	}()
 	toRecipients, participantCount, err := imp.ensureMembership(ctx, syncID, convID, c, opts, sum)
 	if err != nil {
 		return nil, err
 	}
 
+	if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, imp.now()); err != nil {
+		return nil, err
+	}
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
 		channelID: c.ID, convID: convID, sourceID: sourceID, syncID: syncID,
@@ -535,10 +547,16 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
 			return nil, err
 		}
+		if cc.channelUnreadable {
+			return cc, nil
+		}
 	}
 	if cs.Done && cs.ThreadsPending && !opts.NoThreads {
 		if err := imp.threadCatchUp(ctx, cc, state, sum); err != nil {
 			return nil, err
+		}
+		if cc.channelUnreadable {
+			return cc, nil
 		}
 	}
 
@@ -549,6 +567,9 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	if len(cs.PendingThreads) == 0 || opts.NoThreads {
 		if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 			return nil, err
+		}
+		if cc.channelUnreadable {
+			return cc, nil
 		}
 	}
 	// Second chance for catch-up debt: the run that COMPLETES the initial
@@ -721,10 +742,8 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			sum.Errors++
 			return nil
 		}
-		for i := range page.Messages {
-			if err := imp.processMessage(ctx, cc, &page.Messages[i], sum); err != nil {
-				return err
-			}
+		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
+			return err
 		}
 		cc.budgetUsed += len(page.Messages)
 		// Record each discovered root as durable thread-drain debt BEFORE the
@@ -756,10 +775,14 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 					cs.RecordPendingThread(m.TS, m.ReplyCount)
 				}
 			}
-			if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
-				return err
-			}
 		}
+		// Advance page consumption BEFORE draining its threads so cancellation
+		// mid-drain persists the next page cursor (or completed window) with
+		// the remaining thread debt instead of replaying this page on resume.
+		prevDone, prevCursor := cs.Done, cs.Cursor
+		prevBackfillLatest := cs.BackfillLatest
+		prevSweptThrough := cs.SweptThrough
+		prevThreadsPending := cs.ThreadsPending
 		if page.NextCursor == "" {
 			cs.Done = true
 			cs.BackfillCursor = ""
@@ -782,9 +805,27 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 				cs.AuditedThrough = cs.BackfillLatest
 			}
 			cs.BackfillLatest = ""
+		} else {
+			cs.BackfillCursor = page.NextCursor
+		}
+		if !cc.opts.NoThreads {
+			if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
+				return err
+			}
+			if cc.channelUnreadable {
+				// drainPendingThreads dropped PendingThreads and cleared
+				// BackfillCursor and AuditedThrough. Restore window state so
+				// this walk does not certify coverage for unfetched threads.
+				cs.Done, cs.Cursor = prevDone, prevCursor
+				cs.BackfillLatest = prevBackfillLatest
+				cs.SweptThrough = prevSweptThrough
+				cs.ThreadsPending = prevThreadsPending
+				return nil // resumable; this page's threads were never fetched
+			}
+		}
+		if page.NextCursor == "" {
 			return nil
 		}
-		cs.BackfillCursor = page.NextCursor
 		if len(cs.PendingThreads) > 0 {
 			// The drain was clipped by the budget or a fetch failure: hold
 			// further paging (one-page invariant). The debt and the advanced
@@ -833,6 +874,27 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if errors.Is(err, ErrChannelNotFound) {
+				// The conversation itself is unreadable, so every queued
+				// thread would fail the same way. Drop them rather than wedge
+				// the conversation behind debt it may never pay. Their walk's
+				// page cursor is already past their roots and the audit pin
+				// claims they were fetched, so clear both: the walk restarts
+				// within its window, and the next audit fetches every thread.
+				// If the walk already finished (Done with no open window),
+				// flag catch-up debt so dropped threads are recovered once
+				// access returns even when search sweeps are enabled.
+				imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusSkipped, "slack_channel_gone", err)
+				cs.PendingThreads = nil
+				cs.BackfillCursor, cs.CatchUpCursor = "", ""
+				cs.AuditedThrough = ""
+				if cs.Done && cs.BackfillLatest == "" {
+					cs.ThreadsPending = true
+				}
+				cs.LastSkippedAt = tsFormat(imp.now())
+				cc.channelUnreadable = true
+				return nil
+			}
 			if errors.Is(err, ErrNotFound) {
 				// Thread gone between discovery and drain: expected churn.
 				imp.recordItem(ctx, cc.syncID, sourceMessageID(cc.channelID, pt.RootTS), "thread", store.SyncRunItemStatusSkipped, "slack_thread_gone", err)
@@ -844,28 +906,22 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			sum.Errors++
 			return nil // entry parked at DrainedTo; retried next run
 		}
+		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
+		if err != nil {
+			return err
+		}
 		progressed := false
 		reanchored := false
 		preDrained := pt.DrainedTo
+		saved := *pt
+		// The response leads with the parent regardless of bounds. Skip it
+		// when already archived — no write, no charge: re-persisting would
+		// refresh its content and reactions, which is --maintenance work, not
+		// the drain's. It is only processed when missing (this fetch is then
+		// the first to see the root, and SetReplyTo needs it in place).
+		msgs := make([]Message, 0, len(page.Messages))
 		for i := range page.Messages {
-			m := &page.Messages[i]
-			if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
-				// The entry was anchored at a REPLY (an unparseable-permalink
-				// sweep hit): replies(ts=<reply>) serves ONLY that reply
-				// (probed live — no bound or limit changes it). The reply's
-				// own thread_ts names the true root; adopt it and keep
-				// draining so the FULL thread is fetched, the parent guard
-				// can fire, and sibling replies are covered.
-				pt.RootTS = m.ThreadTS
-				reanchored = true
-			}
-			if !m.IsThreadReply() {
-				// The response leads with the parent regardless of bounds.
-				// Skip it when already archived — no write, no charge:
-				// re-persisting would refresh its content and reactions,
-				// which is --maintenance work, not the drain's. It is only
-				// processed when missing (this fetch is then the first to
-				// see the root, and SetReplyTo needs it in place).
+			if m := &page.Messages[i]; !m.IsThreadReply() {
 				archived, err := imp.parentArchived(ctx, cc.sourceID, cc.channelID, m.TS)
 				if err != nil {
 					return fmt.Errorf("check archived thread parent: %w", err)
@@ -873,24 +929,45 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 				if archived {
 					continue
 				}
-				if err := imp.processMessage(ctx, cc, m, sum); err != nil {
+			}
+			msgs = append(msgs, page.Messages[i])
+		}
+		err = imp.writePage(ctx, cc, sum, func(ctx context.Context) error {
+			for i := range msgs {
+				m := &msgs[i]
+				if m.IsThreadReply() && m.ThreadTS != pt.RootTS {
+					// The entry was anchored at a REPLY (an unparseable-permalink
+					// sweep hit): replies(ts=<reply>) serves ONLY that reply
+					// (probed live — no bound or limit changes it). The reply's
+					// own thread_ts names the true root; adopt it and keep
+					// draining so the FULL thread is fetched, the parent guard
+					// can fire, and sibling replies are covered.
+					pt.RootTS = m.ThreadTS
+					reanchored = true
+				}
+				if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 					return err
 				}
 				cc.budgetUsed++
-				continue
+				if !m.IsThreadReply() {
+					continue
+				}
+				sum.RepliesFetched++
+				if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
+					pt.DrainedTo = m.TS
+					progressed = true
+				}
+				if pt.Forecast > 0 {
+					pt.Forecast--
+				}
 			}
-			if err := imp.processMessage(ctx, cc, m, sum); err != nil {
-				return err
-			}
-			cc.budgetUsed++
-			sum.RepliesFetched++
-			if pt.DrainedTo == "" || tsLess(pt.DrainedTo, m.TS) {
-				pt.DrainedTo = m.TS
-				progressed = true
-			}
-			if pt.Forecast > 0 {
-				pt.Forecast--
-			}
+			return nil
+		})
+		if err != nil {
+			// The page rolled back. An interrupted run saves this resume
+			// point, so keep it where the committed replies left it.
+			*pt = saved
+			return err
 		}
 		if page.NextCursor == "" {
 			if reanchored {
@@ -944,6 +1021,18 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 	if cs.CatchUpLatest == "" {
 		cs.CatchUpLatest = tsFormat(imp.now()) // exact instant, never rounded forward
 	}
+	// A periodic audit is scheduled only when no other thread debt is owed,
+	// so the walk that set AuditedThrough fetched every thread whole after
+	// its pin: a thread whose newest reply predates that pin has nothing new
+	// to fetch. AuditedThrough keeps that pin until this walk completes. The
+	// margin absorbs skew between this host's clock, which sets pins, and
+	// Slack's, which stamps replies. Other debt takes the full walk: a
+	// backfill begun under --no-threads is stamped without having fetched
+	// its early threads.
+	settledBefore := ""
+	if cs.AuditPending && cs.AuditedThrough != "" {
+		settledBefore = tsFormat(tsTime(cs.AuditedThrough).Add(-sweepLagMargin))
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -971,12 +1060,21 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 				// from wedging every future workspace sync into failure —
 				// and a vacuous stamp keeps the stamp-less adoption from
 				// re-flagging it (nothing exists to cover; the gap
-				// machinery owns any later resurrection).
+				// machinery owns any later resurrection). A periodic audit
+				// is scheduled only once other debt is paid, so its
+				// AuditedThrough is the last walk that fetched every thread:
+				// keep it, and the next audit owes every reply since then.
+				// Other catch-up debt, such as a backfill begun under
+				// --no-threads, was stamped without fetching its threads,
+				// so its stamp is cleared and the next audit fetches every
+				// thread. LastSkippedAt defers that audit either way.
 				imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusSkipped, "slack_channel_gone", err)
+				if !cs.AuditPending {
+					cs.AuditedThrough = ""
+				}
 				cs.ThreadsPending = false
 				cs.CatchUpCursor, cs.CatchUpLatest = "", ""
 				cs.AuditPending = false
-				cs.AuditedThrough = tsFormat(imp.now())
 				cs.LastSkippedAt = tsFormat(imp.now())
 				if cs.SweptThrough == "" {
 					cs.SweptThrough = tsFormat(imp.now())
@@ -994,13 +1092,20 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 		cc.budgetUsed += len(page.Messages)
 		for i := range page.Messages {
 			m := &page.Messages[i]
-			if m.IsThreadRoot() {
-				cs.RecordPendingThread(m.TS, m.ReplyCount)
+			if !m.IsThreadRoot() {
+				continue
 			}
+			if settledBefore != "" && m.LatestReply != "" && tsLess(m.LatestReply, settledBefore) {
+				continue
+			}
+			cs.RecordPendingThread(m.TS, m.ReplyCount)
 		}
-		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
-			return err
-		}
+		// Advance page consumption BEFORE draining its threads so cancellation
+		// mid-drain persists CatchUpCursor (or walk completion) alongside the
+		// remaining thread debt instead of replaying this page on resume.
+		prevCatchUpLatest := cs.CatchUpLatest
+		prevThreadsPending := cs.ThreadsPending
+		prevAuditPending := cs.AuditPending
 		if page.NextCursor == "" {
 			// The WALK is complete: every root it owed is now recorded as
 			// durable PendingThreads debt, which the drain-first step pays
@@ -1018,9 +1123,24 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 				cs.AuditedThrough = auditPin
 			}
 			cs.AuditPending = false
+		} else {
+			cs.CatchUpCursor = page.NextCursor
+		}
+		if err := imp.drainPendingThreads(ctx, cc, sum); err != nil {
+			return err
+		}
+		if cc.channelUnreadable {
+			// drainPendingThreads dropped PendingThreads and cleared
+			// CatchUpCursor and AuditedThrough. Restore walk state so the
+			// catch-up retries once access returns.
+			cs.CatchUpLatest = prevCatchUpLatest
+			cs.ThreadsPending = prevThreadsPending
+			cs.AuditPending = prevAuditPending
+			return nil // resumable; this page's threads were never fetched
+		}
+		if page.NextCursor == "" {
 			return nil
 		}
-		cs.CatchUpCursor = page.NextCursor
 		if len(cs.PendingThreads) > 0 {
 			return nil // one-page invariant: pay before paging further
 		}
@@ -1106,10 +1226,8 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 			sum.Errors++
 			return nil
 		}
-		for i := range page.Messages {
-			if err := imp.processMessage(ctx, cc, &page.Messages[i], sum); err != nil {
-				return err
-			}
+		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
+			return err
 		}
 		// Repair thread REPLIES too: history structurally excludes them,
 		// and the rescan's contract is edits/reactions on recent messages
@@ -1160,10 +1278,8 @@ func (imp *Importer) rescanThread(ctx context.Context, cc *convScope, rootTS str
 			sum.Errors++
 			return nil
 		}
-		for i := range page.Messages {
-			if err := imp.processMessage(ctx, cc, &page.Messages[i], sum); err != nil {
-				return err
-			}
+		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
+			return err
 		}
 		if page.NextCursor == "" {
 			return nil
@@ -1179,7 +1295,26 @@ func (imp *Importer) rescanThread(ctx context.Context, cc *convScope, rootTS str
 // exemption: FTS, which is derived data with a repo-wide self-healing path
 // (FTSNeedsBackfill + rebuild-fts exist precisely because importers
 // warn-and-continue on it).
+func (imp *Importer) preloadPageExisting(ctx context.Context, cc *convScope, messages []Message) (map[string]int64, error) {
+	ids := make([]string, 0, len(messages))
+	for i := range messages {
+		m := &messages[i]
+		if m.Type == "message" && m.TS != "" {
+			ids = append(ids, sourceMessageID(cc.channelID, m.TS))
+		}
+	}
+	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("check existing Slack messages: %w", err)
+	}
+	return existing, nil
+}
+
 func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Message, sum *ImportSummary) error {
+	return imp.processMessageWithExisting(ctx, cc, m, nil, sum)
+}
+
+func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
 	}
@@ -1210,9 +1345,12 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	}
 
 	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
-	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
-	if err != nil {
-		return fmt.Errorf("check existing Slack message: %w", err)
+	if existing == nil {
+		var err error
+		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
+		if err != nil {
+			return fmt.Errorf("check existing Slack message: %w", err)
+		}
 	}
 	_, wasExisting := existing[msg.SourceMessageID]
 	// Raw JSON is mandatory and doubles as the final completeness marker.
@@ -1222,6 +1360,7 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 		return fmt.Errorf("slack message %s has no raw JSON archive", msg.SourceMessageID)
 	}
 	var senderPID int64
+	var err error
 	if m.User != "" {
 		senderPID, err = imp.res.resolveID(ctx, m.User)
 	} else if m.BotID != "" {
@@ -1237,6 +1376,7 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	if err != nil {
 		return err
 	}
+	existing[msg.SourceMessageID] = messageID
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{}); err != nil {
 		return err
 	}
@@ -1257,7 +1397,15 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 	}
 
 	if !cc.filesHandledExternally {
-		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, cc.opts, sum); err != nil {
+		opts, mediaSum := cc.opts, sum
+		if cc.mediaQueue != nil && !opts.NoMedia && opts.AttachmentsDir != "" {
+			opts.NoMedia = true
+			mediaSum = &ImportSummary{}
+			if len(m.Files) > 0 {
+				*cc.mediaQueue = append(*cc.mediaQueue, pageMedia{messageID: messageID, message: m})
+			}
+		}
+		if err := imp.persistFiles(ctx, cc.syncID, messageID, m, opts, mediaSum); err != nil {
 			return err
 		}
 	}

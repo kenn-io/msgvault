@@ -29,8 +29,13 @@ type Attendee struct {
 	RSVP        string `json:"rsvp"`
 	IsCopySelf  bool   `json:"is_self"`
 }
+
+// kindException marks an event that overrides one occurrence of a series.
+const kindException = "exception"
+
 type Event struct {
 	ProviderEventID, SeriesProviderID, Kind string
+	ICalUID                                 string
 	Original                                *calrecur.Identity
 	Status                                  string
 	AllDay                                  bool
@@ -44,8 +49,12 @@ type Event struct {
 // Decode reads a provider snapshot with the source calendar's time zone.
 func Decode(rawFormat string, raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	switch rawFormat {
+	case "ics":
+		return DecodeICS(raw, metadata, calendarZone)
 	case gcalmodel.RawFormat:
 		return decodeGoogleEvent(raw, metadata, calendarZone)
+	case MSGraphRawFormat:
+		return decodeGraphEvent(raw, metadata, calendarZone)
 	default:
 		return Event{}, false, nil
 	}

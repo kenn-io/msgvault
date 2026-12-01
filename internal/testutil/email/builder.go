@@ -92,14 +92,6 @@ func (b *MessageBuilder) Header(key, value string) *MessageBuilder {
 	return b
 }
 
-// HeaderAppend adds a header without deduplication, allowing multiple lines
-// with the same key (e.g., multiple Received headers).
-func (b *MessageBuilder) HeaderAppend(key, value string) *MessageBuilder {
-	b.headerKeys = append(b.headerKeys, key)
-	b.headerVals = append(b.headerVals, value)
-	return b
-}
-
 // Boundary sets the multipart boundary string.
 func (b *MessageBuilder) Boundary(v string) *MessageBuilder { b.boundary = v; return b }
 

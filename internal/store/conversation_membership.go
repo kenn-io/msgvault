@@ -60,21 +60,26 @@ func (s *Store) SetSourceConversationRosterRepairPendingContext(
 func (s *Store) SetConversationRosterRepairPendingContext(
 	ctx context.Context, conversationID int64, pending bool,
 ) error {
-	metadata, err := s.conversationMetadataObjectContext(ctx, conversationID)
-	if err != nil {
-		return err
-	}
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		return applyRosterRepairPending(metadata, pending), nil
+	})
+}
+
+func (s *Store) setConversationRosterRepairPending(q querier, conversationID int64, pending bool) error {
+	return s.updateConversationMetadataWith(q, conversationID, false, func(metadata map[string]jsontext.Value) (bool, error) {
+		return applyRosterRepairPending(metadata, pending), nil
+	})
+}
+
+func applyRosterRepairPending(metadata map[string]jsontext.Value, pending bool) bool {
 	_, alreadyPending := metadata["roster_repair_pending"]
 	if alreadyPending == pending {
-		return nil
+		return false
 	}
 	if pending {
 		metadata["roster_repair_pending"] = jsontext.Value("true")
 	} else {
 		delete(metadata, "roster_repair_pending")
 	}
-	if err := s.writeConversationMetadataObjectContext(ctx, conversationID, metadata); err != nil {
-		return fmt.Errorf("set roster repair marker for conversation %d: %w", conversationID, err)
-	}
-	return nil
+	return true
 }

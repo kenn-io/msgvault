@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -136,6 +137,24 @@ func formatSize(bytes int64) string {
 	default:
 		return fmt.Sprintf("%dB", bytes)
 	}
+}
+
+// formatCount formats a number with thousand separators.
+func formatCount(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10)
+	}
+
+	// Format with commas
+	s := strconv.FormatInt(n, 10)
+	result := make([]byte, 0, len(s)+(len(s)-1)/3)
+	for i := range len(s) {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			result = append(result, ',')
+		}
+		result = append(result, s[i]) // s is ASCII decimal digits
+	}
+	return string(result)
 }
 
 func printJSON(v any) error {

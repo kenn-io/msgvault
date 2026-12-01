@@ -12,6 +12,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -727,4 +731,36 @@ func TestClient_Embed_RejectsExtraOrDuplicateResponseItems(t *testing.T) {
 			assert.ErrorIs(t, err, vector.ErrInvalidProviderShape)
 		})
 	}
+}
+
+func TestClientHostKitMapsPermanentError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "bad request", http.StatusBadRequest) }))
+	t.Cleanup(server.Close)
+	kit, err := embedclient.New(embedclient.Options{Model: embedconfig.Model{Name: "test", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}, Deployment: embedconfig.Deployment{BaseURL: server.URL, TrustPrivateNetwork: true}})
+	require.NoError(t, err)
+	_, err = NewClient(Config{Kit: kit, Model: "test", Dimension: 2}).Embed(t.Context(), []string{"example"})
+	assert.ErrorIs(t, err, ErrPermanent4xx)
+}
+
+// TestClientKitGeminiPrefixesReachServerOnce catches a Kit text client that
+// sends Gemini role prefixes twice or not at all. The Kit server's /embed
+// route encodes text as given, so the client must add each prefix once.
+func TestClientKitGeminiPrefixesReachServerOnce(t *testing.T) {
+	backend := &testutil.KitBackend{Vector: []float32{0.6, 0.8}}
+	server := httptest.NewServer(embedserver.Handler(backend, []string{"gemini-embedding-2"}))
+	t.Cleanup(server.Close)
+	client := NewClient(Config{
+		API: embedconfig.APIKit, Endpoint: server.URL + "/v1", Model: "gemini-embedding-2", Dimension: 2,
+		DocumentPrefix: "title: none | text: ", QueryPrefix: "task: search result | query: ",
+	})
+	_, err := client.Embed(t.Context(), []string{"x"})
+	require.NoError(t, err)
+	_, err = client.EmbedQuery(t.Context(), "q")
+	require.NoError(t, err)
+	dims, inputs := backend.Snapshot()
+	assert.Equal(t, []embedclient.Input{
+		{Role: embedconfig.RoleDocument, Text: "title: none | text: x"},
+		{Role: embedconfig.RoleQuery, Text: "task: search result | query: q"},
+	}, inputs)
+	assert.Equal(t, []int{2, 2}, dims)
 }

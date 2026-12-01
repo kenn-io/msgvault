@@ -28,8 +28,8 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-// ErrHistoryExpired indicates that the Gmail history ID is too old and a full sync is required.
-var ErrHistoryExpired = errors.New("history expired - run full sync")
+// ErrHistoryExpired indicates that the Gmail history ID is too old and requires History recovery.
+var ErrHistoryExpired = errors.New("gmail history expired; retry sync")
 
 const (
 	labelTypeSystem               = "system"
@@ -50,8 +50,15 @@ type Options struct {
 	// Query is an optional Gmail search query (e.g., "before:2020/01/01")
 	Query string
 
+	// GmailSkipSpamTrash excludes new acquisitions from Spam and Trash.
+	GmailSkipSpamTrash bool
+
 	// NoResume forces a fresh sync even if a checkpoint exists
 	NoResume bool
+
+	// RefreshLabels also replaces archived Gmail memberships from metadata.
+	// It requires an unrestricted full sync and preserves the consumed History cursor.
+	RefreshLabels bool
 
 	// BatchSize is the number of messages to fetch in parallel (default: 10)
 	BatchSize int
@@ -106,7 +113,7 @@ type Syncer struct {
 	// Syncer copy a single full() run uses and never persists.
 	failedRelocationGuards *failedRelocationGuards
 
-	// Recovery must refresh existing memberships before advancing its page.
+	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
 }
 
@@ -325,8 +332,10 @@ func (s *Syncer) completeSyncAndRunHook(
 	source *store.Source,
 	mailboxChanged bool,
 ) error {
+	// A label refresh never archives missing mail, so it must not seed a
+	// cursor that would mark a partial archive as a complete baseline.
 	publishSourceCursor := source.SourceType != sourceTypeGmail ||
-		(s.opts.Query == "" && s.opts.Limit == 0)
+		(s.opts.Query == "" && s.opts.Limit == 0 && !s.opts.RefreshLabels)
 	if err := s.completeSyncWithoutHook(
 		ctx, syncID, source.ID, historyID, publishSourceCursor,
 	); err != nil {
@@ -475,9 +484,18 @@ func (s *Syncer) fullCheckpointMatchesRequest(
 const gmailHistoryRecoveryPresenceFingerprint = store.GmailHistoryRecoveryRequestFingerprint + ":spam-trash:v1"
 const gmailHistoryRecoveryLabelFingerprint = gmailHistoryRecoveryPresenceFingerprint + ":labels:v1"
 const gmailHistoryRecoveryCoverageFingerprint = gmailHistoryRecoveryLabelFingerprint + ":files:v1"
+const gmailFilteredRecoveryFingerprint = gmailHistoryRecoveryCoverageFingerprint + ":exclude-spam-trash"
+
+func (s *Syncer) historyRecoveryFingerprint() string {
+	if s.opts.GmailSkipSpamTrash {
+		return gmailFilteredRecoveryFingerprint
+	}
+	return gmailHistoryRecoveryCoverageFingerprint
+}
 
 func isPinnedHistoryRecovery(run *store.SyncRun) bool {
-	return (checkpointMatchesRequest(run, gmailHistoryRecoveryCoverageFingerprint) ||
+	return (checkpointMatchesRequest(run, gmailFilteredRecoveryFingerprint) ||
+		checkpointMatchesRequest(run, gmailHistoryRecoveryCoverageFingerprint) ||
 		checkpointMatchesRequest(run, gmailHistoryRecoveryLabelFingerprint) ||
 		checkpointMatchesRequest(run, gmailHistoryRecoveryPresenceFingerprint) ||
 		checkpointMatchesRequest(run, store.GmailHistoryRecoveryRequestFingerprint)) &&
@@ -489,10 +507,18 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 		"full:v1\x00%s\x00%s\x00%d\x00%t",
 		s.opts.SourceType, s.opts.Query, s.opts.Limit, s.opts.NoResume,
 	)
+	if s.opts.GmailSkipSpamTrash {
+		request += "\x00exclude-spam-trash"
+	}
 	version := "full:v1"
 	if s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail {
 		// Checkpoints from before the History boundary was saved must restart.
 		version = "full:v3-history-boundary"
+	}
+	if s.opts.RefreshLabels {
+		// Acquire-only prefixes have not observed archived memberships.
+		request += "\x00refresh-labels:v1"
+		version += ":refresh-labels:v1"
 	}
 	return fmt.Sprintf("%s:%x", version, sha256.Sum256([]byte(request)))
 }
@@ -567,12 +593,12 @@ func (s *Syncer) initHistoryRecoveryState(
 		if !s.opts.NoResume {
 			state.handoffCursor = prior.CursorAfter.String
 			state.wasResumed = true
-			if err := restoreRecoveryCheckpoint(state, prior); err != nil {
+			if err := restoreRecoveryCheckpoint(state, prior, s.historyRecoveryFingerprint()); err != nil {
 				return nil, err
 			}
 		}
 	}
-	state.syncID, err = s.startSync(ctx, execution, "full", gmailHistoryRecoveryCoverageFingerprint)
+	state.syncID, err = s.startSync(ctx, execution, "full", s.historyRecoveryFingerprint())
 	if err != nil {
 		return nil, fmt.Errorf("start history recovery: %w", err)
 	}
@@ -598,6 +624,17 @@ type inconclusiveLabelRefresh struct {
 
 // processBatch processes a single batch of messages from a list response.
 func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listResp *gmail.MessageListResponse, labelMap map[string]int64, checkpoint *store.Checkpoint, summary *gmail.SyncSummary) (*batchResult, error) {
+	return s.processBatchWithArchivedRows(ctx, syncID, sourceID, listResp, labelMap, checkpoint, summary, nil)
+}
+
+// The excluded-folder recovery pass supplies the archived rows it already
+// selected, including rows with no raw MIME. Ordinary scans use raw MIME
+// availability to decide which messages need downloading or repair.
+func (s *Syncer) processBatchWithArchivedRows(
+	ctx context.Context, syncID, sourceID int64, listResp *gmail.MessageListResponse,
+	labelMap map[string]int64, checkpoint *store.Checkpoint, summary *gmail.SyncSummary,
+	archivedRows map[string]store.MessageWithRawMetadata,
+) (*batchResult, error) {
 	result := &batchResult{}
 
 	if len(listResp.Messages) == 0 {
@@ -705,14 +742,24 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 			}
 		}
 	}
-	existingMap, err := s.store.MessageMetadataWithRawBatch(
-		ctx, sourceID, lookupMessageIDs)
-	if err != nil {
-		return nil, fmt.Errorf("check existing: %w", err)
+	var err error
+	existingMap := archivedRows
+	if existingMap == nil {
+		existingMap, err = s.store.MessageMetadataWithRawBatch(ctx, sourceID, lookupMessageIDs)
+		if err != nil {
+			return nil, fmt.Errorf("check existing: %w", err)
+		}
 	}
 	for sourceMessageID, canonicalSourceMessageID := range aliases {
 		if canonical, exists := existingMap[canonicalSourceMessageID]; exists {
 			existingMap[sourceMessageID] = canonical
+		}
+	}
+	markedGmailMessageIDs := map[string]struct{}{}
+	if s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail {
+		markedGmailMessageIDs, err = s.store.MarkedSourceMessageIDsBatchContext(ctx, sourceID, messageIDs)
+		if err != nil {
+			return nil, fmt.Errorf("check marked Gmail messages: %w", err)
 		}
 	}
 
@@ -721,16 +768,27 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 	// labels) and incomplete snapshots (merge labels). Keep the old fallback
 	// for clients that cannot fetch labels separately.
 	snapshotComplete := s.labelsSnapshotComplete()
-	labelReader, canReadLabels := s.client.(messageLabelBatchReader)
-	// Ordinary Gmail full scans keep the existing-RAW shortcut. Recovery
-	// instead establishes a fresh membership snapshot after lost History.
+	labelReader, hasLabelReader := s.client.(messageLabelBatchReader)
+	refreshAllExistingLabels := hasLabelReader
+	// Ordinary Gmail full scans keep the existing-RAW shortcut. Recovery and
+	// explicit refreshes establish current memberships; marked messages also
+	// need current labels to detect a confirmed restore.
 	if s.opts.SourceType != sourceTypeIMAP && !s.requireLabelRefresh {
-		canReadLabels = false
+		refreshAllExistingLabels = false
 	}
 	var fetchIDs []string
 	var labelRefreshIDs []string
 	var existingCount int
 	inconclusiveRefreshes := make(map[string]inconclusiveLabelRefresh)
+	// A label refresh covers the archive only. Mail the archive never held,
+	// such as mail outside an earlier date filter, is left for ordinary sync.
+	var refreshArchived map[string]int64
+	if s.opts.RefreshLabels {
+		refreshArchived, err = s.store.MessageExistsBatchContext(ctx, sourceID, messageIDs)
+		if err != nil {
+			return nil, fmt.Errorf("check archived messages: %w", err)
+		}
+	}
 	for _, id := range messageIDs {
 		if existing, exists := existingMap[id]; exists &&
 			(s.relocationCompositeProtected(id) ||
@@ -746,11 +804,16 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 			continue
 		}
 		if _, exists := existingMap[id]; !exists {
+			_, archived := refreshArchived[id]
+			_, pending := s.pendingAcquisitions[id]
+			if s.opts.RefreshLabels && !archived && !pending {
+				continue
+			}
 			fetchIDs = append(fetchIDs, id)
 			continue
 		}
 		existingCount++
-		if _, pending := s.pendingAcquisitions[id]; pending &&
+		if _, pending := s.pendingAcquisitions[id]; pending && archivedRows == nil &&
 			(s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail) && s.pendingAttachmentRepairs[id] == 0 {
 			if err := s.repairPendingAttachments(ctx, sourceID, id); err != nil {
 				if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) {
@@ -765,7 +828,8 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 				}
 			}
 		}
-		if canReadLabels {
+		_, markedGmail := markedGmailMessageIDs[id]
+		if refreshAllExistingLabels || (markedGmail && hasLabelReader) {
 			labelRefreshIDs = append(labelRefreshIDs, id)
 			continue
 		}
@@ -782,7 +846,7 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 		labelResults, err := labelReader.GetMessageLabelsBatch(ctx, labelRefreshIDs)
 		if err != nil {
 			if s.requireLabelRefresh {
-				return nil, fmt.Errorf("fetch recovery message labels: %w", err)
+				return nil, fmt.Errorf("fetch required message labels: %w", err)
 			}
 			for _, id := range labelRefreshIDs {
 				s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
@@ -792,11 +856,12 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 		}
 
 		for i, sourceMessageID := range labelRefreshIDs {
+			_, markedGmail := markedGmailMessageIDs[sourceMessageID]
 			if i >= len(labelResults) {
 				err := errors.New("label metadata missing from batch response")
-				if s.requireLabelRefresh {
+				if s.requireLabelRefresh || markedGmail {
 					checkpoint.MessagesUpdated += result.updated
-					return nil, fmt.Errorf("fetch recovery labels for %s: %w", sourceMessageID, err)
+					return nil, fmt.Errorf("fetch labels for %s: %w", sourceMessageID, err)
 				}
 				s.logger.Warn("failed to fetch message labels",
 					"id", sourceMessageID, "error", err)
@@ -815,9 +880,9 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 				continue
 			}
 			if labelResult.Err != nil {
-				if s.requireLabelRefresh {
+				if s.requireLabelRefresh || markedGmail {
 					checkpoint.MessagesUpdated += result.updated
-					return nil, fmt.Errorf("fetch recovery labels for %s: %w", sourceMessageID, labelResult.Err)
+					return nil, fmt.Errorf("fetch labels for %s: %w", sourceMessageID, labelResult.Err)
 				}
 				s.logger.Warn("failed to fetch message labels",
 					"id", sourceMessageID, "error", labelResult.Err)
@@ -827,6 +892,10 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 			}
 
 			existing := existingMap[sourceMessageID]
+			if err := s.validateRefreshLabelCatalog(labelResult.LabelIDs, labelMap); err != nil {
+				checkpoint.MessagesUpdated += result.updated
+				return nil, fmt.Errorf("refresh labels for %s: %w", sourceMessageID, err)
+			}
 			labelIDs := labelIDsFor(labelResult.LabelIDs, labelMap)
 			if s.opts.SourceType == sourceTypeIMAP {
 				matcher, ok := s.client.(fetchedSourceMessageMatcher)
@@ -919,15 +988,26 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 				snapshotComplete,
 			)
 			if err != nil {
-				if s.requireLabelRefresh {
+				if s.requireLabelRefresh || markedGmail {
 					checkpoint.MessagesUpdated += result.updated
-					return nil, fmt.Errorf("replace recovery labels for %s: %w", sourceMessageID, err)
+					return nil, fmt.Errorf("replace labels for %s: %w", sourceMessageID, err)
 				}
 				s.logger.Warn("failed to refresh existing message labels",
 					"id", sourceMessageID, "error", err)
 				s.recordSyncItem(syncID, sourceMessageID, syncItemPhaseIngest, store.SyncRunItemStatusError, syncItemKindIngestError, err)
 				checkpoint.ErrorsCount++
 				continue
+			}
+			if markedGmail {
+				cleared, err := s.clearRestoredGmailMessage(ctx, sourceID, sourceMessageID, labelResult.LabelIDs)
+				if err != nil {
+					checkpoint.MessagesUpdated += result.updated
+					return nil, fmt.Errorf(
+						"clear Gmail deletion mark for restored message %s: %w",
+						sourceMessageID, err,
+					)
+				}
+				changed = changed || cleared
 			}
 			if changed {
 				result.updated++
@@ -978,6 +1058,17 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 				}
 				checkpoint.ErrorsCount++
 				continue
+			}
+			// A refresh restores an archived message whose original is missing,
+			// even in Spam or Trash; only new mail there is skipped.
+			_, archived := refreshArchived[sourceMessageID]
+			if !alreadyExists && !archived && s.skipGmailAcquisition(syncID, sourceMessageID, raw.LabelIDs) {
+				result.skipped++
+				continue
+			}
+			if err := s.validateRefreshLabelCatalog(raw.LabelIDs, labelMap); err != nil {
+				checkpoint.MessagesUpdated += result.updated
+				return nil, fmt.Errorf("refresh labels for %s: %w", sourceMessageID, err)
 			}
 			if needsRawComparison && raw.Raw == nil {
 				err := errors.New(
@@ -1132,6 +1223,14 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 			threadID := threadIDs[sourceMessageID]
 			updated, err := s.ingestMessage(
 				ctx, sourceID, raw, threadID, labelMap)
+			_, committed := errors.AsType[*committedMessageError](err)
+			if err == nil || committed {
+				if _, marked := markedGmailMessageIDs[sourceMessageID]; marked {
+					if _, clearErr := s.clearRestoredGmailMessage(ctx, sourceID, sourceMessageID, raw.LabelIDs); clearErr != nil {
+						return nil, fmt.Errorf("clear Gmail deletion mark for restored message %s: %w", sourceMessageID, clearErr)
+					}
+				}
+			}
 			if err != nil {
 				if errors.Is(err, errDeferredIMAPIdentity) {
 					if updated {
@@ -1151,14 +1250,13 @@ func (s *Syncer) processBatch(ctx context.Context, syncID, sourceID int64, listR
 					continue
 				}
 				s.logger.Warn("failed to ingest message", "id", raw.ID, "error", err)
-				if recErr := s.recordAcquisitionFailure(syncID, sourceMessageID, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
-					return nil, recErr
-				}
-				checkpoint.ErrorsCount++
-				_, committed := errors.AsType[*committedMessageError](err)
-				if !committed || (s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
-					continue
-				}
+			}
+			_, acquired, recErr := s.recordIngestOutcome(syncID, sourceMessageID, err, checkpoint)
+			if recErr != nil {
+				return nil, recErr
+			}
+			if !acquired || (err != nil && s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
+				continue
 			}
 
 			result.added++
@@ -1179,6 +1277,9 @@ func (s *Syncer) Full(ctx context.Context, email string) (summary *gmail.SyncSum
 	sourceType := s.opts.SourceType
 	if sourceType == "" {
 		sourceType = sourceTypeGmail
+	}
+	if err := s.validateLabelRefreshOptions(sourceType); err != nil {
+		return nil, err
 	}
 	source, err := s.store.GetOrCreateSource(sourceType, email)
 	if err != nil {
@@ -1204,6 +1305,9 @@ func (s *Syncer) FullWithFinalizer(
 		sourceType = sourceTypeGmail
 		resolvedSource.SourceType = sourceType
 	}
+	if err := s.validateLabelRefreshOptions(sourceType); err != nil {
+		return nil, err
+	}
 	return s.runWithSyncExecution(ctx, resolvedSource.ID, func(execution *store.SyncExecution) (*gmail.SyncSummary, error) {
 		if sourceType == sourceTypeGmail {
 			prior, priorErr := s.store.GetLatestCheckpointedSync(resolvedSource.ID)
@@ -1211,6 +1315,9 @@ func (s *Syncer) FullWithFinalizer(
 				return nil, fmt.Errorf("check checkpointed history recovery: %w", priorErr)
 			}
 			if isPinnedHistoryRecovery(prior) {
+				if s.opts.RefreshLabels {
+					s.logger.Warn("resuming pending Gmail History recovery; this also reconciles missing messages")
+				}
 				return s.recoverExpiredHistory(ctx, &resolvedSource, execution)
 			}
 		}
@@ -1225,6 +1332,33 @@ func (s *Syncer) FullWithFinalizer(
 		}
 		return summary, nil
 	})
+}
+
+func (s *Syncer) validateLabelRefreshOptions(sourceType string) error {
+	if !s.opts.RefreshLabels {
+		return nil
+	}
+	if sourceType != sourceTypeGmail || (s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail) {
+		return errors.New("label refresh requires a Gmail source")
+	}
+	if s.opts.Query != "" || s.opts.Limit != 0 {
+		return errors.New("label refresh requires an unfiltered, unlimited full sync")
+	}
+	if _, ok := s.client.(messageLabelBatchReader); !ok || !s.labelsSnapshotComplete() {
+		return errors.New("label refresh requires complete Gmail label metadata")
+	}
+	return nil
+}
+
+func (s *Syncer) validateRefreshLabelCatalog(labelIDs []string, labelMap map[string]int64) error {
+	if s.opts.RefreshLabels {
+		for _, id := range labelIDs {
+			if _, exists := labelMap[id]; !exists {
+				return fmt.Errorf("gmail returned label %q, which was created after this refresh started; run sync-full --refresh-labels again to continue", id)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Syncer) runWithSyncExecution(
@@ -1285,6 +1419,15 @@ func (s *Syncer) validateHistoryRecoveryOptions() error {
 func (s *Syncer) recoverExpiredHistory(
 	ctx context.Context, source *store.Source, execution *store.SyncExecution,
 ) (*gmail.SyncSummary, error) {
+	if s.opts.RefreshLabels {
+		// Recovery keeps its own observation, retry, and cursor policy for
+		// both its scan and its catch-up; it already refreshes labels.
+		scoped := *s
+		opts := *s.opts
+		opts.RefreshLabels = false
+		scoped.opts = &opts
+		s = &scoped
+	}
 	return s.recoverExpiredHistoryAttempt(ctx, source, execution, true)
 }
 
@@ -1339,6 +1482,9 @@ func (s *Syncer) IncrementalWithHistoryRecovery(
 ) (*gmail.SyncSummary, error) {
 	if source == nil {
 		return nil, errors.New("no source provided - run full sync first")
+	}
+	if s.opts.RefreshLabels {
+		return nil, errors.New("label refresh requires a full sync")
 	}
 	return s.runWithSyncExecution(ctx, source.ID, func(execution *store.SyncExecution) (*gmail.SyncSummary, error) {
 		return s.incrementalWithHistoryRecovery(ctx, source, onRecovery, execution)
@@ -1398,7 +1544,7 @@ func (s *Syncer) full(
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, state.syncID)
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
-	scoped.requireLabelRefresh = reconcilePresence
+	scoped.requireLabelRefresh = reconcilePresence || s.opts.RefreshLabels
 	s = &scoped
 	summary.SyncRunID = state.syncID
 
@@ -1491,7 +1637,7 @@ func (s *Syncer) full(
 			// An empty Gmail listing saves no page checkpoint, so record
 			// replay failures in the stored run before enumeration.
 			if err := s.saveFullCheckpoint(ctx, state); err != nil {
-				if reconcilePresence {
+				if s.requireLabelRefresh {
 					s.failStoppedSync(state.syncID, err)
 					return nil, fmt.Errorf("save local replay checkpoint: %w", err)
 				}
@@ -1504,7 +1650,7 @@ func (s *Syncer) full(
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		// List messages
-		listResp, err := s.client.ListMessages(ctx, s.opts.Query, pageToken)
+		listResp, err := s.listAcquisitionMessages(ctx, pageToken)
 		if err != nil {
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("list messages: %w", err)
@@ -1581,9 +1727,9 @@ func (s *Syncer) full(
 			state.checkpoint.PageToken = ""
 		}
 		if err := s.saveFullCheckpoint(ctx, state); err != nil {
-			if reconcilePresence {
+			if s.requireLabelRefresh {
 				s.failStoppedSync(state.syncID, err)
-				return nil, fmt.Errorf("save Gmail recovery page: %w", err)
+				return nil, fmt.Errorf("save Gmail full-sync page: %w", err)
 			}
 			s.logger.Warn("failed to save checkpoint", "error", err)
 		}
@@ -1608,6 +1754,12 @@ func (s *Syncer) full(
 		}
 	}
 	if reconcilePresence && state.recoveryPhase == recoveryReconcile {
+		if s.opts.GmailSkipSpamTrash {
+			if err := s.refreshArchivedSpamTrashLabels(ctx, state, source.ID, labelMap, summary); err != nil {
+				s.failStoppedSync(state.syncID, err)
+				return nil, err
+			}
+		}
 		present, err := s.listCompleteMessageSnapshot(ctx)
 		if err != nil {
 			s.failStoppedSync(state.syncID, err)
@@ -1640,17 +1792,18 @@ func (s *Syncer) full(
 		s.drainIdentityDiscoveryBacklog(ctx, source.ID)
 	}
 
-	// Ordinary full sync publishes its starting History cursor even with item
-	// errors, preserving a newer cursor from an intervening incremental on resume.
-	// Recovery retains H until catch-up succeeds; it cannot publish here.
+	// A full scan does not consume History. Even a label refresh is a sequence
+	// of per-message observations, so preserve the consumed cursor until an
+	// incremental replays pending changes and deletions.
+	// A first full sync seeds its starting cursor. Recovery publishes after catch-up.
 	completionHistoryID := handoffHistoryID
-	if state.wasResumed && !reconcilePresence && isUnrestrictedGmailFull {
+	if !reconcilePresence && isUnrestrictedGmailFull {
 		current, err := s.store.GetSourceByIDContext(ctx, source.ID)
 		if err != nil {
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("read saved sync progress: %w", err)
 		}
-		if currentHistoryID, err := strconv.ParseUint(current.SyncCursor.String, 10, 64); err == nil && currentHistoryID > completionHistoryID {
+		if currentHistoryID, err := strconv.ParseUint(current.SyncCursor.String, 10, 64); err == nil && currentHistoryID > 0 {
 			completionHistoryID = currentHistoryID
 		}
 	}

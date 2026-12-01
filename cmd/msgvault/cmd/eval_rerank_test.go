@@ -14,11 +14,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/store"
@@ -347,14 +347,6 @@ func TestRunEvalPreflightsJevRequestEstimateBeforeOpeningArchive(t *testing.T) {
 	assert.True(t, os.IsNotExist(statErr), "the rejected estimate must not open the archive")
 }
 
-func TestEvalRerankCandidateText(t *testing.T) {
-	assert := assert.New(t)
-	text := truncateUTF8Bytes(strings.Repeat("界", 1000), rerank.MaxCandidateBytes)
-	assert.LessOrEqual(len([]byte(text)), 2048)
-	assert.True(utf8.ValidString(text))
-	assert.Equal("abc", truncateUTF8Bytes("abc", 2048))
-}
-
 func TestEvalRerankOptIn(t *testing.T) {
 	assert := assert.New(t)
 	old := evalRerankJev
@@ -522,4 +514,27 @@ func TestEvalJSONOutputIsDeterministic(t *testing.T) {
 	_, inner, found := strings.Cut(text, `"a"`)
 	require.True(t, found)
 	assert.Less(t, strings.Index(inner, `"b"`), strings.Index(inner, `"y"`))
+}
+
+// Production search admits include:cold only lexically, so a semantic eval
+// mode must reject such a topic instead of silently dropping the operator.
+func TestRunEvalRejectsIncludeColdForSemanticModes(t *testing.T) {
+	for _, modes := range []string{"vector", "fts,hybrid"} {
+		t.Run(modes, func(t *testing.T) {
+			preserveEvalRerankGlobals(t)
+			dir := t.TempDir()
+			cfg := config.NewDefaultConfig()
+			cfg.Data.DataDir = dir
+			evalModes, evalDocKey, evalLimit, evalJSON = modes, "message", 100, true
+			evalRerankJev = ""
+			evalQrels = writeEvalFile(t, dir, "qrels.txt", "q1 0 <m1@example.com> 1\n")
+			evalTopics = writeEvalFile(t, dir, "topics.tsv", "q1\trenewal include:cold\n")
+			cmd := newEvalRerankTestCommand(t, &bytes.Buffer{}, true, true)
+			cmd.SetContext(testInvocationContext(cmd.Context(), cfg, invocationOptions{}))
+			err := runEvalWithRerankerFactory(cmd, nil, (&evalRerankRecorder{}).makeReranker)
+			require.ErrorContains(t, err, "include:cold requires --modes fts without reranking")
+			_, statErr := os.Stat(filepath.Join(dir, "msgvault.db"))
+			assert.True(t, os.IsNotExist(statErr), "the rejected topic must not open the archive")
+		})
+	}
 }

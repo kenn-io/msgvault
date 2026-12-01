@@ -124,9 +124,13 @@ func buildViewSQL(def viewDef, probedCols map[string]bool) string {
 		selectClause += ", " + strings.Join(extra, ", ")
 	}
 
+	filter := ""
+	if def.name == datasetMessages && probedCols["conversation_tier"] {
+		filter = " WHERE conversation_tier='full'"
+	}
 	return fmt.Sprintf(
-		"CREATE OR REPLACE VIEW %s AS %s FROM read_parquet('%s'%s)",
-		def.name, selectClause, escaped, hiveOpt,
+		"CREATE OR REPLACE VIEW %s AS %s FROM read_parquet('%s'%s)%s",
+		def.name, selectClause, escaped, hiveOpt, filter,
 	)
 }
 
@@ -474,7 +478,7 @@ func createRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDi
 	return nil
 }
 
-// refreshRelationshipQuerySets loads unsent and owner event message IDs and owner canonicals once
+// refreshRelationshipQuerySets loads excluded and owner event message IDs and owner canonicals once
 // per committed cache publication, avoiding sparse-fact scans on each request.
 func refreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir string) error {
 	if analyticsDir == "" {
@@ -490,9 +494,9 @@ func refreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 		return fmt.Errorf("begin relationship query set refresh: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_unsent_messages AS SELECT message_id FROM read_parquet('"+quoteIdentitySQLPath(path)+"', hive_partitioning=true, union_by_name=true) WHERE canonical_id IS NULL AND unsent")
+	_, err = tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_activity_exclusions AS SELECT message_id FROM read_parquet('"+quoteIdentitySQLPath(path)+"', hive_partitioning=true, union_by_name=true) WHERE canonical_id IS NULL AND (unsent OR email_invite)")
 	if err != nil {
-		return errors.Join(fmt.Errorf("load unsent message IDs: %w", err), tx.Rollback())
+		return errors.Join(fmt.Errorf("load activity exclusion IDs: %w", err), tx.Rollback())
 	}
 	ownerSQL := "SELECT NULL::BIGINT AS canonical_id WHERE false"
 	// Match the expanded view: unpartitioned caches have no normalized activity.
@@ -507,7 +511,7 @@ func refreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
   %s
   UNION
   SELECT canonical_id FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)
-  WHERE canonical_id IS NOT NULL AND is_owner`,
+  WHERE canonical_id IS NOT NULL AND is_owner AND NOT email_invite`,
 			identityindex.OwnerCanonicalsSQL(owners, canon), quoteIdentitySQLPath(path))
 	}
 	_, err = tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_owner_canonicals AS "+ownerSQL)
@@ -517,7 +521,7 @@ func refreshRelationshipQuerySets(ctx context.Context, db *sql.DB, analyticsDir 
 	eventSQL := "SELECT NULL::BIGINT AS message_id WHERE false"
 	if hasActivity {
 		// Sparse activity marks is_owner only on direct rows with a confirmed owner canonical or the is_from_me owner sender, so roster expansion adds no owner-attended events.
-		eventSQL = "SELECT message_id FROM read_parquet('" + quoteIdentitySQLPath(path) + "', hive_partitioning=true, union_by_name=true) WHERE entry_kind IN ('event', 'meeting') AND is_owner"
+		eventSQL = "SELECT message_id FROM read_parquet('" + quoteIdentitySQLPath(path) + "', hive_partitioning=true, union_by_name=true) WHERE entry_kind IN ('event', 'meeting') AND is_owner AND NOT email_invite"
 	}
 	if _, err := tx.ExecContext(ctx, "CREATE OR REPLACE TEMP TABLE relationship_owner_event_messages AS "+eventSQL); err != nil {
 		return errors.Join(fmt.Errorf("load owner event message IDs: %w", err), tx.Rollback())
@@ -576,10 +580,16 @@ func buildNarrowFileEntriesCTE(name string) string {
 }
 
 func buildScalarAnalyticalEntriesCTE(name string, includeAttachmentSummary bool) string {
-	return buildScalarAnalyticalEntriesCTEWithSource(name, includeAttachmentSummary, "s.account_email", "m.archive_only")
+	return buildScalarAnalyticalEntriesCTEWithSource(name, includeAttachmentSummary, "s.account_email", "m.archive_only", "")
 }
 
-func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary bool, sourceIdentifier, archiveOnly string) string {
+// A non-empty where filters the message rows. Cache datasets already exclude
+// Cold rooms, so only live SQLite reads pass the policy predicate.
+func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary bool, sourceIdentifier, archiveOnly, where string) string {
+	if where != "" {
+		where = `
+	WHERE ` + where
+	}
 	attachmentColumns := `
 		CAST(0 AS BIGINT) AS attachment_count,
 		CAST(0 AS BIGINT) AS attachment_size`
@@ -604,7 +614,7 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		m.source_message_id,
 		m.conversation_id,
 		COALESCE(c.source_conversation_id, '') AS source_conversation_id,
-		COALESCE(c.conversation_type, '') AS conversation_type,
+		COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
 		COALESCE(c.title, '') AS conversation_title,
 		COALESCE(m.message_type, '') AS message_type,
 		m.list_id,
@@ -624,7 +634,7 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 	FROM messages m
 	JOIN sources s ON s.id = m.source_id
 	LEFT JOIN conversations c ON c.id = m.conversation_id
-	LEFT JOIN participants sender ON sender.id = m.sender_id` + attachmentJoin + `
+	LEFT JOIN participants sender ON sender.id = m.sender_id` + attachmentJoin + where + `
 )`
 }
 
@@ -667,7 +677,7 @@ SELECT
     m.source_message_id,
     m.conversation_id,
     COALESCE(c.source_conversation_id, '') AS source_conversation_id,
-    COALESCE(c.conversation_type, '') AS conversation_type,
+    COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
     COALESCE(c.title, '') AS conversation_title,
     COALESCE(m.message_type, '') AS message_type,
     m.list_id,

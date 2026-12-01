@@ -73,6 +73,7 @@ type MessageDetail struct {
 	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty"`
+	ConversationType  string                    `json:"-"`
 	Calendar          *store.CalendarProjection `json:"calendar,omitempty"`
 	// WebURL is derived by the daemon client for browser navigation.
 	WebURL               string     `json:"web_url,omitempty"`
@@ -241,6 +242,8 @@ const (
 
 // MessageFilter specifies which messages to retrieve.
 type MessageFilter struct {
+	includeCold bool // set only by lexical builders from search.Query
+
 	AccountScopes []search.AccountScope // picker account selections; intersect with source filters
 
 	// Filter by aggregate key

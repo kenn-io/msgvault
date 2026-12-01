@@ -1,12 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -250,7 +252,7 @@ func (s *Store) GetConversationWindowContext(
 			m.source_id,
 			COALESCE(m.source_message_id, ''),
 			COALESCE(m.conversation_id, 0),
-			COALESCE(c.source_conversation_id, ''),
+			COALESCE(c.source_conversation_id, ''), COALESCE(c.title, ''), COALESCE(c.conversation_type, ''),
 			COALESCE(m.subject, ''),
 			COALESCE(m.message_type, ''),
 			%s,
@@ -302,7 +304,7 @@ func (s *Store) GetConversationWindowContext(
 			&message.SourceID,
 			&message.SourceMessageID,
 			&message.ConversationID,
-			&message.SourceConversationID,
+			&message.SourceConversationID, &message.ConversationTitle, &message.ConversationType,
 			&message.Subject,
 			&message.MessageType,
 			&message.From,
@@ -526,12 +528,12 @@ func (s *Store) SetConversationMetadata(conversationID int64, metadata sql.NullS
 
 // SetConversationMetadataContext honors cancellation during SetConversationMetadata.
 func (s *Store) SetConversationMetadataContext(ctx context.Context, conversationID int64, metadata sql.NullString) error {
-	err := s.withSyncConversationWriteContext(ctx, conversationID, func(q querier) error {
+	err := s.withConversationPolicyActivityWriteContext(ctx, conversationID, func(q querier) error {
 		_, err := q.Exec(fmt.Sprintf(`
 			UPDATE conversations
 			SET metadata = %s
-			WHERE id = ?
-		`, s.dialect.JSONBindExpr()), metadata, conversationID)
+			WHERE id = ? AND %s
+		`, s.dialect.JSONBindExpr(), s.dialect.JSONIsDistinctExpr("metadata")), metadata, conversationID, metadata)
 		return err
 	})
 	if err != nil {
@@ -566,17 +568,19 @@ func (s *Store) SetConversationMemberCount(conversationID int64, count int) erro
 
 // SetConversationMemberCountContext honors cancellation during SetConversationMemberCount.
 func (s *Store) SetConversationMemberCountContext(ctx context.Context, conversationID int64, count int) error {
-	metadata, err := s.conversationMetadataObjectContext(ctx, conversationID)
-	if err != nil {
-		return err
-	}
 	encoded, err := json.Marshal(count, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("encode conversation member count: %w", err)
 	}
-	metadata["member_count"] = encoded
-	delete(metadata, "member_count_unknown")
-	return s.writeConversationMetadataObjectContext(ctx, conversationID, metadata)
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		_, hasUnknown := metadata["member_count_unknown"]
+		if existing, ok := metadata["member_count"]; ok && sameJSONValue(existing, encoded) && !hasUnknown {
+			return false, nil
+		}
+		metadata["member_count"] = encoded
+		delete(metadata, "member_count_unknown")
+		return true, nil
+	})
 }
 
 // MarkConversationMemberCountUnknown records that a provider could not read a
@@ -593,44 +597,130 @@ func (s *Store) MarkConversationMemberCountUnknown(conversationID int64) error {
 
 // MarkConversationMemberCountUnknownContext honors cancellation during MarkConversationMemberCountUnknown.
 func (s *Store) MarkConversationMemberCountUnknownContext(ctx context.Context, conversationID int64) error {
-	metadata, err := s.conversationMetadataObjectContext(ctx, conversationID)
-	if err != nil {
-		return err
-	}
-	if err := invalidateMessagingRouteMembership(metadata, ""); err != nil {
-		return err
-	}
-	metadata["member_count_unknown"] = jsontext.Value("true")
-	return s.writeConversationMetadataObjectContext(ctx, conversationID, metadata)
+	unknownTrue := jsontext.Value("true")
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		routeChanged, err := invalidateMessagingRouteMembership(metadata, "")
+		if err != nil {
+			return false, err
+		}
+		if existing, ok := metadata["member_count_unknown"]; ok && sameJSONValue(existing, unknownTrue) && !routeChanged {
+			return false, nil
+		}
+		metadata["member_count_unknown"] = unknownTrue
+		return true, nil
+	})
 }
 
-// conversationMetadataObjectContext reads the metadata column as a mutable JSON
-// object, so a provider can revise one key without disturbing the others.
-func (s *Store) conversationMetadataObjectContext(ctx context.Context, conversationID int64) (map[string]jsontext.Value, error) {
-	stored, err := s.GetConversationMetadataContext(ctx, conversationID)
-	if err != nil {
-		return nil, err
+// sameJSONValue reports whether two JSON values are semantically equal,
+// ignoring object member order and whitespace differences such as PostgreSQL
+// JSONB formatting.
+func sameJSONValue(left, right jsontext.Value) bool {
+	if bytes.Equal(left, right) {
+		return true
+	}
+	if len(left) == 0 || len(right) == 0 {
+		return false
+	}
+	ca, cb := slices.Clone(left), slices.Clone(right)
+	if ca.Canonicalize() != nil || cb.Canonicalize() != nil {
+		return false
+	}
+	return bytes.Equal(ca, cb)
+}
+
+// updateConversationMetadataContext reads and updates one conversation's JSON
+// metadata atomically inside a single transaction without writing a dead tuple
+// when mutate reports no change. The transaction also carries the room's
+// policy refresh request, so a change never commits without it.
+func (s *Store) updateConversationMetadataContext(
+	ctx context.Context,
+	conversationID int64,
+	mutate func(map[string]jsontext.Value) (bool, error),
+) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, mutate)
+	})
+}
+
+func (s *Store) updateConversationMetadataWith(
+	q querier,
+	conversationID int64,
+	checkSyncSource bool,
+	mutate func(map[string]jsontext.Value) (bool, error),
+) error {
+	var stored sql.NullString
+	if checkSyncSource && s.syncGeneration != nil {
+		var sourceID int64
+		if err := q.QueryRow(
+			`SELECT source_id, metadata FROM conversations WHERE id = ?`, conversationID,
+		).Scan(&sourceID, &stored); err != nil {
+			return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
+		}
+		if err := s.requireSyncSource(sourceID); err != nil {
+			return err
+		}
+	} else {
+		if err := q.QueryRow(
+			`SELECT metadata FROM conversations WHERE id = ?`, conversationID,
+		).Scan(&stored); err != nil {
+			return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
+		}
 	}
 	metadata := make(map[string]jsontext.Value)
-	if !stored.Valid || strings.TrimSpace(stored.String) == "" {
-		return metadata, nil
+	if stored.Valid && strings.TrimSpace(stored.String) != "" {
+		if err := json.Unmarshal([]byte(stored.String), &metadata); err != nil {
+			return fmt.Errorf("decode conversation metadata (id=%d): %w", conversationID, err)
+		}
 	}
-	if err := json.Unmarshal([]byte(stored.String), &metadata); err != nil {
-		return nil, fmt.Errorf("decode conversation metadata (id=%d): %w", conversationID, err)
+	changed, err := mutate(metadata)
+	if err != nil || !changed {
+		return err
 	}
-	return metadata, nil
-}
-
-func (s *Store) writeConversationMetadataObjectContext(ctx context.Context,
-	conversationID int64, metadata map[string]jsontext.Value,
-) error {
 	encoded, err := json.Marshal(metadata, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("encode conversation metadata (id=%d): %w", conversationID, err)
 	}
-	return s.SetConversationMetadataContext(ctx, conversationID, sql.NullString{
-		String: string(encoded), Valid: len(metadata) != 0,
-	})
+	next := sql.NullString{String: string(encoded), Valid: len(metadata) != 0}
+	_, err = q.Exec(fmt.Sprintf(`
+		UPDATE conversations
+		SET metadata = %s
+		WHERE id = ? AND %s
+	`, s.dialect.JSONBindExpr(), s.dialect.JSONIsDistinctExpr("metadata")), next, conversationID, next)
+	if err != nil {
+		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
+	}
+	// Roster and route metadata feed the room's tier; the guarded refresh
+	// re-evaluates it.
+	return markConversationPolicyActivityDirtyWith(q, conversationID)
+}
+
+// ConversationMetadataRow carries one archived conversation's ID and metadata
+// JSON for bulk reconciliation without per-row lookups.
+type ConversationMetadataRow struct {
+	ID       int64
+	Metadata sql.NullString
+}
+
+// ListConversationMetadataContext returns the ID and metadata of every
+// conversation archived under sourceID, in ID order.
+func (s *Store) ListConversationMetadataContext(ctx context.Context, sourceID int64) ([]ConversationMetadataRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, metadata FROM conversations WHERE source_id = ? ORDER BY id`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation metadata for source %d: %w", sourceID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var result []ConversationMetadataRow
+	for rows.Next() {
+		var row ConversationMetadataRow
+		if err := rows.Scan(&row.ID, &row.Metadata); err != nil {
+			return nil, fmt.Errorf("scan conversation metadata for source %d: %w", sourceID, err)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list conversation metadata for source %d: %w", sourceID, err)
+	}
+	return result, nil
 }
 
 // ListConversationIDs returns the IDs of every conversation archived under
@@ -754,12 +844,18 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 		ids[i] = messages[i].ID
 	}
 	metadata := make(map[int64]APIMessage, len(ids))
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, '') FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	// Saved speech is searchable, so it is classified with the body.
+	voice := make(map[int64]string)
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
 		var msg APIMessage
-		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle); err != nil {
+		var speech string
+		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle, &speech); err != nil {
 			return err
 		}
 		metadata[msg.ID] = msg
+		if speech != "" {
+			voice[msg.ID] = speech
+		}
 		return nil
 	})
 	if err != nil {
@@ -775,5 +871,13 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	if err := s.batchPopulateAttachments(ctx, messages, ids); err != nil {
 		return err
 	}
-	return s.batchPopulateBodies(ctx, messages, ids, verification.MaxFieldBytes)
+	if err := s.batchPopulateBodies(ctx, messages, ids, verification.MaxFieldBytes); err != nil {
+		return err
+	}
+	for i := range messages {
+		if speech := voice[messages[i].ID]; speech != "" {
+			messages[i].BodyText += "\n" + speech
+		}
+	}
+	return nil
 }

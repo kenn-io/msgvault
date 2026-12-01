@@ -381,6 +381,9 @@ var operationGateExemptPaths = map[string]bool{
 	// MCP envelopes delegate gate acquisition to their nested API requests.
 	"/mcp":        true,
 	"/mcp/writes": true,
+	// Events handlers acquire the gate after parsing.
+	"/api/v1/mcp-events/subscribe":   true,
+	"/api/v1/mcp-events/unsubscribe": true,
 	// Calendar control acquires the gate after parsing, authorization, and preview.
 	"/api/v1/calendar/control": true,
 	// Scoring coordinates the gate around local mutations, never provider I/O.
@@ -472,6 +475,8 @@ var readOnlyPostRoutePatterns = []string{
 	"/api/v1/meetings/context",
 	"/api/v1/meetings/metrics",
 	"/api/v1/search/coverage",
+	// Account matching retry only queues work; its coordinator takes the gate.
+	"/api/v1/sources/{source_id}/account-attribution/repair",
 }
 
 var (
@@ -616,17 +621,18 @@ func cliRepairMessageGateDecision(r *http.Request) (label string, skip bool, err
 // cliRunReadOnlyCommands are proxied CLI commands that only read. Keys are
 // the leading command-path words of CLIRunRequest args (flags follow them).
 var cliRunReadOnlyCommands = map[string]bool{
-	"export-messages":   true,
-	"export-discord":    true,
-	"list-folders":      true,
-	"policy list":       true,
-	"draft-get":         true,
-	"draft-send-as":     true,
-	"logs":              true,
-	"list-deletions":    true,
-	"show-deletion":     true,
-	"embeddings list":   true,
-	"embeddings status": true,
+	"diagnose-gmail-inventory": true,
+	"export-messages":          true,
+	"export-discord":           true,
+	"list-folders":             true,
+	"policy list":              true,
+	"draft-get":                true,
+	"draft-send-as":            true,
+	"logs":                     true,
+	"list-deletions":           true,
+	"show-deletion":            true,
+	"embeddings list":          true,
+	"embeddings status":        true,
 	// Tier previews only read.
 	"person tiers preview": true,
 	"person tiers explain": true,

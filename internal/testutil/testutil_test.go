@@ -1,12 +1,36 @@
 package testutil
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func invalidRelativePaths() []struct{ name, path string } {
+	cases := []struct{ name, path string }{
+		{"rooted path", string(filepath.Separator) + "rooted" + string(filepath.Separator) + "path.txt"},
+		{"escape dot dot", "../escape.txt"},
+		{"escape dot dot nested", "subdir/../../escape.txt"},
+		{"escape just dot dot", ".."},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases,
+			struct{ name, path string }{"absolute drive path", `C:\Windows\system32`},
+			struct{ name, path string }{"UNC path", `\\server\share\file.txt`},
+			struct{ name, path string }{"drive-relative path", `C:foo`},
+			struct{ name, path string }{"drive-relative nested", `D:subdir\file.txt`},
+		)
+	} else {
+		cases = append(cases,
+			struct{ name, path string }{"absolute path", "/etc/passwd"},
+		)
+	}
+	return cases
+}
 
 // validRelativePaths returns a fresh slice of relative paths that should pass
 // validation and be writable. Used by TestValidateRelativePath and
@@ -33,15 +57,13 @@ func validRelativePaths() []string {
 func TestValidateRelativePath(t *testing.T) {
 	dir := t.TempDir()
 
-	// Invalid paths from shared fixture
-	for _, tt := range PathTraversalCases() {
-		t.Run(tt.Name, func(t *testing.T) {
-			err := validateRelativePath(dir, tt.Path)
-			assert.Error(t, err, "validateRelativePath(%q) expected error", tt.Path)
+	for _, tt := range invalidRelativePaths() {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRelativePath(dir, tt.path)
+			assert.Error(t, err, "validateRelativePath(%q) expected error", tt.path)
 		})
 	}
 
-	// Valid paths from shared fixture
 	for _, path := range validRelativePaths() {
 		t.Run("valid "+path, func(t *testing.T) {
 			err := validateRelativePath(dir, path)
@@ -50,24 +72,15 @@ func TestValidateRelativePath(t *testing.T) {
 	}
 }
 
-func TestPathTraversalCasesReturnsFreshSlice(t *testing.T) {
-	a := PathTraversalCases()
-	b := PathTraversalCases()
-
-	// Mutate the first slice and verify the second is unaffected.
-	require.NotEmpty(t, a, "PathTraversalCases() returned empty slice")
-	require.NotEmpty(t, b, "PathTraversalCases() returned empty slice on second call")
-	original := b[0].Name
-	a[0].Name = "MUTATED"
-	assert.Equal(t, original, b[0].Name, "PathTraversalCases() returned shared slice: mutating one affected the other")
-}
-
 func TestWriteFileWithValidPaths(t *testing.T) {
 	dir := t.TempDir()
 
 	for _, name := range validRelativePaths() {
 		t.Run(name, func(t *testing.T) {
-			WriteAndVerifyFile(t, dir, name, []byte("data"))
+			path := WriteFile(t, dir, name, []byte("data"))
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "data", string(got))
 		})
 	}
 }

@@ -27,7 +27,7 @@ func TestOpenWritableStoreAndInitPostgreSQLWithOpenWriter(t *testing.T) {
 	}
 	st := f.Store
 	cfg := lifecycleTestConfig(t.TempDir())
-	setMatrixTestDatabaseURL(t, st, cfg)
+	setTestDatabaseURL(t, st, cfg)
 	messageID := f.CreateMessage("held")
 
 	writer, err := st.DB().BeginTx(t.Context(), nil)

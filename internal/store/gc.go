@@ -185,6 +185,9 @@ func (s *Store) ExecuteGCContext(
 			return fmt.Errorf("clear retries for messages deleted at source: %w", err)
 		}
 
+		if err := s.preservePurgedMeetingDecisions(ctx, tx, `deleted_from_source_at IS NOT NULL AND NOT (`+managedDraftRetainedMessageSQL+`)`); err != nil {
+			return fmt.Errorf("preserve meeting decisions: %w", err)
+		}
 		result, err := q.Exec(`
 		DELETE FROM messages
 		WHERE deleted_from_source_at IS NOT NULL
@@ -219,6 +222,12 @@ func (s *Store) ExecuteGCContext(
 					conversationID, err,
 				)
 			}
+		}
+		// Source-deleted messages still count toward room activity, and GC
+		// also clears reply links to them. Leave a hint so the next policy
+		// refresh reclassifies rooms that lost their last activity signal.
+		if err := markConversationPolicyActivitiesDirtyWith(q, affectedConversationIDs); err != nil {
+			return fmt.Errorf("mark policy activity after archive GC: %w", err)
 		}
 		if deleted > 0 {
 			if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {

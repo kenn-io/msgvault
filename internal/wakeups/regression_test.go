@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/changefeed"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 type observedStore struct {
@@ -49,11 +50,11 @@ func (s *observedStore) ListChangedMessages(ctx context.Context, cursor store.Ch
 	}
 	return page, err
 }
-func (s *observedStore) AdvanceWakeupState(ctx context.Context, name string, before []byte, after store.WakeupState) (bool, error) {
+func (s *observedStore) AdvanceWakeupStateKey(ctx context.Context, name string, before []byte, after store.WakeupState) (bool, error) {
 	if s.rejectAdvance {
 		return false, nil
 	}
-	return s.Store.AdvanceWakeupState(ctx, name, before, after)
+	return s.Store.AdvanceWakeupStateKey(ctx, name, before, after)
 }
 func (s *observedStore) GetPersonContext(ctx context.Context, id int64) (*store.Person, error) {
 	if s.personErr != nil {
@@ -82,13 +83,13 @@ func seedWakeup(t *testing.T, st *store.Store, source string, sender int64, n in
 }
 func initializedWakeup(t *testing.T, st *store.Store, name string, start time.Time) {
 	t.Helper()
-	ok, err := st.AdvanceWakeupState(t.Context(), name, nil, store.WakeupState{At: start})
+	ok, err := st.AdvanceWakeupStateKey(t.Context(), store.WakeupStateKey(name), nil, store.WakeupState{At: start})
 	Require.NoError(t, err)
 	Require.True(t, ok)
 }
 func testSubscription(t *testing.T, name string, server *httptest.Server, filter changefeed.Filter) Subscription {
 	t.Helper()
-	return Subscription{Name: name, URL: "https://example.com/hook", Secret: []byte(strings.Repeat("k", 32)), Filter: filter, MaxMessageAge: 72 * time.Hour, Client: testWebhookClient(t, server)}
+	return Subscription{Name: name, StateKey: store.WakeupStateKey(name), URL: "https://example.com/hook", Secret: []byte(strings.Repeat("k", 32)), Filter: filter, MaxMessageAge: 72 * time.Hour, Client: testWebhookClient(t, server)}
 }
 
 func TestZeroBoundDefersAndSharedPositionReadsOnce(t *testing.T) {
@@ -98,11 +99,11 @@ func TestZeroBoundDefersAndSharedPositionReadsOnce(t *testing.T) {
 	base := testutil.NewTestStore(t)
 	st := &observedStore{Store: base, zeroBound: true}
 	now := time.Now().UTC()
-	engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "a"}, {Name: "b"}}, Now: func() time.Time { return now }}
+	engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "a", StateKey: store.WakeupStateKey("a")}, {Name: "b", StateKey: store.WakeupStateKey("b")}}, Now: func() time.Time { return now }}
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Equal([]int{1}, st.reads)
 	for _, name := range []string{"a", "b"} {
-		_, raw, err := base.LoadWakeupState(t.Context(), name)
+		_, raw, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey(name))
 		require.NoError(err)
 		assert.Nil(raw)
 	}
@@ -111,34 +112,36 @@ func TestZeroBoundDefersAndSharedPositionReadsOnce(t *testing.T) {
 	start := now.Add(-time.Hour)
 	initializedWakeup(t, base, "a", start)
 	initializedWakeup(t, base, "b", start)
-	_, before, err := base.LoadWakeupState(t.Context(), "a")
+	_, before, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("a"))
 	require.NoError(err)
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Equal([]int{changefeed.ScanBudget + 1}, st.reads)
-	_, after, err := base.LoadWakeupState(t.Context(), "a")
+	_, after, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("a"))
 	require.NoError(err)
 	assert.Equal(before, after)
 	t.Run("walk after head", func(t *testing.T) {
 		base := testutil.NewTestStore(t)
 		st := &observedStore{Store: base}
 		initializedWakeup(t, base, "walk", time.Now().UTC().Add(-time.Hour))
-		engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "new"}, {Name: "walk"}}}
+		engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "new", StateKey: store.WakeupStateKey("new")}, {Name: "walk", StateKey: store.WakeupStateKey("walk")}}}
 		Require.NoError(t, engine.RunPass(t.Context()))
 		Assert.Equal(t, []int{1, changefeed.ScanBudget + 1}, st.reads)
 	})
 }
-func TestPersonResolutionBackoff(t *testing.T) {
+func TestPersonResolutionBackoffAndStoreErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		failure  error
 		person   *store.Person
 		category string
 		failures int
+		native   bool
 	}{
-		{"missing", store.ErrPersonNotFound, nil, "person_unavailable", 0},
-		{"empty", nil, &store.Person{ID: 1}, "person_unavailable", 0},
-		{"held delivery", store.ErrPersonNotFound, nil, "person_unavailable", 2},
-		{"store error", errors.New("database unavailable"), nil, "store_error", 0},
+		{"missing", store.ErrPersonNotFound, nil, "person_unavailable", 0, false},
+		{"empty", nil, &store.Person{ID: 1}, "person_unavailable", 0, false},
+		{"held delivery", store.ErrPersonNotFound, nil, "person_unavailable", 2, false},
+		{"store", errors.New("database unavailable"), nil, "store_error", 0, false},
+		{"native missing", store.ErrPersonNotFound, nil, "person_unavailable", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := Assert.New(t)
@@ -148,21 +151,29 @@ func TestPersonResolutionBackoff(t *testing.T) {
 			st := &observedStore{Store: base, personErr: tc.failure, person: tc.person}
 			now := time.Now().UTC()
 			start := now.Add(-time.Hour)
+			key := store.WakeupStateKey("person")
+			if tc.native {
+				key = store.MCPEventsPositionKey("person")
+			}
 			initial := store.WakeupState{At: start, Failures: tc.failures}
 			if tc.failures > 0 {
 				initial.NextAttemptAt = now.Add(-time.Minute)
 			}
-			ok, err := base.AdvanceWakeupState(t.Context(), "person", nil, initial)
+			ok, err := base.AdvanceWakeupStateKey(t.Context(), key, nil, initial)
 			require.NoError(err)
 			require.True(ok)
 			var logs bytes.Buffer
-			engine := Engine{Store: st, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return now }, Subscriptions: []Subscription{{Name: "person", Filter: changefeed.Filter{PersonID: 1}}}}
+			engine := Engine{Store: st, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return now }, Subscriptions: []Subscription{{Name: "person", StateKey: key, Native: tc.native, Filter: changefeed.Filter{PersonID: 1}}}}
 			require.NoError(engine.RunPass(t.Context()))
 			assert.Contains(logs.String(), tc.category)
-			state, _, err := base.LoadWakeupState(t.Context(), "person")
+			state, _, err := base.LoadWakeupStateKey(t.Context(), key)
 			require.NoError(err)
 			assert.Equal(start, state.At)
 			assert.Equal(tc.failures, state.Failures)
+			if tc.native {
+				assert.Equal("person_unavailable", state.LastError)
+				assert.NotNil(state.FailedSince)
+			}
 			if tc.category == "store_error" {
 				assert.True(state.NextAttemptAt.IsZero())
 			} else {
@@ -189,10 +200,10 @@ func TestLostCASRedelivers(t *testing.T) {
 		if count == 1 {
 			var state store.WakeupState
 			var raw []byte
-			state, raw, mutateErr = st.LoadWakeupState(r.Context(), "cas")
+			state, raw, mutateErr = st.LoadWakeupStateKey(r.Context(), store.WakeupStateKey("cas"))
 			if mutateErr == nil {
 				state.Failures++
-				changed, mutateErr = st.AdvanceWakeupState(r.Context(), "cas", raw, state)
+				changed, mutateErr = st.AdvanceWakeupStateKey(r.Context(), store.WakeupStateKey("cas"), raw, state)
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -204,13 +215,13 @@ func TestLostCASRedelivers(t *testing.T) {
 	require.NoError(mutateErr)
 	require.True(changed)
 	assert.Contains(logs.String(), "state_conflict")
-	state, _, err := st.LoadWakeupState(t.Context(), "cas")
+	state, _, err := st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("cas"))
 	require.NoError(err)
 	assert.Equal(start, state.At)
 	now = now.Add(31 * time.Second)
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Equal(2, count)
-	state, _, err = st.LoadWakeupState(t.Context(), "cas")
+	state, _, err = st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("cas"))
 	require.NoError(err)
 	assert.True(state.At.After(start))
 }
@@ -239,7 +250,7 @@ func TestCancelledAttemptSurvivesRestartAndEmptyRescan(t *testing.T) {
 	sub.Client.dial = func(context.Context, string, string) (net.Conn, error) { cancel(); return nil, context.Canceled }
 	engine := Engine{Store: st, Subscriptions: []Subscription{sub}, Now: func() time.Time { return now }}
 	require.ErrorIs(engine.RunPass(ctx), context.Canceled)
-	state, _, err := st.LoadWakeupState(t.Context(), "cancel")
+	state, _, err := st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("cancel"))
 	require.NoError(err)
 	assert.Equal(start, state.At)
 	assert.Equal(1, state.Failures)
@@ -254,7 +265,7 @@ func TestCancelledAttemptSurvivesRestartAndEmptyRescan(t *testing.T) {
 	require.Len(bodies, 1)
 	assert.Equal(from, bodies[0].CursorFrom)
 	assert.Zero(bodies[0].Matched.Count)
-	state, _, err = st.LoadWakeupState(t.Context(), "cancel")
+	state, _, err = st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("cancel"))
 	require.NoError(err)
 	assert.Equal(start, state.At)
 	assert.Equal(2, state.Failures)
@@ -297,7 +308,7 @@ func TestStoreFailureCategoriesDoNotExposeErrors(t *testing.T) {
 			require := Require.New(t)
 			base := testutil.NewTestStore(t)
 			var logs bytes.Buffer
-			engine := Engine{Store: &observedStore{Store: base, listErr: tc.err}, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Subscriptions: []Subscription{{Name: "fixture"}}}
+			engine := Engine{Store: &observedStore{Store: base, listErr: tc.err}, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Subscriptions: []Subscription{{Name: "fixture", StateKey: store.WakeupStateKey("fixture")}}}
 			if tc.gate {
 				engine.Gate = func(context.Context) (func(), bool) { return nil, false }
 			}
@@ -343,9 +354,9 @@ func TestEndpointFailuresAreIndependent(t *testing.T) {
 			require.NoError(engine.RunPass(t.Context()))
 			assert.Equal(1, firstHits)
 			assert.Equal(1, secondHits)
-			firstState, _, err := st.LoadWakeupState(t.Context(), "a")
+			firstState, _, err := st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("a"))
 			require.NoError(err)
-			secondState, _, err := st.LoadWakeupState(t.Context(), "z")
+			secondState, _, err := st.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("z"))
 			require.NoError(err)
 			if tc.advanceClock {
 				assert.Equal(1, secondState.Failures)
@@ -380,7 +391,7 @@ func TestEmptyPageCorrectsFutureCursorAfterClockRollback(t *testing.T) {
 	engine := Engine{Store: observed, Subscriptions: []Subscription{testSubscription(t, "rollback", server, changefeed.Filter{IncomingOnly: true})}, Now: func() time.Time { return now }}
 
 	require.NoError(engine.RunPass(t.Context()))
-	state, _, err := base.LoadWakeupState(t.Context(), "rollback")
+	state, _, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("rollback"))
 	require.NoError(err)
 	assert.Equal(bound, state.At)
 	assert.Empty(deliveries)
@@ -400,7 +411,7 @@ func TestSetupInitializesBeforeFirstPass(t *testing.T) {
 	now := time.Now().UTC()
 	seedWakeup(t, base, "old@example.com", 0, 1, now)
 	existing := store.WakeupState{At: now.Add(-time.Hour), Failures: 2, NextAttemptAt: now.Add(time.Hour)}
-	ok, err := base.AdvanceWakeupState(t.Context(), "existing", nil, existing)
+	ok, err := base.AdvanceWakeupStateKey(t.Context(), store.WakeupStateKey("existing"), nil, existing)
 	require.NoError(err)
 	require.True(ok)
 	var deliveries []payload
@@ -416,7 +427,7 @@ func TestSetupInitializesBeforeFirstPass(t *testing.T) {
 	filter := changefeed.Filter{IncomingOnly: true}
 	engine := Engine{Store: st, Subscriptions: []Subscription{testSubscription(t, "new", server, filter), testSubscription(t, "existing", server, filter)}, Now: func() time.Time { return now }}
 	require.NoError(engine.GatedSetup(t.Context(), func() error { return engine.InitializeMissing(t.Context()) }))
-	state, _, err := base.LoadWakeupState(t.Context(), "existing")
+	state, _, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("existing"))
 	require.NoError(err)
 	assert.Equal(existing, state)
 	id := seedWakeup(t, base, "new@example.com", 0, 2, now.Add(45*time.Second))
@@ -440,20 +451,20 @@ func TestSetupInitializationFallback(t *testing.T) {
 			require := Require.New(t)
 			base := testutil.NewTestStore(t)
 			st := &observedStore{Store: base, zeroBound: tc.zero, listErr: tc.failure}
-			engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "new"}}}
+			engine := Engine{Store: st, Subscriptions: []Subscription{{Name: "new", StateKey: store.WakeupStateKey("new")}}}
 			err := engine.InitializeMissing(t.Context())
 			if tc.failure != nil {
 				require.ErrorIs(err, tc.failure)
 			} else {
 				require.NoError(err)
 			}
-			_, raw, err := base.LoadWakeupState(t.Context(), "new")
+			_, raw, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("new"))
 			require.NoError(err)
 			assert.Nil(raw)
 			st.zeroBound, st.listErr = false, nil
 			st.fixedBound = time.Now().UTC()
 			require.NoError(engine.RunPass(t.Context()))
-			_, raw, err = base.LoadWakeupState(t.Context(), "new")
+			_, raw, err = base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("new"))
 			require.NoError(err)
 			assert.NotNil(raw)
 		})
@@ -468,9 +479,9 @@ func TestSetupInitializesOtherEntriesAfterStateLoadError(t *testing.T) {
 	_, err := base.DB().ExecContext(t.Context(), base.Rebind(`INSERT INTO archive_metadata (key, value) VALUES (?, ?)`), "wakeup:v1:a", invalid)
 	require.NoError(err)
 	bound := time.Now().UTC().Add(-30 * time.Second)
-	engine := Engine{Store: &observedStore{Store: base, fixedBound: bound}, Subscriptions: []Subscription{{Name: "a"}, {Name: "b"}}}
+	engine := Engine{Store: &observedStore{Store: base, fixedBound: bound}, Subscriptions: []Subscription{{Name: "a", StateKey: store.WakeupStateKey("a")}, {Name: "b", StateKey: store.WakeupStateKey("b")}}}
 	require.Error(engine.InitializeMissing(t.Context()))
-	state, raw, err := base.LoadWakeupState(t.Context(), "b")
+	state, raw, err := base.LoadWakeupStateKey(t.Context(), store.WakeupStateKey("b"))
 	require.NoError(err)
 	require.NotNil(raw)
 	assert.Equal(bound, state.At)
@@ -530,4 +541,42 @@ func TestWakeupPersonIncludesIdentityLinkedBeforePage(t *testing.T) {
 	assert.Equal([]int64{id}, deliveries[0].Matched.MessageIDs)
 	require.NoError(engine.RunPass(t.Context()))
 	assert.Len(deliveries, 1)
+}
+
+func TestNativePersonRecoveryClearsOnlyQuietStatus(t *testing.T) {
+	require := Require.New(t)
+	f := storetest.New(t)
+	participant := f.EnsureParticipant("recover@example.test", "recover", "example.test")
+	person, _, err := f.Store.CreatePersonFromParticipant(participant)
+	require.NoError(err)
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name, category string
+		clear          bool
+	}{
+		{"recovered", "person_unavailable", true},
+		{"delivery failure", "http_5xx", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := Assert.New(t)
+			require := Require.New(t)
+			key := store.MCPEventsPositionKey(tc.name)
+			failed := now.Add(-time.Hour)
+			initial := store.WakeupState{At: now, LastError: tc.category, FailedSince: &failed}
+			ok, err := f.Store.AdvanceWakeupStateKey(t.Context(), key, nil, initial)
+			require.NoError(err)
+			require.True(ok)
+			engine := Engine{Store: f.Store, Now: func() time.Time { return now }, Subscriptions: []Subscription{{Name: tc.name, StateKey: key, Native: true, Filter: changefeed.Filter{PersonID: person.ID}}}}
+			require.NoError(engine.RunPass(t.Context()))
+			got, _, err := f.Store.LoadWakeupStateKey(t.Context(), key)
+			require.NoError(err)
+			if tc.clear {
+				assert.Empty(got.LastError)
+				assert.Nil(got.FailedSince)
+			} else {
+				assert.Equal(tc.category, got.LastError)
+				assert.NotNil(got.FailedSince)
+			}
+		})
+	}
 }

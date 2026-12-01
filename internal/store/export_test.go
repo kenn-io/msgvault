@@ -269,11 +269,6 @@ func (s *Store) SetPersonMergeAfterSnapshotHookForTest(fn func()) func() {
 	return func() { s.personMergeAfterSnapshotHook = nil }
 }
 
-// SetPersonEnrichmentClockForTest installs a deterministic clock on one Store.
-func SetPersonEnrichmentClockForTest(s *Store, clock func() time.Time) {
-	s.personEnrichmentClock = clock
-}
-
 // SetPersonEnrichmentBudgetBarrierForTest coordinates real concurrent budget
 // reservations after counter creation and before their fixed-order locks.
 func SetPersonEnrichmentBudgetBarrierForTest(s *Store, barrier func()) {
@@ -283,6 +278,12 @@ func SetPersonEnrichmentBudgetBarrierForTest(s *Store, barrier func()) {
 // SetPersonEnrichmentRunBarrierForTest coordinates run-lock interleavings.
 func SetPersonEnrichmentRunBarrierForTest(s *Store, barrier func(phase string)) {
 	s.personEnrichmentRunBarrier = barrier
+}
+
+// SetEnsureConversationFastPathHookForTest runs hook between the existing
+// conversation fast path's read and its write.
+func SetEnsureConversationFastPathHookForTest(s *Store, hook func()) {
+	s.ensureConversationFastPathHook = hook
 }
 
 // SetPersonEnrichmentTxBarrierForTest coordinates person/work/attempt lock order.
@@ -308,7 +309,7 @@ func ReservePersonEnrichmentBudgetForTest(
 		if err != nil {
 			return err
 		}
-		return s.reservePersonEnrichmentBudgetTx(ctx, tx, policy, start)
+		return s.reservePersonEnrichmentBudgetTx(ctx, tx, policy, start, s.personEnrichmentTime())
 	})
 }
 
@@ -393,5 +394,14 @@ func SetPersonTierRowPage(n int) func() {
 // LastSuccessfulSyncQueryForTest is the newest-completed-run lookup each
 // incremental sync runs.
 func LastSuccessfulSyncQueryForTest(filterByType bool) string {
-	return lastSuccessfulSyncQuery(filterByType)
+	if filterByType {
+		return lastSuccessfulSyncQuery("=")
+	}
+	return lastSuccessfulSyncQuery("")
+}
+
+// ApplyAcceptedIdentityMatchSnapshotForTest applies a previously read candidate.
+func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, candidate *IdentityMatchCandidate, actor string) error {
+	_, _, _, err := s.applyAcceptedIdentityMatchCandidateContext(ctx, candidate, actor) //nolint:dogsled // This helper exposes only the error.
+	return err
 }

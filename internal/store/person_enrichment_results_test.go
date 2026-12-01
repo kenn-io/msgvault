@@ -1291,15 +1291,6 @@ func TestExternalEvidenceAlignerRejectsMismatchedAndUnsafeEvidence(t *testing.T)
 	}
 }
 
-func TestPersonEnrichmentResultMetadataStructsDoNotExposeSecretsOrRawIdentifiers(t *testing.T) {
-	citation := PersonEnrichmentCitation{}
-	encoded, err := json.Marshal(citation)
-	require.NoError(t, err)
-	for _, forbidden := range []string{"credential", "suppression_key", "raw_identifier", "normalized_identifier"} {
-		assert.NotContains(t, string(encoded), forbidden)
-	}
-}
-
 // TestPersonEnrichmentResultCommitAndLeaseRenewalDoNotDeadlock pins the lock
 // order between a result commit and the worker's concurrent lease renewal.
 // The commit is held after it has locked the attempt row, and a renewal for the

@@ -26,3 +26,7 @@ internal/vector/sqlitevec/vec1/vec1.c -text whitespace=-blank-at-eol,-blank-at-e
 
 # The MCP server embeds and declares these exact image bytes.
 internal/mcp/assets/*.png binary
+
+# git archive, and so GitHub's tag tarballs, write the commit hash and time
+# into this file; see sourceArchive in version.go.
+cmd/msgvault/cmd/source_archive.txt export-subst

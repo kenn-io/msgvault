@@ -64,7 +64,7 @@ func decodeGoogleEvent(raw, metadata []byte, calendarZone string) (Event, bool, 
 		status = "confirmed"
 	}
 	e := Event{
-		ProviderEventID: g.ID, Status: status, Kind: "single", AllDay: g.Start.Date != "", StartDate: g.Start.Date, EndDate: g.End.Date,
+		ProviderEventID: g.ID, ICalUID: g.ICalUID, Status: status, Kind: "single", AllDay: g.Start.Date != "", StartDate: g.Start.Date, EndDate: g.End.Date,
 		EventTimeZone: g.Start.TimeZone, CalendarTimeZone: calendarZone, Recurrence: g.Recurrence,
 	}
 	e.Start, err = googleInstant(g.Start, calendarZone)
@@ -76,7 +76,7 @@ func decodeGoogleEvent(raw, metadata []byte, calendarZone string) (Event, bool, 
 		return Event{}, false, err
 	}
 	if g.RecurringEventID != "" {
-		e.Kind, e.SeriesProviderID = "exception", g.RecurringEventID
+		e.Kind, e.SeriesProviderID = kindException, g.RecurringEventID
 		original := g.OriginalStartTime
 		if original.Date != "" {
 			if _, err := time.Parse(time.DateOnly, original.Date); err != nil {

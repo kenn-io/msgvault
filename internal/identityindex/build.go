@@ -26,6 +26,8 @@ const (
 
 // BuildOptions identifies committed, staged, and output cache roots.
 type BuildOptions struct {
+	// MeetingGroups names a relation with message_id and group_id columns.
+	MeetingGroups string
 	// UnsentMessages names a message_id relation; empty means no unsent messages.
 	UnsentMessages string
 	Mode           Mode
@@ -69,6 +71,13 @@ type sqlExecutor interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+func (b builder) meetingGroups() string {
+	if b.opts.MeetingGroups == "" {
+		return "(SELECT NULL::BIGINT AS message_id, NULL::BIGINT AS group_id WHERE false)"
+	}
+	return b.opts.MeetingGroups
+}
+
 // Build derives the relationship datasets from schema-correct base Parquet.
 // Incremental mode writes an activity delta, merges compact contributions,
 // and refreshes the published summaries from those compact grains.
@@ -106,6 +115,27 @@ func Build(
 	if opts.Mode == ModeIncremental {
 		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
 			return BuildResult{}, fmt.Errorf("build incremental relationship index: %w", err)
+		}
+	}
+	// Standalone legacy fixtures may omit the optional policy projection. A
+	// current cache export always supplies it; inspect once before building facts.
+	columns, err := func() ([]string, error) {
+		rows, err := db.QueryContext(ctx, "SELECT * FROM "+b.messageRelation()+" LIMIT 0")
+		if err != nil {
+			return nil, fmt.Errorf("inspect message policy projection: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		columns, columnsErr := rows.Columns()
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		return columns, errors.Join(columnsErr, rowsErr, closeErr)
+	}()
+	if err != nil {
+		return BuildResult{}, err
+	}
+	for _, column := range columns {
+		if column == "conversation_tier" {
+			b.hasConversationTier = true
 		}
 	}
 	for _, dataset := range RequiredDatasets {
@@ -153,13 +183,17 @@ func Build(
 		"SELECT * FROM "+logicalBuildRelation); err != nil {
 		return BuildResult{}, err
 	}
-	if err := b.copyDataset(ctx, DatasetPeople, buildRelationshipPeopleSQL(effectiveAt)); err != nil {
+	groups := b.meetingGroups()
+	if err := b.copyDataset(ctx, DatasetMeetingGroups, "SELECT message_id::BIGINT AS message_id, group_id::BIGINT AS group_id FROM "+groups); err != nil {
+		return BuildResult{}, err
+	}
+	if err := b.copyDataset(ctx, DatasetPeople, buildRelationshipPeopleSQL(effectiveAt, groups)); err != nil {
 		return BuildResult{}, err
 	}
 	if err := b.copyDataset(ctx, DatasetDomains, buildRelationshipDomainsSQL()); err != nil {
 		return BuildResult{}, err
 	}
-	if err := b.copyDataset(ctx, DatasetRelationshipDaily, buildRelationshipDailySQL()); err != nil {
+	if err := b.copyDataset(ctx, DatasetRelationshipDaily, buildRelationshipDailySQL(groups)); err != nil {
 		return BuildResult{}, err
 	}
 	validationActivity := activity
@@ -221,8 +255,9 @@ var baseIdentityDatasets = []string{
 }
 
 type builder struct {
-	db   sqlExecutor
-	opts BuildOptions
+	hasConversationTier bool
+	db                  sqlExecutor
+	opts                BuildOptions
 }
 
 func (b builder) base(dataset string) string {
@@ -268,7 +303,14 @@ func (b builder) messageRelation() string {
 	if b.opts.Mode == ModeAppendRepair {
 		paths = append([]string{b.committed("messages")}, paths...)
 	}
-	return readParquetRelation(paths, true)
+	return b.fullMessageRelation(readParquetRelation(paths, true))
+}
+
+func (b builder) fullMessageRelation(relation string) string {
+	if b.hasConversationTier {
+		return "(SELECT * FROM " + relation + " WHERE conversation_tier = 'full')"
+	}
+	return relation
 }
 
 func (b builder) recipientRelation() string {
@@ -289,7 +331,7 @@ func (b builder) statsRelations() cacheStatsRelations {
 		return readParquetRelation(paths, hivePartitioning)
 	}
 	return cacheStatsRelations{
-		messages:     relation("messages", true),
+		messages:     b.fullMessageRelation(relation("messages", true)),
 		recipients:   relation("message_recipients", false),
 		participants: readParquetRelation([]string{b.base("participants")}, false),
 		attachments:  relation("attachments", false),
@@ -421,7 +463,7 @@ func (b builder) relationshipEffectiveAt(ctx context.Context, activity string) (
 	}
 	var newest sql.NullTime
 	if err := b.db.QueryRowContext(ctx,
-		"SELECT max(occurred_at) FROM "+activity,
+		"SELECT max(occurred_at) FROM "+activity+" WHERE NOT email_invite",
 	).Scan(&newest); err != nil {
 		return time.Time{}, fmt.Errorf("read relationship score effective time: %w", err)
 	}
@@ -537,11 +579,12 @@ WITH messages AS (
 	       coalesce(try_cast(size_estimate AS BIGINT), 0) AS size_estimate
 	FROM %s
 ), senders AS (
-	SELECT DISTINCT %s AS email_address,
+	SELECT %s AS email_address,
 	       %s AS domain
 	FROM %s mr
 	JOIN %s p ON p.id = try_cast(mr.participant_id AS BIGINT)
-	WHERE mr.recipient_type = 'from'
+	WHERE mr.recipient_type = 'from' AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id)
+ GROUP BY 1, 2
 )
 SELECT
 	(SELECT count(*) FROM messages),
@@ -551,7 +594,7 @@ SELECT
 	(SELECT min(year(sent_at)) FROM messages),
 	(SELECT max(year(sent_at)) FROM messages),
 	(SELECT coalesce(sum(size_estimate), 0) FROM messages),
-	(SELECT coalesce(sum(try_cast(size AS BIGINT)), 0) FROM %s)`,
+	(SELECT coalesce(sum(try_cast(a.size AS BIGINT)), 0) FROM %s a WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=a.message_id))`,
 		inputs.messages,
 		SenderAddressExpr("mr", "p"),
 		SenderDomainExpr("mr", "p"),

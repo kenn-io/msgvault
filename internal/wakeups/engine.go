@@ -1,14 +1,18 @@
 package wakeups
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"net/url"
+	"slices"
 	"time"
 
 	"go.kenn.io/msgvault/internal/changefeed"
@@ -19,17 +23,24 @@ import (
 )
 
 type Subscription struct {
-	Name, URL     string
-	Secret        []byte
-	Filter        changefeed.Filter
-	MaxMessageAge time.Duration
-	Client        webhookClient
+	Name, URL          string
+	StateKey           string
+	Native             bool
+	Expires            time.Time
+	Secret             []byte
+	PreviousSecret     []byte
+	PreviousUntil      time.Time
+	Filter             changefeed.Filter
+	MaxMessageAge      time.Duration
+	Client             webhookClient
+	CurrentExpiry      func(context.Context) (time.Time, bool, error)
+	CurrentCredentials func(context.Context) (secret, previous []byte, previousUntil time.Time, exists bool, err error)
 }
 
 // Store supplies the bounded feed and durable positions for a pass.
 type Store interface {
-	LoadWakeupState(ctx context.Context, name string) (store.WakeupState, []byte, error)
-	AdvanceWakeupState(ctx context.Context, name string, before []byte, after store.WakeupState) (bool, error)
+	LoadWakeupStateKey(ctx context.Context, key string) (store.WakeupState, []byte, error)
+	AdvanceWakeupStateKey(ctx context.Context, key string, before []byte, after store.WakeupState) (bool, error)
 	ListChangedMessages(ctx context.Context, cursor store.ChangedMessagesCursor, limit int) (store.ChangedMessagePage, error)
 	ArchiveUIDContext(ctx context.Context) (string, error)
 }
@@ -38,6 +49,7 @@ type Store interface {
 type Engine struct {
 	Store         Store
 	Subscriptions []Subscription
+	Native        func(context.Context) ([]Subscription, error)
 	Gate          func(context.Context) (func(), bool)
 	Logger        *slog.Logger
 	Now           func() time.Time
@@ -92,7 +104,7 @@ func (e *Engine) initializeMissing(ctx context.Context, name string, head *initi
 	if head.page.CompleteThrough.IsZero() {
 		return nil
 	}
-	swapped, err := e.Store.AdvanceWakeupState(ctx, name, nil, store.WakeupState{At: head.page.CompleteThrough})
+	swapped, err := e.Store.AdvanceWakeupStateKey(ctx, store.WakeupStateKey(name), nil, store.WakeupState{At: head.page.CompleteThrough})
 	if err == nil && !swapped {
 		logger := e.Logger
 		if logger == nil {
@@ -108,7 +120,7 @@ func (e *Engine) InitializeMissing(ctx context.Context) error {
 	var head initialHead
 	var loadErr error
 	for _, sub := range e.Subscriptions {
-		_, raw, err := e.Store.LoadWakeupState(ctx, sub.Name)
+		_, raw, err := e.Store.LoadWakeupStateKey(ctx, sub.StateKey)
 		if err != nil {
 			if loadErr == nil {
 				loadErr = err
@@ -179,9 +191,25 @@ func (e *Engine) RunPass(ctx context.Context) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	subscriptions := slices.Clone(e.Subscriptions)
+	if e.Native != nil {
+		err := e.GatedSetup(ctx, func() error {
+			native, err := e.Native(ctx)
+			if err == nil {
+				subscriptions = append(subscriptions, native...)
+			}
+			return err
+		})
+		if err != nil {
+			if category := StoreErrorCategory(err); category != "" {
+				logger.Warn("native wakeups unavailable", "category", category)
+			}
+		}
+	}
+
 	pages := make(map[store.ChangedMessagesCursor]store.ChangedMessagePage)
 	var head initialHead
-	for _, sub := range e.Subscriptions {
+	for _, sub := range subscriptions {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -197,17 +225,56 @@ func (e *Engine) RunPass(ctx context.Context) error {
 		var matches []store.ChangedMessage
 		var uid string
 		var ready bool
+		recordFailure := func(category string) {
+			if sub.Native && category != "" {
+				state.LastError = category
+				if state.FailedSince == nil {
+					stamp := e.now()
+					state.FailedSince = &stamp
+				}
+			}
+		}
 		advance := func(before []byte) (bool, error) {
-			swapped, err := e.Store.AdvanceWakeupState(ctx, sub.Name, before, state)
+			swapped, err := e.Store.AdvanceWakeupStateKey(ctx, sub.StateKey, before, state)
 			if err == nil && !swapped {
 				logger.Warn("wakeup state conflict", "name", sub.Name, "category", "state_conflict")
 			}
 			return swapped, err
 		}
+		skipTo := func(next store.ChangedMessagesCursor) {
+			state.At = next.At()
+			state.AfterID, state.AfterRow = next.AfterID()
+			state.Failures = 0
+			state.NextAttemptAt = time.Time{}
+			state.NativeDelivery = nil
+		}
 		err := e.GatedSetup(ctx, func() error {
 			now := e.now()
+			if sub.Native && sub.CurrentCredentials != nil {
+				secret, previous, until, exists, err := sub.CurrentCredentials(ctx)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					return nil
+				}
+				sub.Secret, sub.PreviousSecret, sub.PreviousUntil = secret, previous, until
+			}
+			if sub.Native && sub.CurrentExpiry != nil {
+				expires, exists, err := sub.CurrentExpiry(ctx)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					return nil
+				}
+				sub.Expires = expires
+			}
+			if !sub.Expires.IsZero() && !now.Before(sub.Expires) {
+				return nil
+			}
 			var err error
-			state, raw, err = e.Store.LoadWakeupState(ctx, sub.Name)
+			state, raw, err = e.Store.LoadWakeupStateKey(ctx, sub.StateKey)
 			if err != nil {
 				return err
 			}
@@ -219,6 +286,9 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				since = store.ChangedMessagesAfter(state.At, state.AfterID)
 			}
 			if raw == nil {
+				if sub.Native {
+					return nil
+				}
 				return e.initializeMissing(ctx, sub.Name, &head)
 			}
 			uid, err = e.Store.ArchiveUIDContext(ctx)
@@ -240,11 +310,17 @@ func (e *Engine) RunPass(ctx context.Context) error {
 					return err
 				}
 				state.NextAttemptAt = now.Add(retryDelay(1))
+				recordFailure("person_unavailable")
 				_, err = advance(raw)
 				if err == nil {
 					logger.Warn("wakeup failed", "name", sub.Name, "category", "person_unavailable", "failures", state.Failures)
 				}
 				return err
+			}
+			recovered := sub.Native && state.Failures == 0 && state.LastError == "person_unavailable"
+			if recovered {
+				state.LastError = ""
+				state.FailedSince = nil
 			}
 			rows, position, _ := changefeed.Scan(page, since, filter, changefeed.ScanBudget)
 			next = position
@@ -254,14 +330,33 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				}
 			}
 			if len(matches) == 0 && state.Failures == 0 {
-				if len(page.Messages) > 0 || (!page.CompleteThrough.IsZero() && since.At().After(page.ServerTime)) {
-					state.At = next.At()
-					state.AfterID, state.AfterRow = next.AfterID()
-					state.NextAttemptAt = time.Time{}
+				moved := len(page.Messages) > 0 || (!page.CompleteThrough.IsZero() && since.At().After(page.ServerTime))
+				if moved {
+					skipTo(next)
+				}
+				if moved || recovered {
 					_, err = advance(raw)
 					return err
 				}
 				return nil
+			}
+			if sub.Native {
+				if state.NativeDelivery == nil {
+					var random [32]byte
+					if _, err := rand.Read(random[:]); err != nil {
+						return fmt.Errorf("generate native delivery IDs: %w", err)
+					}
+					endID, endRow := next.AfterID()
+					state.NativeDelivery = &store.NativeDelivery{
+						WebhookID: "msg_" + hex.EncodeToString(random[:16]),
+						EventID:   "evt_" + hex.EncodeToString(random[16:]),
+						Timestamp: page.ServerTime, EndAt: next.At(), EndAfterID: endID, EndAfterRow: endRow,
+					}
+				} else if state.NativeDelivery.EndAfterRow {
+					next = store.ChangedMessagesAfter(state.NativeDelivery.EndAt, state.NativeDelivery.EndAfterID)
+				} else {
+					next = store.ChangedMessagesFrom(state.NativeDelivery.EndAt)
+				}
 			}
 			state.Failures++
 			state.NextAttemptAt = now.Add(retryDelay(state.Failures))
@@ -270,11 +365,8 @@ func (e *Engine) RunPass(ctx context.Context) error {
 				return err
 			}
 			swapped, err := advance(raw)
-			if err != nil {
+			if err != nil || !swapped {
 				return err
-			}
-			if !swapped {
-				return nil
 			}
 			raw = nextRaw
 			ready = true
@@ -287,35 +379,76 @@ func (e *Engine) RunPass(ctx context.Context) error {
 			logStoreError(err)
 			continue
 		}
-		if !ready {
+		if !ready || (!sub.Expires.IsZero() && !e.now().Before(sub.Expires)) {
 			continue
 		}
 		from := changefeed.EncodeCursor(uid, since, sub.Filter.Digest())
 		to := changefeed.EncodeCursor(uid, next, sub.Filter.Digest())
 		id := deliveryID(sub.Name, from, to)
-		ids := make([]int64, 0, min(50, len(matches)))
-		start := max(0, len(matches)-50)
-		for _, m := range matches[start:] {
-			ids = append(ids, m.ID)
+		var body []byte
+		subscriptionID := ""
+		if sub.Native {
+			id = state.NativeDelivery.WebhookID
+			subscriptionID = sub.Name
+			body, err = json.Marshal(struct {
+				EventID   string            `json:"eventId"`
+				Name      string            `json:"name"`
+				Timestamp time.Time         `json:"timestamp"`
+				Data      map[string]string `json:"data"`
+				Cursor    *string           `json:"cursor"`
+			}{state.NativeDelivery.EventID, "msgvault.messages.changed", state.NativeDelivery.Timestamp, map[string]string{"subscription_id": sub.Name}, nil})
+		} else {
+			ids := make([]int64, 0, min(50, len(matches)))
+			start := max(0, len(matches)-50)
+			for _, m := range matches[start:] {
+				ids = append(ids, m.ID)
+			}
+			body, err = json.Marshal(payload{1, "msgvault.wakeup", id, sub.Name, filterJSON{sub.Filter.PersonID, sub.Filter.SourceIDs, sub.Filter.ConversationIDs, sub.Filter.IncomingOnly}, from, to, matchedJSON{len(matches), ids, len(matches) > 50}, page.ServerTime})
 		}
-		body, err := json.Marshal(payload{1, "msgvault.wakeup", id, sub.Name, filterJSON{sub.Filter.PersonID, sub.Filter.SourceIDs, sub.Filter.ConversationIDs, sub.Filter.IncomingOnly}, from, to, matchedJSON{len(matches), ids, len(matches) > 50}, page.ServerTime})
 		if err != nil {
 			logger.Warn("wakeup failed", "name", sub.Name, "category", "invalid_callback")
 			continue
 		}
-		category := sub.Client.send(ctx, sub.URL, id, sub.Secret, body)
+		var previous []byte
+		if e.now().Before(sub.PreviousUntil) {
+			previous = sub.PreviousSecret
+		}
+		category, status, _ := sub.Client.request(ctx, sub.URL, id, subscriptionID, sub.Secret, body, false, previous)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if category != "" {
 			logger.Warn("wakeup failed", "name", sub.Name, "category", category, "failures", state.Failures)
-			continue
+			if !sub.Native {
+				continue
+			}
 		}
-		state.At = next.At()
-		state.AfterID, state.AfterRow = next.AfterID()
-		state.Failures = 0
-		state.NextAttemptAt = time.Time{}
-		err = e.GatedSetup(ctx, func() error { _, err := advance(raw); return err })
+		recordFailure(category)
+		err = e.GatedSetup(ctx, func() error {
+			rotated := false
+			if sub.Native && category != "" && status != 410 && status != 413 && state.Failures == 5 && sub.CurrentCredentials != nil {
+				current, _, _, exists, err := sub.CurrentCredentials(ctx)
+				if err != nil {
+					return err
+				}
+				rotated = exists && !bytes.Equal(current, sub.Secret)
+			}
+			if rotated {
+				state.NextAttemptAt = e.now()
+			} else if category == "" || sub.Native && (status == 410 || status == 413 || state.Failures >= 5) {
+				skipTo(next)
+				if sub.Native && category == "" {
+					state.LastError = ""
+					state.FailedSince = nil
+					stamp := e.now()
+					state.LastDeliveryAt = &stamp
+				}
+			} else {
+				state.NextAttemptAt = e.now().Add(retryDelay(state.Failures))
+			}
+			_, err := advance(raw)
+			return err
+		})
 		if err != nil {
 			logStoreError(err)
 		}
@@ -325,7 +458,7 @@ func (e *Engine) RunPass(ctx context.Context) error {
 
 // NewSubscription builds the runtime-only endpoint and pinned destination policy.
 func NewSubscription(name, endpoint string, secret []byte, filter changefeed.Filter, maxAge, timeout time.Duration, trustedOrigin *url.URL, trusted []netip.Addr) Subscription {
-	return Subscription{Name: name, URL: endpoint, Secret: secret, Filter: filter, MaxMessageAge: maxAge, Client: webhookClient{timeout: timeout, trustedOrigin: trustedOrigin, trusted: trusted}}
+	return Subscription{Name: name, StateKey: store.WakeupStateKey(name), URL: endpoint, Secret: secret, Filter: filter, MaxMessageAge: maxAge, Client: webhookClient{timeout: timeout, trustedOrigin: trustedOrigin, trusted: trusted}}
 }
 
 // FilterFromConfig uses selectors normalized by config validation.

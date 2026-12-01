@@ -836,6 +836,11 @@ type ContactState struct {
 	CadenceStatus       string          `json:"cadence_status"`
 	Stale               bool            `json:"stale"`
 	ComputedAt          time.Time       `json:"computed_at"`
+
+	FirstSeenAt      *time.Time              `json:"first_seen_at,omitempty"`
+	FirstSeenRef     string                  `json:"first_seen_ref,omitempty"`
+	FirstContactKind FirstContactKind        `json:"first_contact_kind,omitempty"`
+	Introducer       *FirstContactIntroducer `json:"introducer,omitzero" nullable:"false"`
 }
 
 func (s *Store) ContactRevisionsContext(
@@ -959,7 +964,7 @@ func (s *Store) StaleContactStatePersonsContext(
 				UNION
 				SELECT aep.person_id
 				FROM activity_event_persons aep
-				WHERE aep.evidence = 'direct'
+				WHERE aep.evidence = 'direct' AND `+FullActivityEventWhere("aep")+`
 				  AND NOT EXISTS (
 					SELECT 1
 					FROM person_contact_state pcs
@@ -2190,7 +2195,8 @@ func (s *Store) recomputeContactStateTx(
 		       ae.owner_source_id, ae.owner_address
 		FROM activity_event_persons aep
 		JOIN activity_events ae ON ae.message_id = aep.message_id
-		WHERE aep.person_id = ? AND aep.evidence = 'direct'
+		JOIN messages m ON m.id = ae.message_id
+		WHERE aep.person_id = ? AND aep.evidence = 'direct' AND `+FullMessageWhere("m")+`
 		ORDER BY ae.occurred_at, ae.message_id
 	`, personID)
 	if err != nil {
@@ -2523,7 +2529,10 @@ func (s *Store) ContactStateContext(
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
 		state, err = s.contactStateTxContext(ctx, tx, personID, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.populateFirstContactTx(ctx, tx, &state)
 	})
 	if err != nil {
 		return ContactState{}, err

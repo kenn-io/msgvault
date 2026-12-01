@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -664,6 +665,10 @@ func TestImporterSkipsGuildMemberCountWithoutParticipantLimit(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewSQLiteTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.MaxParticipants["discord"] = 0
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(err)
 	api := newImporterFakeAPI(importerTestChannel("300", "general"))
 	api.guildCountErr = errors.New("guild membership must not be requested")
 	message := importerTestMessage("101", "300", "attachment")
@@ -1229,6 +1234,97 @@ func TestImporterFailureCheckpointsDurablePagesAndResumeDoesNotReplayThem(t *tes
 	assert.Equal("101", replyTo, "deferred reply survives a crash between child and parent pages")
 }
 
+// failMessageInsert makes the database reject inserting one Discord message,
+// so a page fails partway through its writes. The returned func removes it.
+func failMessageInsert(t *testing.T, st *store.Store, sourceMessageID string) func() {
+	t.Helper()
+	db := st.DB()
+	statements := []string{`CREATE TRIGGER fail_message_insert BEFORE INSERT ON messages
+		WHEN NEW.source_message_id = '` + sourceMessageID + `'
+		BEGIN SELECT RAISE(ABORT, 'synthetic message insert failure'); END`}
+	drop := []string{`DROP TRIGGER fail_message_insert`}
+	if st.IsPostgreSQL() {
+		statements = []string{
+			`CREATE FUNCTION fail_message_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				IF NEW.source_message_id = '` + sourceMessageID + `' THEN
+					RAISE EXCEPTION 'synthetic message insert failure';
+				END IF;
+				RETURN NEW;
+			END $$`,
+			`CREATE TRIGGER fail_message_insert BEFORE INSERT ON messages
+			FOR EACH ROW EXECUTE FUNCTION fail_message_insert()`,
+		}
+		drop = []string{`DROP TRIGGER fail_message_insert ON messages`, `DROP FUNCTION fail_message_insert()`}
+	}
+	for _, statement := range statements {
+		_, err := db.ExecContext(t.Context(), statement)
+		require.NoError(t, err)
+	}
+	return func() {
+		for _, statement := range drop {
+			_, err := db.ExecContext(t.Context(), statement)
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestImporterPageFailureWritesNoneOfThePageAndResumes(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	for id := 101; id <= 105; id++ {
+		api.messages["300"] = append(api.messages["300"], importerTestMessage(strconv.Itoa(id), "300", "message"))
+	}
+	// Pages run newest first: [105 104], [103 102], [101]. Message 103 is
+	// written before 102 fails, and carries every per-message write.
+	api.messages["300"][2].Attachments = []Attachment{{ID: "401", Filename: "page.bin", Size: 1}}
+	api.messages["300"][2].MessageReference = &MessageReference{MessageID: "101", ChannelID: "300"}
+	api.messages["300"][2].EditedTimestamp = &api.messages["300"][2].Timestamp
+	api.messages["300"][4].MessageReference = &MessageReference{MessageID: "101", ChannelID: "300"}
+	restore := failMessageInsert(t, st, "102")
+
+	_, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.ErrorContains(err, "persist Discord message 102")
+	source, err := st.GetSourceByIdentifier(t.Context(), "200")
+	require.NoError(err)
+	failed, err := st.GetLatestCheckpointedSync(source.ID)
+	require.NoError(err)
+	checkpoint, err := LoadSyncState(failed.CursorBefore.String)
+	require.NoError(err)
+	assert.Equal("104", checkpoint.Containers["300"].BackfillBefore)
+	assert.Equal(int64(2), failed.MessagesProcessed)
+
+	countRows := func(query string) int {
+		t.Helper()
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(query), source.ID).Scan(&count))
+		return count
+	}
+	assert.Equal(2, countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ?`))
+	assert.Zero(countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = '103'`))
+	assert.Zero(countRows(`SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_id = ?`))
+	assert.Zero(countRows(`SELECT COUNT(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id
+		JOIN participant_identifiers pi ON pi.participant_id = cp.participant_id
+		WHERE c.source_id = ? AND pi.identifier_value = 'user-103'`))
+
+	restore()
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(err)
+	assert.Equal(int64(3), summary.MessagesAdded)
+	assert.Equal(int64(1), summary.MediaPending)
+	assert.Equal(5, countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ?`))
+	assert.Equal(1, countRows(`SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_id = ?`))
+	assert.Equal(1, countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = '103' AND is_edited`))
+	assert.Equal(5, countRows(`SELECT COUNT(*) FROM conversation_participants cp
+		JOIN conversations c ON c.id = cp.conversation_id WHERE c.source_id = ?`))
+	assert.Equal(2, countRows(`SELECT COUNT(*) FROM messages child
+		JOIN messages parent ON parent.id = child.reply_to_message_id
+		WHERE child.source_id = ? AND parent.source_message_id = '101'`))
+}
+
 func TestImporterRepeatedIDsRefreshContentRawMetadataRecipientsAndAttachments(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1583,7 +1679,7 @@ func TestImporterKeepsPreviouslyStoredAbsentContainerAndItsMetadata(t *testing.T
 	assert.Equal(highWater, queries[0].After)
 	metadata, err := st.GetConversationMetadata(conversationID)
 	require.NoError(err)
-	assert.JSONEq(wantMetadata, metadata.String)
+	assert.JSONEq(`{"guild_id":"200","parent_channel_id":"250","discord_channel_type":11,"thread":{"archived":true}}`, metadata.String)
 }
 
 func TestImporterSkipsCompletedAbsentThreadOutsideRepairWindow(t *testing.T) {
@@ -2465,4 +2561,76 @@ func assertMessageDeletionState(
 		WHERE source_id = ? AND source_message_id = ?`), sourceID, sourceMessageID).Scan(&deletedAt)
 	require.NoError(t, err)
 	assert.Equal(t, wantDeleted, deletedAt.Valid)
+}
+
+func TestImporterIncrementalReconcileSkipsUnchangedMessagesAndRefreshesChanges(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	now := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+	unchangedID := importerTestSnowflake(t, now.Add(-3*time.Hour), 1)
+	editedID := importerTestSnowflake(t, now.Add(-2*time.Hour), 2)
+	reappearedID := importerTestSnowflake(t, now.Add(-time.Hour), 3)
+	replyID := importerTestSnowflake(t, now.Add(-30*time.Minute), 4)
+	parentID := importerTestSnowflake(t, now.Add(-4*time.Hour), 5)
+
+	unchangedMsg := importerTestMessage(unchangedID, "300", "unchanged text")
+	editedMsg := importerTestMessage(editedID, "300", "original text")
+	reappearedMsg := importerTestMessage(reappearedID, "300", "reappeared text")
+	replyMsg := importerTestMessage(replyID, "300", "reply text")
+	replyMsg.MessageReference = &MessageReference{MessageID: parentID, ChannelID: "300", GuildID: "200"}
+
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "quiet"))
+	api.messages["300"] = []Message{unchangedMsg, editedMsg, reappearedMsg, replyMsg}
+	api.messages["301"] = nil
+	importer := newTestImporter(st, api)
+	importer.now = func() time.Time { return now }
+
+	first, err := importer.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+	require.NoError(err)
+	assert.Equal(int64(4), first.MessagesAdded)
+	assert.Zero(first.MessagesUpdated)
+
+	source, err := st.GetSourceByIdentifier(ctx, "200")
+	require.NoError(err)
+	// Mark one message tombstoned to verify incremental reconcile still clears
+	// its tombstone even when its raw JSON matches.
+	require.NoError(st.MarkMessageDeletedContext(ctx, source.ID, reappearedID))
+
+	// Edit one message, keep unchangedMsg identical, and deliver parentID so
+	// replyMsg's previously unresolved reply link resolves on reconcile.
+	editedAt := now.Add(-10 * time.Minute)
+	editedNext := importerTestMessage(editedID, "300", "edited text")
+	editedNext.EditedTimestamp = &editedAt
+	parentMsg := importerTestMessage(parentID, "300", "late parent")
+	api.messages["300"] = []Message{parentMsg, unchangedMsg, editedNext, reappearedMsg, replyMsg}
+
+	second, err := importer.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+	require.NoError(err)
+	assert.Equal(int64(1), second.MessagesAdded, "late parent is added")
+	assert.Equal(int64(3), second.MessagesUpdated, "edited, tombstoned, and unlinked-reply messages are updated; unchanged message is skipped")
+
+	assertMessageDeletionState(t, st, source.ID, unchangedID, false)
+	assertMessageDeletionState(t, st, source.ID, reappearedID, false)
+	var body string
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT mb.body_text FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_id = ? AND m.source_message_id = ?`), source.ID, editedID).Scan(&body))
+	assert.Equal("edited text", body)
+
+	var linkedParent sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT reply_to_message_id FROM messages
+		WHERE source_id = ? AND source_message_id = ?`), source.ID, replyID).Scan(&linkedParent))
+	assert.True(linkedParent.Valid, "previously unlinked reply must resolve when parent appears")
+
+	// A third steady-state incremental sync with zero changes must update nothing.
+	third, err := importer.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+	require.NoError(err)
+	assert.Zero(third.MessagesAdded)
+	assert.Zero(third.MessagesUpdated)
+	assert.Zero(third.MessagesProcessed)
 }
