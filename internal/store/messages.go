@@ -498,8 +498,8 @@ type UnresolvedMessageReply struct {
 	Metadata        string
 }
 
-// MboxKeyByHash finds a key with the same separator date and returns all used keys.
-func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string, date time.Time) (string, map[string]bool, error) {
+// MboxKeyByHash finds the earliest key for a message's raw MIME hash.
+func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) (string, error) {
 	lower := "mbox-" + hash
 	last := hash[len(hash)-1] + 1
 	if last == ':' {
@@ -507,29 +507,16 @@ func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string, 
 	}
 	upper := lower[:len(lower)-1] + string(last)
 	// The bounded range uses the source and message key index.
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT source_message_id, internal_date FROM messages
-		WHERE source_id = ? AND source_message_id >= ? AND source_message_id < ? ORDER BY id`), sourceID, lower, upper)
+	var key string
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT source_message_id FROM messages
+		WHERE source_id = ? AND source_message_id >= ? AND source_message_id < ? ORDER BY id LIMIT 1`), sourceID, lower, upper).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	if err != nil {
-		return "", nil, fmt.Errorf("find mbox keys: %w", err)
+		return "", fmt.Errorf("find mbox key: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	used := make(map[string]bool)
-	var match string
-	for rows.Next() {
-		var key string
-		var storedDate sql.NullTime
-		if err := rows.Scan(&key, &storedDate); err != nil {
-			return "", nil, fmt.Errorf("scan mbox key: %w", err)
-		}
-		used[key] = true
-		if match == "" && ((!storedDate.Valid && date.IsZero()) || (storedDate.Valid && storedDate.Time.UTC().Equal(date.UTC()))) {
-			match = key
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", nil, fmt.Errorf("read mbox keys: %w", err)
-	}
-	return match, used, nil
+	return key, nil
 }
 
 // MessageExistsBatch checks which message IDs already exist in the database.

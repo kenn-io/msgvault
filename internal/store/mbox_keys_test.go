@@ -37,14 +37,14 @@ func TestMboxKeyByHash(t *testing.T) {
 		date       time.Time
 	}{
 		{a, "mbox-" + a + "-12", date},
-		{a, "mbox-" + a + "-3", date.Add(time.Hour)},
-		{a, "", time.Time{}},
+		{a, "mbox-" + a + "-12", date.Add(time.Hour)},
+		{a, "mbox-" + a + "-12", time.Time{}},
 		{b, "mbox-" + b + "-3", time.Time{}},
 		{c, "mbox-" + c + "-1", time.Time{}},
 		{d, "", time.Time{}},
 		{strings.Repeat("b", 64), "", time.Time{}},
 	} {
-		got, _, err := st.MboxKeyByHash(t.Context(), src.ID, tc.hash, tc.date)
+		got, err := st.MboxKeyByHash(t.Context(), src.ID, tc.hash)
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, got)
 	}

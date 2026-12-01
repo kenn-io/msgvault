@@ -2,18 +2,15 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
@@ -132,125 +129,6 @@ Examples:
 		mboxFiles, err := mboxzip.ResolveMboxExport(exportPath, cfg.Data.DataDir, logger)
 		if err != nil {
 			return err
-		}
-
-		// If we're resuming, start from the active file in a multi-file zip export.
-		// Source creation here is for resume detection only; the post-import
-		// runPostSourceCreateMigrations call below covers both resume and
-		// --no-resume paths.
-		if !importMboxNoResume {
-			src, err := st.GetOrCreateSource(importMboxSourceType, identifier)
-			if err != nil {
-				return fmt.Errorf("get/create source: %w", err)
-			}
-			active, err := st.GetActiveSync(src.ID)
-			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-				return fmt.Errorf("check active sync: %w", err)
-			}
-			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
-				var cp mboxCheckpoint
-				if err := json.Unmarshal([]byte(active.CursorBefore.String), &cp); err == nil && cp.File != "" {
-					cpFile := cp.File
-					if abs, err := filepath.Abs(cpFile); err == nil {
-						cpFile = abs
-					}
-					cpFile = filepath.Clean(cpFile)
-					if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-						cpFile = resolved
-					}
-					cpInfo, cpInfoErr := os.Stat(cpFile)
-
-					startIdx := -1
-					for i, p := range mboxFiles {
-						pp := p
-						if abs, err := filepath.Abs(pp); err == nil {
-							pp = abs
-						}
-						pp = filepath.Clean(pp)
-
-						if pp == cpFile {
-							startIdx = i
-							break
-						}
-						if cpInfoErr == nil {
-							if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-								startIdx = i
-								break
-							}
-						}
-					}
-					if startIdx == -1 {
-						logger.Info("mbox export changed; restarting import", "file", cp.File)
-					} else {
-						mboxFiles = mboxFiles[startIdx:]
-					}
-				}
-			} else if len(mboxFiles) > 1 {
-				// If we don't have an active sync, fall back to the last successful
-				// sync run. This avoids rescanning already-finished files when a
-				// multi-file import is interrupted between files.
-				last, err := st.GetLastSuccessfulSync(src.ID)
-				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-					return fmt.Errorf("check last successful sync: %w", err)
-				}
-				if last != nil && last.CursorBefore.Valid && last.CursorBefore.String != "" {
-					var cp mboxCheckpoint
-					if err := json.Unmarshal([]byte(last.CursorBefore.String), &cp); err == nil && cp.File != "" {
-						cpFile := cp.File
-						if abs, err := filepath.Abs(cpFile); err == nil {
-							cpFile = abs
-						}
-						cpFile = filepath.Clean(cpFile)
-						if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-							cpFile = resolved
-						}
-						cpInfo, cpInfoErr := os.Stat(cpFile)
-
-						startIdx := -1
-						var matchedPath string
-						for i, p := range mboxFiles {
-							pp := p
-							if abs, err := filepath.Abs(pp); err == nil {
-								pp = abs
-							}
-							pp = filepath.Clean(pp)
-
-							if pp == cpFile {
-								startIdx = i
-								matchedPath = p
-								break
-							}
-							if cpInfoErr == nil {
-								if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-									startIdx = i
-									matchedPath = p
-									break
-								}
-							}
-						}
-						if startIdx != -1 {
-							cursorOK := false
-							if st, err := os.Stat(matchedPath); err == nil && cp.MtimeNs != 0 && cp.Size == st.Size() && cp.MtimeNs == st.ModTime().UnixNano() {
-								cursorOK = true
-								if cp.Offset == st.Size() {
-									startIdx++
-								} else if cp.Offset > st.Size() {
-									// Ignore an invalid cursor (beyond EOF). Falling back to scanning
-									// all files is safer than skipping the matched file.
-									cursorOK = false
-								}
-							}
-							if cursorOK {
-								if startIdx >= len(mboxFiles) {
-									mboxFiles = nil
-								} else {
-									mboxFiles = mboxFiles[startIdx:]
-								}
-							}
-						}
-					}
-				}
-			}
 		}
 
 		var (
