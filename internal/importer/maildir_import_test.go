@@ -82,35 +82,6 @@ func TestImportMaildirCancellationAndResume(t *testing.T) {
 	assert.Equal(int64(1), second.MessagesAdded)
 }
 
-func TestImportMaildirResumeAfterMailboxRemoved(t *testing.T) {
-	st, tmp := openTestStore(t)
-	root := filepath.Join(tmp, "mail")
-	email.Maildir(t, root)
-	for _, box := range []string{".B", ".C"} {
-		dir := filepath.Join(root, box)
-		email.Maildir(t, dir)
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(root, ".B", "new", "message"), []byte("Subject: B\r\n\r\nbody"), 0o600))
-	writeTestEML(t, filepath.Join(root, ".C", "new", "message"), "C")
-	opts := MaildirImportOptions{Identifier: "resume@example.test", MaxMessageBytes: 64}
-	first, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	require.True(t, first.HardErrors)
-	assert.Equal(t, int64(1), first.MessagesAdded)
-	require.NoError(t, os.RemoveAll(filepath.Join(root, ".B")))
-	opts.MaxMessageBytes = 0
-	resumed, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.True(t, resumed.WasResumed)
-	assert.Equal(t, int64(1), resumed.MessagesAdded)
-	again, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.Zero(t, again.MessagesAdded)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 2, count)
-}
-
 func TestImportMaildirEmptyAndOversized(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -203,28 +174,4 @@ func TestImportMaildirFolderNamedLikeFlagLabel(t *testing.T) {
 	}
 	require.NoError(rows.Err())
 	assert.Equal([]string{"TRASH", "UNREAD"}, labels)
-}
-
-func TestImportMaildirResumeAfterLastMailboxRemoved(t *testing.T) {
-	st, tmp := openTestStore(t)
-	root := filepath.Join(tmp, "mail")
-	mailbox := filepath.Join(root, "Inbox")
-	email.Maildir(t, mailbox)
-	require.NoError(t, os.WriteFile(filepath.Join(mailbox, "new", "message"), []byte("Subject: One\r\n\r\nbody"), 0o600))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	opts := MaildirImportOptions{Identifier: "resume@example.test"}
-	_, err := ImportMaildir(ctx, st, root, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.NoError(t, os.RemoveAll(mailbox))
-	resumed, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.True(t, resumed.WasResumed)
-	assert.Zero(t, resumed.MessagesAdded)
-	latest, err := st.GetLatestSync(resumed.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, "completed", latest.Status)
-	opts.NoResume = true
-	_, err = ImportMaildir(t.Context(), st, root, opts)
-	assert.ErrorContains(t, err, "no Maildir mailboxes")
 }

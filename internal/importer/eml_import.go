@@ -146,9 +146,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	ownershipCtx := context.WithoutCancel(ctx)
 	var source *store.Source
 	if discoveryErr != nil {
-		if opts.NoResume {
-			return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
-		}
 		source, err = st.GetSourceByTypeAndIdentifier(ownershipCtx, opts.SourceType, opts.Identifier)
 		if errors.Is(err, store.ErrSourceNotFound) {
 			return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)

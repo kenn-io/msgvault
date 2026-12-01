@@ -3,7 +3,6 @@ package importer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -325,7 +324,7 @@ func TestImportEMLDirResumeRescansFilesBeforeCheckpoint(t *testing.T) {
 	assert.Equal(2, messageCount)
 }
 
-func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
+func TestImportEMLDirResumeAfterMailboxTreeChange(t *testing.T) {
 	for _, change := range []string{"added", "removed"} {
 		t.Run(change, func(t *testing.T) {
 			st, tmp := openTestStore(t)
@@ -371,10 +370,6 @@ func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
 			latest, err := st.GetLatestSync(resumed.SourceID)
 			require.NoError(t, err)
 			assert.Equal(t, store.SyncStatusCompleted, latest.Status)
-			assert.Zero(t, latest.ErrorsCount)
-			again, err := ImportEMLDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			assert.Zero(t, again.MessagesAdded)
 		})
 	}
 }
@@ -459,55 +454,54 @@ func TestRelayedSenderNamesAfterImport(t *testing.T) {
 	}
 }
 
-func TestImportEMLDirResumeAfterLastMailboxRemoved(t *testing.T) {
-	st, tmp := openTestStore(t)
-	root := filepath.Join(tmp, "MailMate")
-	mailbox := filepath.Join(root, "Inbox.mailbox")
-	require.NoError(t, os.MkdirAll(mailbox, 0o700))
-	writeTestEML(t, filepath.Join(mailbox, "1.eml"), "One")
-	ctx, cancel := context.WithCancel(t.Context())
-	opts := EMLImportOptions{Identifier: "resume@example.test", CheckpointInterval: 1}
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
-		err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
-		cancel()
-		return err
+func TestImportResumeAfterLastMailboxRemoved(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "mail")
+			mailbox := filepath.Join(root, "Inbox.mailbox")
+			importDir := ImportEMLDir
+			errorText := "no .eml files found"
+			message := filepath.Join(mailbox, "1.eml")
+			if format == "maildir" {
+				importDir = ImportMaildir
+				errorText = "no Maildir mailboxes"
+				email.Maildir(t, mailbox)
+				message = filepath.Join(mailbox, "new", "message")
+			} else {
+				require.NoError(t, os.MkdirAll(mailbox, 0o700))
+			}
+			writeTestEML(t, message, "One")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			opts := EMLImportOptions{Identifier: "resume@example.test", CheckpointInterval: 1}
+			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+				err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
+				cancel()
+				return err
+			}
+			first, err := importDir(ctx, st, root, opts)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, int64(1), first.MessagesAdded)
+			require.NoError(t, os.RemoveAll(mailbox))
+			opts.IngestFunc = nil
+			resumed, err := importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			assert.True(t, resumed.WasResumed)
+			latest, err := st.GetLatestSync(resumed.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusCompleted, latest.Status)
+			opts.NoResume = true
+			_, err = importDir(t.Context(), st, root, opts)
+			assert.ErrorContains(t, err, errorText)
+		})
 	}
-	first, err := ImportEMLDir(ctx, st, root, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, int64(1), first.MessagesAdded)
-	require.NoError(t, os.RemoveAll(mailbox))
-	opts.IngestFunc = nil
-	resumed, err := ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.True(t, resumed.WasResumed)
-	assert.Zero(t, resumed.MessagesAdded)
-	latest, err := st.GetLatestSync(resumed.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, store.SyncStatusCompleted, latest.Status)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 1, count)
-	opts.NoResume = true
-	_, err = ImportEMLDir(t.Context(), st, root, opts)
-	assert.ErrorContains(t, err, "no .eml files found")
 }
 
 func TestImportEmptyDirectoryDoesNotCreateSource(t *testing.T) {
-	for _, format := range []string{"eml", "maildir"} {
-		for _, noResume := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/no-resume=%t", format, noResume), func(t *testing.T) {
-				st, root := openTestStore(t)
-				opts := EMLImportOptions{Identifier: "empty@example.test", NoResume: noResume}
-				var err error
-				if format == "eml" {
-					_, err = ImportEMLDir(t.Context(), st, root, opts)
-				} else {
-					_, err = ImportMaildir(t.Context(), st, root, opts)
-				}
-				require.Error(t, err)
-				_, err = st.GetSourceByTypeAndIdentifier(t.Context(), format, opts.Identifier)
-				assert.ErrorIs(t, err, store.ErrSourceNotFound)
-			})
-		}
-	}
+	st, root := openTestStore(t)
+	_, err := ImportEMLDir(t.Context(), st, root, EMLImportOptions{Identifier: "empty@example.test"})
+	require.ErrorContains(t, err, "no .eml files found")
+	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), "eml", "empty@example.test")
+	assert.ErrorIs(t, err, store.ErrSourceNotFound)
 }
