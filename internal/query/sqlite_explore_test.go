@@ -233,17 +233,50 @@ func TestSQLiteExplorePersonInteractionsWithOwnerAliases(t *testing.T) {
 	assert.Equal(t, cache.Rows, live.Rows)
 }
 
-func TestSQLiteExploreCountsConversationOnceAcrossSources(t *testing.T) {
+func TestSQLiteExploreExpandsParticipantFilters(t *testing.T) {
+	fixture := liveExploreFixtureWithOwners(t, true)
+	for _, tc := range []struct {
+		name    string
+		context Context
+	}{
+		{"primary", Context{ParticipantIDs: []int64{3}}},
+		{"combined", Context{ParticipantIDs: []int64{1}, AdditionalParticipantGroups: [][]int64{{3}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := ExploreRequest{Context: tc.context}
+			cache, err := fixture.cache.Explore(t.Context(), request)
+			require.NoError(t, err)
+			live, err := fixture.live.Explore(t.Context(), request)
+			require.NoError(t, err)
+			var titles []string
+			for _, row := range live.Rows {
+				titles = append(titles, row.Title)
+			}
+			assert.Contains(t, titles, "Linked owner")
+			assert.Equal(t, cache.Rows, live.Rows)
+			assert.Equal(t, cache.TotalCount, live.TotalCount)
+		})
+	}
+}
+
+func TestSQLiteExplorePaginatesConversationAcrossSources(t *testing.T) {
 	requirements := require.New(t)
 	fixture := liveExploreFixture(t)
-	before, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1}})
-	requirements.NoError(err)
 	// The normal write path accepts a message whose source differs from its conversation.
-	_, err = fixture.store.UpsertMessage(&store.Message{SourceID: 1, SourceMessageID: "cross-source", ConversationID: 900, MessageType: "whatsapp", SentAt: sql.NullTime{Time: time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), Valid: true}})
+	_, err := fixture.store.UpsertMessage(&store.Message{SourceID: 1, SourceMessageID: "cross-source", ConversationID: 900, MessageType: "whatsapp", SenderID: sql.NullInt64{Int64: 1, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC), Valid: true}})
 	requirements.NoError(err)
-	page, err := fixture.live.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1}})
-	requirements.NoError(err)
-	assert.Equal(t, before.TotalCount, page.TotalCount)
+	for offset := 0; offset < 3; offset++ {
+		page, err := fixture.live.Explore(t.Context(), ExploreRequest{Context: Context{ParticipantIDs: []int64{1}, Kinds: []EntryKind{EntryConversation}}, Page: PageSpec{Limit: 1, Offset: offset}})
+		requirements.NoError(err)
+		assert.Equal(t, int64(2), page.TotalCount)
+		if offset == 2 {
+			assert.Empty(t, page.Rows)
+			continue
+		}
+		requirements.Len(page.Rows, 1)
+		assert.Equal(t, int64(offset+1), page.Rows[0].SourceID)
+		assert.Equal(t, int64(1+offset), page.Rows[0].MessageCount)
+	}
 }
 
 func TestSQLiteExploreRepairsInvalidParticipantLabels(t *testing.T) {

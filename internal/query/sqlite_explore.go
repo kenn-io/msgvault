@@ -128,6 +128,18 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		}
 		defer release()
 	}
+	request.Context.ParticipantIDs, err = e.expandLiveParticipantClusters(ctx, request.Context.ParticipantIDs)
+	if err != nil {
+		return nil, err
+	}
+	groups := make([][]int64, len(request.Context.AdditionalParticipantGroups))
+	for i, group := range request.Context.AdditionalParticipantGroups {
+		groups[i], err = e.expandLiveParticipantClusters(ctx, group)
+		if err != nil {
+			return nil, err
+		}
+	}
+	request.Context.AdditionalParticipantGroups = groups
 	conditions, args := buildExploreConditionsWithDialect(request, exploreConditionDialect{
 		unicodeLower:   e.dialect.UnicodeLowerExpression,
 		envelopeColumn: "email_address",
@@ -198,9 +210,6 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 ), ` + buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	chat := sqlIsChatPredicate("message_type", "conversation_type")
 	response := &ExploreResponse{Rows: make([]EntryRow, 0), CacheRevision: snapshot.revision, SearchProvenance: provenance}
-	countSQL := core + ` SELECT COUNT(*) FILTER (WHERE NOT (` + chat + `)) +
-  COUNT(DISTINCT CASE WHEN ` + chat + ` THEN conversation_id END)
-  FROM entry_core AS analytical_entries WHERE ` + conditions
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
@@ -208,7 +217,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	// Count the grouped keys used for the page instead of scanning the archive
 	// separately. A page past the end still needs the count query below.
 	order := sqliteutil.TimestampKeyFunction + "(occurred_at)"
-	keysSQL := core + `, entry_classified AS NOT MATERIALIZED (
+	grouped := core + `, entry_classified AS NOT MATERIALIZED (
   SELECT CASE WHEN ` + chat + ` THEN ` + sqlConversationEntryKeyExpr("") + ` ELSE ` + sqlMessageEntryKeyExpr("") + ` END AS entry_key,
    CASE WHEN ` + chat + ` THEN 'conversation' ELSE ` + identityindex.EntryKindSQL("message_type") + ` END AS entry_kind,
    CASE WHEN ` + chat + ` THEN NULL ELSE message_id END AS anchor_id,
@@ -217,11 +226,9 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
  ), entry_keys AS (
   SELECT entry_key, entry_kind, anchor_id, conversation_id, source_id, MAX(order_at) AS order_at
   FROM entry_classified GROUP BY entry_key, entry_kind, anchor_id, conversation_id, source_id
- ), entry_count AS (
-  SELECT COUNT(*) FILTER (WHERE entry_kind <> 'conversation') +
-   COUNT(DISTINCT CASE WHEN entry_kind = 'conversation' THEN conversation_id END) AS total
-  FROM entry_keys
- ) SELECT entry_key, entry_kind, anchor_id, conversation_id, (SELECT total FROM entry_count) FROM entry_keys
+ )`
+	countSQL := grouped + ` SELECT COUNT(*) FROM entry_keys`
+	keysSQL := grouped + ` SELECT entry_key, entry_kind, anchor_id, conversation_id, source_id, COUNT(*) OVER () FROM entry_keys
  ORDER BY order_at DESC, source_id ASC, entry_key ASC LIMIT ? OFFSET ?`
 	keyArgs := append(append([]any{}, args...), limit, request.Page.Offset)
 	rows, err := e.queryContext(ctx, keysSQL, keyArgs...)
@@ -233,12 +240,13 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	for rows.Next() {
 		var key, kind string
 		var anchor, conversation sql.NullInt64
-		if err := rows.Scan(&key, &kind, &anchor, &conversation, &response.TotalCount); err != nil {
+		var sourceID int64
+		if err := rows.Scan(&key, &kind, &anchor, &conversation, &sourceID, &response.TotalCount); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		values = append(values, "(?, ?, ?, ?, ?)")
-		pageArgs = append(pageArgs, key, kind, anchor, conversation, len(values))
+		values = append(values, "(?, ?, ?, ?, ?, ?)")
+		pageArgs = append(pageArgs, key, kind, anchor, conversation, sourceID, len(values))
 	}
 	err = errors.Join(rows.Err(), rows.Close())
 	if err != nil {
@@ -264,16 +272,47 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	return response, nil
 }
 
+func (e *LiveExploreEngine) expandLiveParticipantClusters(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("encode participant filters: %w", err)
+	}
+	rows, err := e.queryContext(ctx, `WITH RECURSIVE members(id) AS (
+ SELECT value FROM json_each(?)
+ UNION SELECT l.participant_b FROM participant_links l JOIN members m ON m.id=l.participant_a
+ UNION SELECT l.participant_a FROM participant_links l JOIN members m ON m.id=l.participant_b
+) SELECT id FROM members ORDER BY id`, string(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("expand participant filters: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var expanded []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan participant filter: %w", err)
+		}
+		expanded = append(expanded, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate participant filters: %w", err)
+	}
+	return expanded, nil
+}
+
 func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
 	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page WHERE entry_kind <> 'conversation'"), "FIRST(", "(")
-	return core + `, page_keys(entry_key, entry_kind, anchor_id, page_conversation_id, position) AS MATERIALIZED (
+	return core + `, page_keys(entry_key, entry_kind, anchor_id, page_conversation_id, page_source_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
  ), members AS MATERIALIZED (
  SELECT p.entry_key, analytical_entries.* FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.message_id = p.anchor_id
  WHERE p.entry_kind <> 'conversation' AND (` + conditions + `)
  UNION ALL
- SELECT p.entry_key, analytical_entries.* FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.conversation_id = p.page_conversation_id
+ SELECT p.entry_key, analytical_entries.* FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.conversation_id = p.page_conversation_id AND analytical_entries.source_id = p.page_source_id
  WHERE p.entry_kind = 'conversation' AND (` + conditions + `) AND (` + chat + `)
  ), stats AS (
  SELECT entry_key, COUNT(*) AS message_count, MAX(has_attachments) AS has_attachments,
