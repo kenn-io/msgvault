@@ -657,7 +657,7 @@ versions before DDL and stamps this version only after its required steps succee
 using the caller's context. Keep optional and best-effort maintenance behavior separate from that
 completion guarantee.
 On an older archive, the daemon can serve reads after runtime prerequisites finish while secondary indexes and resumable projections finish in the background. The health field `archive_upgrade_pending` and response header `X-Msgvault-Archive-Upgrade: pending` identify this interval. Writes wait until the upgrade finishes. Direct and embedded readers still require completed setup at the expected schema version.
-In three paired starts on a synthetic v0.22.0 archive with one million email and chat messages, median time to health fell from 113.25s to 3.20s, median time to the first Messages view from 126.88s to 12.63s, and median time to finish the upgrade from 113.25s to 59.41s. One upgraded start took 13.58s to reach health because its schema prerequisites took longer.
+In three paired starts on a synthetic v0.22.0 archive with one million email and chat messages, median time to health fell from 100.14s to 2.73s (maximum 100.53s and 3.07s), median time to the first Messages view from 113.36s to 12.21s (maximum 114.62s and 12.36s), and median time to finish the upgrade from 100.14s to 56.19s (maximum 100.53s and 57.31s). An earlier upgraded start took 13.58s to reach health because its schema prerequisites took longer.
 Writer opens and daemon start on a current PostgreSQL archive skip the full initializer; `msgvault migrate` and setup run it in full.
 
 The contract began in 0.22.0. Existing archives start at
