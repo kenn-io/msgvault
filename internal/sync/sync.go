@@ -1647,10 +1647,7 @@ func (s *Syncer) full(
 	}
 	firstPage := true
 	pageToken := state.pageToken
-	seenTokens := make(map[string]struct{})
-	if pageToken != "" {
-		seenTokens[pageToken] = struct{}{}
-	}
+	seen := pageTokens{}
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		// List messages
@@ -1659,13 +1656,10 @@ func (s *Syncer) full(
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
-		if next := listResp.NextPageToken; next != "" {
-			if _, ok := seenTokens[next]; ok {
-				err := fmt.Errorf("list messages: page token repeated %q", next)
-				s.failStoppedSync(state.syncID, err)
-				return nil, err
-			}
-			seenTokens[next] = struct{}{}
+		if err := seen.advance(pageToken, listResp.NextPageToken); err != nil {
+			err = fmt.Errorf("list messages: %w", err)
+			s.failStoppedSync(state.syncID, err)
+			return nil, err
 		}
 
 		if firstPage {
@@ -1871,6 +1865,7 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 	}
 
 	present := make(map[string]struct{})
+	seen := pageTokens{}
 	pageToken := ""
 	for {
 		response, err := lister.ListCompleteMessageSnapshot(ctx, pageToken)
@@ -1880,15 +1875,27 @@ func (s *Syncer) listCompleteMessageSnapshot(ctx context.Context) (map[string]st
 		for _, message := range response.Messages {
 			present[message.ID] = struct{}{}
 		}
-		next := response.NextPageToken
-		if next == "" {
+		if err := seen.advance(pageToken, response.NextPageToken); err != nil {
+			return nil, fmt.Errorf("list complete Gmail message snapshot: %w", err)
+		}
+		if response.NextPageToken == "" {
 			return present, nil
 		}
-		if next == pageToken {
-			return nil, fmt.Errorf("list complete Gmail message snapshot: page token did not advance from %q", pageToken)
-		}
-		pageToken = next
+		pageToken = response.NextPageToken
 	}
+}
+
+// pageTokens records the page tokens one listing has requested, so a provider
+// that hands one back again fails the listing instead of looping.
+type pageTokens map[string]bool
+
+// advance marks requested as used and fails when next was already requested.
+func (p pageTokens) advance(requested, next string) error {
+	p[requested] = true
+	if next != "" && p[next] {
+		return fmt.Errorf("page token repeated %q", next)
+	}
+	return nil
 }
 
 // syncLabels syncs all labels and returns a map of Gmail label ID to internal ID.
