@@ -1799,7 +1799,7 @@ func TestMeetingDecisionCleanupPreservesMergedChoice(t *testing.T) {
 			switch operation {
 			case "gc":
 				r.NoError(st.MarkMessageDeleted(data.Message.SourceID, data.Message.SourceMessageID))
-				plan, err := st.PlanGCContext(t.Context())
+				plan, err := st.PlanGCContext(t.Context(), GCFilter{})
 				r.NoError(err)
 				_, err = st.ExecuteGCContext(t.Context(), plan)
 				r.NoError(err)
@@ -1881,7 +1881,7 @@ func TestMeetingDecisionSurvivesRemovalOfVisibleCopy(t *testing.T) {
 			r.NoError(err)
 			if operation == "gc" {
 				r.NoError(st.MarkMessageDeleted(source.ID, "visible"))
-				plan, err := st.PlanGCContext(t.Context())
+				plan, err := st.PlanGCContext(t.Context(), GCFilter{})
 				r.NoError(err)
 				_, err = st.ExecuteGCContext(t.Context(), plan)
 				r.NoError(err)
@@ -1972,7 +1972,7 @@ func TestMeetingDecisionGCAfterSourceMerges(t *testing.T) {
 				r.NoError(err)
 			}
 			r.NoError(st.MarkMessageDeleted(into.Message.SourceID, into.Message.SourceMessageID))
-			plan, err := st.PlanGCContext(t.Context())
+			plan, err := st.PlanGCContext(t.Context(), GCFilter{})
 			r.NoError(err)
 			_, err = st.ExecuteGCContext(t.Context(), plan)
 			r.NoError(err)

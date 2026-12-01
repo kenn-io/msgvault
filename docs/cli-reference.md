@@ -6383,17 +6383,20 @@ enough.
 
 ## gc
 
-Permanently purge **all source-deleted messages** from a SQLite archive, compact
-the database, and remove loose attachment blobs that no remaining message
-references. Active messages and messages hidden only by deduplication remain. This command
-never contacts providers and does not run on PostgreSQL.
+Permanently purge source-deleted messages from a SQLite archive, compact the
+database, and remove loose attachment blobs that no remaining message
+references. Without `--label`, `gc` purges every source-deleted message. Active
+messages and messages hidden only by deduplication remain. This command never
+contacts providers and does not run on PostgreSQL.
 
 ```bash
 msgvault gc
+msgvault gc --label SPAM
 ```
 
 | Flag | Default | Description |
 |---|---|---|
+| `--label` | (none) | Limit purge to source-deleted messages with this exact label (case-insensitive, repeatable; matches any) |
 | `--yes`, `-y` | `false` | Skip interactive confirmation |
 | `--no-backup` | `false` | Skip the automatic SQLite database backup |
 

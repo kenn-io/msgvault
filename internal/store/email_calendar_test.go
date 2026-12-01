@@ -330,7 +330,7 @@ func TestEmailCalendarMaterialization(t *testing.T) {
 			t.Skip("garbage collection requires SQLite")
 		}
 		requirements.NoError(st.MarkMessageDeletedContext(t.Context(), source, "organizer-message"))
-		plan, err := st.PlanGCContext(t.Context())
+		plan, err := st.PlanGCContext(t.Context(), GCFilter{})
 		requirements.NoError(err)
 		deleted, err := st.ExecuteGCContext(t.Context(), plan)
 		requirements.NoError(err)

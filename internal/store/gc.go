@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,51 +23,140 @@ const managedDraftRetainedMessageSQL = `EXISTS (
 		   OR draft_owner.pending_original_message_id = messages.id
 	)`
 
+// gcBaseTargetSQL matches every source-deleted row eligible for archive GC.
+const gcBaseTargetSQL = `deleted_from_source_at IS NOT NULL AND NOT (` + managedDraftRetainedMessageSQL + `)`
+
 // ErrGCUnsupported is returned before mutation when archive GC is requested
 // against PostgreSQL. PostgreSQL retention and compaction require an
 // operator-managed backup and VACUUM policy outside this SQLite command.
 var ErrGCUnsupported = errors.New("msgvault gc is SQLite-only")
 
-// GCPlan records both the destructive target and the adjacent population that
+// GCFilter restricts archive GC to matching source-deleted messages.
+// An empty filter targets every GC-eligible source-deleted message.
+type GCFilter struct {
+	Labels []string
+}
+
+// GCPlan records both the destructive target and the adjacent populations that
 // must be retained. SourceDeleted is the only delete authority; deleted_at is
 // the reversible dedup/hide marker and never makes a row purgeable here.
 type GCPlan struct {
-	SourceDeleted       int64   `json:"source_deleted"`
-	DedupHiddenRetained int64   `json:"dedup_hidden_retained"`
-	SourceDeletedIDs    []int64 `json:"-"`
+	Labels                []string `json:"labels,omitempty"`
+	SourceDeleted         int64    `json:"source_deleted"`
+	SourceDeletedRetained int64    `json:"source_deleted_retained,omitempty"`
+	DedupHiddenRetained   int64    `json:"dedup_hidden_retained"`
+	SourceDeletedIDs      []int64  `json:"-"`
 }
 
-// PlanGCContext counts the rows GC would purge and the dedup-only rows it will
+// NormalizeGCLabels trims, validates, deduplicates (case-insensitively), and
+// sorts label names for GC filtering. Blank entries return an error so an
+// invalid flag never widens a filtered purge into an unfiltered one.
+func NormalizeGCLabels(labels []string) ([]string, error) {
+	if len(labels) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(labels))
+	normalized := make([]string, 0, len(labels))
+	for _, raw := range labels {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil, errors.New("GC label filter must not be empty")
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		normalized = append(normalized, trimmed)
+	}
+	slices.SortFunc(normalized, func(a, b string) int {
+		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
+	return normalized, nil
+}
+
+func gcLabelPredicate(dialect Dialect, labels []string) (predicate string, args []any, normalized []string, err error) {
+	normalized, err = NormalizeGCLabels(labels)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if len(normalized) == 0 {
+		return "", nil, nil, nil
+	}
+	placeholders := make([]string, len(normalized))
+	args = make([]any, len(normalized))
+	for i, label := range normalized {
+		placeholders[i] = "?"
+		args[i] = strings.ToLower(label)
+	}
+	lowerName := "LOWER(gc_l.name)"
+	if dialect != nil {
+		lowerName = dialect.UnicodeLowerExpression("gc_l.name")
+	}
+	predicate = `EXISTS (
+		SELECT 1
+		FROM message_labels gc_ml
+		JOIN labels gc_l ON gc_l.id = gc_ml.label_id
+		WHERE gc_ml.message_id = messages.id
+		  AND ` + lowerName + ` IN (` + strings.Join(placeholders, ", ") + `)
+	)`
+	return predicate, args, normalized, nil
+}
+
+func gcTargetPredicate(dialect Dialect, labels []string) (targetSQL, labelSQL string, args []any, normalized []string, err error) {
+	labelSQL, args, normalized, err = gcLabelPredicate(dialect, labels)
+	if err != nil {
+		return "", "", nil, nil, err
+	}
+	if labelSQL == "" {
+		return gcBaseTargetSQL, "", nil, nil, nil
+	}
+	return gcBaseTargetSQL + ` AND ` + labelSQL, labelSQL, args, normalized, nil
+}
+
+// PlanGCContext counts the rows GC would purge and the adjacent rows it will
 // explicitly leave in the archive.
-func (s *Store) PlanGCContext(ctx context.Context) (GCPlan, error) {
+func (s *Store) PlanGCContext(ctx context.Context, filter GCFilter) (GCPlan, error) {
 	if s.IsPostgreSQL() {
 		return GCPlan{}, ErrGCUnsupported
 	}
-	return planGCWith(boundQuerier{ctx: ctx, q: s.db})
+	return s.planGCWith(boundQuerier{ctx: ctx, q: s.db}, filter)
 }
 
-func planGCWith(q querier) (GCPlan, error) {
-	var plan GCPlan
+func (s *Store) planGCWith(q querier, filter GCFilter) (GCPlan, error) {
+	targetSQL, labelSQL, targetArgs, normalized, err := gcTargetPredicate(s.dialect, filter.Labels)
+	if err != nil {
+		return GCPlan{}, err
+	}
+	plan := GCPlan{Labels: normalized}
+	retainedExpr := "0"
+	countArgs := targetArgs
+	if labelSQL != "" {
+		retainedExpr = `COUNT(*) FILTER (WHERE ` + gcBaseTargetSQL + ` AND NOT (` + labelSQL + `))`
+		countArgs = make([]any, 0, len(targetArgs)*2)
+		countArgs = append(countArgs, targetArgs...)
+		countArgs = append(countArgs, targetArgs...)
+	}
 	if err := q.QueryRow(`
 		SELECT
-			COUNT(*) FILTER (WHERE deleted_from_source_at IS NOT NULL AND NOT (`+managedDraftRetainedMessageSQL+`)),
+			COUNT(*) FILTER (WHERE `+targetSQL+`),
+			`+retainedExpr+`,
 			COUNT(*) FILTER (
 				WHERE deleted_at IS NOT NULL
 				  AND deleted_from_source_at IS NULL
 			)
 		FROM messages
-	`).Scan(&plan.SourceDeleted, &plan.DedupHiddenRetained); err != nil {
+	`, countArgs...).Scan(&plan.SourceDeleted, &plan.SourceDeletedRetained, &plan.DedupHiddenRetained); err != nil {
 		return GCPlan{}, fmt.Errorf("plan archive GC: %w", err)
 	}
 	ids, err := commaSeparatedIDs(q, `
 		SELECT COALESCE(GROUP_CONCAT(id, ','), '')
 		FROM (
 			SELECT id FROM messages
-			WHERE deleted_from_source_at IS NOT NULL
-			  AND NOT (`+managedDraftRetainedMessageSQL+`)
+			WHERE `+targetSQL+`
 			ORDER BY id
 		)
-	`)
+	`, targetArgs...)
 	if err != nil {
 		return GCPlan{}, fmt.Errorf("plan archive GC message IDs: %w", err)
 	}
@@ -74,9 +164,9 @@ func planGCWith(q querier) (GCPlan, error) {
 	return plan, nil
 }
 
-func commaSeparatedIDs(q querier, query string) ([]int64, error) {
+func commaSeparatedIDs(q querier, query string, args ...any) ([]int64, error) {
 	var encoded string
-	if err := q.QueryRow(query).Scan(&encoded); err != nil {
+	if err := q.QueryRow(query, args...).Scan(&encoded); err != nil {
 		return nil, err
 	}
 	if encoded == "" {
@@ -94,15 +184,24 @@ func commaSeparatedIDs(q querier, query string) ([]int64, error) {
 	return ids, nil
 }
 
+func equalGCLabels(a, b []string) bool {
+	return slices.EqualFunc(a, b, func(left, right string) bool {
+		return strings.EqualFold(strings.TrimSpace(left), strings.TrimSpace(right))
+	})
+}
+
 func equalGCPlans(a, b GCPlan) bool {
-	return a.SourceDeleted == b.SourceDeleted &&
+	return equalGCLabels(a.Labels, b.Labels) &&
+		a.SourceDeleted == b.SourceDeleted &&
+		a.SourceDeletedRetained == b.SourceDeletedRetained &&
 		a.DedupHiddenRetained == b.DedupHiddenRetained &&
 		slices.Equal(a.SourceDeletedIDs, b.SourceDeletedIDs)
 }
 
-// ExecuteGCContext permanently removes source-deleted rows only. The expected
-// plan is rechecked inside the deletion transaction so a confirmation cannot
-// authorize a population that changed while the operator was reading it.
+// ExecuteGCContext permanently removes source-deleted rows matching expected.
+// The expected plan is rechecked inside the deletion transaction so a
+// confirmation cannot authorize a population that changed while the operator
+// was reading it.
 func (s *Store) ExecuteGCContext(
 	ctx context.Context,
 	expected GCPlan,
@@ -110,11 +209,16 @@ func (s *Store) ExecuteGCContext(
 	if s.IsPostgreSQL() {
 		return 0, ErrGCUnsupported
 	}
+	targetSQL, _, targetArgs, normalizedLabels, err := gcTargetPredicate(s.dialect, expected.Labels)
+	if err != nil {
+		return 0, err
+	}
+	expected.Labels = normalizedLabels
 
 	var deleted int64
-	err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
-		actual, err := planGCWith(q)
+		actual, err := s.planGCWith(q, GCFilter{Labels: normalizedLabels})
 		if err != nil {
 			return err
 		}
@@ -130,12 +234,11 @@ func (s *Store) ExecuteGCContext(
 			FROM (
 				SELECT DISTINCT conversation_id AS id
 				FROM messages
-				WHERE deleted_from_source_at IS NOT NULL
-				  AND NOT (`+managedDraftRetainedMessageSQL+`)
+				WHERE `+targetSQL+`
 				  AND conversation_id IS NOT NULL
 				ORDER BY conversation_id
 			)
-		`)
+		`, targetArgs...)
 		if err != nil {
 			return fmt.Errorf("list conversations affected by archive GC: %w", err)
 		}
@@ -145,10 +248,9 @@ func (s *Store) ExecuteGCContext(
 				DELETE FROM messages_fts
 				WHERE rowid IN (
 					SELECT id FROM messages
-					WHERE deleted_from_source_at IS NOT NULL
-					  AND NOT (` + managedDraftRetainedMessageSQL + `)
+					WHERE `+targetSQL+`
 				)
-			`); err != nil {
+			`, targetArgs...); err != nil {
 				return fmt.Errorf("delete source-deleted FTS rows: %w", err)
 			}
 		}
@@ -156,12 +258,11 @@ func (s *Store) ExecuteGCContext(
 		if _, err := q.Exec(`
 			UPDATE messages
 			SET reply_to_message_id = NULL
-				WHERE reply_to_message_id IN (
+			WHERE reply_to_message_id IN (
 				SELECT id FROM messages
-				WHERE deleted_from_source_at IS NOT NULL
-				  AND NOT (` + managedDraftRetainedMessageSQL + `)
+				WHERE `+targetSQL+`
 			)
-		`); err != nil {
+		`, targetArgs...); err != nil {
 			return fmt.Errorf("clear replies to source-deleted messages: %w", err)
 		}
 
@@ -178,21 +279,18 @@ func (s *Store) ExecuteGCContext(
 				  AND messages.source_id = (
 					SELECT source_id FROM sync_runs WHERE id = sync_run_items.sync_run_id
 				  )
-				  AND deleted_from_source_at IS NOT NULL
-				  AND NOT (` + managedDraftRetainedMessageSQL + `)
+				  AND `+targetSQL+`
 			  )
-		`); err != nil {
+		`, targetArgs...); err != nil {
 			return fmt.Errorf("clear retries for messages deleted at source: %w", err)
 		}
 
-		if err := s.preservePurgedMeetingDecisions(ctx, tx, `deleted_from_source_at IS NOT NULL AND NOT (`+managedDraftRetainedMessageSQL+`)`); err != nil {
+		if err := s.preservePurgedMeetingDecisions(ctx, tx, targetSQL, targetArgs...); err != nil {
 			return fmt.Errorf("preserve meeting decisions: %w", err)
 		}
 		result, err := q.Exec(`
 		DELETE FROM messages
-		WHERE deleted_from_source_at IS NOT NULL
-		  AND NOT (` + managedDraftRetainedMessageSQL + `)
-		`)
+		WHERE `+targetSQL, targetArgs...)
 		if err != nil {
 			return fmt.Errorf("delete source-deleted messages: %w", err)
 		}

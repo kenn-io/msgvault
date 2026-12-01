@@ -218,7 +218,13 @@ msgvault cancel-deletion --all
 
 ## Permanently purge source-deleted mail from the local archive
 
-Use `gc` only when you also want to discard local copies of messages already marked deleted at their source. It purges those messages across the entire SQLite archive, compacts the database, and removes attachment files that no remaining message references. Active messages and messages hidden only by deduplication stay in the archive.
+Use `gc` only when you also want to discard local copies of messages already marked deleted at their source. Without `--label`, it purges those messages across the entire SQLite archive, compacts the database, and removes attachment files that no remaining message references. Active messages and messages hidden only by deduplication stay in the archive.
+
+Pass `--label` to purge only source-deleted messages carrying a matching label (case-insensitive exact name match) and keep all other source-deleted messages. Repeat `--label` to match messages carrying any of the listed labels. For example, if you keep source-deleted Trash copies in the archive and enable `gmail_skip_spam_trash` in [configuration](../configuration.md#accounts), you can purge expired Spam alone:
+
+```bash
+msgvault gc --label SPAM
+```
 
 `gc` does not contact providers or execute pending deletion batches. It has no account filter, date filter, or dry-run flag, and it is not available for PostgreSQL archives.
 

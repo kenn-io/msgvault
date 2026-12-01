@@ -97,7 +97,7 @@ func TestManagedGmailDraftLifecycleAndRetention(t *testing.T) {
 
 	// Archive GC is SQLite-only; the lifecycle above runs on both backends.
 	if !st.IsPostgreSQL() {
-		plan, err := st.PlanGCContext(t.Context())
+		plan, err := st.PlanGCContext(t.Context(), store.GCFilter{})
 		require.NoError(err)
 		assert.Equal(int64(1), plan.SourceDeleted)
 	}
@@ -236,7 +236,7 @@ func TestGmailDraftPendingOriginalRetainedByGC(t *testing.T) {
 	`), draft.CurrentMessageID)
 	require.NoError(err)
 
-	plan, err := st.PlanGCContext(t.Context())
+	plan, err := st.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err)
 	assert.Zero(plan.SourceDeleted)
 	assert.Empty(plan.SourceDeletedIDs)

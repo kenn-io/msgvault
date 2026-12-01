@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,6 +15,7 @@ import (
 type gcOptions struct {
 	yes      bool
 	noBackup bool
+	labels   []string
 }
 
 func newGCCmd() *cobra.Command {
@@ -26,11 +28,19 @@ source, then compact the SQLite database and remove loose attachment blobs
 that no remaining message references. Active messages and rows hidden only
 by deduplication are retained.
 
+Pass --label to limit deletion to source-deleted messages carrying a matching
+label (case-insensitive exact name match). Repeat --label to match messages
+carrying any of the listed labels; other source-deleted messages stay in the
+archive.
+
 GC creates a point-in-time SQLite backup before deletion by default and asks
 for confirmation. Use --yes for non-interactive confirmation or --no-backup to
 explicitly opt out of the backup. This command never deletes remote messages.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := store.NormalizeGCLabels(options.labels); err != nil {
+				return usageErr(cmd, err)
+			}
 			if !isDaemonCLISubprocess() {
 				if !options.yes {
 					confirmed, err := confirmDestructive(
@@ -56,6 +66,12 @@ explicitly opt out of the backup. This command never deletes remote messages.`,
 	}
 	cmd.Flags().BoolVarP(&options.yes, "yes", "y", false, "skip confirmation prompt")
 	cmd.Flags().BoolVar(&options.noBackup, "no-backup", false, "skip the pre-delete SQLite backup")
+	cmd.Flags().StringArrayVar(
+		&options.labels,
+		"label",
+		nil,
+		"limit purge to source-deleted messages with this exact label (repeatable; matches any)",
+	)
 	return cmd
 }
 
@@ -75,12 +91,23 @@ func runGCLocal(cmd *cobra.Command, options gcOptions) error {
 		return store.ErrGCUnsupported
 	}
 
-	plan, err := st.PlanGCContext(ctx)
+	plan, err := st.PlanGCContext(ctx, store.GCFilter{Labels: options.labels})
 	if err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	if _, err := fmt.Fprintf(
+	if len(plan.Labels) > 0 {
+		if _, err := fmt.Fprintf(
+			out,
+			"Label filter: %s\nSource-deleted messages to purge: %d\nOther source-deleted messages retained: %d\nDedup-hidden messages retained: %d\n",
+			strings.Join(plan.Labels, ", "),
+			plan.SourceDeleted,
+			plan.SourceDeletedRetained,
+			plan.DedupHiddenRetained,
+		); err != nil {
+			return fmt.Errorf("write GC plan: %w", err)
+		}
+	} else if _, err := fmt.Fprintf(
 		out,
 		"Source-deleted messages to purge: %d\nDedup-hidden messages retained: %d\n",
 		plan.SourceDeleted,
@@ -108,8 +135,14 @@ func runGCLocal(cmd *cobra.Command, options gcOptions) error {
 		if err := purgeGCMessages(cmd, st, plan, options.noBackup); err != nil {
 			return err
 		}
-	} else if _, err := fmt.Fprintln(out, "No source-deleted messages to purge."); err != nil {
-		return fmt.Errorf("write GC empty plan: %w", err)
+	} else {
+		emptyMsg := "No source-deleted messages to purge."
+		if len(plan.Labels) > 0 {
+			emptyMsg = "No matching source-deleted messages to purge."
+		}
+		if _, err := fmt.Fprintln(out, emptyMsg); err != nil {
+			return fmt.Errorf("write GC empty plan: %w", err)
+		}
 	}
 
 	// The message delete cascades away attachment rows; reclaim the loose

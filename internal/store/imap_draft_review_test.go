@@ -234,7 +234,7 @@ func TestManagedIMAPDraftRetention(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), controlID)
 	requirements.NoError(err)
-	plan, err := st.PlanGCContext(t.Context())
+	plan, err := st.PlanGCContext(t.Context(), store.GCFilter{})
 	requirements.NoError(err)
 	assertions.Equal(int64(1), plan.SourceDeleted)
 	assertions.Equal([]int64{controlID}, plan.SourceDeletedIDs)
