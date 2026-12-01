@@ -286,7 +286,7 @@ func TestImportMbox_NoResumeAndReservedSource(t *testing.T) {
 	require.NoError(t, err)
 	var runs int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
-	assert.Equal(t, 2, runs)
+	assert.Equal(t, 1, runs)
 
 	_, err = st.CreateSyncOperation(summary.SourceID, "pending-operation")
 	require.NoError(t, err)
@@ -297,6 +297,37 @@ func TestImportMbox_NoResumeAndReservedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.CompleteSync(runID, "done"))
 	require.NoError(t, st.FinishSyncOperation(t.Context(), "pending-operation", "done"))
+}
+
+func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "archive.mbox")
+	data := []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com"}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	runID, err := st.StartSync(summary.SourceID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, saveMboxCheckpoint(st, runID, path, int64(len(data)), 1, &store.Checkpoint{MessagesProcessed: 1}))
+	require.NoError(t, st.FailSync(runID, "interrupted"))
+
+	opts.NoResume = true
+	summary, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Equal(t, int64(1), summary.MessagesSkipped)
+	_, err = st.GetLatestCheckpointedSyncByType(t.Context(), summary.SourceID, "import-mbox")
+	assert.ErrorIs(t, err, store.ErrSyncRunNotFound)
+	var runs int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+	assert.Equal(t, 3, runs)
+	opts.NoResume = false
+	summary, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+	assert.Equal(t, 3, runs)
 }
 
 func TestImportMbox_IsIdempotentAcrossPathChanges(t *testing.T) {

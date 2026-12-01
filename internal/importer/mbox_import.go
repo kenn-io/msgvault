@@ -160,11 +160,11 @@ func ImportMbox(
 		active *store.SyncRun
 	)
 
+	active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
+	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+		return nil, fmt.Errorf("check resumable sync: %w", err)
+	}
 	if !opts.NoResume {
-		active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
-		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-			return nil, fmt.Errorf("check resumable sync: %w", err)
-		}
 		if active != nil {
 			cp.MessagesProcessed = active.MessagesProcessed
 			cp.MessagesAdded = active.MessagesAdded
@@ -225,7 +225,7 @@ func ImportMbox(
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
 	}
-	if opts.NoResume || active != nil {
+	if active != nil {
 		if err := startRun(); err != nil {
 			return nil, err
 		}
