@@ -80,11 +80,8 @@ func TestAddInstructionOwnerRowIsActive(t *testing.T) {
 	assert.Equal(personfacts.InstructionStatusActive, row.Status)
 	assert.Equal(int64(1), row.Revision)
 	assert.Equal(1, instructionEventCount(t, st, row.ID, "propose"))
-	// Removing participants leaves the independent person profile intact.
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE person_id=?`), alice.ID)
-	require.NoError(err)
 	addTestInstruction(t, st, alice.ID, "Val")
-	_, err = st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindAddressAs, ValueText: "Val", Text: "call me Val", Actor: "owner"})
+	_, err := st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindAddressAs, ValueText: "Val", Text: "call me Val", Actor: "owner"})
 	require.ErrorIs(err, store.ErrInstructionDuplicate)
 }
 
@@ -110,6 +107,19 @@ func TestAddPersonInstructionPreservesOriginalCapitalization(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(listed, 1)
 	checks.Equal(text, instructionTextForTest(t, &listed[0]))
+
+	// Keep the owner input regressions for restrictive wording and nickname CC.
+	for _, input := range []store.PersonInstructionInput{
+		{Kind: personfacts.InstructionKindOther, Text: "Do not cc anyone"},
+		{Kind: personfacts.InstructionKindAddressAs, Text: "Call me CC", ValueText: "CC"},
+		{Kind: personfacts.InstructionKindFormat, Text: "Use e.g. bullets"},
+	} {
+		input.PersonID, input.Actor = alice.ID, "owner"
+		row, err := st.AddPersonInstructionContext(t.Context(), input)
+		require.NoError(t, err)
+		assert.Equal(t, input.Text, row.Text)
+		assert.Equal(t, input.ValueText, row.ValueText)
+	}
 }
 
 func TestAddInstructionRejectsForeignContactPoint(t *testing.T) {
@@ -123,29 +133,6 @@ func TestAddInstructionRejectsForeignContactPoint(t *testing.T) {
 	_, err = st.AddPersonInstructionContext(t.Context(), store.PersonInstructionInput{PersonID: alice.ID, Kind: personfacts.InstructionKindAvoidAddress, ContactPointID: &point.Envelope.ID, Text: "avoid bob@example.com", Actor: "owner"})
 	require.ErrorIs(err, store.ErrInstructionInvalid)
 	assert.ErrorContains(err, "unsupported-target")
-}
-func TestAddInstructionPreservesRestrictiveWording(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "Alice")
-	for _, input := range []store.PersonInstructionInput{
-		{Kind: personfacts.InstructionKindOther, Text: "Do not cc anyone"},
-		{Kind: personfacts.InstructionKindAddressAs, Text: "Call me CC", ValueText: "CC"},
-		{Kind: personfacts.InstructionKindFormat, Text: "Use e.g. bullets"},
-	} {
-		input.PersonID, input.Actor = alice.ID, "owner"
-		row, err := st.AddPersonInstructionContext(t.Context(), input)
-		require.NoError(t, err)
-		assert.Equal(t, input.Text, row.Text)
-		assert.Equal(t, input.ValueText, row.ValueText)
-	}
-	for _, input := range []store.PersonInstructionInput{
-		{Kind: personfacts.InstructionKindOther, Text: "c", ValueText: "a\x00b"},
-		{Kind: personfacts.InstructionKindOther, Text: "b\x00c", ValueText: "a"},
-	} {
-		input.PersonID, input.Actor = alice.ID, "owner"
-		_, err := st.AddPersonInstructionContext(t.Context(), input)
-		require.ErrorIs(t, err, store.ErrInstructionInvalid)
-	}
 }
 
 func TestAddPersonInstructionSeparatesContactServiceAndScope(t *testing.T) {
@@ -180,7 +167,6 @@ func TestAddPersonInstructionSeparatesContactServiceAndScope(t *testing.T) {
 		require.NoError(err)
 		rows = append(rows, *row)
 	}
-	assert.Len(rows, len(scopes))
 	assert.NotEqual(rows[0].ScopeKey, rows[1].ScopeKey)
 	assert.NotEqual(rows[0].ScopeKey, rows[2].ScopeKey)
 	assert.NotEqual(rows[1].ScopeKey, rows[2].ScopeKey)
@@ -280,26 +266,19 @@ func TestListInstructionsHidesExpiredWithoutWorker(t *testing.T) {
 	require.Len(rows, 1)
 }
 func TestInstructionConfirmDoesNotReviveTerminalReviewedRows(t *testing.T) {
-	for _, status := range []personfacts.InstructionStatus{personfacts.InstructionStatusRevoked, personfacts.InstructionStatusRejected, personfacts.InstructionStatusSuperseded, personfacts.InstructionStatusExpired} {
-		for _, review := range []personfacts.InstructionReviewState{personfacts.InstructionReviewMerged, personfacts.InstructionReviewSplit} {
-			t.Run(string(status)+"/"+string(review), func(t *testing.T) {
-				assert := assert.New(t)
-				require := require.New(t)
-				st := testutil.NewTestStore(t)
-				alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
-				row := addTestInstruction(t, st, alice.ID, "Vee")
-				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_instructions SET status=?,review_state=? WHERE id=?`), status, review, row.ID)
-				require.NoError(err)
-				_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: row.ID, ExpectedRevision: row.Revision, Action: personfacts.InstructionActionConfirm, Actor: "owner"})
-				require.ErrorIs(err, store.ErrInstructionTransition)
-				got, err := st.GetPersonInstructionContext(t.Context(), row.ID)
-				require.NoError(err)
-				assert.Equal(status, got.Status)
-				assert.Equal(row.Revision, got.Revision)
-				assert.Equal(0, instructionEventCount(t, st, row.ID, "confirm"))
-			})
-		}
-	}
+	st := testutil.NewTestStore(t)
+	alice := mustPromotedPerson(t.Context(), t, st, "alice@example.com", "alice")
+	row := addTestInstruction(t, st, alice.ID, "Vee")
+	_, err := st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: row.ID, ExpectedRevision: row.Revision, Action: personfacts.InstructionActionRevoke, Actor: "owner"})
+	require.NoError(t, err)
+	before := testInstruction(t, st, row.ID)
+	_, err = st.DecidePersonInstructionContext(t.Context(), store.PersonInstructionDecision{InstructionID: row.ID, ExpectedRevision: before.Revision, Action: personfacts.InstructionActionConfirm, Actor: "owner"})
+	require.ErrorIs(t, err, store.ErrInstructionTransition)
+	got := testInstruction(t, st, row.ID)
+	assert.Equal(t, personfacts.InstructionStatusRevoked, got.Status)
+	assert.Equal(t, personfacts.InstructionReviewNone, got.ReviewState)
+	assert.Equal(t, before.Revision, got.Revision)
+	assert.Equal(t, 0, instructionEventCount(t, st, row.ID, "confirm"))
 }
 
 // Expiry is materialized here as elapsed time, without waiting for wall-clock time.

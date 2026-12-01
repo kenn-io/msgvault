@@ -38,6 +38,7 @@ func TestValidateInstructionText(t *testing.T) {
 	}{
 		{"unknown", InstructionText{Kind: "fax", Text: "hello"}, "unknown-kind"},
 		{"long", InstructionText{Kind: InstructionKindOther, Text: strings.Repeat("界", 281)}, "text-length"},
+		{"nfkc expansion", InstructionText{Kind: InstructionKindOther, Text: strings.Repeat("ﬃ", 100)}, "text-length"},
 		{"case-fold expansion", InstructionText{Kind: InstructionKindOther, Text: strings.Repeat("ß", 141)}, "text-length"},
 		{"empty", InstructionText{Kind: InstructionKindOther}, "text-length"},
 		{"semicolon", InstructionText{Kind: InstructionKindOther, Text: "use bullets; be brief"}, "multiple-statements"},
@@ -73,12 +74,6 @@ func TestValidateInstructionText(t *testing.T) {
 			assert.Equal(tt.reason, err.Reason)
 		})
 	}
-}
-
-func TestInstructionValidationNormalizesBeforeLength(t *testing.T) {
-	failure := ValidateInstructionText(InstructionText{Kind: InstructionKindOther, Text: strings.Repeat("ﬃ", 100)})
-	require.NotNil(t, failure)
-	assert.Equal(t, "text-length", failure.Reason)
 }
 
 func TestInstructionNormalizationIdentityProperty(t *testing.T) {
