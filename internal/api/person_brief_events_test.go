@@ -58,7 +58,7 @@ func TestPersonBriefHTTPEventQuestionsAndLegacyHistoryKeepSentenceCitations(t *t
 	assert.NotEmpty(versions.Versions[1].Sentences)
 }
 
-func TestPersonBriefHTTPBoundarySanitizesEventProsePreservingReferences(t *testing.T) {
+func TestPersonBriefHTTPBoundaryOmitsStoredEventProsePreservingReferences(t *testing.T) {
 	checks := assert.New(t)
 	required := require.New(t)
 	f := newPersonBriefAPIFixture(t)
@@ -78,20 +78,8 @@ func TestPersonBriefHTTPBoundarySanitizesEventProsePreservingReferences(t *testi
 		}
 		var boundary struct {
 			EventMemory []struct {
-				Highlight struct {
-					Text        string   `json:"text"`
-					EvidenceIDs []string `json:"evidence_ids"`
-					LifeEvent   struct {
-						Quote      string `json:"quote"`
-						Question   string `json:"question"`
-						AnchorID   string `json:"anchor_id"`
-						Resolution struct {
-							Quote      string `json:"quote"`
-							EvidenceID string `json:"evidence_id"`
-						} `json:"resolution"`
-					} `json:"life_event"`
-				} `json:"highlight"`
-				Sources []struct {
+				Highlight json.RawMessage `json:"highlight"`
+				Sources   []struct {
 					MessageID       int64  `json:"message_id"`
 					SourceMessageID string `json:"source_message_id"`
 				} `json:"sources"`
@@ -102,13 +90,7 @@ func TestPersonBriefHTTPBoundarySanitizesEventProsePreservingReferences(t *testi
 		required.NoError(json.Unmarshal(payload["boundary"], &boundary))
 		required.Len(boundary.EventMemory, 1)
 		event := boundary.EventMemory[0]
-		checks.Equal("move soon", event.Highlight.Text)
-		checks.Equal("I move", event.Highlight.LifeEvent.Quote)
-		checks.Equal("How was it?", event.Highlight.LifeEvent.Question)
-		checks.Equal("It went well", event.Highlight.LifeEvent.Resolution.Quote)
-		checks.Equal([]string{"id\x1b[31m"}, event.Highlight.EvidenceIDs)
-		checks.Equal("id\x1b[31m", event.Highlight.LifeEvent.AnchorID)
-		checks.Equal("outcome\x1b[31m", event.Highlight.LifeEvent.Resolution.EvidenceID)
+		checks.Empty(event.Highlight, "known stored boundary must not expose duplicate event prose")
 		required.Len(event.Sources, 1)
 		checks.Equal(int64(9007199254740993), event.Sources[0].MessageID)
 		checks.Equal("source\x1b[31m", event.Sources[0].SourceMessageID)
