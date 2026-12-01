@@ -289,7 +289,6 @@ func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
 	var runs int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 	assert.Equal(t, 3, runs)
-
 }
 
 func TestImportMbox_IsIdempotentAcrossPathChanges(t *testing.T) {
@@ -1071,5 +1070,4 @@ func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(cursor), &cp))
 		assert.Zero(t, cp.Offset)
 	})
-
 }

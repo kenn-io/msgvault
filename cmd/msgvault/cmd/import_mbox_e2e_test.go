@@ -304,7 +304,6 @@ func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
 
 func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 	t.Run("running checkpoint in first file", func(t *testing.T) {
-
 		markDaemonCLISubprocessForTest(t)
 
 		require := require.New(t)
