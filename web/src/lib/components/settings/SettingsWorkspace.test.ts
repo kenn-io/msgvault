@@ -533,6 +533,43 @@ describe('SettingsWorkspace', () => {
     expect(disclosure.open).toBe(true);
   });
 
+  it('removes a newly sensitive field from the tracked list when the target refresh fails', async () => {
+    const definitions = [
+      { id: 41, slug: 'favorite_color', label: 'Favorite color', description: 'A preferred color', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 0, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true },
+      { id: 42, slug: 'favorite_plant', label: 'Favorite plant', description: 'A preferred plant', object_type: 'person', value_type: 'text', field_type: 'text', cardinality: 'single', display_order: 1, ownership: 'user', is_active: true, is_sensitive: false, revision: 1, is_deletable: true }
+    ];
+    let saved = false;
+    const { client, operationsController } = fixture(settingsDoc(), async request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/attribute-definitions')) return Response.json({ definitions });
+      if (path.endsWith('/attribute-definitions/41')) {
+        if (request.method === 'PATCH') {
+          Object.assign(definitions[0]!, await request.json());
+          saved = true;
+        }
+        return Response.json(definitions[0], { headers: { ETag: '"field-41"' } });
+      }
+      if (path.endsWith('/person-fact-targets')) {
+        if (saved) return Response.json({ message: 'Synthetic lookup unavailable' }, { status: 503 });
+        return Response.json({ targets: definitions.map(field => ({
+          key: `field:${field.slug}`, kind: 'attribute', slug: field.slug, description: field.description, sensitive: field.is_sensitive
+        })) });
+      }
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'people_catalog' });
+    const tracked = await screen.findByRole('region', { name: 'Fields kept updated' });
+    await within(tracked).findByText('Favorite color');
+    await within(tracked).findByText('Favorite plant');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Favorite color' }));
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Sensitive' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await within(tracked).findByText("Couldn't load the fields kept updated.");
+    expect(definitions[0]!.is_sensitive).toBe(true);
+    const nonsensitive = within(tracked.querySelector('ul')!);
+    expect(nonsensitive.getByText('Favorite plant')).toBeDefined();
+    expect(nonsensitive.queryByText('Favorite color')).toBeNull();
+  });
+
   it('shows the plain-HTTP warning on Advanced only', async () => {
     const { client, operationsController, onStatusChange } = fixture();
     const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', plainHTTPWarning: true });
