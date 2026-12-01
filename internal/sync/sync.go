@@ -1655,6 +1655,11 @@ func (s *Syncer) full(
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
+		if listResp.NextPageToken != "" && listResp.NextPageToken == pageToken {
+			err := fmt.Errorf("list messages: page token did not advance from %q", pageToken)
+			s.failStoppedSync(state.syncID, err)
+			return nil, err
+		}
 
 		if firstPage {
 			totalEstimate = listResp.ResultSizeEstimate
@@ -1662,7 +1667,7 @@ func (s *Syncer) full(
 			firstPage = false
 		}
 
-		if len(listResp.Messages) == 0 {
+		if len(listResp.Messages) == 0 && listResp.NextPageToken == "" {
 			break
 		}
 

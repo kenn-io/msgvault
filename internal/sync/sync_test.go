@@ -819,6 +819,47 @@ func (c *cancelOnSecondListAPI) ListMessages(ctx context.Context, query, pageTok
 	return c.MockAPI.ListMessages(ctx, query, pageToken)
 }
 
+type repeatedPageTokenAPI struct {
+	*gmail.MockAPI
+}
+
+func (c *repeatedPageTokenAPI) ListMessages(ctx context.Context, query, pageToken string) (*gmail.MessageListResponse, error) {
+	if pageToken == "page_1" {
+		return &gmail.MessageListResponse{NextPageToken: pageToken}, nil
+	}
+	return c.MockAPI.ListMessages(ctx, query, pageToken)
+}
+
+func TestFullSyncContinuesPastEmptyListPage(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+	env.Mock.MessagePages = [][]string{{"msg1", "msg2"}, {}, {"msg3", "msg4"}}
+
+	summary := runFullSync(t, env)
+	assertSummary(t, summary, WantSummary{Added: new(int64(4))})
+	assert.Equal(t, uint64(12345), summary.FinalHistoryID)
+	assertMessageCount(t, env.Store, 4)
+}
+
+func TestFullSyncFailsWhenPageTokenRepeats(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+	env.Syncer = New(&repeatedPageTokenAPI{MockAPI: env.Mock}, env.Store, nil)
+
+	_, err := env.Syncer.Full(env.Context, testEmail)
+	require.ErrorContains(t, err, "page token did not advance")
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusFailed, run.Status)
+	assert.Equal(t, int64(2), run.MessagesProcessed)
+}
+
 func TestFullSyncCanceledFailsRunAndKeepsCheckpointResumable(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
