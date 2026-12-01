@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,47 +143,30 @@ func (c *Client) Close() error {
 
 // dateFilter uses the same per-row timestamp threshold as appleTimestampToTime.
 func (c *Client) dateFilter(col string) (string, []any) {
-	var clause string
-	var args []any
+	if c.afterDate.IsZero() && c.beforeDate.IsZero() {
+		return "", nil
+	}
+	seconds := fmt.Sprintf("%[1]s BETWEEN %[2]d AND %[3]d AND %[1]s <> 0", col, appleMinSeconds+1, appleMaxSeconds)
+	nanoseconds := fmt.Sprintf("%[1]s NOT BETWEEN -%[2]d AND %[2]d AND %[1]s BETWEEN -9223372036854775807 AND 9223372036854775806", col, appleNanosecondThreshold)
+	var secondArgs, nanoArgs []any
 	for _, bound := range []struct {
-		date  time.Time
-		after bool
-	}{{c.afterDate, true}, {c.beforeDate, false}} {
+		date time.Time
+		op   string
+	}{{c.afterDate, ">="}, {c.beforeDate, "<"}} {
 		if bound.date.IsZero() {
 			continue
 		}
-		op := "<"
-		if bound.after {
-			op = ">="
-		}
-		seconds := timeToAppleTimestamp(bound.date, false)
+		comparison := " AND " + col + " " + bound.op + " ?"
+		seconds += comparison
+		nanoseconds += comparison
+		second := timeToAppleTimestamp(bound.date, false)
 		if bound.date.Nanosecond() != 0 {
-			seconds++
+			second++
 		}
-		parts := []string{fmt.Sprintf("(%[1]s BETWEEN -%[2]d AND %[2]d AND %[1]s %[3]s ?)", col, appleNanosecondThreshold, op)}
-		args = append(args, seconds)
-		minNano := time.Unix(appleEpochOffset+math.MinInt64/1_000_000_000, math.MinInt64%1_000_000_000)
-		maxNano := time.Unix(appleEpochOffset+math.MaxInt64/1_000_000_000, math.MaxInt64%1_000_000_000)
-		below := !bound.date.After(minNano)
-		above := bound.date.After(maxNano)
-		if !(bound.after && above || !bound.after && below) {
-			comparison := ""
-			if !(bound.after && below || !bound.after && above) {
-				comparison = " AND " + col + " " + op + " ?"
-				sec := timeToAppleTimestamp(bound.date, false)
-				var nano int64
-				if sec < 0 {
-					nano = (sec+1)*1e9 + int64(bound.date.Nanosecond()) - 1e9
-				} else {
-					nano = sec*1e9 + int64(bound.date.Nanosecond())
-				}
-				args = append(args, nano, nano)
-			}
-			parts = append(parts, fmt.Sprintf("(%s < -%d%s)", col, appleNanosecondThreshold, comparison), fmt.Sprintf("(%s > %d%s)", col, appleNanosecondThreshold, comparison))
-		}
-		clause += " AND (" + strings.Join(parts, " OR ") + ")"
+		secondArgs = append(secondArgs, second)
+		nanoArgs = append(nanoArgs, bound.date.Sub(time.Unix(appleEpochOffset, 0)).Nanoseconds())
 	}
-	return clause, args
+	return " AND ((" + seconds + ") OR (" + nanoseconds + "))", append(secondArgs, nanoArgs...)
 }
 
 // CountFilteredMessages returns the total count of messages matching

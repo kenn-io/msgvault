@@ -453,41 +453,59 @@ func TestImportDateFiltersMixedPrecision(t *testing.T) {
 }
 
 func TestImportDateFiltersIgnoreSentinels(t *testing.T) {
+	after := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, useNano := range []bool{false, true} {
-		t.Run(strconv.FormatBool(useNano), func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
-			ctx := t.Context()
-			path, db := testutil.NewIMessageChatDB(t)
-			dates := []int64{725760000, 757382400, math.MinInt64, math.MaxInt64}
-			if useNano {
-				dates[0], dates[1] = 725760000000000000, 757382400000000000
-			}
-			for _, date := range dates {
-				_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (?, 'Synthetic message')`, date)
+		for _, tt := range []struct {
+			name    string
+			opts    []ClientOption
+			indices []int
+		}{
+			{"after", []ClientOption{WithAfterDate(after)}, []int{1, 2}},
+			{"before", []ClientOption{WithBeforeDate(before)}, []int{1}},
+			{"both", []ClientOption{WithAfterDate(after), WithBeforeDate(before)}, []int{1}},
+		} {
+			t.Run(strconv.FormatBool(useNano)+"/"+tt.name, func(t *testing.T) {
+				assert, require := assert.New(t), require.New(t)
+				ctx := t.Context()
+				path, db := testutil.NewIMessageChatDB(t)
+				dates := []int64{timeToAppleTimestamp(after, useNano), timeToAppleTimestamp(before, useNano), 0, math.MinInt64, math.MaxInt64, 252_423_993_600, -63_113_904_000}
+				for _, date := range dates {
+					_, err := db.ExecContext(ctx, `INSERT INTO message (date,text) VALUES (?, 'Synthetic message')`, date)
+					require.NoError(err)
+				}
+				c, err := NewClient(ctx, path, tt.opts...)
 				require.NoError(err)
-			}
-			c, err := NewClient(t.Context(), path,
-				WithAfterDate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)),
-				WithBeforeDate(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)))
-			require.NoError(err)
-			t.Cleanup(func() { _ = c.Close() })
-			assert.Equal(int64(1), c.CountFilteredMessages(ctx))
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "local")
-			require.NoError(err)
-			summary, err := c.Import(ctx, st, src.ID)
-			require.NoError(err)
-			assert.Equal(1, summary.MessagesImported)
-			var sourceMessageID string
-			var sent, internal sql.NullTime
-			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id,sent_at,internal_date FROM messages WHERE source_id = ?`), src.ID).Scan(&sourceMessageID, &sent, &internal))
-			assert.Equal("1", sourceMessageID)
-			want := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-			assert.True(sent.Valid)
-			assert.Equal(want, sent.Time.UTC())
-			assert.True(internal.Valid)
-			assert.Equal(want, internal.Time.UTC())
-		})
+				t.Cleanup(func() { _ = c.Close() })
+				assert.Equal(int64(len(tt.indices)), c.CountFilteredMessages(ctx))
+				st := testutil.NewTestStore(t)
+				src, err := st.GetOrCreateSource("apple_messages", "local")
+				require.NoError(err)
+				summary, err := c.Import(ctx, st, src.ID)
+				require.NoError(err)
+				assert.Equal(len(tt.indices), summary.MessagesImported)
+				rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id,sent_at,internal_date FROM messages WHERE source_id = ? ORDER BY source_message_id`), src.ID)
+				require.NoError(err)
+				defer func() { _ = rows.Close() }()
+				var ids []int
+				for rows.Next() {
+					var id string
+					var sent, internal sql.NullTime
+					require.NoError(rows.Scan(&id, &sent, &internal))
+					index, err := strconv.Atoi(id)
+					require.NoError(err)
+					ids = append(ids, index)
+					require.LessOrEqual(index, 2)
+					want := []time.Time{after, before}[index-1]
+					assert.True(sent.Valid)
+					assert.Equal(want, sent.Time.UTC())
+					assert.True(internal.Valid)
+					assert.Equal(want, internal.Time.UTC())
+				}
+				require.NoError(rows.Err())
+				assert.Equal(tt.indices, ids)
+			})
+		}
 	}
 }
 

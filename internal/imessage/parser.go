@@ -17,6 +17,8 @@ import (
 // and Apple/Core Data epoch (2001-01-01).
 const appleEpochOffset int64 = 978307200
 const appleNanosecondThreshold int64 = 1_000_000_000_000
+const appleMinSeconds int64 = -63_113_904_000
+const appleMaxSeconds int64 = 252_423_993_599
 
 // appleTimestampToTime converts an Apple epoch timestamp to time.Time.
 // macOS High Sierra+ stores dates as nanoseconds since Apple epoch;
@@ -35,7 +37,7 @@ func appleTimestampToTime(ts int64) time.Time {
 	}
 	// Apple seconds for 0001-01-01 and 9999-12-31 23:59:59 UTC.
 	// Check before adding the epoch offset so invalid values cannot overflow.
-	if sec < -63_113_904_000 || sec > 252_423_993_599 {
+	if sec < appleMinSeconds || sec > appleMaxSeconds {
 		return time.Time{}
 	}
 	return time.Unix(sec+appleEpochOffset, nsec).UTC()
