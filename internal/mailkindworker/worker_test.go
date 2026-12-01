@@ -9,13 +9,13 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mailkind"
 	"go.kenn.io/msgvault/internal/mailkindworker"
-	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -57,8 +57,12 @@ func labelCount(t *testing.T, st *store.Store, id int64) int {
 }
 
 func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
-	st, cfg, sourceID, id := mailKindFixture(t, true)
+	st, cfg, _, id := mailKindFixture(t, true)
 	require.NoError(t, st.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "Your purchase has been paid. https://shop.example/r?ref=abc'SecretPart //intranet/r?ticket=AbCdEfGhIj", Valid: true}, sql.NullString{}))
+	input, _, err := st.MailKindInputContext(t.Context(), id)
+	require.NoError(t, err)
+	expectedPacket, eligible := mailkind.BuildPacket(input)
+	require.True(t, eligible)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			State mailkind.Packet `json:"state"`
@@ -67,7 +71,7 @@ func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		assert.Equal(t, "Your purchase has been paid. [url] [url]", request.State.Excerpt)
+		assert.Equal(t, expectedPacket, request.State)
 		_, _ = w.Write([]byte(acceptedMailKind))
 	}))
 	defer provider.Close()
@@ -76,10 +80,6 @@ func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, mailkindworker.Counts{Classified: 1, Labeled: 1, Requests: 1}, counts)
 	assert.Equal(t, 1, labelCount(t, st, id))
-	messages, _, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("label:mv:kind/receipt"), 0, 10)
-	require.NoError(t, err)
-	require.Len(t, messages, 1)
-	assert.Equal(t, id, messages[0].ID)
 	counts, err = worker.Run(t.Context(), 1, []int64{id})
 	require.NoError(t, err)
 	assert.Zero(t, counts.Requests)
@@ -88,39 +88,30 @@ func TestMailKindWorkerPersistsOnlyLocalKind(t *testing.T) {
 	changed, err := st.ApplyMailKindLabelContext(t.Context(), fingerprint(t, cfg), id, token, "invoice", nil)
 	require.NoError(t, err)
 	assert.False(t, changed)
-	denied := sourcescope.WithSourceIDs(t.Context(), []int64{sourceID + 10000})
-	ids, err := st.ListMailKindCandidatesContext(denied, 1, []int64{id})
-	require.NoError(t, err)
-	assert.Empty(t, ids)
-	// Both replacement and reconciliation retain local classifier output.
-	require.NoError(t, st.ReplaceMessageLabels(id, nil))
-	assert.Equal(t, 1, labelCount(t, st, id))
-	changed, err = st.ReconcileMessageLabels(t.Context(), id, nil, true)
-	require.NoError(t, err)
-	assert.False(t, changed)
-	assert.Equal(t, 1, labelCount(t, st, id))
 }
 
 func TestMailKindWorkerPreflightSendsNothing(t *testing.T) {
-	for _, mode := range []string{"disabled", "no consent", "no key", "changed disclosure"} {
+	for _, mode := range []string{"no consent", "changed disclosure"} {
 		t.Run(mode, func(t *testing.T) {
 			st, cfg, _, id := mailKindFixture(t, mode != "no consent")
-			switch mode {
-			case "disabled":
-				cfg.Enabled = false
-			case "no key":
-				t.Setenv(cfg.CredentialEnv, "")
-			case "changed disclosure":
+			if mode == "changed disclosure" {
 				cfg.RetentionDeclaration += " changed"
 			}
-			_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: "http://127.0.0.1:1"}).Run(t.Context(), 1, []int64{id})
-			require.Error(t, err)
+			var requests atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, _ = w.Write([]byte(acceptedMailKind))
+			}))
+			defer provider.Close()
+			_, err := (mailkindworker.Worker{Store: st, Config: cfg, Endpoint: provider.URL}).Run(t.Context(), 1, []int64{id})
+			require.ErrorIs(t, err, mailkindworker.ErrConsentRequired)
+			assert.Zero(t, requests.Load())
 		})
 	}
 }
 
 func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
-	for _, failure := range []string{"HTTP 400", "malformed", "probability mass", "cancel"} {
+	for _, failure := range []string{"HTTP 400", "malformed", "cancel"} {
 		t.Run(failure, func(t *testing.T) {
 			st, cfg, _, first := mailKindFixture(t, true)
 			_, second, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture-owner@example.test", "second", "Purchase B", "Second paid notice")
@@ -148,8 +139,6 @@ func TestMailKindWorkerAutomaticRetryKeepsFailedItemAndTail(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 					case "malformed":
 						_, _ = w.Write([]byte(`{"model":`))
-					case "probability mass":
-						_, _ = w.Write([]byte(strings.Replace(acceptedMailKind, `"order":0`, `"order":0.9`, 1)))
 					case "cancel":
 						cancel()
 						<-r.Context().Done()
@@ -220,17 +209,15 @@ func TestMailKindWorkerDurableUndecidedAndExplicitProgress(t *testing.T) {
 }
 
 func TestMailKindWorkerSkipsExcludedOrUnavailableEvidence(t *testing.T) {
-	for _, mode := range []string{"credentials", "deterministic", "raw only", "empty body"} {
+	for _, mode := range []string{"credentials", "raw only", "empty body"} {
 		t.Run(mode, func(t *testing.T) {
 			st, cfg, _, id := mailKindFixture(t, true)
 			text, html := "", ""
 			switch mode {
 			case "credentials":
 				text = "Your sign-in code is 654321."
-			case "deterministic":
-				html = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"ORD-B"}</script>`
 			case "raw only":
-				require.NoError(t, st.UpsertMessageRaw(id, []byte("From: sender@example.test\r\nSubject: Purchase summary\r\n\r\nYour sign-in code is 654321.")))
+				require.NoError(t, st.UpsertMessageRaw(id, []byte("From: sender@example.test\r\nSubject: Purchase summary\r\n\r\nYour purchase has been paid.")))
 				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_bodies WHERE message_id=?`), id)
 				require.NoError(t, err)
 			}

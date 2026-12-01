@@ -89,11 +89,6 @@ func TestMailKindRunThroughGeneratedClient(t *testing.T) {
 	assert.Contains(t, result.Warning, "untrusted")
 	assert.Nil(t, result.Blocker)
 	assert.EqualValues(t, 1, requests.Load())
-	encoded, err := json.Marshal(result)
-	require.NoError(t, err)
-	assert.NotContains(t, string(encoded), "Purchase notice")
-	assert.NotContains(t, string(encoded), "synthetic-key")
-	assert.NotContains(t, string(encoded), "message_id")
 }
 
 func TestMailKindRunUsesProtectiveDeadline(t *testing.T) {

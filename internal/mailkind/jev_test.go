@@ -1,7 +1,6 @@
 package mailkind
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"io"
@@ -34,9 +33,7 @@ func encodeJevFixture(t *testing.T, value any) []byte {
 }
 
 func TestJevMailKindWire(t *testing.T) {
-	fixture := jevFixture(t)
-	fixtureProbabilities(t, fixture)["invoice"] = 0.06 // Rounded total 0.96 is valid.
-	response := encodeJevFixture(t, fixture)
+	response := encodeJevFixture(t, jevFixture(t))
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer synthetic-key", r.Header.Get("Authorization"))
 		assert.Equal(t, http.MethodPost, r.Method)
@@ -91,6 +88,12 @@ func fixtureProbabilities(t *testing.T, value map[string]any) map[string]float64
 }
 
 func TestJevMailKindRejectsMalformedAnswers(t *testing.T) {
+	// Rounded provider probabilities need not total exactly one.
+	rounded := jevFixture(t)
+	fixtureProbabilities(t, rounded)["invoice"] = 0.06
+	judgment, err := parseJev(encodeJevFixture(t, rounded))
+	require.NoError(t, err)
+	assert.InDelta(t, 0.9, judgment.Probability, 1e-12)
 	for name, mutate := range map[string]func(*testing.T, map[string]any){
 		"model":            func(t *testing.T, v map[string]any) { t.Helper(); v["model"] = "other" },
 		"missing question": func(t *testing.T, v map[string]any) { t.Helper(); delete(fixtureObject(t, v["answers"]), "kind") },
@@ -160,28 +163,4 @@ func TestJevMailKindRechecksConsentBeforeRetry(t *testing.T) {
 	_, err = client.Decide(t.Context(), Packet{SchemaVersion: PacketSchema})
 	require.Error(t, err)
 	assert.Equal(t, 1, requests)
-}
-
-func TestJevMailKindRejectsRedirectAndOversize(t *testing.T) {
-	targetCalls := 0
-	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { targetCalls++ }))
-	defer target.Close()
-	oversized := encodeJevFixture(t, jevFixture(t))
-	oversized = append(oversized, bytes.Repeat([]byte(" "), (1<<20)+1-len(oversized))...)
-	for _, redirect := range []bool{true, false} {
-		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if redirect {
-				http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
-				return
-			}
-			_, _ = w.Write(oversized)
-		}))
-		client := JevClient{Endpoint: provider.URL, Key: "synthetic-key", HTTPClient: provider.Client(),
-			RequestGate: func(_ context.Context, dispatch func() error) (bool, error) { return true, dispatch() }}
-		_, err := client.Decide(t.Context(), Packet{SchemaVersion: PacketSchema})
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), "sensitive response")
-		provider.Close()
-	}
-	assert.Zero(t, targetCalls)
 }

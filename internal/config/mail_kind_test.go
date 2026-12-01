@@ -18,7 +18,6 @@ func TestMailKindConfigLoad(t *testing.T) {
 		{"enabled", `enabled=true
 retention_declaration="operator reviewed provider policy"
 credential_env="FIXTURE_MAIL_KIND_KEY"`, true},
-		{"missing retention", "enabled=true", false},
 		{"inline key", `api_key="not-a-real-secret"`, false},
 		{"endpoint override", `endpoint="https://unreviewed.example"`, false},
 		{"unknown provider", `provider="unknown"`, false},

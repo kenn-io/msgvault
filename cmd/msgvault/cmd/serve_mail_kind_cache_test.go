@@ -117,7 +117,7 @@ func TestMailKindLabelsRefreshAnalyticsCache(t *testing.T) {
 			live, _, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("label:mv:kind/receipt"), 0, 100)
 			require.NoError(t, err)
 			assert.Len(t, live, len(want), "later failure must preserve the durable labeled prefix")
-			assert.Positive(t, refreshes)
+			assert.Equal(t, len(want), refreshes, "each durable changed label requests the existing refresh owner")
 			if outcome == "refresh failure" {
 				assert.Empty(t, cachedIDs("label:mv:kind/receipt"), "cache failure must not roll back durable labels or turn success into retry")
 			} else {

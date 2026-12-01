@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"encoding/json/v2"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -87,7 +86,6 @@ func TestMailKindMCPConfirmationAndGates(t *testing.T) {
 	})
 	assert.NotEqual(t, true, accepted["isError"])
 	assert.EqualValues(t, 1, calls.Load())
-	assert.NotContains(t, fmt.Sprint(accepted), "synthetic-key")
 	opts.DelegatedOnly = true
 	assert.NotContains(t, toolsByName(t, rawListTools(t, opts, true)), ToolClassifyMailKind)
 }

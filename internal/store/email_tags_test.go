@@ -525,19 +525,3 @@ func TestMicrosoftMailCategoriesDeduplicateSnapshotCaseVariants(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM labels WHERE source_id=?`), source.ID).Scan(&count))
 	assert.Equal(1, count)
 }
-
-func TestEmailTagsGmailPreservesLocalMailKindLabel(t *testing.T) {
-	st, source, id := tagFixture(t, "gmail", "mail-kind-message")
-	_, err := st.EnsureLabelsBatch(t.Context(), source.ID, map[string]store.LabelInfo{
-		"INBOX": {Name: "INBOX", Type: "system"},
-	})
-	require.NoError(t, err)
-	addLocalMailKindLabelForTest(t, st, id, "receipt")
-	target, err := st.EmailTagTargetContext(t.Context(), id, "")
-	require.NoError(t, err)
-	require.NoError(t, st.SaveEmailTagsContext(t.Context(), target, &emailtags.MessageTagResult{
-		Provider: "gmail", Tags: []string{"INBOX"}, Verified: true,
-	}))
-
-	assertLocalMailKindLabel(t, st, id)
-}

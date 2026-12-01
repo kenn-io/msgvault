@@ -447,15 +447,13 @@ func TestStoreAPIAdapterServesMailKindWithSerialGate(t *testing.T) {
 		srv.Router().ServeHTTP(out, req)
 		return out
 	}
-	status := call(http.MethodGet, "status", "")
-	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
 	consent := call(http.MethodPost, "consent", fmt.Sprintf(`{"disclosure_fingerprint":%q}`, fp))
 	require.Equal(t, http.StatusOK, consent.Code, consent.Body.String())
 	run := call(http.MethodPost, "classify", fmt.Sprintf(`{"disclosure_fingerprint":%q,"limit":1}`, fp))
 	require.Equal(t, http.StatusOK, run.Code, run.Body.String())
 	assert.NotContains(t, run.Body.String(), "blocker")
 	cfg.Mail.KindClassification.Enabled = false
-	status = call(http.MethodGet, "status", "")
+	status := call(http.MethodGet, "status", "")
 	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
 	assert.Contains(t, status.Body.String(), fp)
 	revoke := call(http.MethodPost, "revoke", fmt.Sprintf(`{"disclosure_fingerprint":%q}`, fp))

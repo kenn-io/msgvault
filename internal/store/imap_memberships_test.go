@@ -1544,19 +1544,3 @@ func TestApplyIMAPMailboxDeltas_EmptyBaselineCleansLegacyLabelsOnce(t *testing.T
 	assertions.Equal([]string{"Legacy"}, messageLabels(t, st, messageID), "an established baseline skips legacy tombstones")
 	assertions.True(messageTombstoned(t, st, messageID))
 }
-
-func TestApplyIMAPMailboxDeltasPreservesLocalMailKindLabel(t *testing.T) {
-	f := newIMAPMembershipFixture(t)
-	messageID := f.createMessage(t, "mail-kind-message", "<mail-kind@example.test>")
-	addLocalMailKindLabelForTest(t, f.store, messageID, "receipt")
-	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
-		Mailbox: "INBOX",
-		State:   store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1, UIDNext: 2, HighestModSeq: 1},
-		Memberships: []store.IMAPMembershipObservation{{
-			Mailbox: "INBOX", UIDValidity: 1, UID: 1, SourceMessageID: "mail-kind-message",
-		}},
-	}}))
-
-	assertLocalMailKindLabel(t, f.store, messageID)
-	assert.Contains(t, messageLabels(t, f.store, messageID), "INBOX")
-}

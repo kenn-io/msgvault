@@ -2451,4 +2451,11 @@ func TestStore_ReplaceMessageLabelsPreservesLocalMailKind(t *testing.T) {
 	require.NoError(t, f.Store.ReplaceMessageLabels(messageID, []int64{labels["INBOX"]}))
 	assertLocalMailKindLabel(t, f.Store, messageID)
 	f.AssertMessageHasLabel(messageID, labels["INBOX"])
+	changed, err := f.Store.ReconcileMessageLabels(t.Context(), messageID, nil, true)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assertLocalMailKindLabel(t, f.Store, messageID)
+	changed, err = f.Store.ReconcileMessageLabels(t.Context(), messageID, nil, true)
+	require.NoError(t, err)
+	assert.False(t, changed)
 }

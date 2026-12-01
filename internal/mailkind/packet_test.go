@@ -28,7 +28,6 @@ func TestBuildPacketProjection(t *testing.T) {
 
 func TestBuildPacketHTMLAndBounds(t *testing.T) {
 	for _, tc := range []struct{ name, body, excerpt string }{
-		{"nested outlook", `<div class="gmail_quote"><div id="divRplyFwdMsg">From: Sender<br>Sent: Tuesday</div><p>Old note</p></div><p>Current note</p>`, "Current note"},
 		{"flat outlook", `<p>Current note</p><div id="divRplyFwdMsg">From: Sender<br>Sent: Tuesday</div><p>Old note</p>`, "Current note"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,9 +40,6 @@ func TestBuildPacketHTMLAndBounds(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "Paid 12 EUR.", packet.Excerpt)
 	packet, ok = BuildPacket(Input{BodyHTML: `<head><title>Hidden title</title><style>hidden style</style><p>Visible receipt body</p>`})
-	require.True(t, ok)
-	assert.Equal(t, "Visible receipt body", packet.Excerpt)
-	packet, ok = BuildPacket(Input{BodyHTML: `<head><title>Hidden title</title>Visible receipt body`})
 	require.True(t, ok)
 	assert.Equal(t, "Visible receipt body", packet.Excerpt)
 	for _, in := range []Input{

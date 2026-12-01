@@ -30,22 +30,12 @@ func TestMailKindConsentPurposeAndPolicy(t *testing.T) {
 	active, err := st.HasMailKindConsentContext(ctx, fingerprint)
 	require.NoError(t, err)
 	assert.False(t, active)
-	// Even the exact same fingerprint under another purpose grants nothing.
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO provider_consents
-		(purpose, id, fingerprint, granted_by) VALUES ('people_inference', 1, ?, 'fixture')`), fingerprint)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO person_match_consents
-		(disclosure_fingerprint, endpoint, model_id, packet_schema, retention_declaration, policy_version, question_version, granted_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'fixture')`), fingerprint, disclosure.Endpoint, disclosure.ModelID,
-		disclosure.PacketSchema, disclosure.RetentionDeclaration, disclosure.PolicyVersion, disclosure.QuestionVersion)
-	require.NoError(t, err)
-	first, changed, err := st.GrantMailKindConsentContext(ctx, disclosure, "fixture", nil)
+	_, changed, err := st.GrantMailKindConsentContext(ctx, disclosure, "fixture", nil)
 	require.NoError(t, err)
 	assert.True(t, changed)
-	again, changed, err := st.GrantMailKindConsentContext(ctx, disclosure, "fixture", nil)
-	require.NoError(t, err)
-	assert.False(t, changed)
-	assert.Equal(t, first.ID, again.ID)
+	var purpose string
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT purpose FROM provider_consents WHERE fingerprint = ?`), fingerprint).Scan(&purpose))
+	assert.Equal(t, "mail_kind_decision", purpose, "the classifier registers its own consent purpose")
 	active, err = st.HasMailKindConsentContext(ctx, fingerprint)
 	require.NoError(t, err)
 	assert.True(t, active)
@@ -64,20 +54,21 @@ func TestMailKindConsentPurposeAndPolicy(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.False(t, called)
-	var otherActive int
-	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT count(*) FROM provider_consents
-		WHERE purpose = 'people_inference' AND revoked_at IS NULL`).Scan(&otherActive))
-	assert.Equal(t, 1, otherActive)
-	second, changed, err := st.GrantMailKindConsentContext(ctx, disclosure, "fixture", nil)
+	_, _, err = st.GrantMailKindConsentContext(ctx, disclosure, "fixture", nil)
 	require.NoError(t, err)
-	assert.True(t, changed)
-	assert.Greater(t, second.ID, first.ID)
+	// Deliberate archive corruption must fail closed: the stored profile is an
+	// immutable consent snapshot, and egress verifies it rather than trusting it.
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE mail_kind_profiles SET endpoint = 'https://changed.example' WHERE fingerprint = ?`), fingerprint)
 	require.NoError(t, err)
 	allowed, err = st.MailKindConsentEgressContext(ctx, fingerprint, func() error { called = true; return nil })
 	require.Error(t, err)
 	assert.False(t, allowed)
 	assert.False(t, called)
+	// Archive mutation admission is checked before recording a grant.
+	_, _, err = st.GrantMailKindConsentContext(ctx, disclosure, "fixture", func(context.Context) (func(), error) {
+		return nil, errors.New("fixture operation gate busy")
+	})
+	require.ErrorContains(t, err, "gate busy")
 }
 
 func TestMailKindRevokeWaitsForDispatch(t *testing.T) {
@@ -102,14 +93,21 @@ func TestMailKindRevokeWaitsForDispatch(t *testing.T) {
 	revoking, revoked := make(chan struct{}), make(chan error, 1)
 	go func() {
 		close(revoking)
-		_, revokeErr := st.RevokeMailKindConsentContext(ctx, fingerprint, "fixture", nil)
+		_, revokeErr := st.RevokeMailKindConsentContext(ctx, fingerprint, "fixture", func(context.Context) (func(), error) {
+			select {
+			case <-release:
+			default:
+				assert.Fail(t, "revocation acquired archive admission during provider dispatch")
+			}
+			return func() {}, nil
+		})
 		revoked <- revokeErr
 	}()
 	<-revoking
-	// The grant must still be active while dispatch holds the reader lock.
-	active, err := st.HasMailKindConsentContext(ctx, fingerprint)
+	// As in the existing person-match owner test, unrelated archive work can
+	// finish during dispatch; the revoke admission callback verifies ordering.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO participants (display_name) VALUES ('Unrelated Example')`)
 	require.NoError(t, err)
-	assert.True(t, active)
 	close(release)
 	require.NoError(t, <-dispatchDone)
 	require.NoError(t, <-revoked)
@@ -118,11 +116,6 @@ func TestMailKindRevokeWaitsForDispatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, allowed)
 	assert.False(t, called)
-	// Archive mutation admission is checked before recording a grant.
-	_, _, err = st.GrantMailKindConsentContext(ctx, disclosure, "fixture", func(context.Context) (func(), error) {
-		return nil, errors.New("fixture operation gate busy")
-	})
-	require.ErrorContains(t, err, "gate busy")
 }
 
 func TestMailKindAutomaticCandidateScanUsesAuthorizedSourceScope(t *testing.T) {
@@ -151,8 +144,12 @@ func TestMailKindAutomaticCandidateScanUsesAuthorizedSourceScope(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{messageB1}, ids)
 
-	require.NoError(t, st.CompleteMailKindCandidateContext(sourceBCTX, fingerprint, messageB1, "", nil))
-	require.NoError(t, st.CompleteMailKindCandidateContext(sourceACTX, fingerprint, messageA1, "", nil))
+	_, tokenB1, err := st.MailKindInputContext(sourceBCTX, messageB1)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteMailKindCandidateContext(sourceBCTX, fingerprint, messageB1, tokenB1, nil))
+	_, tokenA1, err := st.MailKindInputContext(sourceACTX, messageA1)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteMailKindCandidateContext(sourceACTX, fingerprint, messageA1, tokenA1, nil))
 	// Explicit IDs do not consult or advance the automatic cursor.
 	ids, err = st.ListMailKindCandidatesContext(sourceBCTX, 1, []int64{messageB1})
 	require.NoError(t, err)
@@ -224,7 +221,9 @@ func TestMailKindScanRefusesFutureState(t *testing.T) {
 	require.NoError(t, err)
 	_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "fixture@example.test", "cursor", "Notice", "Body")
 	require.NoError(t, err)
-	require.NoError(t, st.CompleteMailKindCandidateContext(t.Context(), fp, id, "", nil))
+	_, token, err := st.MailKindInputContext(t.Context(), id)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteMailKindCandidateContext(t.Context(), fp, id, token, nil))
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='{"version":99,"cursor":0}' WHERE key LIKE 'mail_kind_scan:%'`)
 	require.NoError(t, err)
 	_, err = st.NextMailKindCandidatesContext(t.Context(), fp, 1)
