@@ -265,3 +265,40 @@ func TestImporterColdPolicyReplySweepActivityPromotion(t *testing.T) {
 	assertions.Equal(2, sum.MessagesAdded)
 	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
 }
+
+func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := testWorkspace(t)
+	f.convs = f.convs[:1]
+	c := f.convs[0]
+	c.Members = nil
+	for i := range 21 {
+		c.Members = append(c.Members, fmt.Sprintf("U%02d", i))
+	}
+	c.Msgs = []fakeMsg{{TS: ts(0), User: "UALICE", Text: "quiet initial message"}}
+
+	imp, opts := testImporter(t, f)
+	_, err := imp.store.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+
+	sum, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	assertions.Equal(1, sum.MessagesProcessed)
+	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
+
+	// An idle incremental sync with no new messages must preserve the cold tier.
+	sum, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	assertions.Zero(sum.MessagesProcessed)
+	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
+
+	// A later own message must still trigger the post-fetch refresh and promote the room.
+	c.Msgs = append(c.Msgs, fakeMsg{TS: tsFresh(0), User: "UME", Text: "owner replies"})
+	imp.now = func() time.Time { return time.Now().Add(time.Minute) }
+	sum, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	assertions.Equal(1, sum.MessagesProcessed)
+	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
+}

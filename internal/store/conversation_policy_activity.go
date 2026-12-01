@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const conversationPolicyActivityDirtyPrefix = "conversation_policy_activity_dirty:"
+const (
+	conversationPolicyActivityDirtyPrefix = "conversation_policy_activity_dirty:"
+	maxInlineSelfParticipantIDs           = 200
+)
 
 // ConversationLastActivityContext attributes activity from envelope/provider
 // metadata, including cold history. The signal's time, not its parent's time,
@@ -120,16 +123,14 @@ func (s *Store) conversationsLastActivityWith(
 	if len(conversationIDs) == 0 {
 		return latest, nil
 	}
-	hasSelf := len(selfIDs) > 0
-	roomPredCount := 2
-	if hasConfirmed {
-		roomPredCount += 2
-	}
-	if hasSelf {
-		roomPredCount += 3
+	fixedArgs := 5
+	if len(selfIDs) > maxInlineSelfParticipantIDs {
+		fixedArgs += len(selfIDs)
+	} else {
+		fixedArgs += 2 * len(selfIDs)
 	}
 	// Keep bound parameters safely within SQLite and PostgreSQL limits.
-	chunkSize := min(conversationPolicyRoomBatchSize, max(1, (800-len(selfIDs)-roomPredCount-4)/roomPredCount))
+	chunkSize := min(conversationPolicyRoomBatchSize, max(1, 800-fixedArgs))
 	for start := 0; start < len(conversationIDs); start += chunkSize {
 		chunk := conversationIDs[start:min(start+chunkSize, len(conversationIDs))]
 		if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, chunk, hasConfirmed, selfIDs, now, latest); err != nil {
@@ -150,6 +151,7 @@ func (s *Store) conversationsLastActivityChunkWith(
 	latest map[int64]time.Time,
 ) error {
 	hasSelf := len(selfIDs) > 0
+	inlineSelf := hasSelf && len(selfIDs) <= maxInlineSelfParticipantIDs
 	roomPred := `m.source_id=? AND m.conversation_id IN (` + sqlPlaceholders(len(conversationIDs)) + `)`
 	if len(conversationIDs) == 1 {
 		roomPred = `m.conversation_id=? AND m.source_id=?`
@@ -164,81 +166,105 @@ func (s *Store) conversationsLastActivityChunkWith(
 		}
 		return args
 	}
+	selfPred := func(col string) string {
+		if !inlineSelf {
+			return col + ` IN (SELECT id FROM self_participants)`
+		}
+		if len(selfIDs) == 1 {
+			return col + `=?`
+		}
+		return col + ` IN (` + sqlPlaceholders(len(selfIDs)) + `)`
+	}
+	appendSelfArgs := func(args []any) []any {
+		if !inlineSelf {
+			return args
+		}
+		for _, id := range selfIDs {
+			args = append(args, id)
+		}
+		return args
+	}
 
 	var args []any
 	var query strings.Builder
-	query.WriteString("WITH ")
-	if hasSelf {
+	// Materialize the target conversations' messages once so downstream
+	// message_recipients joins never probe messages_pkey for the archive
+	// owner's messages in unrelated conversations. Inline small selfID sets so
+	// PostgreSQL can use MCV statistics instead of estimating uniform
+	// participant selectivity through a VALUES CTE.
+	query.WriteString("WITH room_messages AS MATERIALIZED (SELECT m.id,m.conversation_id,m.sender_id,m.reply_to_message_id,COALESCE(m.source_is_from_me,FALSE) AS is_from_me,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
+	query.WriteString(roomPred)
+	query.WriteString(")")
+	args = appendRoomArgs(args)
+
+	if hasSelf && !inlineSelf {
 		values := make([]string, len(selfIDs))
 		for i, id := range selfIDs {
 			values[i] = "(CAST(? AS BIGINT))"
 			args = append(args, id)
 		}
-		query.WriteString("self_participants(id) AS (VALUES ")
+		query.WriteString(", self_participants(id) AS (VALUES ")
 		query.WriteString(strings.Join(values, ","))
-		query.WriteString("), ")
+		query.WriteString(")")
 	}
 	if hasConfirmed {
 		// Resolve confirmed account-identity senders once per batch instead of
 		// repeating correlated participant lookups for every message row.
-		query.WriteString("owner_senders(id) AS (SELECT p.id FROM account_identities ai JOIN participants p ON ")
+		query.WriteString(", owner_senders(id) AS (SELECT p.id FROM account_identities ai JOIN participants p ON ")
 		query.WriteString(ownerEmailMatch("p.email_address", "ai.address"))
 		query.WriteString(" WHERE ai.source_id=? UNION SELECT pi.participant_id FROM account_identities ai JOIN participant_identifiers pi ON ")
 		query.WriteString(ownerIdentifierMatch("pi.identifier_type", "pi.identifier_value", "ai.address", identifierWithoutPrimaryEmail))
-		query.WriteString(" WHERE ai.source_id=?), ")
+		query.WriteString(" WHERE ai.source_id=?)")
 		args = append(args, sourceID, sourceID)
 	}
+	if hasSelf {
+		// Join message_recipients once for both from-attribution and mentions
+		// against the materialized room rows; skip from rows already attributed
+		// by source_is_from_me.
+		query.WriteString(", self_mr AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.signal_time,mr.recipient_type FROM room_messages rm JOIN message_recipients mr ON mr.message_id=rm.id WHERE ")
+		query.WriteString(selfPred("mr.participant_id"))
+		query.WriteString(" AND mr.recipient_type IN ('from','mention') AND (mr.recipient_type='mention' OR NOT rm.is_from_me))")
+		args = appendSelfArgs(args)
+	}
 
-	// Materialize own messages once so replies join against them instead of
-	// re-evaluating ownership subqueries per parent, and omit account-identity
-	// and self-participant branches when the source has none.
-	query.WriteString("own_messages AS (")
-	query.WriteString("SELECT m.id,m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
-	query.WriteString(roomPred)
-	query.WriteString(" AND COALESCE(m.source_is_from_me,FALSE)")
-	args = appendRoomArgs(args)
+	if hasConfirmed || hasSelf {
+		// Deduplicate fallback ownership candidates before checking for a
+		// usable from-envelope so each candidate probes message_recipients once.
+		query.WriteString(", own_fallback_candidates AS (")
+		needUnion := false
+		if hasConfirmed {
+			query.WriteString("SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE NOT rm.is_from_me AND rm.sender_id IN (SELECT id FROM owner_senders)")
+			needUnion = true
+		}
+		if hasSelf {
+			if needUnion {
+				query.WriteString(" UNION ")
+			}
+			query.WriteString("SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE NOT rm.is_from_me AND ")
+			query.WriteString(selfPred("rm.sender_id"))
+			args = appendSelfArgs(args)
+			query.WriteString(" UNION SELECT sm.id,sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='from'")
+		}
+		query.WriteString(")")
+	}
 
+	// Materialize own messages once so replies join against them in memory
+	// instead of re-evaluating ownership subqueries per parent.
+	query.WriteString(", own_messages AS (SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE rm.is_from_me")
 	if hasConfirmed {
-		query.WriteString(" UNION SELECT m.id,m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM account_identities ai JOIN message_recipients mr ON mr.recipient_type='from' AND ")
+		query.WriteString(" UNION SELECT rm.id,rm.conversation_id,rm.signal_time FROM account_identities ai JOIN message_recipients mr ON mr.recipient_type='from' AND ")
 		query.WriteString(ownerEmailMatch("mr.email_address", "ai.address"))
-		query.WriteString(" JOIN messages m ON m.id=mr.message_id WHERE ai.source_id=? AND ")
-		query.WriteString(roomPred)
+		query.WriteString(" JOIN room_messages rm ON rm.id=mr.message_id WHERE ai.source_id=? AND NOT rm.is_from_me")
 		args = append(args, sourceID)
-		args = appendRoomArgs(args)
-
-		query.WriteString(" UNION SELECT m.id,m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
-		query.WriteString(roomPred)
-		query.WriteString(" AND m.sender_id IN (SELECT id FROM owner_senders) AND NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND ")
+	}
+	if hasConfirmed || hasSelf {
+		query.WriteString(" UNION SELECT c.id,c.conversation_id,c.signal_time FROM own_fallback_candidates c WHERE NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=c.id AND ")
 		query.WriteString(usableFromEnvelope)
 		query.WriteString(")")
-		args = appendRoomArgs(args)
 	}
-
+	query.WriteString("), signals AS (SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id")
 	if hasSelf {
-		query.WriteString(" UNION SELECT m.id,m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
-		query.WriteString(roomPred)
-		query.WriteString(" AND m.sender_id IN (SELECT id FROM self_participants) AND NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id=m.id AND ")
-		query.WriteString(usableFromEnvelope)
-		query.WriteString(")")
-		args = appendRoomArgs(args)
-
-		envFrom := strings.ReplaceAll(usableFromEnvelope, "mr.", "env.")
-		query.WriteString(" UNION SELECT m.id,m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM message_recipients mr JOIN messages m ON m.id=mr.message_id WHERE mr.recipient_type='from' AND mr.participant_id IN (SELECT id FROM self_participants) AND ")
-		query.WriteString(roomPred)
-		query.WriteString(" AND NOT EXISTS (SELECT 1 FROM message_recipients env WHERE env.message_id=m.id AND ")
-		query.WriteString(envFrom)
-		query.WriteString(")")
-		args = appendRoomArgs(args)
-	}
-
-	query.WriteString("), signals AS (SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m JOIN own_messages parent ON parent.id=m.reply_to_message_id AND parent.conversation_id=m.conversation_id WHERE ")
-	query.WriteString(roomPred)
-	args = appendRoomArgs(args)
-
-	if hasSelf {
-		query.WriteString(" UNION ALL SELECT m.conversation_id,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM message_recipients mr JOIN messages m ON m.id=mr.message_id WHERE mr.recipient_type='mention' AND mr.participant_id IN (SELECT id FROM self_participants) AND ")
-		query.WriteString(roomPred)
-		args = appendRoomArgs(args)
+		query.WriteString(" UNION ALL SELECT sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='mention'")
 	}
 	query.WriteString(") ")
 

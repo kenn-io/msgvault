@@ -883,3 +883,104 @@ func TestRefreshConversationPolicyBatchedBeeperDistinctSelfProofs(t *testing.T) 
 	assertions.Equal(conversationpolicy.Full, got[roomB].EffectiveTier)
 	assertions.True(mentionAt.Equal(got[roomB].LastActivity))
 }
+
+// Combined confirmed identity and self-participant attribution must preserve
+// source_is_from_me precedence, deduplicated fallback envelope blocking across
+// sender_id and from-recipient rows, replies, and mentions on both SQLite and
+// PostgreSQL.
+func TestRefreshConversationPolicyActivityCombinedPathsAndPrecedence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+
+	src, err := s.GetOrCreateSource("slack", "T99:UOWNER")
+	requirements.NoError(err)
+	ownerP, err := s.EnsureParticipant("owner@example.test", "Owner", "example.test")
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO participant_identifiers(participant_id, identifier_type, identifier_value, display_value) VALUES (?, 'slack', 'T99:UOWNER', 'Owner')`), ownerP)
+	requirements.NoError(err)
+	otherP, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
+
+	roomFromMe, err := s.EnsureConversationWithType(src.ID, "from-me", "channel", "FromMe")
+	requirements.NoError(err)
+	roomFromRecip, err := s.EnsureConversationWithType(src.ID, "from-recip", "channel", "FromRecip")
+	requirements.NoError(err)
+	roomBlockedRecip, err := s.EnsureConversationWithType(src.ID, "blocked-recip", "channel", "BlockedRecip")
+	requirements.NoError(err)
+	roomReplyToRecip, err := s.EnsureConversationWithType(src.ID, "reply-recip", "channel", "ReplyRecip")
+	requirements.NoError(err)
+
+	fromMeAt := activityNow.Add(-4 * time.Hour)
+	fromRecipAt := activityNow.Add(-3 * time.Hour)
+	replyAt := activityNow.Add(-2 * time.Hour)
+
+	// source_is_from_me wins even when a non-matching usable from-envelope is present.
+	fromMeMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomFromMe, SourceMessageID: "fm-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: fromMeAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address) VALUES (?, ?, 'from', 'other@example.test')`), fromMeMsg, otherP)
+	requirements.NoError(err)
+
+	// message_recipients('from') matching self attributes ownership when sender_id differs and no usable from-envelope overrides it.
+	fromRecipMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomFromRecip, SourceMessageID: "fr-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: fromRecipAt, Valid: true},
+	})
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type) VALUES (?, ?, 'from')`), fromRecipMsg, ownerP)
+	requirements.NoError(err)
+
+	// A non-matching usable from-envelope blocks from-recipient fallback attribution.
+	blockedMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomBlockedRecip, SourceMessageID: "br-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: fromRecipAt, Valid: true},
+	})
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address) VALUES (?, ?, 'from', 'other@example.test')`), blockedMsg, ownerP)
+	requirements.NoError(err)
+
+	// A reply to an old own message attributed via from-recipient promotes the room using the reply timestamp.
+	oldParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyToRecip, SourceMessageID: "rr-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: activityNow.AddDate(-1, 0, 0), Valid: true},
+	})
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_recipients(message_id, participant_id, recipient_type) VALUES (?, ?, 'from')`), oldParent, ownerP)
+	requirements.NoError(err)
+	replyChild, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyToRecip, SourceMessageID: "rr-child",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: replyAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), replyChild, oldParent))
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{roomFromMe, roomFromRecip, roomBlockedRecip, roomReplyToRecip}, activityNow)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Full, got[roomFromMe].EffectiveTier)
+	assertions.True(fromMeAt.Equal(got[roomFromMe].LastActivity))
+	assertions.Equal(conversationpolicy.Full, got[roomFromRecip].EffectiveTier)
+	assertions.True(fromRecipAt.Equal(got[roomFromRecip].LastActivity))
+	assertions.Equal(conversationpolicy.Cold, got[roomBlockedRecip].EffectiveTier)
+	assertions.True(got[roomBlockedRecip].LastActivity.IsZero())
+	assertions.Equal(conversationpolicy.Full, got[roomReplyToRecip].EffectiveTier)
+	assertions.True(replyAt.Equal(got[roomReplyToRecip].LastActivity))
+}
