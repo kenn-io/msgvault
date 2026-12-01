@@ -804,7 +804,9 @@ func (s *Store) postMergeObservationDecisionFieldsTx(ctx context.Context, tx *lo
 		case "pinned", "unpinned":
 			fields["pinned"] = true
 		case "sensitivity-changed":
-			fields["sensitive"] = true
+			if detail == "independent" {
+				fields["sensitive"] = true
+			}
 		case "reinforced":
 			var assertion struct {
 				OwnerAssertion bool `json:"owner_assertion"`
@@ -1106,9 +1108,6 @@ func (s *Store) restorePersonSplitRowsTx(
 	}
 	if selection.exact {
 		if err := s.restoreMergeAddedObservationCategoriesTx(ctx, tx, journal, snapshot); err != nil {
-			return nil, err
-		}
-		if err := s.restoreMergeAddedObservationSensitivityTx(ctx, tx, journal, snapshot); err != nil {
 			return nil, err
 		}
 	}

@@ -687,6 +687,16 @@ func (s *Store) applyPersonObservationBatchTx(ctx context.Context, tx *loggedTx,
 			result.Items = append(result.Items, out)
 			continue
 		}
+		sourcesLive, err := s.observationCitationSourcesLiveTx(ctx, tx, item.Citations)
+		if err != nil {
+			return result, err
+		}
+		if !sourcesLive {
+			out.Outcome = "dropped-invalid"
+			out.Failure = &personobs.ValidationError{Field: "support", Reason: "citation-source-missing"}
+			result.Items = append(result.Items, out)
+			continue
+		}
 		for _, support := range item.Proposal.Support {
 			alignment, err := (PersonSweepEvidenceAligner{Store: s}).alignTx(ctx, tx, support.Evidence)
 			if err != nil {
@@ -699,16 +709,6 @@ func (s *Store) applyPersonObservationBatchTx(ctx context.Context, tx *loggedTx,
 			}
 		}
 		if out.Failure != nil {
-			result.Items = append(result.Items, out)
-			continue
-		}
-		sourcesLive, err := s.observationCitationSourcesLiveTx(ctx, tx, item.Citations)
-		if err != nil {
-			return result, err
-		}
-		if !sourcesLive {
-			out.Outcome = "dropped-invalid"
-			out.Failure = &personobs.ValidationError{Field: "support", Reason: "citation-source-missing"}
 			result.Items = append(result.Items, out)
 			continue
 		}
@@ -1277,7 +1277,11 @@ func (s *Store) unionObservationCategoriesTx(ctx context.Context, tx *loggedTx, 
 	}
 	// Creation already captures the initial set; every later change gets an event.
 	if !created {
-		return s.appendObservationEventTx(ctx, tx, personID, id, "sensitivity-changed", actor, "", nil)
+		detail := ""
+		if item.IndependentSensitivity {
+			detail = "independent"
+		}
+		return s.appendObservationEventTx(ctx, tx, personID, id, "sensitivity-changed", actor, detail, nil)
 	}
 	return nil
 }

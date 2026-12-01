@@ -131,9 +131,6 @@ func (s *Store) movePersonObservationsTx(ctx context.Context, tx *loggedTx, merg
 	if err := s.recordMergeAddedObservationCategoriesTx(ctx, tx, mergeID, survivorID, snapshot); err != nil {
 		return err
 	}
-	if err := s.recordMergeAddedObservationSensitivityTx(ctx, tx, mergeID, survivorID, snapshot); err != nil {
-		return err
-	}
 	// The absorbed clock is recreated from the snapshot on an exact split.
 	var clock bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_observation_clocks WHERE person_id=?)`, absorbedID).Scan(&clock); err != nil {
@@ -383,61 +380,6 @@ func (s *Store) recordMergeAddedObservationCategoriesTx(ctx context.Context, tx 
 	return nil
 }
 
-func (s *Store) recordMergeAddedObservationSensitivityTx(
-	ctx context.Context,
-	tx *loggedTx,
-	mergeID, survivorID int64,
-	snapshot personMergeSnapshot,
-) error {
-	spec := personMergeTableRegistry[personObservationsTableName]
-	for _, row := range snapshot.Rows {
-		if row.TableName != personObservationsTableName ||
-			personSplitSnapshotRowInteger(row, personMergePersonIDColumn) != survivorID ||
-			observationSnapshotSensitive(row) {
-			continue
-		}
-		postRows, err := s.capturePersonMergeQueryTx(
-			ctx, tx, spec,
-			`SELECT * FROM person_observations WHERE id=? AND person_id=?`,
-			[]any{row.RowID, survivorID}, survivorID,
-		)
-		if err != nil {
-			return fmt.Errorf("capture merge-added observation sensitivity: %w", err)
-		}
-		if len(postRows) == 0 {
-			continue
-		}
-		if !observationSnapshotSensitive(postRows[0]) {
-			continue
-		}
-		postJSON, err := json.Marshal(postRows[0])
-		if err != nil {
-			return fmt.Errorf("encode merge-added observation sensitivity: %w", err)
-		}
-		key, err := canonicalPersonMergeSnapshotRowKey(postRows[0].Columns, spec.keyColumns())
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_rows
-			(merge_id,table_name,original_row_id,original_row_key,current_row_id,current_row_key,
-			 origin_side,provenance_kind,action,snapshot_path,post_merge_row_json)
-			VALUES(?,? ,NULL,?,?,?,'survivor','derived','recomputed','merge-added-observation-sensitivity',?)`,
-			mergeID, personObservationsTableName, key, row.RowID, key, string(postJSON)); err != nil {
-			return fmt.Errorf("journal merge-added observation sensitivity: %w", err)
-		}
-	}
-	return nil
-}
-
-func observationSnapshotSensitive(row personMergeSnapshotRow) bool {
-	for _, column := range row.Columns {
-		if column.Name == "sensitive" && column.Value.Boolean != nil {
-			return *column.Value.Boolean
-		}
-	}
-	return false
-}
-
 // Converted machine rows remain owner assertions after split: their old ledger
 // has been discarded and cannot be restored as evidence.
 func observationSplitSnapshotRow(row personMergeSnapshotRow) personMergeSnapshotRow {
@@ -555,69 +497,6 @@ func (s *Store) restoreMergeAddedObservationCategoriesTx(
 	return nil
 }
 
-func (s *Store) restoreMergeAddedObservationSensitivityTx(
-	ctx context.Context,
-	tx *loggedTx,
-	journal []personSplitJournalRow,
-	snapshot personMergeSnapshot,
-) error {
-	const snapshotPath = "merge-added-observation-sensitivity"
-	spec := personMergeTableRegistry[personObservationsTableName]
-	snapshotEvents := make(map[int64]struct{})
-	for _, row := range snapshot.Rows {
-		if row.TableName == "person_observation_events" {
-			snapshotEvents[row.RowID] = struct{}{}
-		}
-	}
-	for _, row := range journal {
-		if row.tableName != personObservationsTableName || row.snapshotPath != snapshotPath {
-			continue
-		}
-		if !row.currentKey.Valid || !row.postMergeJSON.Valid {
-			return fmt.Errorf("%w: incomplete merge-added observation sensitivity", ErrPersonMergeSnapshotCorrupt)
-		}
-		where, args, err := personSplitCurrentRowWhere(spec, row)
-		if err != nil {
-			return err
-		}
-		currentRows, err := s.capturePersonMergeQueryTx(ctx, tx, spec,
-			`SELECT * FROM person_observations WHERE `+where, args, 0)
-		if err != nil {
-			return err
-		}
-		if len(currentRows) > 1 {
-			return fmt.Errorf("%w: merge-added observation sensitivity is ambiguous", ErrPersonSplitParticipants)
-		}
-		if len(currentRows) == 0 || !observationSnapshotSensitive(currentRows[0]) {
-			continue
-		}
-		var post personMergeSnapshotRow
-		if err := json.Unmarshal([]byte(row.postMergeJSON.String), &post); err != nil {
-			return fmt.Errorf("%w: decode merge-added observation sensitivity: %w", ErrPersonMergeSnapshotCorrupt, err)
-		}
-		observationID := personSplitSnapshotRowInteger(post, "id")
-		laterReaffirmation, err := s.hasPostMergeObservationReaffirmationTx(ctx, tx, observationID, snapshotEvents)
-		if err != nil {
-			return fmt.Errorf("check later sensitive observation reaffirmation: %w", err)
-		}
-		if laterReaffirmation {
-			continue
-		}
-		var hasCategories bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM person_observation_categories WHERE observation_id=?)`, observationID).Scan(&hasCategories); err != nil {
-			return fmt.Errorf("check retained observation sensitivity categories: %w", err)
-		}
-		if hasCategories {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_observations SET sensitive=FALSE WHERE id=? AND sensitive=TRUE`, observationID); err != nil {
-			return fmt.Errorf("restore pre-merge observation sensitivity: %w", err)
-		}
-	}
-	return nil
-}
-
 func (s *Store) hasPostMergeObservationOwnerAssertionTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -651,7 +530,7 @@ func (s *Store) hasPostMergeObservationReinforcementTx(
 	observationID int64,
 	snapshotEvents map[int64]struct{},
 ) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,actor,event FROM person_observation_events
+	rows, err := tx.QueryContext(ctx, `SELECT id,actor,event,detail FROM person_observation_events
 		WHERE observation_id=? AND event IN ('reinforced','sensitivity-changed') ORDER BY id`, observationID)
 	if err != nil {
 		return false, fmt.Errorf("read observation reinforcement events: %w", err)
@@ -659,12 +538,12 @@ func (s *Store) hasPostMergeObservationReinforcementTx(
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var eventID int64
-		var actor, event string
-		if err := rows.Scan(&eventID, &actor, &event); err != nil {
+		var actor, event, detail string
+		if err := rows.Scan(&eventID, &actor, &event, &detail); err != nil {
 			return false, err
 		}
 		if _, existedAtMerge := snapshotEvents[eventID]; !existedAtMerge &&
-			(event == "sensitivity-changed" || actor == "owner" || actor == "api") {
+			((event == "sensitivity-changed" && detail == "independent") || (event == "reinforced" && (actor == "owner" || actor == "api"))) {
 			return true, nil
 		}
 	}

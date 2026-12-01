@@ -134,5 +134,5 @@ list or retrieve sensitive statements; a hidden or missing individual
 statement returns 404. The owner-authenticated decision response includes the
 updated observation content even when it is sensitive. Decision bodies require
 `action` and `expected_updated_at`; a stale timestamp returns 409. Creation
-returns 201 and clearing a suppression returns 204. API schema 5.34.0 describes
+returns 201 and clearing a suppression returns 204. API schema 5.35.0 describes
 request and response fields.

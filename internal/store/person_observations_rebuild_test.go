@@ -202,6 +202,9 @@ func TestObservationSplitRetainsIndependentMachineSensitivity(t *testing.T) {
 	in.PersonID = f.bobPersonID
 	in.Generation.PersonID = f.bobPersonID
 	in.Proposals[0].Sensitive = true
+	in.Proposals[0].PersonID = f.bobPersonID
+	_, err = f.store.SetPersonTrackingContext(t.Context(), f.bobPersonID, true)
+	require.NoError(t, err)
 	for i := range in.Proposals[0].Support {
 		in.Proposals[0].Support[i].Evidence.PersonID = f.bobPersonID
 		in.Proposals[0].Support[i].Evidence.SubjectPersonID = &f.bobPersonID

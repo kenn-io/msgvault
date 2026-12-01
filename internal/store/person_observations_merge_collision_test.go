@@ -176,7 +176,7 @@ func TestObservationSplitPreservesPostMergeOwnerAssertionOfCollision(t *testing.
 	assert.Equal(f.bobPersonID, restored.PersonID)
 	assert.Equal(personobs.OriginOwner, restored.Origin)
 	assert.Nil(restored.GenerationID)
-	assert.Empty(restored.Evidence)
+	assert.Len(restored.Evidence, 1)
 	assert.Equal(personobs.OwnerStateConfirmed, restored.OwnerState)
 	assert.Contains(restored.Categories, personobs.CategoryHealth)
 	assert.True(restored.Sensitive)
