@@ -1,9 +1,9 @@
 <script lang="ts">
   import { Disclosure, Button, Chip } from '@kenn-io/kit-ui';
-  import { onMount, onDestroy, type Snippet } from 'svelte';
-  import { getSettings } from '../../api/generated/api/api';
+  import { onMount, onDestroy, untrack, type Snippet } from 'svelte';
+  import { getSettings, listUnresolvedSyncItems } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
-  import type { SourceStatus, Setting } from '../../api/generated/models';
+  import type { SourceStatus, Setting, UnresolvedSyncItemsResponse } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
   import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
@@ -30,6 +30,41 @@
   let loading = $state(false);
   let error = $state('');
   let controller: AbortController | undefined;
+  let unresolved = $state<UnresolvedSyncItemsResponse>();
+  let itemError = $state('');
+  let itemLoading = $state(false);
+  let cursors = $state<number[]>([]);
+  let itemController: AbortController | undefined;
+  $effect(() => {
+    const id = source.id;
+    const runID = source.latest_sync?.id;
+    const status = source.latest_sync?.status;
+    const active = source.active_sync;
+    void id; void runID; void status; void active;
+    untrack(() => void loadItems());
+  });
+  async function loadItems(): Promise<void> {
+    itemController?.abort();
+    const current = itemController = new AbortController();
+    itemLoading = true;
+    try {
+      const before = cursors.at(-1);
+      const { data } = await listUnresolvedSyncItems({ sourceId: source.id }, before ? { before_id: before } : undefined, { ...client, signal: current.signal });
+      if (current.signal.aborted) return;
+      if (!data) throw new Error("Can't load failed items.");
+      unresolved = data;
+      itemError = '';
+    } catch (cause) {
+      if (!current.signal.aborted) itemError = cause instanceof Error ? cause.message : "Can't load failed items.";
+    } finally { if (!current.signal.aborted) itemLoading = false; }
+  }
+  function nextPage(): void {
+    if (unresolved?.next_before_id) { cursors = [...cursors, unresolved.next_before_id]; void loadItems(); }
+  }
+  function previousPage(): void {
+    cursors = cursors.slice(0, -1);
+    void loadItems();
+  }
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
@@ -37,13 +72,14 @@
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
+  const otherErrors = $derived(latest?.item_errors?.filter(item => item.phase !== 'fetch' && item.phase !== 'ingest') ?? []);
   const runs = $derived([latest, source.last_successful_sync?.id !== latest?.id ? source.last_successful_sync : undefined].filter((run): run is NonNullable<typeof run> => Boolean(run)));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
     return setting ? [{ setting, label }] : [];
   }));
   onMount(() => { if (prefix) void load(); });
-  onDestroy(() => controller?.abort());
+  onDestroy(() => { controller?.abort(); itemController?.abort(); });
   async function load(): Promise<void> {
     controller?.abort();
     const current = controller = new AbortController();
@@ -108,7 +144,21 @@
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run)}</span></li>
           {/each}
         </ul>
-        {#if latest?.item_errors?.length}
+        {#if itemError}<p class="failure" role="alert">{itemError}</p><Button size="sm" label="Retry" onclick={() => void loadItems()} />{/if}
+        {#if !unresolved && itemLoading}<span class="muted">Loading…</span>
+        {:else if unresolved?.total != null}
+          {@const count = unresolved.total + otherErrors.length}
+          {#if count > 0}
+            <Disclosure variant="plain" class="item-errors">
+              {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} failed{/snippet}
+              <ul>
+                {#each otherErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
+                {#each unresolved.items as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message} <span class="muted">{item.source_message_id}</span></li>{/each}
+              </ul>
+              {#if cursors.length || unresolved.next_before_id}<div class="page-controls"><Button size="sm" label="Previous" disabled={cursors.length === 0 || itemLoading} onclick={previousPage} /><Button size="sm" label="Next" disabled={!unresolved.next_before_id || itemLoading} onclick={nextPage} /></div>{/if}
+            </Disclosure>
+          {/if}
+        {:else if latest?.item_errors?.length}
           {@const itemErrors = latest.item_errors}
           <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
         {/if}
@@ -129,6 +179,12 @@
     padding-left: var(--space-4);
     color: var(--text-danger);
     font-size: var(--font-size-xs);
+  }
+
+  .page-controls {
+    display: flex;
+    gap: var(--control-gap);
+    margin-top: var(--space-2);
   }
 
   .panel {

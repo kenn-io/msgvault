@@ -9705,3 +9705,45 @@ func TestCLIAccountsIncludeIMAPAuthMethod(t *testing.T) {
 	assert.Equal(t, "password", *methods["imaps://other@example.com@outlook.office365.com:993"])
 	assert.Nil(t, methods["gmail@example.com"])
 }
+
+func TestHandleUnresolvedSyncItems(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+	mail, err := st.GetOrCreateSource("gmail", "mail@example.com")
+	require.NoError(t, err)
+	other, err := st.GetOrCreateSource("slack", "workspace")
+	require.NoError(t, err)
+	run, err := st.StartSync(mail.ID, "full")
+	require.NoError(t, err)
+	for i := range 101 {
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		return w
+	}
+	path := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", mail.ID)
+	w := get(path)
+	require.Equal(t, http.StatusOK, w.Code)
+	var first UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&first))
+	require.NotNil(t, first.Total)
+	assert.Equal(t, int64(101), *first.Total)
+	require.Len(t, first.Items, 100)
+	require.NotNil(t, first.NextBeforeID)
+	w = get(fmt.Sprintf("%s?before_id=%d", path, *first.NextBeforeID))
+	require.Equal(t, http.StatusOK, w.Code)
+	var second UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&second))
+	assert.Len(t, second.Items, 1)
+	assert.Nil(t, second.NextBeforeID)
+	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", other.ID))
+	require.Equal(t, http.StatusOK, w.Code)
+	var nonMail UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&nonMail))
+	assert.Nil(t, nonMail.Total)
+	assert.Empty(t, nonMail.Items)
+	assert.Equal(t, http.StatusBadRequest, get(path+"?before_id=no").Code)
+	assert.Equal(t, http.StatusNotFound, get("/api/v1/sources/999999/unresolved-items").Code)
+}

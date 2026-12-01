@@ -17152,6 +17152,25 @@ components:
         - status
         - message
       type: object
+    UnresolvedSyncItemsResponse:
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/SyncRunItemStatus"
+          type: array
+        next_before_id:
+          format: int64
+          nullable: true
+          type: integer
+        total:
+          format: int64
+          nullable: true
+          type: integer
+      required:
+        - total
+        - items
+        - next_before_id
+      type: object
     UpdateRequest:
       additionalProperties: false
       properties:
@@ -17452,7 +17471,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.34.0
+  version: 5.35.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -35004,6 +35023,41 @@ paths:
       security:
         - apiKey: []
       summary: List confirmed identities for one source
+      tags:
+        - API
+  /api/v1/sources/{source_id}/unresolved-items:
+    get:
+      operationId: listUnresolvedSyncItems
+      parameters:
+        - description: Source ID
+          in: path
+          name: source_id
+          required: true
+          schema:
+            format: int64
+            type: integer
+        - description: Page cursor
+          in: query
+          name: before_id
+          schema:
+            format: int64
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnresolvedSyncItemsResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: List unresolved source items
       tags:
         - API
   /api/v1/stats:

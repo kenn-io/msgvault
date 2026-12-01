@@ -1207,6 +1207,22 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
+// ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
+func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []SyncRunItem, error) {
+	where := ` FROM sync_run_items WHERE id IN (` + latestSyncItemIDsQuery(false) + `) AND status IN ('error', 'skipped')`
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+where, sourceID, 0).Scan(&total); err != nil {
+		return 0, nil, fmt.Errorf("count unresolved sync items: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at`+where+` AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`, sourceID, 0, beforeID, beforeID, limit+1)
+	if err != nil {
+		return 0, nil, fmt.Errorf("list unresolved sync items: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	items, err := scanSyncRunItems(rows)
+	return total, items, err
+}
+
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest
 // outcome for a source, newest first.
 func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {

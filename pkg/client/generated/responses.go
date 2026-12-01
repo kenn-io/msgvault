@@ -4193,6 +4193,10 @@ type ListSourceIdentitiesResponse = SourceIdentitiesResponse
 
 type ListSourceIdentitiesErrorResponse = ErrorResponse
 
+type ListUnresolvedSyncItemsResponse = UnresolvedSyncItemsResponse
+
+type ListUnresolvedSyncItemsErrorResponse = ErrorResponse
+
 type GetStatsResponse = StatsResponse
 
 type GetStatsErrorResponse = ErrorResponse
@@ -8066,6 +8070,14 @@ type ListSourceIdentitiesResp struct {
 	StatusCode   int
 	JSON200      *ListSourceIdentitiesResponse
 	JSONDefault  *ListSourceIdentitiesErrorResponse
+}
+
+type ListUnresolvedSyncItemsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListUnresolvedSyncItemsResponse
+	JSONDefault  *ListUnresolvedSyncItemsErrorResponse
 }
 
 type GetStatsResp struct {

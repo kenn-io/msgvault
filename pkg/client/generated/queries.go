@@ -1558,6 +1558,11 @@ type ListSourceStatusQuery struct {
 	SourceType *string `json:"source_type,omitempty"`
 }
 
+type ListUnresolvedSyncItemsQuery struct {
+	// BeforeID Page cursor
+	BeforeID *int64 `json:"before_id,omitempty"`
+}
+
 type GetTotalStatsQuery struct {
 	// SourceIds Source IDs; repeat the parameter for multiple sources
 	SourceIds []int64 `json:"source_ids,omitempty"`

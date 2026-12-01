@@ -281,6 +281,8 @@ import type {
   ListTextConversationMessagesParams,
   ListTextConversationMessagesPathParameters,
   ListTextConversationsParams,
+  ListUnresolvedSyncItemsParams,
+  ListUnresolvedSyncItemsPathParameters,
   LocalEmbeddingsStatus,
   LoopDecisionResponse,
   LoopListResponse,
@@ -483,6 +485,7 @@ import type {
   UnlinkMessageTaskPathParameters,
   UnlinkPersonAgendaItemPathParameters,
   UnpublishCardDAVPersonPathParameters,
+  UnresolvedSyncItemsResponse,
   UpdateCardDAVBookRolesPathParameters,
   UpdateMessageTagsPathParameters,
   UpdatePersonAgendaItemPathParameters,
@@ -4529,6 +4532,23 @@ export const listSourceIdentities = (
     {
       url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/identities`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary List unresolved source items
+ */
+export const listUnresolvedSyncItems = (
+  { sourceId }: ListUnresolvedSyncItemsPathParameters,
+  params?: ListUnresolvedSyncItemsParams,
+  options?: SecondParameter<typeof orvalFetch<UnresolvedSyncItemsResponse>>,
+) => {
+  return orvalFetch<UnresolvedSyncItemsResponse>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/unresolved-items`,
+      method: "GET",
+      params,
     },
     options,
   );

@@ -65,6 +65,50 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  it('pages through unresolved mail items', async () => {
+    const latest = run('completed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_failed', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
+    const fetchFn = api([source({ latest_sync: latest })], url => {
+      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
+      const before = url.searchParams.get('before_id');
+      const id = before === null ? 'first' : before === '100' ? 'second' : 'third';
+      return Response.json({ total: 250, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-19T10:00:00Z' }], next_before_id: before === null ? 100 : before === '100' ? 50 : null });
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByText('251 items failed'));
+    expect(screen.getByText('Delete failed')).toBeDefined();
+    expect(screen.getAllByText('first').length).toBeGreaterThan(0);
+    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findAllByText('second');
+    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findAllByText('third');
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await screen.findAllByText('second');
+  });
+
+  it('refreshes the current page while a sync runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const active = run('running', 10);
+    let revision = 0;
+    const requested: string[] = [];
+    const fetchFn = api([source({ active_sync: active, latest_sync: active })], url => {
+      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
+      const before = url.searchParams.get('before_id');
+      requested.push(before ?? 'first');
+      const id = before ? `page-two-${revision}` : 'page-one';
+      return Response.json({ total: 200, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-19T10:00:00Z' }], next_before_id: before ? null : 100 });
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByText('200 items failed'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findAllByText('page-two-0');
+    revision = 1;
+    await vi.advanceTimersByTimeAsync(9000);
+    await screen.findAllByText('page-two-1');
+    expect(requested.at(-1)).toBe('100');
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
@@ -220,9 +264,9 @@ describe('SourcesWorkspace', () => {
         error_message: 'Malformed MIME header', created_at: '2026-07-19T11:30:00Z'
       }]
     });
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
+    const fetchFn = api([source({
       scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
-    })] }));
+    })], url => url.pathname.endsWith('/unresolved-items') ? Response.json({ total: 1, items: latest.item_errors, next_before_id: null }) : undefined);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
@@ -235,7 +279,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    await fireEvent.click(screen.getByText('1 item failed'));
+    await fireEvent.click(await screen.findByText('1 item failed'));
     expect(screen.getByText('Malformed MIME header')).toBeDefined();
   });
 

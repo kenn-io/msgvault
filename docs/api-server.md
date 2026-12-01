@@ -2695,6 +2695,8 @@ Lists configured accounts with their sync status.
 
 ### Source sync status {#get-apiv1sourcesstatus}
 
+`GET /api/v1/sources/{source_id}/unresolved-items` returns the total and a newest-first page of up to 100 unresolved mail items across runs. Pass `next_before_id` as `before_id` to fetch the next page. For other source types, `total` is null and `items` is empty.
+
 **Endpoint:** `GET /api/v1/sources/status`
 
 Read sync status for all sources, or filter to one source type with

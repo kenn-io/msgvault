@@ -1295,6 +1295,10 @@ type ClientInterface interface {
 	ListSourceIdentities(ctx context.Context, options *ListSourceIdentitiesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListSourceIdentitiesResponse, error)
 	ListSourceIdentitiesWithResponse(ctx context.Context, options *ListSourceIdentitiesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListSourceIdentitiesResp, error)
 
+	// ListUnresolvedSyncItems List unresolved source items
+	ListUnresolvedSyncItems(ctx context.Context, options *ListUnresolvedSyncItemsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListUnresolvedSyncItemsResponse, error)
+	ListUnresolvedSyncItemsWithResponse(ctx context.Context, options *ListUnresolvedSyncItemsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListUnresolvedSyncItemsResp, error)
+
 	// GetStats Get archive statistics
 	GetStats(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetStatsResponse, error)
 	GetStatsWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetStatsResp, error)
@@ -20845,6 +20849,69 @@ func (c *Client) ListSourceIdentities(ctx context.Context, options *ListSourceId
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/sources/{source_id}/identities")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ListUnresolvedSyncItems List unresolved source items
+func (c *Client) ListUnresolvedSyncItems(ctx context.Context, options *ListUnresolvedSyncItemsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListUnresolvedSyncItemsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/sources/{source_id}/unresolved-items",
+		Method:     "GET",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*ListUnresolvedSyncItemsResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(ListUnresolvedSyncItemsErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "ListUnresolvedSyncItemsErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(ListUnresolvedSyncItemsResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "ListUnresolvedSyncItemsResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/sources/{source_id}/unresolved-items")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
