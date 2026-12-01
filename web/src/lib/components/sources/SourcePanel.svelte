@@ -151,6 +151,15 @@
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run)}</span></li>
           {/each}
         </ul>
+        {#if !itemLoading && unresolved?.total == null && latest?.item_errors?.length}
+          {@const itemErrors = latest.item_errors}
+          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
+        {/if}
+      </section>
+    {/if}
+    {#if runs.length > 0 && (itemError || (!unresolved && itemLoading) || (unresolved?.total != null && unresolved.total > 0))}
+      <section class="block" aria-label="Unresolved items">
+        <h3>Unresolved items</h3>
         {#if itemError}<p class="failure" role="alert">{itemError}</p><Button size="sm" label="Retry" onclick={() => void loadItems(retryCursors)} />{/if}
         {#if !unresolved && itemLoading}<span class="muted">Loading…</span>
         {:else if unresolved?.total != null}
@@ -165,9 +174,6 @@
               <Pager {offset} count={unresolved.items.length} total={count} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
           {/if}
-        {:else if latest?.item_errors?.length}
-          {@const itemErrors = latest.item_errors}
-          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
         {/if}
       </section>
     {/if}
@@ -195,8 +201,8 @@
   }
 
   .range {
-    font-size: var(--type-small-size);
-    line-height: var(--type-small-line);
+    font-size: var(--font-size-sm);
+    line-height: normal;
     font-weight: 400;
   }
 
