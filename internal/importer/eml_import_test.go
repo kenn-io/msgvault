@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -489,4 +490,24 @@ func TestImportEMLDirResumeAfterLastMailboxRemoved(t *testing.T) {
 	opts.NoResume = true
 	_, err = ImportEMLDir(t.Context(), st, root, opts)
 	assert.ErrorContains(t, err, "no .eml files found")
+}
+
+func TestImportEmptyDirectoryDoesNotCreateSource(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		for _, noResume := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/no-resume=%t", format, noResume), func(t *testing.T) {
+				st, root := openTestStore(t)
+				opts := EMLImportOptions{Identifier: "empty@example.test", NoResume: noResume}
+				var err error
+				if format == "eml" {
+					_, err = ImportEMLDir(t.Context(), st, root, opts)
+				} else {
+					_, err = ImportMaildir(t.Context(), st, root, opts)
+				}
+				require.Error(t, err)
+				_, err = st.GetSourceByTypeAndIdentifier(t.Context(), format, opts.Identifier)
+				assert.ErrorIs(t, err, store.ErrSourceNotFound)
+			})
+		}
+	}
 }

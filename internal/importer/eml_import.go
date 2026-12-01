@@ -144,9 +144,23 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	// Setup and checkpoints ignore cancellation so an interrupted import
 	// still reports a summary and leaves a resumable run.
 	ownershipCtx := context.WithoutCancel(ctx)
-	source, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
-	if err != nil {
-		return nil, fmt.Errorf("get or create directory source: %w", err)
+	var source *store.Source
+	if discoveryErr != nil {
+		if opts.NoResume {
+			return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
+		}
+		source, err = st.GetSourceByTypeAndIdentifier(ownershipCtx, opts.SourceType, opts.Identifier)
+		if errors.Is(err, store.ErrSourceNotFound) {
+			return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("find directory source: %w", err)
+		}
+	} else {
+		source, err = st.GetOrCreateSource(opts.SourceType, opts.Identifier)
+		if err != nil {
+			return nil, fmt.Errorf("get or create directory source: %w", err)
+		}
 	}
 	summary.SourceID = source.ID
 	execution, err := st.AcquireSyncExecutionContext(ownershipCtx, source.ID)
@@ -156,8 +170,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	defer func() {
 		retErr = errors.Join(retErr, execution.Release())
 	}()
-	rederive.Heal(ctx, slog.Default(), st, source)
-
 	var (
 		syncID     int64
 		checkpoint store.Checkpoint
@@ -193,6 +205,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	if discoveryErr != nil && !summary.WasResumed {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
 	}
+	rederive.Heal(ctx, slog.Default(), st, source)
 	syncID, err = execution.StartSyncContext(ownershipCtx, "import-"+layout.sourceType, "")
 	if err != nil {
 		return nil, fmt.Errorf("start directory import: %w", err)
