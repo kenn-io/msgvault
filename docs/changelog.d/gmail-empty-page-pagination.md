@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Gmail full sync continues past empty pages when listing messages and fails if that listing repeats a page token.
+- Gmail full sync continues past empty message pages and fails on repeated page tokens in its message listings, including the Spam and Trash and snapshot listings used during recovery.
