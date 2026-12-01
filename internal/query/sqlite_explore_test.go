@@ -244,9 +244,9 @@ func TestSQLiteExploreExpandsParticipantFilters(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := ExploreRequest{Context: tc.context}
-			cache, err := fixture.cache.Explore(t.Context(), request)
-			require.NoError(t, err)
 			live, err := fixture.live.Explore(t.Context(), request)
+			require.NoError(t, err)
+			cache, err := fixture.cache.Explore(t.Context(), request)
 			require.NoError(t, err)
 			var titles []string
 			for _, row := range live.Rows {
