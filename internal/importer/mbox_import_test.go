@@ -274,6 +274,44 @@ func TestImportMbox_UnchangedAndChangedLabels(t *testing.T) {
 	}
 }
 
+func TestImportMbox_PostgresUnchangedManyLabels(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	var explicit, group []string
+	for i := range 100 {
+		explicit = append(explicit, fmt.Sprintf("explicit-%d", i))
+		group = append(group, fmt.Sprintf("group-%d", i))
+	}
+	var data strings.Builder
+	for i := range 3 {
+		_, _ = fmt.Fprintf(&data, "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group@example.com\nX-Gmail-Labels: %s\nSubject: %d\n\nBody\n\n", strings.Join(group, ","), i)
+	}
+	path := filepath.Join(t.TempDir(), "archive.mbox")
+	require.NoError(t, os.WriteFile(path, []byte(data.String()), 0600))
+	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", Labels: explicit}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), summary.MessagesAdded)
+	summary, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), summary.MessagesProcessed)
+	assert.Equal(t, int64(3), summary.MessagesSkipped)
+	assert.Zero(t, summary.MessagesAdded)
+	assert.Zero(t, summary.MessagesUpdated)
+	assert.Zero(t, summary.LabelsUpdated)
+	var messages, labels, links, runs int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM labels`).Scan(&labels))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&links))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
+	assert.Equal(t, 3, messages)
+	assert.Equal(t, 201, labels)
+	assert.Equal(t, 603, links)
+	assert.Equal(t, 1, runs)
+}
+
 func TestImportMbox_NoResumeAndReservedSource(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	path := filepath.Join(t.TempDir(), "archive.mbox")
