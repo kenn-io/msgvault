@@ -480,15 +480,11 @@
     return () => { controller.abort(); window.removeEventListener('focus', load); };
   });
   // Settings runs and follows the setup; the hint only opens it.
-  function openSearchAndAI(): void {
-    commitNavigation({ workspace: 'settings', settingsCategory: 'search', settingsAuthority: 'semantic_search', selectedRow: null, conversationAnchor: null });
-  }
-
   function openSearchSettings(): void {
     commitNavigation({ workspace: 'settings', settingsCategory: 'overview', settingsAuthority: '', selectedRow: null, conversationAnchor: null });
   }
   const searchError = $derived(loader.errorCode === 'vector_not_enabled' ? 'Search by meaning is off.' : loader.errorCode === 'index_stale' ? 'The search index needs attention.' : loader.error);
-  const searchErrorAction = $derived(loader.errorCode === 'vector_not_enabled' ? { label: 'Open Search & AI', onclick: openSearchAndAI } : loader.errorCode === 'index_stale' ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
+  const searchErrorAction = $derived(loader.errorCode === 'vector_not_enabled' ? { label: 'Open Settings', onclick: openSearchSettings } : loader.errorCode === 'index_stale' ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
 
 
   const coverageFiltersFingerprint = $derived(canonicalFingerprint(exploreState.current.filters));

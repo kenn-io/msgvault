@@ -1114,7 +1114,7 @@ it('builds the missing people cache, reports failures, and reloads after retry',
   const client = clientFor({
     '/api/v1/relationships': () => {
       reloads++;
-      return built ? Response.json({ rows: [], total_count: 0 }) : Response.json({ error: 'cache_unavailable', readiness: 'stale', recovery_action: '', message: 'Cache unavailable' }, { status: 503 });
+      return built ? Response.json({ rows: [], total_count: 0 }) : Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 });
     },
     '/api/v1/cli/build-cache': request => {
       expect(new URL(request.url).searchParams.get('full_rebuild')).toBe('true');
@@ -1132,5 +1132,28 @@ it('builds the missing people cache, reports failures, and reloads after retry',
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText('No people yet');
     expect(reloads).toBeGreaterThan(1);
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
+
+it('keeps an in-flight cache build across People remounts', async () => {
+  let release!: (response: Response) => void;
+  let builds = 0;
+  const client = clientFor({
+    '/api/v1/relationships': () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
+    '/api/v1/cli/build-cache': () => { builds++; return new Promise(resolve => { release = resolve; }); },
+  });
+  const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
+  const props = { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() };
+  let view = render(PeopleWorkspace, { props });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
+    view.unmount();
+    view = render(PeopleWorkspace, { props });
+    await screen.findByText('Preparing the people list…');
+    expect(screen.queryByRole('button', { name: 'Build the people list' })).toBeNull();
+    expect(builds).toBe(1);
+    release(new Response('{"type":"complete"}\n'));
+    await waitFor(() => expect(controller.buildingCache).toBe(false));
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { appShortcuts, ROOT_SCOPE, Button, Modal, PageHeader, TextInput, SelectDropdown, type FilterDropdownSection } from '@kenn-io/kit-ui';
-  import { buildCLICache, deletePerson } from '../../api/generated/api/api';
-  import { requireCompletedCLIRun } from '../../explore/api';
+  import { deletePerson } from '../../api/generated/api/api';
   import { onMount, tick, untrack } from 'svelte';
   import type { RelationshipsController, RelationshipsMergeContext } from '../../relationships/controller.svelte';
   import type { DirectoryController } from '../../directory/controller.svelte';
@@ -24,22 +23,6 @@
   let { reviews, onDuplicatesChanged, directory, urlState, restorationEpoch = 0, onNavigate, onReplaceNavigation, onDraftNavigation, onShowAllChange, ...page }:
     PageProps & { reviews: DirectoryReviewController; onDuplicatesChanged: () => void; directory: DirectoryController; urlState: ExploreURLState; restorationEpoch?: number; onReplaceNavigation: (patch: Partial<ExploreURLState>) => void;
       onNavigate: (patch: Partial<ExploreURLState>) => void; onDraftNavigation: (patch: Partial<ExploreURLState>) => void; onShowAllChange: (value: boolean) => void } = $props();
-  let buildingCache = $state(false);
-  let cacheBuildError = $state('');
-  async function buildPeopleList(): Promise<void> {
-    buildingCache = true;
-    cacheBuildError = '';
-    try {
-      const { data, error, response } = await buildCLICache({ full_rebuild: true }, page.client);
-      if (!response.ok) throw new Error(error?.message || 'Could not build the people list.');
-      requireCompletedCLIRun(data ?? '', 'People list build');
-      await controller.loadList(page.predicate);
-    } catch (cause) {
-      cacheBuildError = cause instanceof Error ? cause.message : 'Could not build the people list.';
-    } finally {
-      buildingCache = false;
-    }
-  }
   const query = $derived(urlState.identityQuery ?? '');
   const controller = $derived(page.controller);
   const facet = $derived(urlState.relationshipFacet);
@@ -252,7 +235,7 @@
         canDelete={selectedSaved.length > 0 && [...selection.explicitKeys].every(key => key.startsWith('person:'))} onDelete={() => confirmDelete = true}
         canMerge={selection.count >= 2 && [...selection.explicitKeys].every((key) => key.startsWith('cluster:'))}
         onFacetChange={(value) => onNavigate({ relationshipFacet: value, directoryPersonID: null, relationshipTarget: null, relationshipFiles: false })} onSortChange={(value) => onNavigate({ relationshipSort: value as ExploreURLState['relationshipSort'] })} onOpen={(key) => void open(key)}
-        buildingCache={buildingCache} cacheBuildError={cacheBuildError} onBuildCache={buildPeopleList}
+        buildingCache={controller.buildingCache} cacheBuildError={controller.cacheBuildError} onBuildCache={() => void controller.buildPeopleList()}
         onLoadMore={loadMore} onRetry={() => directoryMode ? void directory.reloadFirstPage() : void controller.loadList(page.predicate)} onMerge={() => void startBulk()} />
     </div>
     {#if bulkMessage}<p role="status">{bulkMessage}</p>{/if}

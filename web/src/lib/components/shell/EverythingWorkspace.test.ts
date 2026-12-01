@@ -3024,7 +3024,7 @@ it('checks local availability once and opens Settings from the full-text results
 });
 
 it.each([
-  { code: 'vector_not_enabled', message: 'Search by meaning is off.', button: 'Open Search & AI', category: 'search' },
+  { code: 'vector_not_enabled', message: 'Search by meaning is off.', button: 'Open Settings', category: 'overview' },
   { code: 'index_stale', message: 'The search index needs attention.', button: 'Open Settings', category: 'overview' },
 ])('offers settings for $code', async ({ code, message, button, category }) => {
   window.history.replaceState(null, '', '/');
@@ -3058,7 +3058,7 @@ it.each([
   const view = render(AppShell, { client, state });
   try {
     await screen.findByText('Search by meaning is off.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Search & AI' }));
-    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'search' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
   } finally { view.unmount(); state.destroy(); }
 });
