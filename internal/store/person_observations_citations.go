@@ -121,12 +121,20 @@ func (s *Store) observationDetailCitationsTx(ctx context.Context, tx *loggedTx, 
 		return nil, err
 	}
 	seen := map[int64]bool{}
+	ids := make([]int64, 0, len(citations))
+	for _, c := range citations {
+		ids = append(ids, c.EvidenceID)
+	}
+	supported, err := s.latestEvidenceSupportedTx(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i, c := range citations {
 		evidence, err := s.loadPersonFactEvidenceByIDTx(ctx, tx, row.PersonID, c.EvidenceID)
 		if err != nil {
 			return nil, err
 		}
-		citations[i].Quote, err = observationCitationQuote(c, evidence.Input)
+		citations[i].Quote, err = s.currentObservationCitationQuoteTx(ctx, tx, row.PersonID, c, evidence.Input, supported[c.EvidenceID])
 		if err != nil {
 			return nil, err
 		}
@@ -145,31 +153,42 @@ func (s *Store) observationDetailCitationsTx(ctx context.Context, tx *loggedTx, 
 		if seen[c.EvidenceID] || !item.Supported || c.Exclusion != "" {
 			continue
 		}
-		input := item.Evidence
-		input.PersonID = row.PersonID
-		input.SubjectPersonID = &row.PersonID
-		alignment, err := (PersonSweepEvidenceAligner{Store: s}).alignTx(ctx, tx, input)
-		if errors.Is(err, peoplesweep.ErrSourceTextUnavailable) {
-			continue
-		}
+		c.Quote, err = s.currentObservationCitationQuoteTx(ctx, tx, row.PersonID, c, item.Evidence, item.Supported)
 		if err != nil {
 			return nil, err
 		}
-		if !alignment.Accepted {
+		if c.Quote == "" {
 			continue
-		}
-		exclusion, found, err := s.observationMessageExclusion(ctx, tx, c.Leaf.MessageID)
-		if err != nil {
-			return nil, err
-		}
-		if !found || exclusion != "" {
-			continue
-		}
-		c.Quote, err = observationCitationQuote(c, input)
-		if err != nil {
-			return nil, err
 		}
 		citations = append(citations, c)
 	}
 	return citations, nil
+}
+
+// Linked citations keep their historical IDs and exclusions for healing, but
+// quoted text on both linked and retained reads requires a current source.
+func (s *Store) currentObservationCitationQuoteTx(ctx context.Context, tx *loggedTx, personID int64, c personobs.Citation, input personfacts.EvidenceInput, supported bool) (string, error) {
+	if !supported || c.Exclusion != "" {
+		return "", nil
+	}
+	input.PersonID = personID
+	input.SubjectPersonID = &personID
+	alignment, err := (PersonSweepEvidenceAligner{Store: s}).alignTx(ctx, tx, input)
+	if errors.Is(err, peoplesweep.ErrSourceTextUnavailable) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !alignment.Accepted {
+		return "", nil
+	}
+	exclusion, found, err := s.observationMessageExclusion(ctx, tx, c.Leaf.MessageID)
+	if err != nil {
+		return "", err
+	}
+	if !found || exclusion != "" {
+		return "", nil
+	}
+	return observationCitationQuote(c, input)
 }

@@ -70,7 +70,7 @@ func (s *Store) AddOwnerObservation(ctx context.Context, in personobs.OwnerInput
 			if err := s.lockPersonMutationTx(ctx, tx, in.PersonID); err != nil {
 				return err
 			}
-			cleared, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions SET cleared_at=? WHERE person_id=? AND content_key=?`, time.Now().UTC(), in.PersonID, prepared.Items[0].ContentKey)
+			cleared, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions SET cleared_at=? WHERE person_id=? AND content_key=? AND cleared_at IS NULL`, time.Now().UTC(), in.PersonID, prepared.Items[0].ContentKey)
 			if err != nil {
 				return err
 			}
@@ -261,7 +261,7 @@ func (s *Store) ClearObservationSuppression(ctx context.Context, personID int64,
 			if err := s.lockPersonMutationTx(ctx, tx, personID); err != nil {
 				return err
 			}
-			result, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions SET cleared_at=? WHERE person_id=? AND content_key=?`, time.Now().UTC(), personID, key)
+			result, err := tx.ExecContext(ctx, `UPDATE person_observation_suppressions SET cleared_at=? WHERE person_id=? AND content_key=? AND cleared_at IS NULL`, time.Now().UTC(), personID, key)
 			if err != nil {
 				return err
 			}

@@ -41,6 +41,7 @@ adds a subject label of at most 64 characters. A statement can also have:
 - `--category`: a sensitive category; repeat the flag to add several.
 
 The program also detects sensitive categories from a closed English lexicon.
+When `add` saves a sensitive statement, its human output explains how to view it.
 Lists and `show` hide sensitive statements by default. Add
 `--include-sensitive` to include them. The human `decide` output contains only
 the observation reference and action. `decide --json` returns the updated

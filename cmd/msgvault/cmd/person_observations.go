@@ -53,24 +53,12 @@ func observationCLIDate(cmd *cobra.Command, raw string) (*generated.PartialDateV
 		}
 		values = append(values, n)
 	}
-	year := values[0]
-	month, day := int64(1), int64(1)
+	result := &generated.PartialDateValue{Year: values[0]}
 	if len(values) > 1 {
-		month = values[1]
+		result.Month = &values[1]
 	}
 	if len(values) > 2 {
-		day = values[2]
-	}
-	date := time.Date(int(year), time.Month(month), int(day), 0, 0, 0, 0, time.UTC)
-	if year < 1 || year > 9999 || int64(date.Year()) != year || int64(date.Month()) != month || int64(date.Day()) != day {
-		return nil, usageErr(cmd, errors.New("--occurs-on is not a valid date"))
-	}
-	result := &generated.PartialDateValue{Year: year}
-	if len(values) > 1 {
-		result.Month = &month
-	}
-	if len(values) > 2 {
-		result.Day = &day
+		result.Day = &values[2]
 	}
 	return result, nil
 }
@@ -101,24 +89,6 @@ func newPersonObservationsCommand() *cobra.Command {
 		}
 		if _, err := observationCLITime(cmd, "as-of", asOf); err != nil {
 			return err
-		}
-		for _, filter := range []struct {
-			name, value string
-			allowed     []string
-		}{{"level", level, []string{"explicit", "deductive", "inductive", "contradiction"}}, {"status", status, []string{string(personobs.StatusActive), "unsupported", "superseded", "rejected"}}, {"kind", kind, []string{"state", "event", "plan", "preference", "relationship", "pattern", "other"}}} {
-			if filter.value != "" {
-				for value := range strings.SplitSeq(filter.value, ",") {
-					found := false
-					for _, allowed := range filter.allowed {
-						if value == allowed {
-							found = true
-						}
-					}
-					if !found {
-						return usageErr(cmd, fmt.Errorf("invalid --%s: %s", filter.name, value))
-					}
-				}
-			}
 		}
 		q := &generated.ListPersonObservationsQuery{IncludeSensitive: &include, Limit: &limit, Offset: &offset}
 		if level != "" {
@@ -271,6 +241,11 @@ func newPersonObservationsCommand() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("write added observation ID: %w", err)
 		}
+		if response.JSON201.Sensitive {
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Sensitive statement: use --include-sensitive with list or show to view it."); err != nil {
+				return fmt.Errorf("write observation visibility: %w", err)
+			}
+		}
 		return nil
 	}}
 	add.Flags().StringVar(&addKind, "kind", "state", "Observation kind")
@@ -343,7 +318,7 @@ func newPersonObservationsCommand() *cobra.Command {
 	}}
 	decide.Flags().StringVar(&expected, "expected-updated-at", "", "Require update time (RFC3339; default: current)")
 	decide.Flags().StringVar(&endAt, "end-at", "", "RFC3339 end; defaults to now for end")
-	decide.Flags().StringVar(&reason, "reason", "", "wrong, not_useful or outdated")
+	decide.Flags().StringVar(&reason, "reason", "", "wrong, not_useful, outdated or owner-rejected")
 	suppressions := &cobra.Command{Use: "suppressions <person-id>", Short: "List blocks without saved text", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := positivePersonCLIArg(cmd, args[0], personValue)
 		if err != nil {

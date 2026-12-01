@@ -40,7 +40,16 @@ func TestPersonObservationsAddListDecide(t *testing.T) {
 	server := httptest.NewServer(srv.Router())
 	t.Cleanup(server.Close)
 	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	output, err := runPersonObservationsCommand(ctx, t, "add", strconv.FormatInt(person.ID, 10), "[person] swims", "--json")
+	output, err := runPersonObservationsCommand(ctx, t, "add", strconv.FormatInt(person.ID, 10), "[PERSON]'s daughter starts school in May")
+	require.NoError(err, output)
+	assert.Contains(output, "--include-sensitive")
+	output, err = runPersonObservationsCommand(ctx, t, "list", strconv.FormatInt(person.ID, 10))
+	require.NoError(err, output)
+	assert.NotContains(output, "daughter")
+	output, err = runPersonObservationsCommand(ctx, t, "list", strconv.FormatInt(person.ID, 10), "--include-sensitive")
+	require.NoError(err, output)
+	assert.Contains(output, "daughter")
+	output, err = runPersonObservationsCommand(ctx, t, "add", strconv.FormatInt(person.ID, 10), "[person] swims", "--json")
 	require.NoError(err, output)
 	var row struct {
 		ID         int64  `json:"id"`
