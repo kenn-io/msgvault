@@ -255,7 +255,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	)
 	summary.CatalogIssues = append(summary.CatalogIssues, catalog.Issues...)
 	for _, issue := range catalog.Issues {
-		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.ParentID != "" {
+		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.ParentID != "" && issue.Selected {
 			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, issue.ParentName, issue.Err, summary); err != nil {
 				return summary, errors.Join(catalogErr, err)
 			}

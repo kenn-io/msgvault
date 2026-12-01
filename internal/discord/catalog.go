@@ -65,6 +65,7 @@ type CatalogIssue struct {
 	StatusCode  int
 	DiscordCode int
 	Fatal       bool
+	Selected    bool
 	Err         error
 }
 
@@ -221,6 +222,7 @@ func discoverCatalog(
 			if scanErr != nil {
 				issue := newCatalogIssue(scope, guildID, parent.ID, scanErr)
 				issue.ParentName = parent.Name
+				issue.Selected = archiveMayContainSelectedThread(guildConfig, parent.ID, parents, threadParents, publicOnly)
 				if issue.Kind == CatalogIssueForbidden || issue.Kind == CatalogIssueUnknownChannel || channelFetchFailure(scanErr) {
 					issue.Fatal = false
 				}
@@ -244,6 +246,27 @@ func discoverCatalog(
 	}
 
 	return result, errors.Join(fatalErrors...)
+}
+
+func archiveMayContainSelectedThread(guild config.DiscordGuildConfig, parentID string, parents map[string]Channel, threadParents map[string]string, publicOnly bool) bool {
+	if ContainerIncluded(guild, "", parentID) {
+		return true
+	}
+	if publicOnly {
+		return false
+	}
+	for _, id := range guild.Include {
+		if slices.Contains(guild.Exclude, id) {
+			continue
+		}
+		if _, isParent := parents[id]; isParent {
+			continue
+		}
+		if knownParent, known := threadParents[id]; !known || knownParent == parentID {
+			return true
+		}
+	}
+	return false
 }
 
 func discoverArchive(

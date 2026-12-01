@@ -2779,6 +2779,41 @@ func TestImporterContinuesAfterArchiveAPIError(t *testing.T) {
 	}
 }
 
+func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config config.DiscordGuildConfig
+		want   int64
+	}{
+		{name: "all channels", want: 1},
+		{name: "excluded parent", config: config.DiscordGuildConfig{Exclude: []string{"301"}}},
+		{name: "another parent included", config: config.DiscordGuildConfig{Include: []string{"300"}}},
+		{name: "parent included", config: config.DiscordGuildConfig{Include: []string{"301"}}, want: 1},
+		{name: "thread overrides parent", config: config.DiscordGuildConfig{Include: []string{"400"}, Exclude: []string{"301"}}, want: 1},
+		{name: "thread exclusion wins", config: config.DiscordGuildConfig{Include: []string{"400"}, Exclude: []string{"301", "400"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "selected"), importerTestChannel("301", "failed"))
+			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+				if channel == "301" && !private {
+					return ThreadPage{}, &APIError{StatusCode: http.StatusBadRequest}
+				}
+				return ThreadPage{}, nil
+			}
+			summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200", GuildConfig: tc.config})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, summary.Errors)
+			run, err := st.GetLastSuccessfulSync(summary.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, run.ErrorsCount)
+			items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			assert.Len(t, items, int(tc.want))
+		})
+	}
+}
+
 func TestImporterStopsAfterGuildCatalogAPIError(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
