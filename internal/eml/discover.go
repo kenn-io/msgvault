@@ -2,12 +2,16 @@
 package eml
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
+
+// ErrNoMailboxes means discovery found no mailboxes.
+var ErrNoMailboxes = errors.New("no .eml files found in .mailbox directories")
 
 // Mailbox is a .mailbox directory containing direct .eml children.
 type Mailbox struct {
@@ -77,7 +81,7 @@ func DiscoverMailboxes(root string) ([]Mailbox, error) {
 		return nil, fmt.Errorf("eml discover: walk %q: %w", absRoot, err)
 	}
 	if len(mailboxes) == 0 {
-		return nil, fmt.Errorf("eml discover: no .eml files found in .mailbox directories under %q", absRoot)
+		return nil, fmt.Errorf("eml discover: %w under %q", ErrNoMailboxes, absRoot)
 	}
 
 	sort.Slice(mailboxes, func(i, j int) bool {
