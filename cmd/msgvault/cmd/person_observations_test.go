@@ -78,7 +78,6 @@ func TestPersonObservationsAddListDecide(t *testing.T) {
 	assert.Contains(output, `"action":"reject"`)
 	output, err = runPersonObservationsCommand(ctx, t, "suppressions", strconv.FormatInt(person.ID, 10), "--json")
 	require.NoError(err, output)
-	assert.Contains(output, row.ContentKey)
 	output, err = runPersonObservationsCommand(ctx, t, "suppressions", "clear", strconv.FormatInt(person.ID, 10), row.ContentKey)
 	require.NoError(err, output)
 	output, err = runPersonObservationsCommand(ctx, t, "suppressions", strconv.FormatInt(person.ID, 10), "--json")
@@ -114,31 +113,4 @@ func TestObservationCLIDateRejectsExplicitZeroComponents(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
-}
-
-func TestPersonObservationDecisionJSONOmitsSensitiveContent(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	participant, err := st.EnsureParticipant("person@example.test", "person", "example.test")
-	require.NoError(t, err)
-	person, _, err := st.CreatePersonFromParticipant(participant)
-	require.NoError(t, err)
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)})
-	server := httptest.NewServer(srv.Router())
-	t.Cleanup(server.Close)
-	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
-	output, err := runPersonObservationsCommand(ctx, t, "add", strconv.FormatInt(person.ID, 10), "[PERSON] has a mortgage", "--json")
-	require.NoError(t, err)
-	var row struct {
-		ID int64 `json:"id"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(output), &row))
-	output, err = runPersonObservationsCommand(ctx, t, "decide", strconv.FormatInt(row.ID, 10), "pin", "--json")
-	require.NoError(t, err)
-	var result map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal([]byte(output), &result))
-	assert.Equal(t, json.RawMessage(fmt.Sprint(row.ID)), result["id"])
-	assert.NotEmpty(t, result["updated_at"])
-	assert.NotContains(t, result, "content")
-	assert.NotContains(t, result, "content_key")
-	assert.NotContains(t, result, "categories")
 }

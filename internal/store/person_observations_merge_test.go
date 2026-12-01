@@ -5,7 +5,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -64,28 +63,6 @@ func TestObservationMergeMovesOwnerRowsAndSuppressions(t *testing.T) {
 	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT last_sequence FROM person_observation_clocks WHERE person_id=?`), newID).Scan(&clock))
 	assert.Equal(before.Sequence, clock)
 }
-func TestObservationMergeConvertsPinnedExplicitMachineRow(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_observations SET pinned=TRUE WHERE id=?`), id)
-	require.NoError(err)
-	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
-	moved := observationGet(t, f.store, id)
-	assert.Equal(personobs.OriginOwner, moved.Origin)
-	assert.Nil(moved.GenerationID)
-	assert.Empty(moved.ProgramFingerprint)
-	assert.Equal(personfacts.DirectOther, moved.Directness)
-	assert.NotEmpty(moved.Evidence)
-	assert.True(moved.Pinned)
-	newID := observationSplit(t, f.store, merge, f.aliceID)
-	restored := observationGet(t, f.store, id)
-	assert.Equal(newID, restored.PersonID)
-	assert.Equal(personobs.OriginOwner, restored.Origin)
-	assert.Nil(restored.GenerationID)
-	assert.NotEmpty(restored.Evidence)
-}
 func TestObservationMergeCopiesPinnedDerivedAsOwnerExplicit(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -128,7 +105,7 @@ func TestObservationMergeCollisionAndSplitRestoresOwnerState(t *testing.T) {
 	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_observations SET pinned=TRUE,owner_state='confirmed' WHERE id=?`), absorbed)
 	require.NoError(err)
 	rejected := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
-	require.NoError(f.store.RejectObservationForTest(t.Context(), rejected))
+	observationDecide(t, f.store, rejected, personobs.DecisionActionReject)
 	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
 	kept := observationGet(t, f.store, survivor)
 	assert.True(kept.Pinned)

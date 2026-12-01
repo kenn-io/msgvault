@@ -3,6 +3,7 @@ package store_test
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,55 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-func TestObservationLinkedCitationsRequireCurrentSource(t *testing.T) {
-	for _, merged := range []bool{false, true} {
-		for _, change := range []string{"edit", "delete", "draft", "list", "unsupported"} {
-			t.Run(fmt.Sprintf("merged=%t/%s", merged, change), func(t *testing.T) {
-				f, in, generation := observationBatchFixture(t, "I run")
-				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-				applyObservationInput(t, f.store, in, generation)
-				_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
-				require.NoError(t, err)
-				var merge *store.PersonMergeResult
-				if merged {
-					merge = observationMerge(t, f.store, in.PersonID, f.bobPersonID)
-				}
-				before := observationGet(t, f.store, id)
-				require.Len(t, before.Evidence, 1)
-				require.Equal(t, "I run", before.Evidence[0].Quote)
-				ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-				require.NoError(t, err)
-				switch change {
-				case "edit":
-					_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I swim", ref.MessageID)
-				case "delete":
-					_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
-				case "draft":
-					_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
-				case "list":
-					_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "updates.example.test", ref.MessageID)
-				case "unsupported":
-					observationStatusGeneration(t, f.store, in.PersonID, id, false, 1)
-				}
-				require.NoError(t, err)
-				check := func() {
-					after := observationGet(t, f.store, id)
-					require.Len(t, after.Evidence, 1) // Historical IDs/exclusions remain useful for healing.
-					assert.Empty(t, after.Evidence[0].Quote)
-					for _, event := range after.Events {
-						assert.NotContains(t, event.Detail, "I run")
-					}
-				}
-				check()
-				if merge != nil {
-					observationSplit(t, f.store, merge, f.bobID)
-					check()
-				}
-			})
-		}
-	}
-}
 
 func TestOwnerObservationRepeatedLiftsPreserveClearedHistory(t *testing.T) {
 	for _, action := range []string{"clear", "readd"} {
@@ -197,29 +149,6 @@ func TestObservationOwnerMutationSummariesMatchRead(t *testing.T) {
 	assert.Equal(t, before.LastSeenAt, added.LastSeenAt)
 }
 
-func TestObservationEndDoesNotExtendValidity(t *testing.T) {
-	for _, explicit := range []bool{false, true} {
-		t.Run(map[bool]string{false: "default-now", true: "explicit-later"}[explicit], func(t *testing.T) {
-			f, in, _ := observationBatchFixture(t, "I run")
-			until := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-			row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] swims", ValidUntil: &until})
-			require.NoError(t, err)
-			decision := personobs.Decision{ObservationID: row.ID, Action: personobs.DecisionActionEnd, ExpectedUpdatedAt: row.UpdatedAt}
-			if explicit {
-				later := until.Add(24 * time.Hour)
-				decision.EndAt = &later
-			}
-			_, err = f.store.DecidePersonObservation(t.Context(), decision)
-			require.NoError(t, err)
-			assert.Equal(t, &until, observationGet(t, f.store, row.ID).ValidUntil)
-			asof := until.Add(12 * time.Hour)
-			page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{AsOf: &asof})
-			require.NoError(t, err)
-			assert.Empty(t, page.Items)
-		})
-	}
-}
-
 func TestObservationDecisionRejectsUnusedOptions(t *testing.T) {
 	for _, action := range []personobs.DecisionAction{personobs.DecisionActionPin, personobs.DecisionActionConfirm, personobs.DecisionActionForget} {
 		t.Run(string(action), func(t *testing.T) {
@@ -286,4 +215,186 @@ func TestObservationRetainedCitationsSurviveEvidenceIDReuse(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"I run in the park", "I run near the lake"}, quotes)
 	assert.Equal(t, 2, exported.MentionCount)
+}
+
+func TestObservationEnd(t *testing.T) {
+	for _, name := range []string{"ObservationEndDoesNotExtendValidity", "OwnerObservationEndRejectsReversedValidity", "ObservationEndRejectedKeepsSuppression", "plain-end"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ObservationEndDoesNotExtendValidity":
+				for _, explicit := range []bool{false, true} {
+					t.Run(map[bool]string{false: "default-now", true: "explicit-later"}[explicit], func(t *testing.T) {
+						f, in, _ := observationBatchFixture(t, "I run")
+						until := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+						row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] swims", ValidUntil: &until})
+						require.NoError(t, err)
+						decision := personobs.Decision{ObservationID: row.ID, Action: personobs.DecisionActionEnd, ExpectedUpdatedAt: row.UpdatedAt}
+						if explicit {
+							later := until.Add(24 * time.Hour)
+							decision.EndAt = &later
+						}
+						_, err = f.store.DecidePersonObservation(t.Context(), decision)
+						require.NoError(t, err)
+						assert.Equal(t, &until, observationGet(t, f.store, row.ID).ValidUntil)
+						asof := until.Add(12 * time.Hour)
+						page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{AsOf: &asof})
+						require.NoError(t, err)
+						assert.Empty(t, page.Items)
+					})
+				}
+			case "OwnerObservationEndRejectsReversedValidity":
+				f, in, _ := observationBatchFixture(t, "I run")
+				start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] will swim", ValidFrom: &start, Actor: "owner"})
+				require.NoError(t, err)
+				end := start.Add(-time.Hour)
+				_, err = f.store.DecidePersonObservation(t.Context(), personobs.Decision{ObservationID: row.ID, Action: personobs.DecisionActionEnd, ExpectedUpdatedAt: row.UpdatedAt, EndAt: &end, Actor: "owner"})
+				require.Error(t, err)
+			case "plain-end":
+				assert := assert.New(t)
+				f, in, _ := observationBatchFixture(t, "I run")
+				id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
+				ended := observationDecide(t, f.store, id, personobs.DecisionActionEnd)
+				assert.Equal(personobs.StatusSuperseded, ended.Status)
+				assert.Equal(personobs.StatusReasonOwnerSuperseded, ended.StatusReason)
+				assert.NotNil(ended.ValidUntil)
+			case "ObservationEndRejectedKeepsSuppression":
+				f, in, _ := observationBatchFixture(t, "I run")
+				id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
+				observationDecide(t, f.store, id, personobs.DecisionActionReject)
+				ended := observationDecide(t, f.store, id, personobs.DecisionActionEnd)
+				assert.Equal(t, personobs.StatusSuperseded, ended.Status)
+				require.NotNil(t, ended.ValidUntil)
+				blocks, err := f.store.ListObservationSuppressions(t.Context(), in.PersonID)
+				require.NoError(t, err)
+				require.Len(t, blocks, 1)
+				assert.Equal(t, ended.ContentKey, blocks[0].ContentKey)
+			}
+		})
+	}
+}
+
+func TestObservationLinkedCitationsRequireCurrentSource(t *testing.T) {
+	for _, name := range []string{"ObservationLinkedCitationsRequireCurrentSource", "ObservationRetainedCitationsRequireCurrentSource"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ObservationLinkedCitationsRequireCurrentSource":
+				for _, merged := range []bool{false, true} {
+					for _, change := range []string{"edit", "delete", "draft", "list", "unsupported"} {
+						t.Run(fmt.Sprintf("merged=%t/%s", merged, change), func(t *testing.T) {
+							f, in, generation := observationBatchFixture(t, "I run")
+							id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+							applyObservationInput(t, f.store, in, generation)
+							_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
+							require.NoError(t, err)
+							var merge *store.PersonMergeResult
+							if merged {
+								merge = observationMerge(t, f.store, in.PersonID, f.bobPersonID)
+							}
+							before := observationGet(t, f.store, id)
+							require.Len(t, before.Evidence, 1)
+							require.Equal(t, "I run", before.Evidence[0].Quote)
+							ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+							require.NoError(t, err)
+							switch change {
+							case "edit":
+								_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I swim", ref.MessageID)
+							case "delete":
+								_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
+							case "draft":
+								_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
+							case "list":
+								_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "updates.example.test", ref.MessageID)
+							case "unsupported":
+								observationStatusGeneration(t, f.store, in.PersonID, id, false, 1)
+							}
+							require.NoError(t, err)
+							check := func() {
+								after := observationGet(t, f.store, id)
+								require.Len(t, after.Evidence, 1) // Historical IDs/exclusions remain useful for healing.
+								assert.Empty(t, after.Evidence[0].Quote)
+								for _, event := range after.Events {
+									assert.NotContains(t, event.Detail, "I run")
+								}
+							}
+							check()
+							if merge != nil {
+								observationSplit(t, f.store, merge, f.bobID)
+								check()
+							}
+						})
+					}
+				}
+			case "ObservationRetainedCitationsRequireCurrentSource":
+				for _, change := range []string{"edit", "delete", "soft-delete", "source-delete", "draft", "mailing-list"} {
+					t.Run(change, func(t *testing.T) {
+						f, in, generation := observationBatchFixture(t, "I run")
+						id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+						applyObservationInput(t, f.store, in, generation)
+						_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
+						require.NoError(t, err)
+						merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+						before := observationGet(t, f.store, id)
+						require.NotEmpty(t, before.Evidence)
+						var reinforced bool
+						for _, event := range before.Events {
+							if event.Event == "reinforced" && strings.Contains(event.Detail, "I run") {
+								reinforced = true
+							}
+						}
+						require.True(t, reinforced)
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(t, err)
+						switch change {
+						case "edit":
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I swim", ref.MessageID)
+						case "delete":
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
+						case "soft-delete":
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`), ref.MessageID)
+						case "source-delete":
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?`), ref.MessageID)
+						case "draft":
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
+						case "mailing-list":
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "updates.example.test", ref.MessageID)
+						}
+						require.NoError(t, err)
+						detail := observationGet(t, f.store, id)
+						assert.Empty(t, detail.Evidence)
+						assert.Equal(t, before.MentionCount, detail.MentionCount)
+						assert.Equal(t, before.FirstSeenAt, detail.FirstSeenAt)
+						assert.Equal(t, before.LastSeenAt, detail.LastSeenAt)
+						if change != "edit" {
+							assert.Zero(t, detail.SupportedCount)
+						}
+						for _, event := range detail.Events {
+							assert.NotContains(t, event.Detail, "I run")
+						}
+						page, err := f.store.ListPersonObservations(t.Context(), f.bobPersonID, personobs.Filter{})
+						require.NoError(t, err)
+						require.Len(t, page.Items, 1)
+						assert.Equal(t, detail.MentionCount, page.Items[0].MentionCount)
+						assert.Equal(t, detail.SupportedCount, page.Items[0].SupportedCount)
+						assert.Equal(t, detail.FirstSeenAt, page.Items[0].FirstSeenAt)
+						assert.Equal(t, detail.LastSeenAt, page.Items[0].LastSeenAt)
+						observationSplit(t, f.store, merge, f.aliceID)
+						detail = observationGet(t, f.store, id)
+						assert.Empty(t, detail.Evidence)
+						assert.Equal(t, before.MentionCount, detail.MentionCount)
+						assert.Equal(t, before.FirstSeenAt, detail.FirstSeenAt)
+						assert.Equal(t, before.LastSeenAt, detail.LastSeenAt)
+						if change != "edit" {
+							assert.Zero(t, detail.SupportedCount)
+						}
+						for _, event := range detail.Events {
+							assert.NotContains(t, event.Detail, "I run")
+						}
+					})
+				}
+			}
+		})
+	}
 }

@@ -48,7 +48,7 @@ func TestObservationConcurrentDuplicateOnPostgres(t *testing.T) {
 	}
 	assert.ElementsMatch([]string{"created", "reinforced"}, outcomes)
 	assert.Equal(ids[0], ids[1])
-	detail := observationGetConcurrency(t, f.store, ids[0])
+	detail := observationGet(t, f.store, ids[0])
 	assert.Len(detail.Events, 2)
 }
 
@@ -121,12 +121,4 @@ func TestObservationBatchSerializesWithUntrackingOnPostgres(t *testing.T) {
 	require.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(
 		`SELECT COUNT(*) FROM person_observations WHERE person_id=?`), in.PersonID).Scan(&count))
 	assert.Zero(count)
-}
-
-func observationGetConcurrency(t *testing.T, st *store.Store, id int64) personobs.Detail {
-	t.Helper()
-	require := require.New(t)
-	detail, err := st.GetPersonObservation(t.Context(), id)
-	require.NoError(err)
-	return detail
 }

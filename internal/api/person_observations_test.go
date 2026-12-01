@@ -15,7 +15,7 @@ func TestPersonObservationsHTTPRoundTrip(t *testing.T) {
 	require := require.New(t)
 	srv, _, personID, _ := newPersonFactAPIFixtureWithoutClaims(t)
 	base := fmt.Sprintf("/api/v1/people/%d/observations", personID)
-	added := doRequest(t, srv.Router(), http.MethodPost, base, []byte(`{"content":"[person] swims","kind":"state"}`), nil)
+	added := doRequest(t, srv.Router(), http.MethodPost, base, []byte(`{"content":"[PERSON] has a mortgage","kind":"state"}`), nil)
 	require.Equal(http.StatusCreated, added.Code, added.Body.String())
 	var row struct {
 		ID         int64  `json:"id"`
@@ -25,7 +25,7 @@ func TestPersonObservationsHTTPRoundTrip(t *testing.T) {
 	require.NoError(json.Unmarshal(added.Body.Bytes(), &row))
 	require.Positive(row.ID)
 	require.NotEmpty(row.UpdatedAt)
-	list := doRequest(t, srv.Router(), http.MethodGet, base, nil, nil)
+	list := doRequest(t, srv.Router(), http.MethodGet, base+"?include_sensitive=true", nil, nil)
 	require.Equal(http.StatusOK, list.Code, list.Body.String())
 	assert.Equal("no-store", list.Header().Get("Cache-Control"))
 	var page struct {
@@ -35,14 +35,24 @@ func TestPersonObservationsHTTPRoundTrip(t *testing.T) {
 	require.NoError(json.Unmarshal(list.Body.Bytes(), &page))
 	assert.Equal(1, page.Total)
 	require.Len(page.Observations, 1)
-	assert.Equal("[PERSON] swims", page.Observations[0]["content"])
+	assert.Equal("[PERSON] has a mortgage", page.Observations[0]["content"])
 	detailPath := fmt.Sprintf("/api/v1/observations/%d", row.ID)
-	detail := doRequest(t, srv.Router(), http.MethodGet, detailPath, nil, nil)
+	detail := doRequest(t, srv.Router(), http.MethodGet, detailPath+"?include_sensitive=true", nil, nil)
 	require.Equal(http.StatusOK, detail.Code, detail.Body.String())
 	assert.Contains(detail.Body.String(), `"events"`)
 	body := []byte(fmt.Sprintf(`{"action":"reject","expected_updated_at":%q}`, row.UpdatedAt))
 	decision := doRequest(t, srv.Router(), http.MethodPost, detailPath+"/decisions", body, nil)
 	require.Equal(http.StatusOK, decision.Code, decision.Body.String())
+	var result map[string]json.RawMessage
+	require.NoError(json.Unmarshal(decision.Body.Bytes(), &result))
+	assert.Equal(json.RawMessage(fmt.Sprint(row.ID)), result["id"])
+	assert.NotEmpty(result["updated_at"])
+	assert.Equal(json.RawMessage(`"reject"`), result["action"])
+	assert.Len(result, 3)
+	for _, field := range []string{"content", "content_key", "subject_ref", "categories", "confidence_bp", "valid_from", "valid_until", "occurs_on", "mention_count", "supported_count", "first_seen_at", "last_seen_at"} {
+		assert.NotContains(result, field)
+	}
+
 	stale := doRequest(t, srv.Router(), http.MethodPost, detailPath+"/decisions", body, nil)
 	assert.Equal(http.StatusConflict, stale.Code, stale.Body.String())
 	suppressionPath := fmt.Sprintf("/api/v1/people/%d/observation-suppressions", personID)
@@ -71,6 +81,7 @@ func TestPersonObservationsHTTPSensitivityAndValidation(t *testing.T) {
 	check.Contains(list.Body.String(), "mortgage")
 	detail := fmt.Sprintf("/api/v1/observations/%d", row.ID)
 	check.Equal(http.StatusNotFound, doRequest(t, srv.Router(), http.MethodGet, detail, nil, nil).Code)
+	check.Equal(http.StatusBadRequest, doRequest(t, srv.Router(), http.MethodPost, detail+"/decisions", []byte(`{"action":"pin"}`), nil).Code)
 	check.Equal(http.StatusOK, doRequest(t, srv.Router(), http.MethodGet, detail+"?include_sensitive=true", nil, nil).Code)
 	for _, query := range []string{"?limit=-1", "?offset=-1", "?include_sensitive=perhaps", "?level=unknown", "?status=unknown", "?kind=unknown", "?as_of=yesterday"} {
 		t.Run(query, func(t *testing.T) {
@@ -83,34 +94,4 @@ func TestPersonObservationsHTTPSensitivityAndValidation(t *testing.T) {
 		response := doRequest(t, srv.Router(), http.MethodPost, base, []byte(body), nil)
 		check.Equal(http.StatusBadRequest, response.Code, response.Body.String())
 	}
-}
-
-func TestPersonObservationDecisionResponseOmitsSensitiveContent(t *testing.T) {
-	srv, _, personID, _ := newPersonFactAPIFixtureWithoutClaims(t)
-	base := fmt.Sprintf("/api/v1/people/%d/observations", personID)
-	added := doRequest(t, srv.Router(), http.MethodPost, base, []byte(`{"content":"[PERSON] has a mortgage","categories":["finances"]}`), nil)
-	require.Equal(t, http.StatusCreated, added.Code, added.Body.String())
-	var row struct {
-		ID        int64  `json:"id"`
-		UpdatedAt string `json:"updated_at"`
-	}
-	require.NoError(t, json.Unmarshal(added.Body.Bytes(), &row))
-	path := fmt.Sprintf("/api/v1/observations/%d", row.ID)
-	require.Equal(t, http.StatusNotFound, doRequest(t, srv.Router(), http.MethodGet, path, nil, nil).Code)
-	body := []byte(fmt.Sprintf(`{"action":"pin","expected_updated_at":%q}`, row.UpdatedAt))
-	response := doRequest(t, srv.Router(), http.MethodPost, path+"/decisions", body, nil)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var result map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-	assert.Equal(t, json.RawMessage(fmt.Sprint(row.ID)), result["id"])
-	assert.NotEmpty(t, result["updated_at"])
-	assert.Equal(t, json.RawMessage(`"pin"`), result["action"])
-	assert.Len(t, result, 3)
-	for _, field := range []string{"content", "content_key", "subject_ref", "categories", "confidence_bp", "valid_from", "valid_until", "occurs_on", "mention_count", "supported_count", "first_seen_at", "last_seen_at"} {
-		assert.NotContains(t, result, field)
-	}
-	detail := doRequest(t, srv.Router(), http.MethodGet, path+"?include_sensitive=true", nil, nil)
-	require.Equal(t, http.StatusOK, detail.Code)
-	assert.Contains(t, detail.Body.String(), `"pinned":true`)
-	assert.Contains(t, detail.Body.String(), "mortgage")
 }

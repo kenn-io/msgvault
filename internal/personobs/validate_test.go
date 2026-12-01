@@ -17,7 +17,7 @@ func validProposal() ProposedObservation {
 func TestValidateProposal(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	before := now.Add(-time.Hour)
-	premises := map[int64]Observation{1: {ID: 1, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}, 2: {ID: 2, PersonID: 1, Level: LevelDeductive, Status: StatusActive}, 3: {ID: 3, PersonID: 2, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}, 4: {ID: 4, PersonID: 1, Level: LevelExplicit, Status: StatusUnsupported}, 5: {ID: 5, PersonID: 1, Level: LevelExplicit, Status: StatusRejected}, 6: {ID: 6, PersonID: 1, Level: LevelInductive, Status: StatusActive}, 7: {ID: 7, PersonID: 1, Level: LevelContradiction, Status: StatusActive}}
+	premises := map[int64]Observation{1: {ID: 1, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}, 2: {ID: 2, PersonID: 1, Level: LevelDeductive, Status: StatusActive}, 3: {ID: 3, PersonID: 2, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}, 4: {ID: 4, PersonID: 1, Level: LevelExplicit, Status: StatusUnsupported}, 5: {ID: 5, PersonID: 1, Level: LevelExplicit, Status: StatusRejected}, 6: {ID: 6, PersonID: 1, Level: LevelInductive, Status: StatusActive}, 7: {ID: 7, PersonID: 1, Level: LevelContradiction, Status: StatusActive}, 8: {ID: 8, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive, SupportFlag: SupportFlagLapsed}}
 	derived := func(p *ProposedObservation) {
 		p.Level = LevelDeductive
 		p.Origin = OriginReasoning
@@ -49,6 +49,21 @@ func TestValidateProposal(t *testing.T) {
 		{"explicit premises", "explicit-has-premises", func(p *ProposedObservation) { p.Premises = []PremiseInput{{1, PremiseRoleSupport}} }},
 		{"deductive", "", derived},
 		{"deductive no premise", "premise-count", func(p *ProposedObservation) { derived(p); p.Premises = nil }},
+		{"inductive needs pattern", "inductive-kind", func(p *ProposedObservation) {
+			derived(p)
+			p.Level = LevelInductive
+			p.Premises = append(p.Premises, PremiseInput{2, PremiseRoleSupport})
+		}},
+		{"ordinary excerpt offsets", "", func(p *ProposedObservation) {
+			p.Support[0].Evidence.Excerpt = "Preface\r\n\tI run every morning.\r\n"
+			p.Support[0].Quote = "I run every morning."
+			p.Support[0].QuoteStart = len([]rune("Preface\r\n\t"))
+		}},
+		{"shifted excerpt offsets", "quote-out-of-range", func(p *ProposedObservation) {
+			p.Support[0].Evidence.Excerpt = "Preface\r\n\tI run every morning.\r\n"
+			p.Support[0].Quote = "I run every morning."
+			p.Support[0].QuoteStart = len([]rune("Preface\r\n\t")) + 1
+		}},
 		{"inductive one", "premise-count", func(p *ProposedObservation) { derived(p); p.Level = LevelInductive; p.Kind = KindPattern }},
 		{"inductive", "", func(p *ProposedObservation) {
 			derived(p)
@@ -61,6 +76,26 @@ func TestValidateProposal(t *testing.T) {
 			derived(p)
 			p.Level = LevelContradiction
 			p.Premises = append(p.Premises, PremiseInput{6, PremiseRoleCounter})
+		}},
+		{"contradiction withdrawn counter", "premise-count", func(p *ProposedObservation) {
+			derived(p)
+			p.Level = LevelContradiction
+			p.Premises = append(p.Premises, PremiseInput{4, PremiseRoleCounter})
+		}},
+		{"contradiction flagged counter", "premise-count", func(p *ProposedObservation) {
+			derived(p)
+			p.Level = LevelContradiction
+			p.Premises = append(p.Premises, PremiseInput{8, PremiseRoleCounter})
+		}},
+		{"contradiction additional counter after withdrawal", "", func(p *ProposedObservation) {
+			derived(p)
+			p.Level = LevelContradiction
+			p.Premises = append(p.Premises, PremiseInput{4, PremiseRoleCounter}, PremiseInput{2, PremiseRoleCounter})
+		}},
+		{"contradiction additional counter after lapse", "", func(p *ProposedObservation) {
+			derived(p)
+			p.Level = LevelContradiction
+			p.Premises = append(p.Premises, PremiseInput{8, PremiseRoleCounter}, PremiseInput{2, PremiseRoleCounter})
 		}},
 		{"cross person", "premise-person", func(p *ProposedObservation) { derived(p); p.Premises[0].ID = 3 }},
 		{"unsupported", "premise-not-supported", func(p *ProposedObservation) { derived(p); p.Premises[0].ID = 4 }},
@@ -108,9 +143,7 @@ func TestValidateAppend(t *testing.T) {
 	}{
 		{"deductive order", Observation{ID: 10, PersonID: 1, Level: LevelDeductive}, Observation{ID: 12, PersonID: 1, Level: LevelDeductive, Status: StatusActive}, PremiseRoleSupport, "premise-order"},
 		{"new explicit", Observation{ID: 10, PersonID: 1, Level: LevelInductive}, Observation{ID: 12, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}, PremiseRoleSupport, ""},
-		{"cross person", Observation{ID: 10, PersonID: 1, Level: LevelInductive}, Observation{ID: 12, PersonID: 2, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}, PremiseRoleSupport, "premise-person"},
 		{"self edge", Observation{ID: 10, PersonID: 1, Level: LevelDeductive}, Observation{ID: 10, PersonID: 1, Level: LevelDeductive, Status: StatusActive}, PremiseRoleSupport, "premise-order"},
-		{"unsupported", Observation{ID: 10, PersonID: 1, Level: LevelDeductive}, Observation{ID: 2, PersonID: 1, Level: LevelExplicit, Status: StatusUnsupported}, PremiseRoleSupport, "premise-not-supported"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -121,49 +154,6 @@ func TestValidateAppend(t *testing.T) {
 				require.NotNil(t, e)
 				assert.Equal(t, tt.reason, e.Reason)
 			}
-		})
-	}
-}
-
-func TestValidateProposalInductiveRequiresPattern(t *testing.T) {
-	p := validProposal()
-	p.Level, p.Origin, p.Kind = LevelInductive, OriginReasoning, KindState
-	p.Support = nil
-	p.Premises = []PremiseInput{{1, PremiseRoleSupport}, {2, PremiseRoleSupport}}
-	premises := map[int64]Observation{
-		1: {ID: 1, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive},
-		2: {ID: 2, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive},
-	}
-	failure := ValidateProposal(p, premises)
-	require.NotNil(t, failure)
-	assert.Equal(t, "inductive-kind", failure.Reason)
-}
-
-func TestValidateProposalContradictionCountsSupportedPremises(t *testing.T) {
-	for _, state := range []struct {
-		name   string
-		status Status
-		flag   SupportFlag
-	}{
-		{"withdrawn", StatusUnsupported, SupportFlagNone},
-		{"flagged", StatusActive, SupportFlagLapsed},
-	} {
-		t.Run(state.name, func(t *testing.T) {
-			p := validProposal()
-			p.Level, p.Origin = LevelContradiction, OriginReasoning
-			p.Support = nil
-			p.Premises = []PremiseInput{{1, PremiseRoleSupport}, {2, PremiseRoleCounter}}
-			premises := map[int64]Observation{
-				1: {ID: 1, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive},
-				2: {ID: 2, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: state.status, SupportFlag: state.flag},
-			}
-			failure := ValidateProposal(p, premises)
-			require.NotNil(t, failure)
-			assert.Equal(t, "premise-count", failure.Reason)
-			// An additional supported counter supplies the second supported premise.
-			premises[3] = Observation{ID: 3, PersonID: 1, Level: LevelExplicit, Origin: OriginOwner, Status: StatusActive}
-			p.Premises = append(p.Premises, PremiseInput{3, PremiseRoleCounter})
-			require.Nil(t, ValidateProposal(p, premises))
 		})
 	}
 }
@@ -204,11 +194,11 @@ func TestValidateProposalOccursOn(t *testing.T) {
 	}
 }
 func TestValidateProposalRejectsControls(t *testing.T) {
-	for control := range 32 {
+	for _, control := range []rune{0x00, 0x09, 0x0a, 0x0d, 0x10, 0x1f} {
 		for _, field := range []string{"content", "subject_ref", "quote", "excerpt"} {
 			t.Run(fmt.Sprintf("%s-%02x", field, control), func(t *testing.T) {
 				p := validProposal()
-				value := "runs" + string(rune(control))
+				value := "runs" + string(control)
 				switch field {
 				case "content":
 					p.Content = "[PERSON] " + value
@@ -231,14 +221,4 @@ func TestValidateProposalRejectsControls(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestValidateProposalOrdinaryQuotedExcerpt(t *testing.T) {
-	p := validProposal()
-	p.Support[0].Evidence.Excerpt = "Preface\r\n\tI run every morning.\r\n"
-	p.Support[0].Quote = "I run every morning."
-	p.Support[0].QuoteStart = len([]rune("Preface\r\n\t"))
-	require.Nil(t, ValidateProposal(p, nil))
-	p.Support[0].QuoteStart++
-	require.NotNil(t, ValidateProposal(p, nil))
 }

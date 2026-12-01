@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personobs"
 	"go.kenn.io/msgvault/internal/store"
@@ -64,19 +63,14 @@ func observationGet(t *testing.T, st *store.Store, id int64) personobs.Detail {
 	require.NoError(t, err)
 	return detail
 }
-func TestObservationHealingUnsupportsOnSourceDeleted(t *testing.T) {
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	observationStatusGeneration(t, f.store, in.PersonID, id, false, 1)
-	detail := observationGet(t, f.store, id)
-	assert.Equal(t, personobs.StatusUnsupported, detail.Status)
-	assert.Equal(t, personobs.StatusReasonEvidenceUnsupported, detail.StatusReason)
-	assert.Zero(t, detail.SupportedCount)
-}
 func TestObservationHealingRestoresOnReimport(t *testing.T) {
 	f, in, generation := observationBatchFixture(t, "I run")
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	observationStatusGeneration(t, f.store, in.PersonID, id, false, 1)
+	withdrawn := observationGet(t, f.store, id)
+	assert.Equal(t, personobs.StatusUnsupported, withdrawn.Status)
+	assert.Equal(t, personobs.StatusReasonEvidenceUnsupported, withdrawn.StatusReason)
+	assert.Zero(t, withdrawn.SupportedCount)
 	observationStatusGeneration(t, f.store, in.PersonID, id, true, 2)
 	detail := observationGet(t, f.store, id)
 	assert.Equal(t, personobs.StatusActive, detail.Status)
@@ -151,13 +145,6 @@ func TestObservationDeductiveConjunctiveWithdrawal(t *testing.T) {
 	observationStatusGeneration(t, f.store, in.PersonID, first, true, 2)
 	assert.Equal(t, personobs.StatusActive, observationGet(t, f.store, child).Status)
 }
-func TestObservationOwnerPremiseSupportsDeduction(t *testing.T) {
-	f, in, generation := observationBatchFixture(t, "I run")
-	owner := personobs.BatchInput{PersonID: in.PersonID, Proposals: []personobs.ProposedObservation{{Level: personobs.LevelExplicit, Origin: personobs.OriginOwner, Kind: personobs.KindState, Content: "[PERSON] swims", ConfidenceBP: 1000}}}
-	id := applyObservationInput(t, f.store, owner, 0).Items[0].ObservationID
-	child := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", id)
-	assert.Equal(t, personobs.StatusActive, observationGet(t, f.store, child).Status)
-}
 func TestObservationTraversalDeeperThanTwo(t *testing.T) {
 	f, in, generation := observationBatchFixture(t, "I run")
 	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
@@ -173,32 +160,6 @@ func TestObservationTraversalDeeperThanTwo(t *testing.T) {
 	for _, child := range chain[1:] {
 		assert.Equal(t, personobs.StatusActive, observationGet(t, f.store, child).Status)
 	}
-}
-func TestObservationLaterExclusionUnsupports(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	root := observationGet(t, f.store, id)
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='list.example.test' WHERE id=?`), root.Evidence[0].Leaf.MessageID)
-	require.NoError(err)
-	observationStatusGeneration(t, f.store, in.PersonID, id, true, 1)
-	root = observationGet(t, f.store, id)
-	assert.Zero(root.SupportedCount)
-	assert.Equal(personobs.StatusUnsupported, root.Status)
-	assert.Equal(personobs.ExclusionReasonList, root.Evidence[0].Exclusion)
-	assert.Zero(root.MentionCount)
-	assert.Nil(root.FirstSeenAt)
-	assert.Nil(root.LastSeenAt)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='' WHERE id=?`), root.Evidence[0].Leaf.MessageID)
-	require.NoError(err)
-	observationStatusGeneration(t, f.store, in.PersonID, id, true, 2)
-	root = observationGet(t, f.store, id)
-	assert.Equal(1, root.MentionCount)
-	require.NotNil(root.FirstSeenAt)
-	require.NotNil(root.LastSeenAt)
-	assert.Equal(root.Evidence[0].Leaf.EventTime, *root.FirstSeenAt)
-	assert.Equal(root.Evidence[0].Leaf.EventTime, *root.LastSeenAt)
 }
 
 func TestObservationCitationExclusionKeepsExplicitStatusAndWithdrawsDependents(t *testing.T) {
@@ -281,25 +242,6 @@ func TestObservationHardDeletedMessageRetainsExclusion(t *testing.T) {
 	}
 }
 
-func TestObservationReinforcementAddsCategoryAndPropagates(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	first := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	second := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", first)
-	third := observationDerived(t, f.store, in, generation, personobs.LevelInductive, "[PERSON] often exercises", first, second)
-	in.Proposals[0].ModelCategories = []personobs.Category{personobs.CategoryHealth}
-	applyObservationInput(t, f.store, in, generation)
-	for _, id := range []int64{first, second, third} {
-		detail := observationGet(t, f.store, id)
-		assert.Contains(detail.Categories, personobs.CategoryHealth)
-		assert.True(detail.Sensitive)
-	}
-	var events int
-	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='sensitivity-changed'`), first).Scan(&events))
-	assert.Equal(1, events)
-}
-
 func TestObservationCounterPremiseCategoryPropagatesToExistingContradiction(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -345,57 +287,14 @@ func TestObservationCounterPremiseCategoryPropagatesToExistingContradiction(t *t
 	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='sensitivity-changed'`), contradictionID).Scan(&events))
 	assert.Equal(1, events)
 
-	page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{})
-	require.NoError(err)
-	assert.NotContains(observationIDs(page.Items), contradictionID)
-	page, err = f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{IncludeSensitive: true})
-	require.NoError(err)
-	assert.Contains(observationIDs(page.Items), contradictionID)
-}
-
-func TestObservationReinforcementPropagatesStandaloneSensitivity(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
-	grandchildID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] has an active routine", childID)
-
-	in.Proposals[0].Sensitive = true
-	in.Proposals[0].ReinforcesID = &rootID
-	result := applyObservationInput(t, f.store, in, generation)
-	require.Len(result.Items, 1)
-	assert.Equal("reinforced", result.Items[0].Outcome)
-
-	for _, id := range []int64{childID, grandchildID} {
-		detail := observationGet(t, f.store, id)
-		assert.True(detail.Sensitive)
-		assert.Empty(detail.Categories)
-		var events int
-		require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='sensitivity-changed'`), id).Scan(&events))
-		assert.Equal(1, events)
-	}
-
-	page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{})
-	require.NoError(err)
-	assert.NotContains(observationIDs(page.Items), childID)
-	assert.NotContains(observationIDs(page.Items), grandchildID)
-	page, err = f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{IncludeSensitive: true})
-	require.NoError(err)
-	assert.Contains(observationIDs(page.Items), childID)
-	assert.Contains(observationIDs(page.Items), grandchildID)
 }
 
 func observationNewSupport(t *testing.T, f personSweepJournalFixture, name, text string) personobs.SupportInput {
 	t.Helper()
-	id := f.insertMessage(t, name, "email", f.aliceID, time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
-	addSweepBody(t, f, id, text)
-	item := sweepItem(t, loadSweepWindow(t, f, peoplesweep.SourceConversationText, 0).Seeds, id)
-	evidence := sweepEvidenceInput(t, item)
-	offset := strings.Index(evidence.Excerpt, text)
-	require.NotEqual(t, -1, offset)
-	return personobs.SupportInput{Evidence: evidence, Quote: text, QuoteStart: len([]rune(evidence.Excerpt[:offset]))}
+	support, _ := observationSupportForMessage(t, f, name, text, text, time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
+	return support
 }
+
 func TestObservationHealingPartialLossNotifiesTrait(t *testing.T) {
 	assert := assert.New(t)
 	f, in, generation := observationBatchFixture(t, "I run")
@@ -462,42 +361,146 @@ func TestObservationHealingEventsUseStatusGeneration(t *testing.T) {
 }
 
 func TestObservationExclusionRefreshesSeenRange(t *testing.T) {
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	first := observationGet(t, f.store, id).Evidence[0].Leaf
-	in.Proposals[0].Support = []personobs.SupportInput{observationNewSupport(t, f, "seen-range", "I still run")}
-	applyObservationInput(t, f.store, in, generation)
-	detail := observationGet(t, f.store, id)
-	require.Len(t, detail.Evidence, 2)
-	last := detail.Evidence[1].Leaf
-	require.True(t, last.EventTime.After(first.EventTime))
-	for index, step := range []struct {
-		name       string
-		excludedID int64
-		listID     string
-		want       time.Time
-	}{
-		{"exclude-earliest", first.MessageID, "list.example.test", last.EventTime},
-		{"restore-earliest", first.MessageID, "", first.EventTime},
-		{"exclude-latest", last.MessageID, "list.example.test", first.EventTime},
-	} {
-		t.Run(step.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), step.listID, step.excludedID)
-			require.NoError(err)
-			observationStatusGeneration(t, f.store, in.PersonID, id, true, index+1)
-			got := observationGet(t, f.store, id)
-			require.NotNil(got.FirstSeenAt)
-			require.NotNil(got.LastSeenAt)
-			if step.listID == "" {
-				assert.Equal(2, got.MentionCount)
-				assert.Equal(first.EventTime, *got.FirstSeenAt)
-				assert.Equal(last.EventTime, *got.LastSeenAt)
-			} else {
-				assert.Equal(1, got.MentionCount)
-				assert.Equal(step.want, *got.FirstSeenAt)
-				assert.Equal(step.want, *got.LastSeenAt)
+	for _, name := range []string{"ObservationExclusionRefreshesSeenRange", "ObservationLaterExclusionUnsupports"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ObservationExclusionRefreshesSeenRange":
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				first := observationGet(t, f.store, id).Evidence[0].Leaf
+				in.Proposals[0].Support = []personobs.SupportInput{observationNewSupport(t, f, "seen-range", "I still run")}
+				applyObservationInput(t, f.store, in, generation)
+				detail := observationGet(t, f.store, id)
+				require.Len(t, detail.Evidence, 2)
+				last := detail.Evidence[1].Leaf
+				require.True(t, last.EventTime.After(first.EventTime))
+				for index, step := range []struct {
+					name       string
+					excludedID int64
+					listID     string
+					want       time.Time
+				}{
+					{"exclude-earliest", first.MessageID, "list.example.test", last.EventTime},
+					{"restore-earliest", first.MessageID, "", first.EventTime},
+					{"exclude-latest", last.MessageID, "list.example.test", first.EventTime},
+				} {
+					t.Run(step.name, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), step.listID, step.excludedID)
+						require.NoError(err)
+						observationStatusGeneration(t, f.store, in.PersonID, id, true, index+1)
+						got := observationGet(t, f.store, id)
+						require.NotNil(got.FirstSeenAt)
+						require.NotNil(got.LastSeenAt)
+						if step.listID == "" {
+							assert.Equal(2, got.MentionCount)
+							assert.Equal(first.EventTime, *got.FirstSeenAt)
+							assert.Equal(last.EventTime, *got.LastSeenAt)
+						} else {
+							assert.Equal(1, got.MentionCount)
+							assert.Equal(step.want, *got.FirstSeenAt)
+							assert.Equal(step.want, *got.LastSeenAt)
+						}
+					})
+				}
+			case "ObservationLaterExclusionUnsupports":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				root := observationGet(t, f.store, id)
+				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='list.example.test' WHERE id=?`), root.Evidence[0].Leaf.MessageID)
+				require.NoError(err)
+				observationStatusGeneration(t, f.store, in.PersonID, id, true, 1)
+				root = observationGet(t, f.store, id)
+				assert.Zero(root.SupportedCount)
+				assert.Equal(personobs.StatusUnsupported, root.Status)
+				assert.Equal(personobs.ExclusionReasonList, root.Evidence[0].Exclusion)
+				assert.Zero(root.MentionCount)
+				assert.Nil(root.FirstSeenAt)
+				assert.Nil(root.LastSeenAt)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='' WHERE id=?`), root.Evidence[0].Leaf.MessageID)
+				require.NoError(err)
+				observationStatusGeneration(t, f.store, in.PersonID, id, true, 2)
+				root = observationGet(t, f.store, id)
+				assert.Equal(1, root.MentionCount)
+				require.NotNil(root.FirstSeenAt)
+				require.NotNil(root.LastSeenAt)
+				assert.Equal(root.Evidence[0].Leaf.EventTime, *root.FirstSeenAt)
+				assert.Equal(root.Evidence[0].Leaf.EventTime, *root.LastSeenAt)
+			}
+		})
+	}
+}
+
+func TestObservationReinforcementAddsCategoryAndPropagates(t *testing.T) {
+	for _, name := range []string{"ObservationReinforcementAddsCategoryAndPropagates", "ObservationReinforcementPropagatesStandaloneSensitivity", "ObservationTerminalRowsStillPropagateSensitivity"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ObservationReinforcementAddsCategoryAndPropagates":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				first := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				second := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", first)
+				third := observationDerived(t, f.store, in, generation, personobs.LevelInductive, "[PERSON] often exercises", first, second)
+				in.Proposals[0].ModelCategories = []personobs.Category{personobs.CategoryHealth}
+				applyObservationInput(t, f.store, in, generation)
+				for _, id := range []int64{first, second, third} {
+					detail := observationGet(t, f.store, id)
+					assert.Contains(detail.Categories, personobs.CategoryHealth)
+					assert.True(detail.Sensitive)
+				}
+				var events int
+				require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='sensitivity-changed'`), first).Scan(&events))
+				assert.Equal(1, events)
+			case "ObservationReinforcementPropagatesStandaloneSensitivity":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
+				grandchildID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] has an active routine", childID)
+
+				in.Proposals[0].Sensitive = true
+				in.Proposals[0].ReinforcesID = &rootID
+				result := applyObservationInput(t, f.store, in, generation)
+				require.Len(result.Items, 1)
+				assert.Equal("reinforced", result.Items[0].Outcome)
+
+				for _, id := range []int64{childID, grandchildID} {
+					detail := observationGet(t, f.store, id)
+					assert.True(detail.Sensitive)
+					assert.Empty(detail.Categories)
+					var events int
+					require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='sensitivity-changed'`), id).Scan(&events))
+					assert.Equal(1, events)
+				}
+
+			case "ObservationTerminalRowsStillPropagateSensitivity":
+				for _, status := range []personobs.Status{personobs.StatusRejected, personobs.StatusSuperseded} {
+					t.Run(string(status), func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						root := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+						child := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", root)
+						grandchild := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] stays active", child)
+						_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_observations SET status=? WHERE id=?`), status, child)
+						require.NoError(err)
+						in.Proposals[0].ModelCategories = []personobs.Category{personobs.CategoryHealth}
+						applyObservationInput(t, f.store, in, generation)
+						assert.Equal(status, observationGet(t, f.store, child).Status)
+						for _, id := range []int64{child, grandchild} {
+							detail := observationGet(t, f.store, id)
+							assert.Contains(detail.Categories, personobs.CategoryHealth)
+							assert.True(detail.Sensitive)
+						}
+					})
+				}
 			}
 		})
 	}

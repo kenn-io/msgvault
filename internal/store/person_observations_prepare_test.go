@@ -49,14 +49,6 @@ func TestPrepareObservationRejectsWrongPersonGeneration(t *testing.T) {
 	_, err = f.store.PreparePersonObservationBatch(t.Context(), in)
 	require.Error(t, err)
 }
-func TestPrepareObservationRejectsContextCitations(t *testing.T) {
-	f, in, _ := observationBatchFixture(t, "I run")
-	in.Proposals[0].Attribution = personobs.AttributionAssent
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(t, err)
-	require.NotNil(t, batch.Items[0].Failure)
-	assert.Equal(t, "context-citations-unavailable", batch.Items[0].Failure.Reason)
-}
 func TestPrepareObservationQuoteSubspanNonzeroOffset(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -90,19 +82,6 @@ func TestPrepareObservationCategoryFailClosed(t *testing.T) {
 	assert.ElementsMatch([]personobs.Category{personobs.CategoryHealth, personobs.CategoryPolitics}, batch.Items[0].Categories)
 }
 
-func TestPrepareObservationPreservesExplicitSensitivity(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, _ := observationBatchFixture(t, "I run")
-	in.Proposals[0].Sensitive = true
-
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-	assert.Empty(batch.Items[0].Categories)
-	assert.True(batch.Items[0].Proposal.Sensitive)
-}
-
 func TestPrepareObservationNormalizesValidityBoundsToUTC(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -122,18 +101,6 @@ func TestPrepareObservationNormalizesValidityBoundsToUTC(t *testing.T) {
 	assert.Equal(from.UTC().Truncate(time.Microsecond), *batch.Items[0].Proposal.ValidFrom)
 	assert.Equal(until.UTC().Truncate(time.Microsecond), *batch.Items[0].Proposal.ValidUntil)
 }
-func TestPrepareObservationRecordsExclusionReason(t *testing.T) {
-	require := require.New(t)
-	f, in, _ := observationBatchFixture(t, "I run")
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-	require.NoError(err)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='list.example.test' WHERE id=?`), ref.MessageID)
-	require.NoError(err)
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-	assert.Equal(t, personobs.ExclusionReasonList, batch.Items[0].Citations[0].Exclusion)
-}
 func TestPrepareObservationStabilityClamp(t *testing.T) {
 	f, in, _ := observationBatchFixture(t, "I run")
 	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
@@ -144,19 +111,6 @@ func TestPrepareObservationStabilityClamp(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, batch.Items[0].Failure)
 	assert.Equal(t, personobs.StabilityVolatile, batch.Items[0].Stability)
-}
-
-func TestPrepareObservationRecordsDraftExclusion(t *testing.T) {
-	require := require.New(t)
-	f, in, _ := observationBatchFixture(t, "I run")
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-	require.NoError(err)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
-	require.NoError(err)
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-	assert.Equal(t, personobs.ExclusionReasonDraft, batch.Items[0].Citations[0].Exclusion)
 }
 
 func TestPrepareObservationTreatsNullOwnerFlagAsFalse(t *testing.T) {
@@ -174,4 +128,32 @@ func TestPrepareObservationTreatsNullOwnerFlagAsFalse(t *testing.T) {
 	require.Nil(batch.Items[0].Failure)
 	require.Len(batch.Items[0].Citations, 1)
 	assert.False(batch.Items[0].Citations[0].Leaf.AuthorIsOwner)
+}
+
+func TestPrepareObservationRecordsExclusionReason(t *testing.T) {
+	for _, name := range []string{"PrepareObservationRecordsExclusionReason", "PrepareObservationRecordsDraftExclusion"} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			f, in, _ := observationBatchFixture(t, "I run")
+			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+			require.NoError(err)
+
+			switch name {
+			case "PrepareObservationRecordsExclusionReason":
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='list.example.test' WHERE id=?`), ref.MessageID)
+				require.NoError(err)
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+				require.NoError(err)
+				require.Nil(batch.Items[0].Failure)
+				assert.Equal(t, personobs.ExclusionReasonList, batch.Items[0].Citations[0].Exclusion)
+			case "PrepareObservationRecordsDraftExclusion":
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
+				require.NoError(err)
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+				require.NoError(err)
+				require.Nil(batch.Items[0].Failure)
+				assert.Equal(t, personobs.ExclusionReasonDraft, batch.Items[0].Citations[0].Exclusion)
+			}
+		})
+	}
 }

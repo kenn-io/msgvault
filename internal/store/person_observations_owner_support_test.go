@@ -21,17 +21,3 @@ func TestObservationClearConfirmationRechecksWithdrawnSupport(t *testing.T) {
 		})
 	}
 }
-
-func TestAddOwnerObservationAdoptionRetainsCitationCounts(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	require.Equal(1, observationGet(t, f.store, id).MentionCount)
-	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content, Actor: "owner"})
-	require.NoError(err)
-	assert.Equal(1, row.MentionCount)
-	assert.NotNil(row.FirstSeenAt)
-	assert.NotNil(row.LastSeenAt)
-	assert.Equal(1, row.SupportedCount)
-}

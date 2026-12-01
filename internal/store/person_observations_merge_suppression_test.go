@@ -87,7 +87,7 @@ func TestObservationSplitRestoresAbsorbedSuppressionAfterEarlierMergeSplit(t *te
 
 	mergeAlice := mergePerson(in.PersonID, "observation-merge-alice")
 	mergeThird := mergePerson(third.ID, "observation-merge-third")
-	require.NoError(f.store.RejectObservationForTest(t.Context(), observation))
+	observationDecide(t, f.store, observation, personobs.DecisionActionReject)
 	_ = splitPerson(mergeAlice, f.aliceID, "observation-split-alice")
 	require.NotEmpty(third.ParticipantIDs)
 	thirdID := splitPerson(mergeThird, third.ParticipantIDs[0], "observation-split-third")

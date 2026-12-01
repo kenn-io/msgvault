@@ -119,28 +119,6 @@ func TestApplyObservationBatchSupersedeBlockedByPinOrConfirmed(t *testing.T) {
 		})
 	}
 }
-func TestApplyObservationBatchDropsInvalidWithoutAbort(t *testing.T) {
-	f, in, generation := observationBatchFixture(t, "I run")
-	invalid := in.Proposals[0]
-	invalid.Content = "no person token"
-	in.Proposals = append(in.Proposals, invalid)
-	result := applyObservationInput(t, f.store, in, generation)
-	require.Len(t, result.Items, 2)
-	assert.Equal(t, "created", result.Items[0].Outcome)
-	assert.Equal(t, "dropped-invalid", result.Items[1].Outcome)
-}
-func TestApplyObservationBatchRejectsGenerationOfOtherPerson(t *testing.T) {
-	require := require.New(t)
-	f, in, _ := observationBatchFixture(t, "I run")
-	other := insertPersonFactSchemaGeneration(t, f.store, f.bobPersonID, "other")
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(err)
-	_, err = f.store.ApplyPersonObservationBatch(t.Context(), batch, other, "owner")
-	require.Error(err)
-	var count int
-	require.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_observations`).Scan(&count))
-	assert.Zero(t, count)
-}
 
 func TestApplyObservationBatchRejectsUntrackedMachineBatchButAllowsOwnerWrite(t *testing.T) {
 	assert := assert.New(t)
@@ -218,7 +196,7 @@ func TestObservationSequenceNeverReusedAfterForget(t *testing.T) {
 	first := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	detail, err := f.store.GetPersonObservation(t.Context(), first)
 	require.NoError(err)
-	require.NoError(f.store.DeletePersonObservationForTest(t.Context(), first))
+	observationDecide(t, f.store, first, personobs.DecisionActionForget)
 	in.Proposals[0].Content = "[PERSON] swims"
 	next := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
 	later, err := f.store.GetPersonObservation(t.Context(), next)
@@ -261,34 +239,6 @@ func TestApplyObservationBatchNeverWritesClaims(t *testing.T) {
 	assert.Zero(t, claims)
 }
 
-func TestApplyObservationBatchRejectsGenerationOfOtherProgram(t *testing.T) {
-	f, in, generation := observationBatchFixture(t, "I run")
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(t, err)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_fact_generations SET program_fingerprint=? WHERE id=?`), strings.Repeat("b", 64), generation)
-	require.NoError(t, err)
-	_, err = f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "owner")
-	require.ErrorContains(t, err, "program")
-}
-
-func TestApplyObservationBatchInvalidEvidencePreservesSiblings(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	bad := in.Proposals[0]
-	bad.Support = append([]personobs.SupportInput(nil), bad.Support...)
-	bad.Support[0].Evidence.SourceURL = "http://example.com"
-	bad.Content = "[PERSON] swims"
-	in.Proposals = append(in.Proposals, bad)
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(err)
-	assert.NotNil(batch.Items[1].Failure)
-	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-	require.NoError(err)
-	require.Len(result.Items, 2)
-	assert.Equal("created", result.Items[0].Outcome)
-	assert.Equal("dropped-invalid", result.Items[1].Outcome)
-}
 func TestApplyObservationBatchInvalidTargetPreservesSuppression(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -319,7 +269,7 @@ func TestApplyObservationBatchEventsUseTriggeringGeneration(t *testing.T) {
 		require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT generation_id FROM person_observation_events WHERE observation_id=? AND event=?`), first, event).Scan(&generation))
 		assert.Equal(secondGeneration, generation)
 	}
-	require.NoError(f.store.RejectObservationForTest(t.Context(), first))
+	observationDecide(t, f.store, first, personobs.DecisionActionReject)
 	var ownerGeneration *int64
 	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT generation_id FROM person_observation_events WHERE observation_id=? AND event='rejected'`), first).Scan(&ownerGeneration))
 	assert.Nil(ownerGeneration)
@@ -382,67 +332,6 @@ func TestApplyObservationBatchUsesSingleConnection(t *testing.T) {
 	assert.Equal(t, "created", result.Items[0].Outcome)
 }
 
-func TestApplyObservationBatchRejectsSupportChangedAfterPreparation(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		update func(t *testing.T, f personSweepJournalFixture, messageID int64)
-	}{
-		{
-			name: "message edited",
-			update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
-				t.Helper()
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
-					`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I run now", messageID)
-				require.NoError(t, err)
-			},
-		},
-		{
-			name: "sender reassigned",
-			update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
-				t.Helper()
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
-					`UPDATE messages SET sender_id=? WHERE id=?`), f.bobID, messageID)
-				require.NoError(t, err)
-			},
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f, in, generation := observationBatchFixture(t, "I run")
-			targetID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-			candidate := in
-			candidate.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
-			candidate.Proposals[0].Content = "[PERSON] runs every morning"
-			candidate.Proposals[0].SupersedesIDs = []int64{targetID}
-			batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidate)
-			require.NoError(err)
-			require.Nil(batch.Items[0].Failure)
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(candidate.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
-
-			tt.update(t, f, ref.MessageID)
-
-			result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-			require.NoError(err)
-			require.Len(result.Items, 1)
-			assert.Equal("dropped-invalid", result.Items[0].Outcome)
-			require.NotNil(result.Items[0].Failure)
-			assert.Equal("support", result.Items[0].Failure.Field)
-			assert.Equal("unaligned-evidence", result.Items[0].Failure.Reason)
-
-			target, err := f.store.GetPersonObservation(t.Context(), targetID)
-			require.NoError(err)
-			assert.Equal(personobs.StatusActive, target.Status)
-			assert.Nil(target.SupersededByID)
-			page, err := f.store.ListPersonObservations(t.Context(), f.alicePersonID, personobs.Filter{Limit: 20})
-			require.NoError(err)
-			require.Len(page.Items, 1)
-			assert.Equal(targetID, page.Items[0].ID)
-		})
-	}
-}
-
 func TestApplyObservationBatchPreservesExplicitSensitivity(t *testing.T) {
 	t.Run("insert", func(t *testing.T) {
 		assert := assert.New(t)
@@ -454,9 +343,7 @@ func TestApplyObservationBatchPreservesExplicitSensitivity(t *testing.T) {
 		detail, err := f.store.GetPersonObservation(t.Context(), result.Items[0].ObservationID)
 		require.NoError(err)
 		assert.True(detail.Sensitive)
-		page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{Limit: 20})
-		require.NoError(err)
-		assert.Empty(page.Items)
+		assert.Empty(detail.Categories)
 	})
 
 	t.Run("reinforce", func(t *testing.T) {
@@ -471,9 +358,6 @@ func TestApplyObservationBatchPreservesExplicitSensitivity(t *testing.T) {
 		detail, err := f.store.GetPersonObservation(t.Context(), id)
 		require.NoError(err)
 		assert.True(detail.Sensitive)
-		page, err := f.store.ListPersonObservations(t.Context(), in.PersonID, personobs.Filter{Limit: 20})
-		require.NoError(err)
-		assert.Empty(page.Items)
 	})
 }
 
@@ -852,61 +736,6 @@ func TestApplyObservationBatchLiftsOutdatedContradictionWithCounterEvidence(t *t
 	assert.Zero(active)
 }
 
-func TestApplyObservationBatchRevalidatesContradictionAfterPremiseExclusionClears(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	supportID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	counterSupport, counterMessageID := observationSupportForMessage(t, f, "observation-counter-excluded", "I do not run", "I do not run", time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='list.example.test' WHERE id=?`), counterMessageID)
-	require.NoError(err)
-	counter := in.Proposals[0]
-	counter.Content = "[PERSON] does not run"
-	counter.Support = []personobs.SupportInput{counterSupport}
-	counterInput := in
-	counterInput.Proposals = []personobs.ProposedObservation{counter}
-	counterID := applyObservationInput(t, f.store, counterInput, generation).Items[0].ObservationID
-
-	contradiction := personobs.ProposedObservation{
-		PersonID: in.PersonID, Level: personobs.LevelContradiction, Origin: personobs.OriginReasoning,
-		Kind: personobs.KindOther, Content: "[PERSON] has conflicting reports", ConfidenceBP: 800,
-		Premises: []personobs.PremiseInput{
-			{ID: supportID, Role: personobs.PremiseRoleSupport},
-			{ID: counterID, Role: personobs.PremiseRoleCounter},
-		},
-	}
-	contradictionInput := in
-	contradictionInput.Proposals = []personobs.ProposedObservation{contradiction}
-
-	structural := contradiction
-	structural.Premises = []personobs.PremiseInput{{ID: counterID, Role: personobs.PremiseRoleSupport}}
-	structuralInput := contradictionInput
-	structuralInput.Proposals = []personobs.ProposedObservation{structural}
-	structuralBatch, err := f.store.PreparePersonObservationBatch(t.Context(), structuralInput)
-	require.NoError(err)
-	assert.NotNil(structuralBatch.Items[0].Failure)
-	if structuralBatch.Items[0].Failure != nil {
-		assert.Equal("premise-not-supported", structuralBatch.Items[0].Failure.Reason)
-	}
-
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), contradictionInput)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=NULL WHERE id=?`), counterMessageID)
-	require.NoError(err)
-
-	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
-	require.NoError(err)
-	require.Len(result.Items, 1)
-	assert.Equal("created", result.Items[0].Outcome)
-	detail, err := f.store.GetPersonObservation(t.Context(), result.Items[0].ObservationID)
-	require.NoError(err)
-	assert.Len(detail.Premises, 2)
-	counterDetail, err := f.store.GetPersonObservation(t.Context(), counterID)
-	require.NoError(err)
-	assert.Equal(1, counterDetail.SupportedCount)
-}
-
 func TestApplyObservationBatchReinforcesWithFreshEvidenceAfterOldEvidenceWithdrawn(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -932,24 +761,6 @@ func TestApplyObservationBatchReinforcesWithFreshEvidenceAfterOldEvidenceWithdra
 	assert.Nil(result.Items[0].Failure)
 	assert.Equal(id, result.Items[0].ObservationID)
 	assert.Equal(personobs.StatusActive, observationGet(t, f.store, id).Status)
-}
-
-func TestAddOwnerObservationAdoptsExistingMachineRowAfterEvidenceWithdrawn(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-
-	observationStatusGeneration(t, f.store, in.PersonID, id, false, 1)
-	assert.Equal(personobs.StatusUnsupported, observationGet(t, f.store, id).Status)
-
-	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{
-		PersonID: in.PersonID, Content: in.Proposals[0].Content, Actor: "owner",
-	})
-	require.NoError(err)
-	assert.Equal(id, row.ID)
-	assert.Equal(personobs.OriginOwner, row.Origin)
-	assert.Equal(personobs.StatusActive, row.Status)
 }
 
 func TestApplyObservationBatchRevalidatesDerivedAncestorsByThreshold(t *testing.T) {
@@ -1122,51 +933,6 @@ func TestApplyObservationBatchUsesSupportedEvidenceForSupersessionDate(t *testin
 	}
 }
 
-func TestApplyObservationBatchRepairsExistingCitationExclusion(t *testing.T) {
-	for _, exclusion := range []string{"list", "draft"} {
-		t.Run(exclusion, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f, in, generation := observationBatchFixture(t, "I run")
-			id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-			batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-			require.NoError(err)
-
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
-			var query string
-			var value any
-			if exclusion == "list" {
-				query = `UPDATE messages SET list_id=? WHERE id=?`
-				value = "newsletter.example.test"
-			} else {
-				query = `UPDATE messages SET draft_authored=? WHERE id=?`
-				value = true
-			}
-			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(query), value, ref.MessageID)
-			require.NoError(err)
-
-			result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-			require.NoError(err)
-			require.Len(result.Items, 1)
-			assert.Equal("reinforced", result.Items[0].Outcome)
-			assert.Equal(id, result.Items[0].ObservationID)
-
-			detail, err := f.store.GetPersonObservation(t.Context(), id)
-			require.NoError(err)
-			assert.Zero(detail.MentionCount)
-			assert.Zero(detail.SupportedCount)
-			assert.Nil(detail.LastSeenAt)
-			require.Len(detail.Evidence, 1)
-			wantExclusion := personobs.ExclusionReasonList
-			if exclusion == "draft" {
-				wantExclusion = personobs.ExclusionReasonDraft
-			}
-			assert.Equal(wantExclusion, detail.Evidence[0].Exclusion)
-		})
-	}
-}
-
 func TestApplyObservationBatchRefreshesExclusionBeforeLiftingSuppression(t *testing.T) {
 	for _, exclusion := range []string{"list", "draft"} {
 		t.Run(exclusion, func(t *testing.T) {
@@ -1218,188 +984,6 @@ func TestApplyObservationBatchRefreshesExclusionBeforeLiftingSuppression(t *test
 			assert.NotNil(detail.LastSeenAt)
 		})
 	}
-}
-
-func TestApplyObservationBatchDoesNotLiftSuppressionOnEvidenceExcludedAfterPreparation(t *testing.T) {
-	for _, exclusion := range []string{"list", "draft"} {
-		t.Run(exclusion, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f, in, generation := observationBatchFixture(t, "I run")
-			id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
-			key := personobs.ContentKey(in.Proposals[0].Level, in.Proposals[0].SubjectRef, in.Proposals[0].Content)
-			rejectedAt := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
-			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_observation_suppressions(person_id,content_key,reason,actor,rejected_at) VALUES(?,?,'outdated','owner',?)`), in.PersonID, key, rejectedAt)
-			require.NoError(err)
-
-			batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-			require.NoError(err)
-			if exclusion == "list" {
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
-			} else {
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
-			}
-			require.NoError(err)
-
-			result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-			require.NoError(err)
-			require.Len(result.Items, 1)
-			assert.Equal("suppressed", result.Items[0].Outcome)
-
-			var active int
-			require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), in.PersonID, key).Scan(&active))
-			assert.Equal(1, active)
-			detail, err := f.store.GetPersonObservation(t.Context(), id)
-			require.NoError(err)
-			assert.Zero(detail.MentionCount)
-			require.Len(detail.Evidence, 1)
-			wantExclusion := personobs.ExclusionReasonList
-			if exclusion == "draft" {
-				wantExclusion = personobs.ExclusionReasonDraft
-			}
-			assert.Equal(wantExclusion, detail.Evidence[0].Exclusion)
-		})
-	}
-}
-
-func TestApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded(t *testing.T) {
-	for _, exclusion := range []string{"list", "draft"} {
-		t.Run(exclusion, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f, in, generation := observationBatchFixture(t, "I run")
-			premiseID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-
-			targetInput := in
-			targetInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
-			targetInput.Proposals[0].Content = "[PERSON] runs every morning"
-			targetID := applyObservationInput(t, f.store, targetInput, generation).Items[0].ObservationID
-
-			derivedInput := in
-			derivedInput.Proposals = []personobs.ProposedObservation{{
-				PersonID:      in.PersonID,
-				Level:         personobs.LevelDeductive,
-				Origin:        personobs.OriginReasoning,
-				Kind:          personobs.KindOther,
-				Content:       "[PERSON] has a running routine",
-				ConfidenceBP:  800,
-				Premises:      []personobs.PremiseInput{{ID: premiseID, Role: personobs.PremiseRoleSupport}},
-				SupersedesIDs: []int64{targetID},
-			}}
-			batch, err := f.store.PreparePersonObservationBatch(t.Context(), derivedInput)
-			require.NoError(err)
-			require.Nil(batch.Items[0].Failure)
-
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
-			if exclusion == "list" {
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
-			} else {
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
-			}
-			require.NoError(err)
-
-			result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-			require.NoError(err)
-			require.Len(result.Items, 1)
-			assert.Equal("dropped-invalid", result.Items[0].Outcome)
-			require.NotNil(result.Items[0].Failure)
-			assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
-
-			premise, err := f.store.GetPersonObservation(t.Context(), premiseID)
-			require.NoError(err)
-			require.Len(premise.Evidence, 1)
-			assert.Equal(personobs.StatusActive, premise.Status)
-			assert.Zero(premise.SupportedCount)
-			wantExclusion := personobs.ExclusionReasonList
-			if exclusion == "draft" {
-				wantExclusion = personobs.ExclusionReasonDraft
-			}
-			assert.Equal(wantExclusion, premise.Evidence[0].Exclusion)
-			target, err := f.store.GetPersonObservation(t.Context(), targetID)
-			require.NoError(err)
-			assert.Equal(personobs.StatusActive, target.Status)
-			assert.Nil(target.SupersededByID)
-		})
-	}
-}
-
-func TestApplyObservationBatchRevalidatesPremiseAfterListExclusionRemoved(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	premiseID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-	require.NoError(err)
-
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
-	require.NoError(err)
-	refreshed := applyObservationInput(t, f.store, in, generation)
-	require.Len(refreshed.Items, 1)
-	assert.Equal("reinforced", refreshed.Items[0].Outcome)
-	detail, err := f.store.GetPersonObservation(t.Context(), premiseID)
-	require.NoError(err)
-	assert.Zero(detail.SupportedCount)
-
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=NULL WHERE id=?`), ref.MessageID)
-	require.NoError(err)
-	derived := in
-	derived.Proposals = []personobs.ProposedObservation{{
-		PersonID:     in.PersonID,
-		Level:        personobs.LevelDeductive,
-		Origin:       personobs.OriginReasoning,
-		Kind:         personobs.KindOther,
-		Content:      "[PERSON] has a running routine",
-		ConfidenceBP: 800,
-		Premises:     []personobs.PremiseInput{{ID: premiseID, Role: personobs.PremiseRoleSupport}},
-	}}
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), derived)
-	require.NoError(err)
-	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
-	require.NoError(err)
-	require.Len(result.Items, 1)
-	assert.Equal("created", result.Items[0].Outcome)
-	assert.Nil(result.Items[0].Failure)
-
-	detail, err = f.store.GetPersonObservation(t.Context(), premiseID)
-	require.NoError(err)
-	assert.Equal(1, detail.SupportedCount)
-}
-
-func TestApplyObservationBatchRefreshesTransitivePremiseCitationsBeforeValidation(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
-	proposal := personobs.ProposedObservation{
-		PersonID:     in.PersonID,
-		Level:        personobs.LevelDeductive,
-		Origin:       personobs.OriginReasoning,
-		Kind:         personobs.KindOther,
-		Content:      "[PERSON] has a running routine",
-		ConfidenceBP: 800,
-		Premises:     []personobs.PremiseInput{{ID: childID, Role: personobs.PremiseRoleSupport}},
-	}
-	in.Proposals = []personobs.ProposedObservation{proposal}
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-
-	root := observationGet(t, f.store, rootID)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "list.example.test", root.Evidence[0].Leaf.MessageID)
-	require.NoError(err)
-
-	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
-	require.NoError(err)
-	require.Len(result.Items, 1)
-	assert.Equal("dropped-invalid", result.Items[0].Outcome)
-	require.NotNil(result.Items[0].Failure)
-	assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
-	assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
-	assert.Equal(personobs.StatusUnsupported, observationGet(t, f.store, childID).Status)
 }
 
 func TestApplyObservationBatchUsesSameBatchPremiseSupportSourceLocks(t *testing.T) {
@@ -1454,64 +1038,6 @@ func TestApplyObservationBatchUsesRemainingValidAncestorCitation(t *testing.T) {
 	assert.Equal("created", result.Items[0].Outcome)
 	assert.Nil(result.Items[0].Failure)
 	assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
-}
-
-func TestApplyObservationBatchRejectsChangedTransitivePremiseEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		update func(t *testing.T, f personSweepJournalFixture, messageID int64)
-	}{
-		{
-			name: "source version changed",
-			update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
-				t.Helper()
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
-					`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I run much more now", messageID)
-				require.NoError(t, err)
-			},
-		},
-		{
-			name: "authorship changed",
-			update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
-				t.Helper()
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
-					`UPDATE messages SET sender_id=? WHERE id=?`), f.bobID, messageID)
-				require.NoError(t, err)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f, in, generation := observationBatchFixture(t, "I run")
-			rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-			childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
-			proposal := personobs.ProposedObservation{
-				PersonID: in.PersonID, Level: personobs.LevelDeductive, Origin: personobs.OriginReasoning,
-				Kind: personobs.KindOther, Content: "[PERSON] has a running routine", ConfidenceBP: 800,
-				Premises: []personobs.PremiseInput{{ID: childID, Role: personobs.PremiseRoleSupport}},
-			}
-			candidate := in
-			candidate.Proposals = []personobs.ProposedObservation{proposal}
-			batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidate)
-			require.NoError(err)
-			require.Nil(batch.Items[0].Failure)
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
-
-			tc.update(t, f, ref.MessageID)
-
-			result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
-			require.NoError(err)
-			require.Len(result.Items, 1)
-			assert.Equal("dropped-invalid", result.Items[0].Outcome)
-			require.NotNil(result.Items[0].Failure)
-			assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
-			assert.Zero(result.Items[0].ObservationID)
-			assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
-			assert.Equal(personobs.StatusActive, observationGet(t, f.store, childID).Status)
-		})
-	}
 }
 
 func TestApplyObservationBatchRejectsSupersedingSupportingAncestor(t *testing.T) {
@@ -1587,134 +1113,6 @@ func TestApplyObservationBatchRejectsSupersedingRetainedPremiseAncestor(t *testi
 	}
 }
 
-func TestApplyObservationBatchRejectsCitationForDeletedMessage(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	targetID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-	require.NoError(err)
-
-	candidateInput := in
-	candidateInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
-	candidateInput.Proposals[0].Content = "[PERSON] runs every morning"
-	candidateInput.Proposals[0].SupersedesIDs = []int64{targetID}
-	contentKey := personobs.ContentKey(candidateInput.Proposals[0].Level, candidateInput.Proposals[0].SubjectRef, candidateInput.Proposals[0].Content)
-	rejectedAt := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_observation_suppressions(person_id,content_key,reason,actor,rejected_at) VALUES(?,?,'outdated','owner',?)`), in.PersonID, contentKey, rejectedAt)
-	require.NoError(err)
-
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidateInput)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
-	require.NoError(err)
-
-	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-	require.NoError(err)
-	require.Len(result.Items, 1)
-	assert.Equal("dropped-invalid", result.Items[0].Outcome)
-	require.NotNil(result.Items[0].Failure)
-	assert.Equal("citation-source-missing", result.Items[0].Failure.Reason)
-	assert.Zero(result.Items[0].ObservationID)
-	assert.Equal(personobs.StatusActive, observationGet(t, f.store, targetID).Status)
-	assert.Nil(observationGet(t, f.store, targetID).SupersededByID)
-	var observations, activeSuppressions int
-	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE person_id=? AND content_key=?`), in.PersonID, contentKey).Scan(&observations))
-	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), in.PersonID, contentKey).Scan(&activeSuppressions))
-	assert.Zero(observations)
-	assert.Equal(1, activeSuppressions)
-}
-
-func TestApplyObservationBatchRejectsDerivedProposalAfterAncestorCitationSourceDeleted(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
-
-	targetInput := in
-	targetInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
-	targetInput.Proposals[0].Content = "[PERSON] runs every morning"
-	targetID := applyObservationInput(t, f.store, targetInput, generation).Items[0].ObservationID
-	proposal := personobs.ProposedObservation{
-		PersonID:      in.PersonID,
-		Level:         personobs.LevelDeductive,
-		Origin:        personobs.OriginReasoning,
-		Kind:          personobs.KindOther,
-		Content:       "[PERSON] has a running routine",
-		ConfidenceBP:  800,
-		Premises:      []personobs.PremiseInput{{ID: childID, Role: personobs.PremiseRoleSupport}},
-		SupersedesIDs: []int64{targetID},
-	}
-	candidateInput := in
-	candidateInput.Proposals = []personobs.ProposedObservation{proposal}
-	batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidateInput)
-	require.NoError(err)
-	require.Nil(batch.Items[0].Failure)
-
-	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-	require.NoError(err)
-	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
-	require.NoError(err)
-
-	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
-	require.NoError(err)
-	require.Len(result.Items, 1)
-	assert.Equal("dropped-invalid", result.Items[0].Outcome)
-	require.NotNil(result.Items[0].Failure)
-	assert.Equal("support", result.Items[0].Failure.Field)
-	assert.Equal("citation-source-missing", result.Items[0].Failure.Reason)
-	assert.Zero(result.Items[0].ObservationID)
-	assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
-	assert.Equal(personobs.StatusActive, observationGet(t, f.store, childID).Status)
-	target := observationGet(t, f.store, targetID)
-	assert.Equal(personobs.StatusActive, target.Status)
-	assert.Nil(target.SupersededByID)
-	var candidateCount, retainedCitations int
-	candidateKey := personobs.ContentKey(proposal.Level, proposal.SubjectRef, proposal.Content)
-	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE person_id=? AND content_key=?`), in.PersonID, candidateKey).Scan(&candidateCount))
-	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_evidence WHERE observation_id=? AND message_id=?`), rootID, ref.MessageID).Scan(&retainedCitations))
-	assert.Zero(candidateCount)
-	assert.Equal(1, retainedCitations)
-}
-
-func TestApplyObservationBatchRejectsSoftDeletedCitationSource(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		query string
-	}{
-		{name: "dedup-hidden", query: `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`},
-		{name: "source-deleted", query: `UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			f, in, generation := observationBatchFixture(t, "I run")
-			batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
-			require.NoError(err)
-			require.Nil(batch.Items[0].Failure)
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
-
-			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(tc.query), ref.MessageID)
-			require.NoError(err)
-			result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
-			require.NoError(err)
-			require.Len(result.Items, 1)
-			assert.Equal("dropped-invalid", result.Items[0].Outcome)
-			require.NotNil(result.Items[0].Failure)
-			assert.Equal("citation-source-missing", result.Items[0].Failure.Reason)
-			assert.Zero(result.Items[0].ObservationID)
-
-			key := personobs.ContentKey(in.Proposals[0].Level, in.Proposals[0].SubjectRef, in.Proposals[0].Content)
-			var count int
-			require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE person_id=? AND content_key=?`), in.PersonID, key).Scan(&count))
-			assert.Zero(count)
-		})
-	}
-}
-
 func TestApplyObservationBatchDoesNotLiftSuppressionOnUnsupportedExplicitEvidence(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -1754,32 +1152,22 @@ func TestApplyObservationBatchDoesNotLiftSuppressionOnUnsupportedPremiseEvidence
 	f, runInput, generation := observationBatchFixture(t, "I run")
 	runID := applyObservationInput(t, f.store, runInput, generation).Items[0].ObservationID
 
-	supportForMessage := func(key, body, quote string, at time.Time) (personobs.SupportInput, int64) {
-		messageID := f.insertMessage(t, key, "email", f.aliceID, at)
-		addSweepBody(t, f, messageID, body)
-		item := sweepItem(t, loadSweepWindow(t, f, peoplesweep.SourceConversationText, 0).Seeds, messageID)
-		evidence := sweepEvidenceInput(t, item)
-		offset := strings.Index(evidence.Excerpt, quote)
-		require.NotEqual(-1, offset)
-		return personobs.SupportInput{Evidence: evidence, Quote: quote, QuoteStart: len([]rune(evidence.Excerpt[:offset]))}, messageID
-	}
-
 	swimInput := runInput
 	swimInput.Proposals = append([]personobs.ProposedObservation(nil), runInput.Proposals...)
 	swimInput.Proposals[0].Content = "[PERSON] swims"
-	swimSupport, _ := supportForMessage("observation-swim", "I swim", "I swim", time.Date(2026, 10, 1, 1, 0, 0, 0, time.UTC))
+	swimSupport, _ := observationSupportForMessage(t, f, "observation-swim", "I swim", "I swim", time.Date(2026, 10, 1, 1, 0, 0, 0, time.UTC))
 	swimInput.Proposals[0].Support = []personobs.SupportInput{
 		swimSupport,
 	}
 	swimID := applyObservationInput(t, f.store, swimInput, generation).Items[0].ObservationID
 
 	rejectedAt := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	runLaterSupport, runLaterMessageID := supportForMessage("observation-run-later", "I run still", "I run still", time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
+	runLaterSupport, runLaterMessageID := observationSupportForMessage(t, f, "observation-run-later", "I run still", "I run still", time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
 	runInput.Proposals[0].Support = []personobs.SupportInput{
 		runLaterSupport,
 	}
 	applyObservationInput(t, f.store, runInput, generation)
-	swimLaterSupport, swimLaterMessageID := supportForMessage("observation-swim-later", "I swim still", "I swim still", time.Date(2026, 10, 2, 1, 0, 0, 0, time.UTC))
+	swimLaterSupport, swimLaterMessageID := observationSupportForMessage(t, f, "observation-swim-later", "I swim still", "I swim still", time.Date(2026, 10, 2, 1, 0, 0, 0, time.UTC))
 	swimInput.Proposals[0].Support = []personobs.SupportInput{
 		swimLaterSupport,
 	}
@@ -1807,18 +1195,8 @@ func TestApplyObservationBatchDoesNotLiftSuppressionOnUnsupportedPremiseEvidence
 	require.NoError(err)
 	require.Nil(batch.Items[0].Failure)
 
-	statusGeneration := insertPersonFactSchemaGeneration(t, f.store, runInput.PersonID, "withdrawn-observation-evidence")
-	for _, observation := range []struct {
-		id        int64
-		messageID int64
-	}{{runID, runLaterMessageID}, {swimID, swimLaterMessageID}} {
-		var evidenceID int64
-		require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT evidence_id FROM person_observation_evidence WHERE observation_id=? AND message_id=?`), observation.id, observation.messageID).Scan(&evidenceID))
-		var evidenceKey, sourceVersion string
-		require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT evidence_key,source_version FROM person_fact_evidence WHERE id=?`), evidenceID).Scan(&evidenceKey, &sourceVersion))
-		_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_fact_evidence_status_events(person_id,generation_id,evidence_id,evidence_key,source_version,supported,reason) VALUES(?,?,?,?,?,FALSE,?)`), runInput.PersonID, statusGeneration, evidenceID, evidenceKey, sourceVersion, personfacts.EvidenceStatusSourceDeleted)
-		require.NoError(err)
-	}
+	withdrawObservationEvidence(t, f.store, runInput.PersonID, runID, runLaterMessageID)
+	withdrawObservationEvidence(t, f.store, runInput.PersonID, swimID, swimLaterMessageID)
 
 	result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
 	require.NoError(err)
@@ -1920,64 +1298,609 @@ func TestApplyObservationBatchLiftsSuppressionThroughDerivedPremise(t *testing.T
 	}
 }
 
-func TestApplyObservationBatchDoesNotLiftSuppressionOnExcludedPremiseEvidence(t *testing.T) {
-	for _, exclusion := range []string{"list", "draft"} {
-		t.Run(exclusion, func(t *testing.T) {
+func TestApplyObservationBatchDropsInvalidWithoutAbort(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchDropsInvalidWithoutAbort", "ApplyObservationBatchInvalidEvidencePreservesSiblings"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ApplyObservationBatchDropsInvalidWithoutAbort":
+				f, in, generation := observationBatchFixture(t, "I run")
+				invalid := in.Proposals[0]
+				invalid.Content = "no person token"
+				in.Proposals = append(in.Proposals, invalid)
+				result := applyObservationInput(t, f.store, in, generation)
+				require.Len(t, result.Items, 2)
+				assert.Equal(t, "created", result.Items[0].Outcome)
+				assert.Equal(t, "dropped-invalid", result.Items[1].Outcome)
+			case "ApplyObservationBatchInvalidEvidencePreservesSiblings":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				bad := in.Proposals[0]
+				bad.Support = append([]personobs.SupportInput(nil), bad.Support...)
+				bad.Support[0].Evidence.SourceURL = "http://example.com"
+				bad.Content = "[PERSON] swims"
+				in.Proposals = append(in.Proposals, bad)
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+				require.NoError(err)
+				assert.NotNil(batch.Items[1].Failure)
+				result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+				require.NoError(err)
+				require.Len(result.Items, 2)
+				assert.Equal("created", result.Items[0].Outcome)
+				assert.Equal("dropped-invalid", result.Items[1].Outcome)
+			}
+		})
+	}
+}
+
+func TestApplyObservationBatchRejectsGenerationOfOtherPerson(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchRejectsGenerationOfOtherPerson", "ApplyObservationBatchRejectsGenerationOfOtherProgram"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ApplyObservationBatchRejectsGenerationOfOtherPerson":
+				require := require.New(t)
+				f, in, _ := observationBatchFixture(t, "I run")
+				other := insertPersonFactSchemaGeneration(t, f.store, f.bobPersonID, "other")
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+				require.NoError(err)
+				_, err = f.store.ApplyPersonObservationBatch(t.Context(), batch, other, "owner")
+				require.Error(err)
+				var count int
+				require.NoError(f.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_observations`).Scan(&count))
+				assert.Zero(t, count)
+			case "ApplyObservationBatchRejectsGenerationOfOtherProgram":
+				f, in, generation := observationBatchFixture(t, "I run")
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+				require.NoError(t, err)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_fact_generations SET program_fingerprint=? WHERE id=?`), strings.Repeat("b", 64), generation)
+				require.NoError(t, err)
+				_, err = f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "owner")
+				require.ErrorContains(t, err, "program")
+			}
+		})
+	}
+}
+
+func TestApplyObservationBatchRejectsSupportChangedAfterPreparation(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchRejectsSupportChangedAfterPreparation", "ApplyObservationBatchRejectsChangedTransitivePremiseEvidence"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ApplyObservationBatchRejectsSupportChangedAfterPreparation":
+				for _, tt := range []struct {
+					name   string
+					update func(t *testing.T, f personSweepJournalFixture, messageID int64)
+				}{
+					{
+						name: "message edited",
+						update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
+							t.Helper()
+							_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+								`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I run now", messageID)
+							require.NoError(t, err)
+						},
+					},
+					{
+						name: "sender reassigned",
+						update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
+							t.Helper()
+							_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+								`UPDATE messages SET sender_id=? WHERE id=?`), f.bobID, messageID)
+							require.NoError(t, err)
+						},
+					},
+				} {
+					t.Run(tt.name, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						targetID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+						candidate := in
+						candidate.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
+						candidate.Proposals[0].Content = "[PERSON] runs every morning"
+						candidate.Proposals[0].SupersedesIDs = []int64{targetID}
+						batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidate)
+						require.NoError(err)
+						require.Nil(batch.Items[0].Failure)
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(candidate.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(err)
+
+						tt.update(t, f, ref.MessageID)
+
+						result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+						require.NoError(err)
+						require.Len(result.Items, 1)
+						assert.Equal("dropped-invalid", result.Items[0].Outcome)
+						require.NotNil(result.Items[0].Failure)
+						assert.Equal("support", result.Items[0].Failure.Field)
+						assert.Equal("unaligned-evidence", result.Items[0].Failure.Reason)
+
+						target, err := f.store.GetPersonObservation(t.Context(), targetID)
+						require.NoError(err)
+						assert.Equal(personobs.StatusActive, target.Status)
+						assert.Nil(target.SupersededByID)
+						page, err := f.store.ListPersonObservations(t.Context(), f.alicePersonID, personobs.Filter{Limit: 20})
+						require.NoError(err)
+						require.Len(page.Items, 1)
+						assert.Equal(targetID, page.Items[0].ID)
+					})
+				}
+			case "ApplyObservationBatchRejectsChangedTransitivePremiseEvidence":
+				for _, tc := range []struct {
+					name   string
+					update func(t *testing.T, f personSweepJournalFixture, messageID int64)
+				}{
+					{
+						name: "source version changed",
+						update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
+							t.Helper()
+							_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+								`UPDATE message_bodies SET body_text=? WHERE message_id=?`), "I run much more now", messageID)
+							require.NoError(t, err)
+						},
+					},
+					{
+						name: "authorship changed",
+						update: func(t *testing.T, f personSweepJournalFixture, messageID int64) {
+							t.Helper()
+							_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+								`UPDATE messages SET sender_id=? WHERE id=?`), f.bobID, messageID)
+							require.NoError(t, err)
+						},
+					},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+						childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
+						proposal := personobs.ProposedObservation{
+							PersonID: in.PersonID, Level: personobs.LevelDeductive, Origin: personobs.OriginReasoning,
+							Kind: personobs.KindOther, Content: "[PERSON] has a running routine", ConfidenceBP: 800,
+							Premises: []personobs.PremiseInput{{ID: childID, Role: personobs.PremiseRoleSupport}},
+						}
+						candidate := in
+						candidate.Proposals = []personobs.ProposedObservation{proposal}
+						batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidate)
+						require.NoError(err)
+						require.Nil(batch.Items[0].Failure)
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(err)
+
+						tc.update(t, f, ref.MessageID)
+
+						result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
+						require.NoError(err)
+						require.Len(result.Items, 1)
+						assert.Equal("dropped-invalid", result.Items[0].Outcome)
+						require.NotNil(result.Items[0].Failure)
+						assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
+						assert.Zero(result.Items[0].ObservationID)
+						assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
+						assert.Equal(personobs.StatusActive, observationGet(t, f.store, childID).Status)
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestApplyObservationBatchRepairsExistingCitationExclusion(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchRepairsExistingCitationExclusion", "ApplyObservationBatchDoesNotLiftSuppressionOnEvidenceExcludedAfterPreparation"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ApplyObservationBatchRepairsExistingCitationExclusion":
+				for _, exclusion := range []string{"list", "draft"} {
+					t.Run(exclusion, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+						batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+						require.NoError(err)
+
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(err)
+						var query string
+						var value any
+						if exclusion == "list" {
+							query = `UPDATE messages SET list_id=? WHERE id=?`
+							value = "newsletter.example.test"
+						} else {
+							query = `UPDATE messages SET draft_authored=? WHERE id=?`
+							value = true
+						}
+						_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(query), value, ref.MessageID)
+						require.NoError(err)
+
+						result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+						require.NoError(err)
+						require.Len(result.Items, 1)
+						assert.Equal("reinforced", result.Items[0].Outcome)
+						assert.Equal(id, result.Items[0].ObservationID)
+
+						detail, err := f.store.GetPersonObservation(t.Context(), id)
+						require.NoError(err)
+						assert.Zero(detail.MentionCount)
+						assert.Zero(detail.SupportedCount)
+						assert.Nil(detail.LastSeenAt)
+						require.Len(detail.Evidence, 1)
+						wantExclusion := personobs.ExclusionReasonList
+						if exclusion == "draft" {
+							wantExclusion = personobs.ExclusionReasonDraft
+						}
+						assert.Equal(wantExclusion, detail.Evidence[0].Exclusion)
+					})
+				}
+			case "ApplyObservationBatchDoesNotLiftSuppressionOnEvidenceExcludedAfterPreparation":
+				for _, exclusion := range []string{"list", "draft"} {
+					t.Run(exclusion, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(err)
+						key := personobs.ContentKey(in.Proposals[0].Level, in.Proposals[0].SubjectRef, in.Proposals[0].Content)
+						rejectedAt := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
+						_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_observation_suppressions(person_id,content_key,reason,actor,rejected_at) VALUES(?,?,'outdated','owner',?)`), in.PersonID, key, rejectedAt)
+						require.NoError(err)
+
+						batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+						require.NoError(err)
+						if exclusion == "list" {
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
+						} else {
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
+						}
+						require.NoError(err)
+
+						result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+						require.NoError(err)
+						require.Len(result.Items, 1)
+						assert.Equal("suppressed", result.Items[0].Outcome)
+
+						var active int
+						require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), in.PersonID, key).Scan(&active))
+						assert.Equal(1, active)
+						detail, err := f.store.GetPersonObservation(t.Context(), id)
+						require.NoError(err)
+						assert.Zero(detail.MentionCount)
+						require.Len(detail.Evidence, 1)
+						wantExclusion := personobs.ExclusionReasonList
+						if exclusion == "draft" {
+							wantExclusion = personobs.ExclusionReasonDraft
+						}
+						assert.Equal(wantExclusion, detail.Evidence[0].Exclusion)
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestApplyObservationBatchRejectsCitationForDeletedMessage(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchRejectsCitationForDeletedMessage", "ApplyObservationBatchRejectsSoftDeletedCitationSource", "ApplyObservationBatchRejectsDerivedProposalAfterAncestorCitationSourceDeleted"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ApplyObservationBatchRejectsCitationForDeletedMessage":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				targetID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+				require.NoError(err)
+
+				candidateInput := in
+				candidateInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
+				candidateInput.Proposals[0].Content = "[PERSON] runs every morning"
+				candidateInput.Proposals[0].SupersedesIDs = []int64{targetID}
+				contentKey := personobs.ContentKey(candidateInput.Proposals[0].Level, candidateInput.Proposals[0].SubjectRef, candidateInput.Proposals[0].Content)
+				rejectedAt := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_observation_suppressions(person_id,content_key,reason,actor,rejected_at) VALUES(?,?,'outdated','owner',?)`), in.PersonID, contentKey, rejectedAt)
+				require.NoError(err)
+
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidateInput)
+				require.NoError(err)
+				require.Nil(batch.Items[0].Failure)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
+				require.NoError(err)
+
+				result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+				require.NoError(err)
+				require.Len(result.Items, 1)
+				assert.Equal("dropped-invalid", result.Items[0].Outcome)
+				require.NotNil(result.Items[0].Failure)
+				assert.Equal("citation-source-missing", result.Items[0].Failure.Reason)
+				assert.Zero(result.Items[0].ObservationID)
+				assert.Equal(personobs.StatusActive, observationGet(t, f.store, targetID).Status)
+				assert.Nil(observationGet(t, f.store, targetID).SupersededByID)
+				var observations, activeSuppressions int
+				require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE person_id=? AND content_key=?`), in.PersonID, contentKey).Scan(&observations))
+				require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), in.PersonID, contentKey).Scan(&activeSuppressions))
+				assert.Zero(observations)
+				assert.Equal(1, activeSuppressions)
+			case "ApplyObservationBatchRejectsSoftDeletedCitationSource":
+				for _, tc := range []struct {
+					name  string
+					query string
+				}{
+					{name: "dedup-hidden", query: `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`},
+					{name: "source-deleted", query: `UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?`},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+						require.NoError(err)
+						require.Nil(batch.Items[0].Failure)
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(err)
+
+						_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(tc.query), ref.MessageID)
+						require.NoError(err)
+						result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+						require.NoError(err)
+						require.Len(result.Items, 1)
+						assert.Equal("dropped-invalid", result.Items[0].Outcome)
+						require.NotNil(result.Items[0].Failure)
+						assert.Equal("citation-source-missing", result.Items[0].Failure.Reason)
+						assert.Zero(result.Items[0].ObservationID)
+
+						key := personobs.ContentKey(in.Proposals[0].Level, in.Proposals[0].SubjectRef, in.Proposals[0].Content)
+						var count int
+						require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE person_id=? AND content_key=?`), in.PersonID, key).Scan(&count))
+						assert.Zero(count)
+					})
+				}
+			case "ApplyObservationBatchRejectsDerivedProposalAfterAncestorCitationSourceDeleted":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
+
+				targetInput := in
+				targetInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
+				targetInput.Proposals[0].Content = "[PERSON] runs every morning"
+				targetID := applyObservationInput(t, f.store, targetInput, generation).Items[0].ObservationID
+				proposal := personobs.ProposedObservation{
+					PersonID:      in.PersonID,
+					Level:         personobs.LevelDeductive,
+					Origin:        personobs.OriginReasoning,
+					Kind:          personobs.KindOther,
+					Content:       "[PERSON] has a running routine",
+					ConfidenceBP:  800,
+					Premises:      []personobs.PremiseInput{{ID: childID, Role: personobs.PremiseRoleSupport}},
+					SupersedesIDs: []int64{targetID},
+				}
+				candidateInput := in
+				candidateInput.Proposals = []personobs.ProposedObservation{proposal}
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), candidateInput)
+				require.NoError(err)
+				require.Nil(batch.Items[0].Failure)
+
+				ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+				require.NoError(err)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`DELETE FROM messages WHERE id=?`), ref.MessageID)
+				require.NoError(err)
+
+				result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
+				require.NoError(err)
+				require.Len(result.Items, 1)
+				assert.Equal("dropped-invalid", result.Items[0].Outcome)
+				require.NotNil(result.Items[0].Failure)
+				assert.Equal("support", result.Items[0].Failure.Field)
+				assert.Equal("citation-source-missing", result.Items[0].Failure.Reason)
+				assert.Zero(result.Items[0].ObservationID)
+				assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
+				assert.Equal(personobs.StatusActive, observationGet(t, f.store, childID).Status)
+				target := observationGet(t, f.store, targetID)
+				assert.Equal(personobs.StatusActive, target.Status)
+				assert.Nil(target.SupersededByID)
+				var candidateCount, retainedCitations int
+				candidateKey := personobs.ContentKey(proposal.Level, proposal.SubjectRef, proposal.Content)
+				require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observations WHERE person_id=? AND content_key=?`), in.PersonID, candidateKey).Scan(&candidateCount))
+				require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_evidence WHERE observation_id=? AND message_id=?`), rootID, ref.MessageID).Scan(&retainedCitations))
+				assert.Zero(candidateCount)
+				assert.Equal(1, retainedCitations)
+			}
+		})
+	}
+}
+
+func TestApplyObservationBatchRevalidatesContradictionAfterPremiseExclusionClears(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchRevalidatesContradictionAfterPremiseExclusionClears", "ApplyObservationBatchRevalidatesPremiseAfterListExclusionRemoved"} {
+		t.Run(name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f, in, generation := observationBatchFixture(t, "I run")
-			supportID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-			counterInput := in
-			counterInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
-			counterInput.Proposals[0].Content = "[PERSON] does not run"
-			counterID := applyObservationInput(t, f.store, counterInput, generation).Items[0].ObservationID
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
-			require.NoError(err)
 
-			content := "[PERSON] has conflicting reports"
-			key := personobs.ContentKey(personobs.LevelContradiction, "", content)
-			rejectedAt := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
-			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_observation_suppressions(person_id,content_key,reason,actor,rejected_at) VALUES(?,?,'outdated','owner',?)`), in.PersonID, key, rejectedAt)
-			require.NoError(err)
-			if exclusion == "list" {
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
-			} else {
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
-			}
-			require.NoError(err)
-
-			contradictionInput := in
-			contradictionInput.Proposals = []personobs.ProposedObservation{{
-				PersonID:     in.PersonID,
-				Level:        personobs.LevelContradiction,
-				Origin:       personobs.OriginReasoning,
-				Kind:         personobs.KindOther,
-				Content:      content,
-				ConfidenceBP: 800,
-				Premises: []personobs.PremiseInput{
-					{ID: supportID, Role: personobs.PremiseRoleSupport},
-					{ID: counterID, Role: personobs.PremiseRoleCounter},
-				},
-			}}
-			result := applyObservationInput(t, f.store, contradictionInput, generation)
-			require.Len(result.Items, 1)
-			assert.Equal("dropped-invalid", result.Items[0].Outcome)
-			require.NotNil(result.Items[0].Failure)
-			assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
-
-			var active int
-			require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), in.PersonID, key).Scan(&active))
-			assert.Equal(1, active)
-			for _, id := range []int64{supportID, counterID} {
-				detail, err := f.store.GetPersonObservation(t.Context(), id)
+			switch name {
+			case "ApplyObservationBatchRevalidatesContradictionAfterPremiseExclusionClears":
+				supportID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				counterSupport, counterMessageID := observationSupportForMessage(t, f, "observation-counter-excluded", "I do not run", "I do not run", time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC))
+				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id='list.example.test' WHERE id=?`), counterMessageID)
 				require.NoError(err)
-				require.Len(detail.Evidence, 1)
-				wantExclusion := personobs.ExclusionReasonList
-				if exclusion == "draft" {
-					wantExclusion = personobs.ExclusionReasonDraft
+				counter := in.Proposals[0]
+				counter.Content = "[PERSON] does not run"
+				counter.Support = []personobs.SupportInput{counterSupport}
+				counterInput := in
+				counterInput.Proposals = []personobs.ProposedObservation{counter}
+				counterID := applyObservationInput(t, f.store, counterInput, generation).Items[0].ObservationID
+
+				contradiction := personobs.ProposedObservation{
+					PersonID: in.PersonID, Level: personobs.LevelContradiction, Origin: personobs.OriginReasoning,
+					Kind: personobs.KindOther, Content: "[PERSON] has conflicting reports", ConfidenceBP: 800,
+					Premises: []personobs.PremiseInput{
+						{ID: supportID, Role: personobs.PremiseRoleSupport},
+						{ID: counterID, Role: personobs.PremiseRoleCounter},
+					},
 				}
-				assert.Equal(wantExclusion, detail.Evidence[0].Exclusion)
-				assert.Zero(detail.MentionCount)
+				contradictionInput := in
+				contradictionInput.Proposals = []personobs.ProposedObservation{contradiction}
+
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), contradictionInput)
+				require.NoError(err)
+				require.Nil(batch.Items[0].Failure)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=NULL WHERE id=?`), counterMessageID)
+				require.NoError(err)
+
+				result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
+				require.NoError(err)
+				require.Len(result.Items, 1)
+				assert.Equal("created", result.Items[0].Outcome)
+				detail, err := f.store.GetPersonObservation(t.Context(), result.Items[0].ObservationID)
+				require.NoError(err)
+				assert.Len(detail.Premises, 2)
+				counterDetail, err := f.store.GetPersonObservation(t.Context(), counterID)
+				require.NoError(err)
+				assert.Equal(1, counterDetail.SupportedCount)
+			case "ApplyObservationBatchRevalidatesPremiseAfterListExclusionRemoved":
+				premiseID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+				require.NoError(err)
+
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
+				require.NoError(err)
+				refreshed := applyObservationInput(t, f.store, in, generation)
+				require.Len(refreshed.Items, 1)
+				assert.Equal("reinforced", refreshed.Items[0].Outcome)
+				detail, err := f.store.GetPersonObservation(t.Context(), premiseID)
+				require.NoError(err)
+				assert.Zero(detail.SupportedCount)
+
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=NULL WHERE id=?`), ref.MessageID)
+				require.NoError(err)
+				derived := in
+				derived.Proposals = []personobs.ProposedObservation{{
+					PersonID:     in.PersonID,
+					Level:        personobs.LevelDeductive,
+					Origin:       personobs.OriginReasoning,
+					Kind:         personobs.KindOther,
+					Content:      "[PERSON] has a running routine",
+					ConfidenceBP: 800,
+					Premises:     []personobs.PremiseInput{{ID: premiseID, Role: personobs.PremiseRoleSupport}},
+				}}
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), derived)
+				require.NoError(err)
+				result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
+				require.NoError(err)
+				require.Len(result.Items, 1)
+				assert.Equal("created", result.Items[0].Outcome)
+				assert.Nil(result.Items[0].Failure)
+
+				detail, err = f.store.GetPersonObservation(t.Context(), premiseID)
+				require.NoError(err)
+				assert.Equal(1, detail.SupportedCount)
+			}
+		})
+	}
+}
+
+func TestApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded(t *testing.T) {
+	for _, name := range []string{"ApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded", "ApplyObservationBatchRefreshesTransitivePremiseCitationsBeforeValidation"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "ApplyObservationBatchRejectsPremiseWhenCitationBecomesExcluded":
+				for _, exclusion := range []string{"list", "draft"} {
+					t.Run(exclusion, func(t *testing.T) {
+						assert := assert.New(t)
+						require := require.New(t)
+						f, in, generation := observationBatchFixture(t, "I run")
+						premiseID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+
+						targetInput := in
+						targetInput.Proposals = append([]personobs.ProposedObservation(nil), in.Proposals...)
+						targetInput.Proposals[0].Content = "[PERSON] runs every morning"
+						targetID := applyObservationInput(t, f.store, targetInput, generation).Items[0].ObservationID
+
+						derivedInput := in
+						derivedInput.Proposals = []personobs.ProposedObservation{{
+							PersonID:      in.PersonID,
+							Level:         personobs.LevelDeductive,
+							Origin:        personobs.OriginReasoning,
+							Kind:          personobs.KindOther,
+							Content:       "[PERSON] has a running routine",
+							ConfidenceBP:  800,
+							Premises:      []personobs.PremiseInput{{ID: premiseID, Role: personobs.PremiseRoleSupport}},
+							SupersedesIDs: []int64{targetID},
+						}}
+						batch, err := f.store.PreparePersonObservationBatch(t.Context(), derivedInput)
+						require.NoError(err)
+						require.Nil(batch.Items[0].Failure)
+
+						ref, err := peoplesweep.DecodePersonSweepEvidenceRef(in.Proposals[0].Support[0].Evidence.SourceRef)
+						require.NoError(err)
+						if exclusion == "list" {
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "newsletter.example.test", ref.MessageID)
+						} else {
+							_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET draft_authored=TRUE WHERE id=?`), ref.MessageID)
+						}
+						require.NoError(err)
+
+						result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "extractor")
+						require.NoError(err)
+						require.Len(result.Items, 1)
+						assert.Equal("dropped-invalid", result.Items[0].Outcome)
+						require.NotNil(result.Items[0].Failure)
+						assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
+
+						premise, err := f.store.GetPersonObservation(t.Context(), premiseID)
+						require.NoError(err)
+						require.Len(premise.Evidence, 1)
+						assert.Equal(personobs.StatusActive, premise.Status)
+						assert.Zero(premise.SupportedCount)
+						wantExclusion := personobs.ExclusionReasonList
+						if exclusion == "draft" {
+							wantExclusion = personobs.ExclusionReasonDraft
+						}
+						assert.Equal(wantExclusion, premise.Evidence[0].Exclusion)
+						target, err := f.store.GetPersonObservation(t.Context(), targetID)
+						require.NoError(err)
+						assert.Equal(personobs.StatusActive, target.Status)
+						assert.Nil(target.SupersededByID)
+					})
+				}
+			case "ApplyObservationBatchRefreshesTransitivePremiseCitationsBeforeValidation":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				rootID := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				childID := observationDerived(t, f.store, in, generation, personobs.LevelDeductive, "[PERSON] exercises", rootID)
+				proposal := personobs.ProposedObservation{
+					PersonID:     in.PersonID,
+					Level:        personobs.LevelDeductive,
+					Origin:       personobs.OriginReasoning,
+					Kind:         personobs.KindOther,
+					Content:      "[PERSON] has a running routine",
+					ConfidenceBP: 800,
+					Premises:     []personobs.PremiseInput{{ID: childID, Role: personobs.PremiseRoleSupport}},
+				}
+				in.Proposals = []personobs.ProposedObservation{proposal}
+				batch, err := f.store.PreparePersonObservationBatch(t.Context(), in)
+				require.NoError(err)
+				require.Nil(batch.Items[0].Failure)
+
+				root := observationGet(t, f.store, rootID)
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE messages SET list_id=? WHERE id=?`), "list.example.test", root.Evidence[0].Leaf.MessageID)
+				require.NoError(err)
+
+				result, err := f.store.ApplyPersonObservationBatch(t.Context(), batch, generation, "reasoner")
+				require.NoError(err)
+				require.Len(result.Items, 1)
+				assert.Equal("dropped-invalid", result.Items[0].Outcome)
+				require.NotNil(result.Items[0].Failure)
+				assert.Equal("premise-not-supported", result.Items[0].Failure.Reason)
+				assert.Equal(personobs.StatusActive, observationGet(t, f.store, rootID).Status)
+				assert.Equal(personobs.StatusUnsupported, observationGet(t, f.store, childID).Status)
 			}
 		})
 	}

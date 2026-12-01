@@ -58,8 +58,10 @@ func TestSubsetOwnerObservationEvidenceStaysWithinSelectedMessages(t *testing.T)
 					}
 				}
 				if merged {
-					assert.Zero(t, result.PersonMergePackets)
-					assert.Positive(t, result.OmittedPersonMergePackets)
+					t.Run("incomplete-history-packet", func(t *testing.T) {
+						assert.Zero(t, result.PersonMergePackets)
+						assert.Positive(t, result.OmittedPersonMergePackets)
+					})
 				}
 			}
 		})

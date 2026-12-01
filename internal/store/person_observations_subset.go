@@ -85,7 +85,7 @@ func copySubsetOwnerObservations(ctx context.Context, tx *sql.Tx) error {
 		}
 		retained.Items = append(retained.Items, linked...)
 		kept := retained.Items[:0]
-		seen := map[int64]bool{}
+		seen := map[observationCitationKey]bool{}
 		quotes := map[string]bool{}
 		var cited []personobs.Citation
 		for _, item := range retained.Items {
@@ -93,14 +93,14 @@ func copySubsetOwnerObservations(ctx context.Context, tx *sql.Tx) error {
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM selected_messages WHERE id=?)`, item.Citation.Leaf.MessageID).Scan(&selected); err != nil {
 				return err
 			}
-			if !selected || seen[item.Citation.EvidenceID] {
+			if !selected || seen[observationCitationID(item.Citation)] {
 				continue
 			}
 			quote, err := observationCitationQuote(item.Citation, item.Evidence)
 			if err != nil {
 				return err
 			}
-			seen[item.Citation.EvidenceID] = true
+			seen[observationCitationID(item.Citation)] = true
 			quotes[quote] = true
 			kept = append(kept, item)
 			cited = append(cited, item.Citation)

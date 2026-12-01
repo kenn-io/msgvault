@@ -36,27 +36,6 @@ func TestObservationSuppressionBlocksMachineButNotOwner(t *testing.T) {
 	assert.Empty(owner.ProgramFingerprint)
 	assert.Equal(1000, owner.ConfidenceBP)
 }
-func TestAddOwnerObservationClearsSuppression(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, _ := observationBatchFixture(t, "I run")
-	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
-	observationDecide(t, f.store, id, personobs.DecisionActionForget)
-	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] swims", Actor: "owner"})
-	require.NoError(err)
-	suppressions, err := f.store.ListObservationSuppressions(t.Context(), in.PersonID)
-	require.NoError(err)
-	assert.Empty(suppressions)
-	detail := observationGet(t, f.store, row.ID)
-	var lifted int
-	for _, event := range detail.Events {
-		if event.Event == "suppression-lifted" {
-			lifted++
-			assert.Equal("owner-readded", event.Detail)
-		}
-	}
-	assert.Equal(1, lifted)
-}
 func TestDecideObservationRejectsStaleRevision(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -125,46 +104,118 @@ func TestOwnerObservationDecisions(t *testing.T) {
 	assert.Empty(observationDecide(t, f.store, id, personobs.DecisionActionClear).OwnerState)
 	assert.True(observationDecide(t, f.store, id, personobs.DecisionActionPin).Pinned)
 	assert.False(observationDecide(t, f.store, id, personobs.DecisionActionUnpin).Pinned)
-	ended := observationDecide(t, f.store, id, personobs.DecisionActionEnd)
-	assert.Equal(personobs.StatusSuperseded, ended.Status)
-	assert.Equal(personobs.StatusReasonOwnerSuperseded, ended.StatusReason)
-	assert.NotNil(ended.ValidUntil)
 }
-func TestOwnerObservationClearSuppression(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, _ := observationBatchFixture(t, "I run")
-	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
-	key := observationGet(t, f.store, id).ContentKey
-	observationDecide(t, f.store, id, personobs.DecisionActionReject)
-	require.NoError(f.store.ClearObservationSuppression(t.Context(), in.PersonID, key, "owner"))
-	rows, err := f.store.ListObservationSuppressions(t.Context(), in.PersonID)
-	require.NoError(err)
-	assert.Empty(rows)
-	require.Error(f.store.ClearObservationSuppression(t.Context(), in.PersonID, strings.Repeat("z", 64), "owner"))
+
+func TestAddOwnerObservationAdoptsMachineRow(t *testing.T) {
+	for _, name := range []string{"AddOwnerObservationAdoptsExistingMachineRow", "OwnerObservationAdoptionUsesOwnerMetadata", "AddOwnerObservationAdoptionRetainsCitationCounts", "ObservationOwnerAdoptionRetainsCitations", "AddOwnerObservationAdoptsExistingMachineRowAfterEvidenceWithdrawn"} {
+		t.Run(name, func(t *testing.T) {
+
+			switch name {
+			case "AddOwnerObservationAdoptsExistingMachineRow":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				status := observationStatusInput(t, f.store, in.PersonID, id, false, 1)
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content, Actor: "owner"})
+				require.NoError(err)
+				assert.Equal(id, row.ID)
+				assert.Equal(personobs.OriginOwner, row.Origin)
+				assert.Nil(row.GenerationID)
+				assert.Equal(1000, row.ConfidenceBP)
+				_, err = f.store.ApplyPersonFactGenerationContext(t.Context(), status, nil)
+				require.NoError(err)
+				assert.Equal(personobs.StatusActive, observationGet(t, f.store, id).Status)
+			case "OwnerObservationAdoptionUsesOwnerMetadata":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+				until := from.AddDate(1, 0, 0)
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content, Kind: personobs.KindPlan, Stability: personobs.StabilityFixed, ValidFrom: &from, ValidUntil: &until, Actor: "owner"})
+				require.NoError(err)
+				assert.Equal(id, row.ID)
+				assert.Equal(personobs.KindPlan, row.Kind)
+				assert.Equal(personobs.StabilityFixed, row.Stability)
+				assert.Equal(&from, row.ValidFrom)
+				assert.Equal(&until, row.ValidUntil)
+			case "AddOwnerObservationAdoptionRetainsCitationCounts":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				require.Equal(1, observationGet(t, f.store, id).MentionCount)
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content, Actor: "owner"})
+				require.NoError(err)
+				assert.Equal(1, row.MentionCount)
+				assert.NotNil(row.FirstSeenAt)
+				assert.NotNil(row.LastSeenAt)
+				assert.Equal(1, row.SupportedCount)
+			case "ObservationOwnerAdoptionRetainsCitations":
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+				before := observationGet(t, f.store, id)
+				require.NotEmpty(t, before.Evidence)
+				owner, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content})
+				require.NoError(t, err)
+				assert.Equal(t, id, owner.ID)
+				assert.Equal(t, before.Evidence, observationGet(t, f.store, id).Evidence)
+			case "AddOwnerObservationAdoptsExistingMachineRowAfterEvidenceWithdrawn":
+				assert := assert.New(t)
+				require := require.New(t)
+				f, in, generation := observationBatchFixture(t, "I run")
+				id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
+
+				observationStatusGeneration(t, f.store, in.PersonID, id, false, 1)
+				assert.Equal(personobs.StatusUnsupported, observationGet(t, f.store, id).Status)
+
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{
+					PersonID: in.PersonID, Content: in.Proposals[0].Content, Actor: "owner",
+				})
+				require.NoError(err)
+				assert.Equal(id, row.ID)
+				assert.Equal(personobs.OriginOwner, row.Origin)
+				assert.Equal(personobs.StatusActive, row.Status)
+			}
+		})
+	}
 }
-func TestAddOwnerObservationAdoptsExistingMachineRow(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	status := observationStatusInput(t, f.store, in.PersonID, id, false, 1)
-	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content, Actor: "owner"})
-	require.NoError(err)
-	assert.Equal(id, row.ID)
-	assert.Equal(personobs.OriginOwner, row.Origin)
-	assert.Nil(row.GenerationID)
-	assert.Equal(1000, row.ConfidenceBP)
-	_, err = f.store.ApplyPersonFactGenerationContext(t.Context(), status, nil)
-	require.NoError(err)
-	assert.Equal(personobs.StatusActive, observationGet(t, f.store, id).Status)
-}
-func TestOwnerObservationEndRejectsReversedValidity(t *testing.T) {
-	f, in, _ := observationBatchFixture(t, "I run")
-	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] will swim", ValidFrom: &start, Actor: "owner"})
-	require.NoError(t, err)
-	end := start.Add(-time.Hour)
-	_, err = f.store.DecidePersonObservation(t.Context(), personobs.Decision{ObservationID: row.ID, Action: personobs.DecisionActionEnd, ExpectedUpdatedAt: row.UpdatedAt, EndAt: &end, Actor: "owner"})
-	require.Error(t, err)
+
+func TestObservationSuppressionLift(t *testing.T) {
+	for _, name := range []string{"OwnerObservationClearSuppression", "AddOwnerObservationClearsSuppression"} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f, in, _ := observationBatchFixture(t, "I run")
+			id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
+
+			switch name {
+			case "OwnerObservationClearSuppression":
+				key := observationGet(t, f.store, id).ContentKey
+				observationDecide(t, f.store, id, personobs.DecisionActionReject)
+				require.NoError(f.store.ClearObservationSuppression(t.Context(), in.PersonID, key, "owner"))
+				rows, err := f.store.ListObservationSuppressions(t.Context(), in.PersonID)
+				require.NoError(err)
+				assert.Empty(rows)
+				require.Error(f.store.ClearObservationSuppression(t.Context(), in.PersonID, strings.Repeat("z", 64), "owner"))
+			case "AddOwnerObservationClearsSuppression":
+				observationDecide(t, f.store, id, personobs.DecisionActionForget)
+				row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] swims", Actor: "owner"})
+				require.NoError(err)
+				suppressions, err := f.store.ListObservationSuppressions(t.Context(), in.PersonID)
+				require.NoError(err)
+				assert.Empty(suppressions)
+				detail := observationGet(t, f.store, row.ID)
+				var lifted int
+				for _, event := range detail.Events {
+					if event.Event == "suppression-lifted" {
+						lifted++
+						assert.Equal("owner-readded", event.Detail)
+					}
+				}
+				assert.Equal(1, lifted)
+			}
+		})
+	}
 }

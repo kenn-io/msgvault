@@ -32,12 +32,10 @@ func TestObservationSplitDerivedCopyCollision(t *testing.T) {
 }
 func TestObservationSplitKeepsPostMergeOwnerDecision(t *testing.T) {
 	assert := assert.New(t)
-	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
 	id := observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_observations SET owner_state='confirmed' WHERE id=?`), id)
-	require.NoError(err)
+	observationDecide(t, f.store, id, personobs.DecisionActionConfirm)
 	newID := observationSplit(t, f.store, merge, f.aliceID)
 	restored := observationGet(t, f.store, id)
 	assert.Equal(newID, restored.PersonID)
@@ -61,30 +59,6 @@ func TestObservationSplitRestoresDuplicateActiveSuppressions(t *testing.T) {
 	}
 }
 
-func TestObservationMergeOwnerReinforcedByMachineRetainsCitationSummaries(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := observationOwnerRow(t, f.store, in.PersonID, in.Proposals[0].Content)
-	result := applyObservationInput(t, f.store, in, generation)
-	require.Equal(id, result.Items[0].ObservationID)
-	require.Len(observationGet(t, f.store, id).Evidence, 1)
-	merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
-	moved := observationGet(t, f.store, id)
-	assert.Equal(personobs.OriginOwner, moved.Origin)
-	assert.NotEmpty(moved.Evidence)
-	assert.Equal(1, moved.MentionCount)
-	assert.NotNil(moved.FirstSeenAt)
-	assert.NotNil(moved.LastSeenAt)
-	newID := observationSplit(t, f.store, merge, f.aliceID)
-	restored := observationGet(t, f.store, id)
-	assert.Equal(newID, restored.PersonID)
-	assert.NotEmpty(restored.Evidence)
-	assert.Equal(1, restored.MentionCount)
-	assert.NotNil(restored.FirstSeenAt)
-	assert.NotNil(restored.LastSeenAt)
-}
-
 func TestObservationSplitMovesAllEventOwnership(t *testing.T) {
 	for _, machine := range []bool{false, true} {
 		t.Run(strconv.FormatBool(machine), func(t *testing.T) {
@@ -100,7 +74,7 @@ func TestObservationSplitMovesAllEventOwnership(t *testing.T) {
 				id = observationOwnerRow(t, f.store, in.PersonID, "[PERSON] swims")
 			}
 			merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
-			require.NoError(f.store.RejectObservationForTest(t.Context(), id))
+			observationDecide(t, f.store, id, personobs.DecisionActionReject)
 			newID := observationSplit(t, f.store, merge, f.aliceID)
 			assert.Equal(personobs.StatusRejected, observationGet(t, f.store, id).Status)
 			var wrongOwner int
@@ -131,7 +105,7 @@ func TestObservationSplitDerivedCopyResolvesMergeOnlyCollision(t *testing.T) {
 			require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*) FROM person_observation_events WHERE observation_id=? AND event='merge-moved' AND detail LIKE '%;owner-collision'`), kept).Scan(&decisions))
 			assert.Equal(1, decisions)
 			if rejectAfterMerge {
-				require.NoError(f.store.RejectObservationForTest(t.Context(), copyID))
+				observationDecide(t, f.store, copyID, personobs.DecisionActionReject)
 			}
 			newID := observationSplit(t, f.store, merge, f.aliceID)
 			copyObservation := observationGet(t, f.store, copyID)

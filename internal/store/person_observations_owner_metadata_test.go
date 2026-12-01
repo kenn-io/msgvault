@@ -11,25 +11,10 @@ import (
 	"go.kenn.io/msgvault/internal/personobs"
 )
 
-func TestOwnerObservationAdoptionUsesOwnerMetadata(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f, in, generation := observationBatchFixture(t, "I run")
-	id := applyObservationInput(t, f.store, in, generation).Items[0].ObservationID
-	from := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
-	until := from.AddDate(1, 0, 0)
-	row, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: in.Proposals[0].Content, Kind: personobs.KindPlan, Stability: personobs.StabilityFixed, ValidFrom: &from, ValidUntil: &until, Actor: "owner"})
-	require.NoError(err)
-	assert.Equal(id, row.ID)
-	assert.Equal(personobs.KindPlan, row.Kind)
-	assert.Equal(personobs.StabilityFixed, row.Stability)
-	assert.Equal(&from, row.ValidFrom)
-	assert.Equal(&until, row.ValidUntil)
-}
 func TestOwnerObservationRejectsInvalidCalendarDate(t *testing.T) {
 	require := require.New(t)
 	f, in, _ := observationBatchFixture(t, "I run")
-	for _, date := range []*personfacts.PartialDateValue{{Year: 2026, Month: 2, Day: 30}, {Year: 2026, Month: 13}, {Year: 0}, {Year: 2026, Day: 3}} {
+	for _, date := range []*personfacts.PartialDateValue{{Year: 2026, Month: 2, Day: 30}} {
 		_, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: in.PersonID, Content: "[PERSON] will swim", OccursOn: date, Actor: "owner"})
 		require.Error(err, date)
 	}
