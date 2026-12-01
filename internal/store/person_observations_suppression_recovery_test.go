@@ -206,3 +206,44 @@ func TestObservationSuppressionUnknownRecoveryVersionIsAtomic(t *testing.T) {
 	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT prior_decisions FROM person_observation_suppressions WHERE person_id=? AND cleared_at IS NULL`), f.bobPersonID).Scan(&retained))
 	assert.JSONEq(t, unknown, retained)
 }
+
+func TestObservationSplitDoesNotReviveClearedPreMergeBlocksAfterReadd(t *testing.T) {
+	for _, mode := range []string{"no-clear", "clear-only", "clear-readd-forget", "readd-forget"} {
+		t.Run(mode, func(t *testing.T) {
+			f, in, _ := observationBatchFixture(t, "I run")
+			const content = "[PERSON] runs"
+			survivor := observationOwnerRow(t, f.store, f.bobPersonID, content)
+			absorbed := observationOwnerRow(t, f.store, in.PersonID, content)
+			observationDecideAsActor(t, f.store, survivor, personobs.DecisionActionForget, "old-survivor")
+			observationDecideAsActor(t, f.store, absorbed, personobs.DecisionActionForget, "old-absorbed")
+			merge := observationMerge(t, f.store, f.bobPersonID, in.PersonID)
+			key := personobs.ContentKey(personobs.LevelExplicit, "", content)
+			if mode == "clear-only" || mode == "clear-readd-forget" {
+				require.NoError(t, f.store.ClearObservationSuppression(t.Context(), f.bobPersonID, key, "owner"))
+			}
+			if mode == "clear-readd-forget" || mode == "readd-forget" {
+				added, err := f.store.AddOwnerObservation(t.Context(), personobs.OwnerInput{PersonID: f.bobPersonID, Content: content, Actor: "new-owner"})
+				require.NoError(t, err)
+				observationDecideAsActor(t, f.store, added.ID, personobs.DecisionActionForget, "new-owner")
+			}
+			restoredID := observationSplit(t, f.store, merge, f.aliceID)
+			for _, original := range []struct {
+				personID int64
+				actor    string
+			}{{f.bobPersonID, "old-survivor"}, {restoredID, "old-absorbed"}} {
+				wantCount, wantActor := 0, ""
+				if mode == "no-clear" {
+					wantCount, wantActor = 1, original.actor
+				}
+				if (mode == "clear-readd-forget" || mode == "readd-forget") && original.personID == f.bobPersonID {
+					wantCount, wantActor = 1, "new-owner"
+				}
+				var count int
+				var actor string
+				require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT COUNT(*),COALESCE(MAX(actor),'') FROM person_observation_suppressions WHERE person_id=? AND content_key=? AND cleared_at IS NULL`), original.personID, key).Scan(&count, &actor))
+				assert.Equal(t, wantCount, count)
+				assert.Equal(t, wantActor, actor)
+			}
+		})
+	}
+}

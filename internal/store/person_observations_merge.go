@@ -749,6 +749,7 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 
 	spec := personMergeTableRegistry["person_observation_suppressions"]
 	decisions := make(map[string]personMergeObservationSuppressionDecision)
+	postMergeClears := make(map[string]personMergeObservationSuppressionDecision)
 	for _, row := range current {
 		if _, belongsToAbsorbed := absorbedObservationKeys[row.contentKey]; !belongsToAbsorbed && !absorbedObservationIDs[row.decisionObservationID.Int64] {
 			continue
@@ -816,12 +817,20 @@ func (s *Store) capturePostMergeObservationSuppressionsTx(
 		if !exists || observationSuppressionDecisionAfter(decision, previous) {
 			decisions[row.contentKey] = decision
 		}
+		if baseline, ok := baselineByID[row.id]; ok && row.cleared.Valid && clearedSinceActiveBaseline(currentRows[0], baseline) {
+			postMergeClears[row.contentKey] = decision
+		}
 	}
 	result := make([]personMergeObservationSuppressionDecision, 0, len(decisions))
 	for _, decision := range decisions {
+		// A live key allows one active row, so a newer survivor-side active row was
+		// created after the owner clear. Replay the clear first, then that row.
+		if ownerClear, ok := postMergeClears[decision.contentKey]; ok && !decision.cleared.Valid && decision.targetSide == personMergeOriginSurvivor {
+			result = append(result, ownerClear)
+		}
 		result = append(result, decision)
 	}
-	slices.SortFunc(result, func(left, right personMergeObservationSuppressionDecision) int {
+	slices.SortStableFunc(result, func(left, right personMergeObservationSuppressionDecision) int {
 		return strings.Compare(left.contentKey, right.contentKey)
 	})
 	return result, nil
@@ -836,6 +845,17 @@ func sameObservationSuppressionState(current, baseline personMergeSnapshotRow) b
 		}
 	}
 	return true
+}
+
+// clearedSinceActiveBaseline reports whether the current row is the baseline row
+// after an owner clear. A merge collision loser is already cleared in its
+// baseline; key and creation metadata must still match the recorded row.
+func clearedSinceActiveBaseline(current, baseline personMergeSnapshotRow) bool {
+	currentValues := personSplitSnapshotColumnsByName(current.Columns)
+	baselineValues := personSplitSnapshotColumnsByName(baseline.Columns)
+	return baselineValues["cleared_at"].Kind == personMergeSnapshotNull &&
+		reflect.DeepEqual(currentValues["content_key"], baselineValues["content_key"]) &&
+		reflect.DeepEqual(currentValues["created_at"], baselineValues["created_at"])
 }
 
 func observationSuppressionDecisionAfter(candidate, previous personMergeObservationSuppressionDecision) bool {
