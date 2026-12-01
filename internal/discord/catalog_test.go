@@ -390,9 +390,9 @@ func TestDiscoverCatalogFatalArchiveFailuresPreserveOnlyFailedWatermarks(t *test
 			wantKind: CatalogIssueDecode,
 		},
 		{
-			name: "server failure",
+			name: "unauthorized",
 			response: func(w http.ResponseWriter, _ *http.Request) {
-				writeDiscordJSON(w, http.StatusInternalServerError, map[string]any{"code": 0, "message": "retry"})
+				writeDiscordJSON(w, http.StatusUnauthorized, map[string]any{"code": 0, "message": "unauthorized"})
 			},
 			wantKind: CatalogIssueAPI,
 		},

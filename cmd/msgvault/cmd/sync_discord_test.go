@@ -389,3 +389,45 @@ func TestResolveDiscordSourcesRejectsAmbiguousDisplayName(t *testing.T) {
 	require.NoError(err)
 	assert.True(sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }))
 }
+
+func TestSyncDiscordReportsChannelAPIError(t *testing.T) {
+	st := newDiscordCLIStore(t)
+	tokensDir := t.TempDir()
+	require.NoError(t, discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(t, err)
+	api := newDiscordCLIServer(t)
+	api.fail["/channels/"+testDiscordChannel+"/messages"] = http.StatusBadRequest
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	var output bytes.Buffer
+	cmd.SetArgs([]string{testDiscordGuildA})
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, output.String(), "Container sync failed")
+	assert.Contains(t, output.String(), "general ("+testDiscordChannel+")")
+	assert.Contains(t, output.String(), "HTTP 400")
+	assert.Contains(t, output.String(), "Errors: 1")
+	assert.NotContains(t, output.String(), testDiscordBotToken)
+}
+
+func TestSyncDiscordReportsArchiveAPIError(t *testing.T) {
+	st := newDiscordCLIStore(t)
+	tokensDir := t.TempDir()
+	require.NoError(t, discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(t, err)
+	api := newDiscordCLIServer(t)
+	api.fail["/channels/"+testDiscordChannel+"/threads/archived/public"] = http.StatusBadRequest
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	var output bytes.Buffer
+	cmd.SetArgs([]string{testDiscordGuildA})
+	cmd.SetOut(&output)
+	cmd.SetErr(&output)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, output.String(), "Public archived threads unavailable")
+	assert.Contains(t, output.String(), "general ("+testDiscordChannel+")")
+	assert.Contains(t, output.String(), "HTTP 400")
+	assert.Contains(t, output.String(), "Errors: 1")
+	assert.NotContains(t, output.String(), testDiscordBotToken)
+}

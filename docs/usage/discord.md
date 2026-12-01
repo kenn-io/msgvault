@@ -307,6 +307,10 @@ response mass-deletes messages or discards the cursor, and a successful later
 scan clears the marker. Messages deleted before msgvault first saw them can't
 be recovered.
 
+A channel that returns HTTP 400 or 5xx is counted as an error. Other channels
+continue syncing, and the next sync retries the failed channel. Authentication
+and rate-limit errors still stop the sync.
+
 ## Export a bounded history window
 
 Use `export-messages` to export one registered guild from your archive without

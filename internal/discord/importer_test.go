@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -2633,4 +2634,183 @@ func TestImporterIncrementalReconcileSkipsUnchangedMessagesAndRefreshesChanges(t
 	assert.Zero(third.MessagesAdded)
 	assert.Zero(third.MessagesUpdated)
 	assert.Zero(third.MessagesProcessed)
+}
+
+func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "failed"), importerTestChannel("302", "last"))
+			for i, channel := range []string{"300", "301", "302"} {
+				id := importerTestSnowflake(t, time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC), uint64(i+1))
+				api.messages[channel] = []Message{importerTestMessage(id, channel, "message")}
+			}
+			api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+				if channel == "301" {
+					return nil, &APIError{StatusCode: status, Code: 50035}, true
+				}
+				return nil, nil, false
+			}
+			importer := newTestImporter(st, api)
+			summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), summary.Errors)
+			assert.Equal(t, []ContainerIssue{{ContainerID: "301", Name: "failed", Kind: ContainerIssueAPI, StatusCode: status, DiscordCode: 50035}}, summary.ContainerIssues)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
+			assert.Equal(t, 2, count)
+			run, err := st.GetLastSuccessfulSync(summary.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), run.ErrorsCount)
+			items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, "301", items[0].SourceMessageID)
+			assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (301):")
+			assert.Contains(t, items[0].ErrorMessage, fmt.Sprintf("HTTP %d", status))
+			state, err := LoadSyncState(run.CursorAfter.String)
+			require.NoError(t, err)
+			assert.True(t, state.Containers["301"].RetryRequired)
+			calls := len(api.queries["301"])
+			api.messageHook = nil
+			summary, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+			require.NoError(t, err)
+			assert.Zero(t, summary.Errors)
+			assert.Greater(t, len(api.queries["301"]), calls)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
+			assert.Equal(t, 3, count)
+		})
+	}
+}
+
+func TestImporterStopsAfterFatalChannelAPIError(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "last"))
+			api.messageHook = func(_ string, _ MessageQuery) ([]Message, error, bool) {
+				return nil, &APIError{StatusCode: status}, true
+			}
+			_, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, status, apiErr.StatusCode)
+			assert.Empty(t, api.queries["301"])
+		})
+	}
+}
+
+func TestImporterContinuesAfterArchiveAPIError(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		for _, private := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/private=%t", status, private), func(t *testing.T) {
+				st := testutil.NewSQLiteTestStore(t)
+				api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "failed"), importerTestChannel("302", "last"))
+				archiveTime := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+				thread := Channel{ID: "400", ParentID: "301", Type: channelTypePublicThread, Name: "thread", ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: archiveTime}}
+				if private {
+					thread.Type = channelTypePrivateThread
+				}
+				fail := false
+				recoveredArchive := false
+				api.archiveHook = func(channel string, isPrivate bool, _ ArchiveCursor) (ThreadPage, error) {
+					if channel == "301" && isPrivate == private {
+						if fail {
+							return ThreadPage{}, &APIError{StatusCode: status, Code: 50035}
+						}
+						if recoveredArchive {
+							thread.ThreadMetadata.ArchiveTimestamp = archiveTime.Add(time.Hour)
+						}
+						return ThreadPage{Threads: []Channel{thread}}, nil
+					}
+					return ThreadPage{}, nil
+				}
+				api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+					if channel == "400" {
+						return nil, &APIError{StatusCode: http.StatusBadRequest}, true
+					}
+					return nil, nil, false
+				}
+				importer := newTestImporter(st, api)
+				first, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+				require.NoError(t, err)
+				baseline, err := st.GetLastSuccessfulSync(first.SourceID)
+				require.NoError(t, err)
+				before, err := LoadSyncState(baseline.CursorAfter.String)
+				require.NoError(t, err)
+				calls := len(api.queries["400"])
+				laterCalls := len(api.queries["302"])
+				api.messageHook = nil
+				fail = true
+				summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+				require.NoError(t, err)
+				assert.Equal(t, int64(1), summary.Errors)
+				assert.Greater(t, len(api.queries["302"]), laterCalls)
+				assert.Greater(t, len(api.queries["400"]), calls)
+				run, err := st.GetLastSuccessfulSync(summary.SourceID)
+				require.NoError(t, err)
+				assert.Equal(t, int64(1), run.ErrorsCount)
+				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, "301", items[0].SourceMessageID)
+				assert.Contains(t, items[0].ErrorMessage, "failed (301)")
+				after, err := LoadSyncState(run.CursorAfter.String)
+				require.NoError(t, err)
+				assert.Equal(t, before.ThreadCatalog["301"], after.ThreadCatalog["301"])
+				fail = false
+				recoveredArchive = true
+				recovered, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+				require.NoError(t, err)
+				assert.Zero(t, recovered.Errors)
+				recoveredRun, err := st.GetLastSuccessfulSync(recovered.SourceID)
+				require.NoError(t, err)
+				recoveredState, err := LoadSyncState(recoveredRun.CursorAfter.String)
+				require.NoError(t, err)
+				watermark := recoveredState.ThreadCatalog["301"].PublicArchiveWatermark
+				if private {
+					watermark = recoveredState.ThreadCatalog["301"].PrivateArchiveWatermark
+				}
+				assert.Equal(t, archiveTime.Add(time.Hour).Format(time.RFC3339Nano), watermark)
+			})
+		}
+	}
+}
+
+func TestImporterStopsAfterGuildCatalogAPIError(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "first"))
+			api.catalogErr = &APIError{StatusCode: status}
+			_, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, status, apiErr.StatusCode)
+		})
+	}
+}
+
+func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "fatal"))
+	api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+		if !private && channel == "300" {
+			return ThreadPage{}, &APIError{StatusCode: http.StatusBadRequest}
+		}
+		if !private && channel == "301" {
+			return ThreadPage{}, &APIError{StatusCode: http.StatusUnauthorized}
+		}
+		return ThreadPage{}, nil
+	}
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.Error(t, err)
+	assert.Equal(t, int64(1), summary.Errors)
+	run, err := st.GetLatestCheckpointedSync(summary.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), run.ErrorsCount)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, "failed (300)")
 }
