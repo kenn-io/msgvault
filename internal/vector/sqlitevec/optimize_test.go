@@ -152,6 +152,72 @@ func TestPrepareAcceleratorRestartsWhenSourceChangedBetweenRuns(t *testing.T) {
 	assert.Equal(t, authoritative, copied)
 }
 
+func TestPrepareAcceleratorResumesAfterVectorsAppendedBetweenRuns(t *testing.T) {
+	backend := openOptimizeBackend(t, 32)
+	generationID := seedOptimizeVectors(t, backend, 512, 32)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err := backend.PrepareAccelerator(ctx, generationID, OptimizeOptions{
+		BatchSize: 100,
+		Progress: func(progress OptimizeProgress) {
+			if progress.IndexedCount >= 200 {
+				cancel()
+			}
+		},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+
+	// New mail embedded between runs lands after the copied prefix.
+	require.NoError(t, backend.Upsert(t.Context(), generationID, []vector.Chunk{
+		{MessageID: 1001, Vector: unitVec(32, 5)},
+	}))
+
+	plan, err := backend.PrepareAccelerator(t.Context(), generationID, OptimizeOptions{BatchSize: 100})
+	require.NoError(t, err)
+	assert.False(t, plan.Restarted, "appended vectors keep the committed copy")
+	assert.Equal(t, int64(513), plan.IndexedCount)
+}
+
+func TestPrepareAcceleratorCopiesVectorsAppendedWhileYielding(t *testing.T) {
+	backend := openOptimizeBackend(t, 32)
+	generationID := seedOptimizeVectors(t, backend, 512, 32)
+
+	appended := false
+	plan, err := backend.PrepareAccelerator(t.Context(), generationID, OptimizeOptions{
+		BatchSize: 100,
+		Threads:   1,
+		AfterBatch: func() error {
+			if appended {
+				return nil
+			}
+			appended = true
+			// A sync embeds new mail while preparation has yielded.
+			return backend.Upsert(t.Context(), generationID, []vector.Chunk{
+				{MessageID: 1001, Vector: unitVec(32, 5)},
+				{MessageID: 1002, Vector: unitVec(32, 6)},
+			})
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(514), plan.IndexedCount)
+
+	var embeddingID int64
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT embedding_id FROM embeddings
+		WHERE generation_id = ? AND message_id = 1002`, int64(generationID)).Scan(&embeddingID))
+	var authoritative, copied []byte
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT embedding FROM vectors_vec_d32
+		WHERE generation_id = ? AND embedding_id = ?`, int64(generationID), embeddingID).Scan(&authoritative))
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT embedding FROM `+plan.TableName+
+		` WHERE rowid = ?`, embeddingID).Scan(&copied))
+	assert.Equal(t, authoritative, copied)
+
+	require.NoError(t, RunAcceleratorWorker(t.Context(), backend.path, generationID, 1))
+	status, err := backend.PublishAccelerator(t.Context(), generationID)
+	require.NoError(t, err)
+	assert.Equal(t, AcceleratorReady, status.State)
+	assert.Equal(t, int64(514), status.IndexedCount)
+}
+
 func TestTrainAndPublishAccelerator(t *testing.T) {
 	backend := openOptimizeBackend(t, 32)
 	generationID := seedOptimizeVectors(t, backend, 512, 32)

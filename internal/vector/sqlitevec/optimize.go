@@ -26,8 +26,10 @@ const (
 	maxVec1Threads           = 128
 )
 
-// ErrAcceleratorSourceChanged means authoritative vectors changed during a
-// build. The partial table remains non-ready and the next prepare restarts it.
+// ErrAcceleratorSourceChanged means vectors the partial copy already holds
+// changed during a build. The partial table remains non-ready and the next
+// prepare restarts it. Vectors appended after the copied prefix do not count:
+// preparation copies them too.
 var ErrAcceleratorSourceChanged = errors.New("accelerator source changed")
 
 // OptimizeProgress is emitted after one copied batch commits.
@@ -209,9 +211,13 @@ func (b *Backend) PrepareAccelerator(
 			}
 		}
 	}
+	// A live archive keeps embedding new mail, which changes the generation's
+	// revision and count. Embedding IDs only grow, so appended vectors land
+	// after the copied prefix and the copy stays valid; only a change to a
+	// copied vector forces a restart. Model settings are recomputed from the
+	// final count when the copy completes.
 	resume := current != nil && current.State == AcceleratorBuilding &&
 		current.TableName == tableName && current.Dimension == snapshot.Dimension &&
-		current.SourceRevision == snapshot.Revision && current.ModelConfig == string(configJSON) &&
 		current.Vec1Version == b.vec1Version
 	if resume {
 		exists, existsErr := acceleratorTableExists(ctx, b.db, tableName)
@@ -219,6 +225,14 @@ func (b *Backend) PrepareAccelerator(
 			return OptimizePlan{}, existsErr
 		}
 		resume = exists
+	}
+	if resume {
+		intact, intactErr := b.acceleratorPrefixIntact(ctx, generationID, snapshot.Dimension,
+			current.LastEmbeddingID, current.IndexedCount)
+		if intactErr != nil {
+			return OptimizePlan{}, intactErr
+		}
+		resume = intact
 	}
 	if !resume {
 		plan.Restarted = current != nil
@@ -233,6 +247,8 @@ func (b *Backend) PrepareAccelerator(
 
 	indexed := current.IndexedCount
 	lastID := current.LastEmbeddingID
+	total := snapshot.Count
+	seenRevision := snapshot.Revision
 	for {
 		if err := ctx.Err(); err != nil {
 			return OptimizePlan{}, err
@@ -254,7 +270,7 @@ func (b *Backend) PrepareAccelerator(
 		current.IndexedCount = indexed
 		current.LastEmbeddingID = lastID
 		if options.Progress != nil {
-			options.Progress(OptimizeProgress{IndexedCount: indexed, TotalCount: snapshot.Count})
+			options.Progress(OptimizeProgress{IndexedCount: indexed, TotalCount: total})
 		}
 		if options.AfterBatch != nil {
 			if err := options.AfterBatch(); err != nil {
@@ -270,31 +286,88 @@ func (b *Backend) PrepareAccelerator(
 			if after.State == vector.GenerationRetired {
 				return OptimizePlan{}, fmt.Errorf("%w: %d", vector.ErrGenerationRetired, generationID)
 			}
-			if after.Count != snapshot.Count || after.Revision != snapshot.Revision || after.Dimension != snapshot.Dimension {
-				return OptimizePlan{}, fmt.Errorf("%w: generation %d changed while preparation yielded", ErrAcceleratorSourceChanged, generationID)
+			if after.Dimension != snapshot.Dimension {
+				return OptimizePlan{}, fmt.Errorf("%w: generation %d changed dimension while preparation yielded", ErrAcceleratorSourceChanged, generationID)
+			}
+			if after.Revision != seenRevision {
+				intact, err := b.acceleratorPrefixIntact(ctx, generationID, snapshot.Dimension, lastID, indexed)
+				if err != nil {
+					return OptimizePlan{}, err
+				}
+				if !intact {
+					return OptimizePlan{}, fmt.Errorf("%w: generation %d changed copied vectors while preparation yielded", ErrAcceleratorSourceChanged, generationID)
+				}
+				seenRevision = after.Revision
+				total = after.Count
 			}
 		}
 	}
 
+	// No batch remains and the caller has not yielded since the last read, so
+	// this snapshot describes exactly the copied vectors.
 	after, err := b.generationVectorSnapshot(ctx, generationID)
 	if err != nil {
 		return OptimizePlan{}, err
 	}
-	if after.Count != snapshot.Count || after.Revision != snapshot.Revision {
-		return OptimizePlan{}, fmt.Errorf("%w: generation %d changed from count/revision %d/%d to %d/%d",
-			ErrAcceleratorSourceChanged, generationID,
-			snapshot.Count, snapshot.Revision, after.Count, after.Revision)
+	if after.Count != indexed {
+		return OptimizePlan{}, fmt.Errorf("%w: generation %d has %d vectors; the copy holds %d",
+			ErrAcceleratorSourceChanged, generationID, after.Count, indexed)
 	}
 	var copied int64
 	if err := b.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tableName).Scan(&copied); err != nil {
 		return OptimizePlan{}, fmt.Errorf("count copied accelerator rows: %w", err)
 	}
-	if copied != snapshot.Count || indexed != snapshot.Count {
+	if copied != indexed {
 		return OptimizePlan{}, fmt.Errorf("accelerator copy count mismatch: source=%d metadata=%d table=%d",
-			snapshot.Count, indexed, copied)
+			after.Count, indexed, copied)
 	}
+	finalConfig, err := json.Marshal(modelConfigFor(after))
+	if err != nil {
+		return OptimizePlan{}, fmt.Errorf("encode accelerator model config: %w", err)
+	}
+	result, err := b.db.ExecContext(ctx, `UPDATE vector_accelerators
+		SET source_revision = ?, model_config = ?
+		WHERE generation_id = ? AND state = 'building' AND table_name = ?
+		  AND source_revision = ? AND indexed_count = ?`,
+		after.Revision, string(finalConfig), int64(generationID), tableName,
+		current.SourceRevision, indexed)
+	if err != nil {
+		return OptimizePlan{}, fmt.Errorf("record prepared accelerator source: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return OptimizePlan{}, fmt.Errorf("inspect prepared accelerator source: %w", err)
+	}
+	if updated != 1 {
+		return OptimizePlan{}, fmt.Errorf("%w: accelerator metadata changed during preparation", ErrAcceleratorSourceChanged)
+	}
+	plan.SourceRevision = after.Revision
 	plan.IndexedCount = indexed
 	return plan, nil
+}
+
+// acceleratorPrefixIntact reports whether the source still holds exactly the
+// vectors copied so far. Embedding IDs are AUTOINCREMENT, so a vector added
+// later always has a higher ID, and a deleted or moved copied vector lowers
+// the count at or below the copy's last ID.
+func (b *Backend) acceleratorPrefixIntact(
+	ctx context.Context,
+	generationID vector.GenerationID,
+	dimension int,
+	lastID int64,
+	indexed int64,
+) (bool, error) {
+	var count int64
+	err := b.db.QueryRowContext(ctx, fmt.Sprintf(`
+		SELECT COUNT(*)
+		  FROM %s v
+		  JOIN embeddings e ON e.embedding_id = v.embedding_id
+		 WHERE v.generation_id = ? AND v.embedding_id <= ?`, VectorTableName(dimension)),
+		int64(generationID), lastID).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("verify copied accelerator vectors: %w", err)
+	}
+	return count == indexed, nil
 }
 
 func (b *Backend) readAcceleratorSourceBatch(
