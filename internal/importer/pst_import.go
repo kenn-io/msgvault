@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dustin/go-humanize"
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"go.kenn.io/msgvault/internal/mime"
 	pstreader "go.kenn.io/msgvault/internal/pst"
@@ -80,6 +81,7 @@ type PstImportSummary struct {
 	MessagesSkipped   int64
 	Errors            int64
 	HardErrors        bool
+	FailedItems       []string
 }
 
 // pstCheckpoint tracks resume state for PST imports. ArchiveID is the
@@ -265,6 +267,18 @@ func importPstWithBatchSize(
 		}
 	}
 
+	recordFailed := func(sourceID, kind, message string) {
+		cp.ErrorsCount++
+		summary.Errors++
+		summary.FailedItems = append(summary.FailedItems, message)
+		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: sourceID, Phase: "import",
+			Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: message,
+		}); err != nil {
+			log.Warn("failed to record import item", "error", err)
+		}
+	}
+
 	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
 	if !summary.WasResumed {
 		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
@@ -298,6 +312,9 @@ func importPstWithBatchSize(
 			folders = append(folders, folderRecord{Entry: entry, Folder: &f})
 		}
 		return nil
+	}, func(entry pstreader.FolderEntry, err error) {
+		message := fmt.Sprintf("Folder %q: its subfolders couldn't be read, so no folders under it were imported: %v", entry.Path, err)
+		recordFailed("pst-folder-"+archiveID+"-"+entry.Path, "pst_subfolders_unreadable", message)
 	}); err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("walk folders: %w", err)
@@ -533,13 +550,23 @@ func importPstWithBatchSize(
 				continue
 			}
 
-			attachments, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
+			// EntryIDs are unique only within one PST archive.
+			sourceMsgID := fmt.Sprintf("pst-%s-%s", archiveID, entry.EntryID)
+			attachments, omitted, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
 			if err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
+				recordFailed(sourceMsgID, "pst_attachments_unreadable", fmt.Sprintf("Message %q in %s: attachments couldn't be read: %v", entry.Subject, fr.Entry.Path, err))
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
-				// Continue without attachments rather than skipping the message.
 				attachments = nil
+			} else if len(omitted) > 0 {
+				names := make([]string, 0, len(omitted))
+				for _, attachment := range omitted {
+					size := "size unknown"
+					if attachment.Size > 0 {
+						size = humanize.IBytes(uint64(attachment.Size))
+					}
+					names = append(names, fmt.Sprintf("%s (%s)", attachment.Filename, size))
+				}
+				recordFailed(sourceMsgID, "pst_attachments_omitted", fmt.Sprintf("Message %q in %s: %d attachments left out (over the %s limit): %s", entry.Subject, fr.Entry.Path, len(omitted), humanize.IBytes(uint64(opts.MaxMessageBytes)), strings.Join(names, ", ")))
 			}
 
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
@@ -563,12 +590,6 @@ func importPstWithBatchSize(
 
 			sum := sha256.Sum256(raw)
 			rawHash := hex.EncodeToString(sum[:])
-			// PST EntryIDs are unique only within a single PST file, so a bare
-			// "pst-<EntryID>" key would collide across archives sharing one
-			// source. Prefix with the archive fingerprint to keep dedup
-			// idempotent for re-imports of the same file while isolating
-			// different files imported under the same identifier.
-			sourceMsgID := fmt.Sprintf("pst-%s-%s", archiveID, entry.EntryID)
 
 			fallbackDate := entry.SentAt
 			if fallbackDate.IsZero() {
@@ -633,6 +654,9 @@ func importPstWithBatchSize(
 		}
 		failSync(err.Error())
 		return summary, err
+	}
+	if err := st.UpdateSyncCheckpointContext(ctx, syncID, &cp); err != nil {
+		return summary, fmt.Errorf("save final checkpoint: %w", err)
 	}
 	if err := st.CompleteSyncContext(ctx, syncID, finalMsg); err != nil {
 		if ctx.Err() != nil {

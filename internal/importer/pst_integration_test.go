@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/dustin/go-humanize"
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +52,11 @@ func TestImportPst_SupportPST(t *testing.T) {
 	assert.Positive(summary.FoldersImported, "FoldersImported")
 	assert.Equal(int64(0), summary.Errors, "Errors")
 	assert.Equal(2, summary.FoldersTotal, "FoldersTotal")
+	var syncID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&syncID))
+	items, err := st.ListSyncRunItems(syncID, "error", 10)
+	require.NoError(t, err)
+	assert.Empty(items)
 }
 
 func TestImportPst_SearchFolderResume(t *testing.T) {
@@ -166,7 +173,7 @@ func countEmptyAttachmentTables(t *testing.T, path string) int {
 			}
 		}
 		return nil
-	}), "walk folders")
+	}, nil), "walk folders")
 
 	return count
 }
@@ -395,7 +402,7 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 
 // TestImportPst_32BitPST verifies that a 32-bit format PST is handled
 // gracefully. go-pst may fail to read sub-folder metadata in 32-bit files;
-// the importer skips those branches and completes without error.
+// the importer reports any unreadable branches.
 func TestImportPst_32BitPST(t *testing.T) {
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "32-bit.pst")
@@ -408,6 +415,15 @@ func TestImportPst_32BitPST(t *testing.T) {
 	// 32-bit.pst has no readable email messages.
 	assert.Equal(t, int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(t, summary.HardErrors, "HardErrors")
+	assert.Equal(t, int64(1), summary.Errors)
+	require.Len(t, summary.FailedItems, 1)
+	var syncID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&syncID))
+	items, err := st.ListSyncRunItems(syncID, "error", 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "pst_subfolders_unreadable", items[0].ErrorKind)
+	assert.Equal(t, summary.FailedItems[0], items[0].ErrorMessage)
 }
 
 // A cancel that lands after an existing message's header repair commits
@@ -473,4 +489,63 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 	require.NoError(err)
 	require.True(resumed.WasResumed)
 	assert.Equal(want, messageLabels(), "every message must regain its folder labels")
+}
+
+func TestImportPst_OmittedAttachments(t *testing.T) {
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	f, err := pstreader.Open(pstPath)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+
+	const limit int64 = 1
+	var expected []pstreader.OmittedAttachment
+	var subject string
+	err = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+		iter, err := folder.GetMessageIterator()
+		if err != nil {
+			return nil //nolint:nilerr // empty folders have no message iterator
+		}
+		for iter.Next() {
+			msg := iter.Value()
+			message := pstreader.ExtractMessage(msg, entry.Path)
+			if message == nil {
+				continue
+			}
+			_, omitted, err := pstreader.ReadAttachments(msg, limit)
+			require.NoError(t, err)
+			if len(omitted) > 0 {
+				expected, subject = omitted, message.Subject
+			}
+		}
+		return iter.Err()
+	}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, expected)
+
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
+		Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit,
+	})
+	require.NoError(t, err)
+	require.Positive(t, summary.Errors)
+	assert.False(t, summary.HardErrors)
+	require.NotEmpty(t, summary.FailedItems)
+	var syncID, errorsCount int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id, errors_count FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&syncID, &errorsCount))
+	assert.Equal(t, summary.Errors, errorsCount)
+	items, err := st.ListSyncRunItems(syncID, "error", 100)
+	require.NoError(t, err)
+	require.NotEmpty(t, items)
+	var matched string
+	for _, item := range items {
+		if item.ErrorKind == "pst_attachments_omitted" && strings.Contains(item.ErrorMessage, subject) {
+			matched = item.ErrorMessage
+		}
+	}
+	require.NotEmpty(t, matched)
+	assert.Contains(t, summary.FailedItems, matched)
+	for _, attachment := range expected {
+		assert.Contains(t, matched, attachment.Filename)
+		assert.Contains(t, matched, humanize.IBytes(uint64(attachment.Size)))
+	}
 }
