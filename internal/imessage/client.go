@@ -312,12 +312,16 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			}
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
+			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
 				imessageLabelID, smsLabelID,
 				phoneCache, emailCache, convCache,
 				ownerPID, summary,
 			); err != nil {
+				if summary.BodiesUndecoded > undecodedBefore && (fatalImportError(ctx, err) == nil || summary.AttachmentFailures > attachmentsBefore) {
+					summary.unreadableAlsoFailed++
+				}
 				if fatal := fatalImportError(ctx, err); fatal != nil {
 					return summary, fatal
 				}
@@ -522,6 +526,18 @@ func (c *Client) importMessage(
 			}
 		}
 		summary.BodiesUndecoded++
+		// Sources lists at most ten failed items per run.
+		const unreadableItemLimit = 10
+		if len(summary.Unreadable) < unreadableItemLimit {
+			item := UnreadableMessage{RowID: msg.ROWID, Date: msgDate}
+			if msg.ChatGUID != nil {
+				item.ChatGUID = *msg.ChatGUID
+			}
+			if msg.ChatIdentifier != nil {
+				item.ChatIdentifier = *msg.ChatIdentifier
+			}
+			summary.Unreadable = append(summary.Unreadable, item)
+		}
 		// Warn once per run and count the rest.
 		level := slog.LevelDebug
 		if summary.BodiesUndecoded == 1 {
