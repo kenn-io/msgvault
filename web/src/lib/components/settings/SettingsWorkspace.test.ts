@@ -220,7 +220,7 @@ it('reconnects after restarting and clears the pending notice', async () => {
     }
     if (path === '/api/session') return Response.json({ auth_mode: 'session' });
   });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'server' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   const field = await screen.findByLabelText('Stop when idle after');
   await fireEvent.input(field, { target: { value: '15m' } });
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
