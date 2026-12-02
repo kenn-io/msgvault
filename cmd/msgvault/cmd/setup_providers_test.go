@@ -1862,6 +1862,8 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://user:pw@old.example/v1/path?k=v", Model: "text-model", Dimension: 768}
 	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://user:pw@visual.example/v1?key=secret", Model: "visual-model", Dimension: 1024}
 	cfg.MultimodalConfigured = true
+	localText := *cfg
+	localText.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
 	disabledText := *cfg
 	disabledText.Vector.Enabled = false
 	disabledVisual := *cfg
@@ -1876,6 +1878,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 		reason                    string
 	}{
 		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
+		{"local text", textSearchLane(&localText, setupEnvironment{}), "local", "nomic-embed-text", "shared local embedding server", 768, ""},
 		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
 		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},

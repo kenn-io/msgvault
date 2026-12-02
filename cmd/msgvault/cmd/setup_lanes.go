@@ -361,9 +361,7 @@ func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	embeddings := cfg.Vector.Embeddings
 	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" {
 		lane.Provider, lane.Model, lane.Dimension = textEmbeddingProviderName(embeddings), embeddings.Model, embeddings.Dimension
-		if !embeddings.LocalOnly {
-			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
-		}
+		lane.Endpoint = consentEndpoint(embeddings.Endpoint, embeddings.LocalOnly)
 	}
 	if cfg.Vector.Enabled {
 		lane.State = laneStateOn
