@@ -27,6 +27,8 @@ const defaultPageSize = 500
 // directly into the msgvault store.
 type Client struct {
 	db                *sql.DB
+	dbPath            string
+	dbFileID          string
 	afterROWID        int64
 	afterDate         time.Time // only import messages after this date
 	beforeDate        time.Time // only import messages before this date
@@ -46,9 +48,31 @@ type Client struct {
 // ClientOption configures a Client.
 type ClientOption func(*Client)
 
-// WithAfterROWID starts importing after the given message row.
-func WithAfterROWID(n int64) ClientOption {
-	return func(c *Client) { c.afterROWID = n }
+// ResumeAfter starts the next import after a verified message row.
+func (c *Client) ResumeAfter(rowID int64) { c.afterROWID = rowID }
+
+// MessageGUID reads the identity of a message at a saved position.
+func (c *Client) MessageGUID(ctx context.Context, rowID int64) (string, error) {
+	var guid string
+	err := c.db.QueryRowContext(ctx, `SELECT guid FROM message WHERE ROWID = ?`, rowID).Scan(&guid)
+	return guid, err
+}
+
+// DatabaseIdentity identifies the file backing this import.
+func (c *Client) DatabaseIdentity() (string, string, error) {
+	path, err := filepath.Abs(c.dbPath)
+	if err != nil {
+		return "", "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
+	}
+	id := fileIdentity(info)
+	if id != c.dbFileID {
+		return "", "", errors.New("iMessage database file changed")
+	}
+	return path, id, nil
 }
 
 // WithAfterDate filters to messages on or after this date.
@@ -79,6 +103,10 @@ func WithImessageLogger(l *slog.Logger) ClientOption {
 
 // NewClient opens a read-only connection to an iMessage chat.db file.
 func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Client, error) {
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat chat.db: %w (check Full Disk Access permissions)", err)
+	}
 	dsn := fmt.Sprintf(
 		"file:%s?mode=ro&_journal_mode=WAL&_busy_timeout=5000",
 		dbPath,
@@ -98,8 +126,14 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 
 	c := &Client{
 		db:       db,
+		dbPath:   dbPath,
+		dbFileID: fileIdentity(info),
 		logger:   slog.Default(),
 		pageSize: defaultPageSize,
+	}
+	if _, _, err := c.DatabaseIdentity(); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 
 	for _, opt := range opts {
@@ -250,7 +284,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	emailCache := map[string]int64{} // email -> participantID
 	convCache := map[string]int64{}  // chatGUID -> conversationID
 	imported := 0
-	lastROWID := c.afterROWID
 	// Recompute counts even when cancellation stops the scan after messages were saved.
 	finalize := func(err error) error {
 		if statsErr := s.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
@@ -269,7 +302,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			break
 		}
 
-		rows, err := c.fetchPage(ctx, lastROWID)
+		rows, err := c.fetchPage(ctx, summary.LastROWID)
 		if err != nil {
 			return summary, fmt.Errorf("fetch page: %w", err)
 		}
@@ -306,8 +339,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				break
 			}
 
-			lastROWID = msg.ROWID
-			summary.LastROWID = lastROWID
+			summary.LastROWID = msg.ROWID
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
 				imessageLabelID, smsLabelID,
@@ -518,7 +550,7 @@ func (c *Client) importMessage(
 			}
 		}
 		summary.BodiesUndecoded++
-		// Every run rereads all of chat.db, so warn once and count the rest.
+		// Warn once per run and count the rest.
 		level := slog.LevelDebug
 		if summary.BodiesUndecoded == 1 {
 			level = slog.LevelWarn

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -56,8 +57,12 @@ func runScheduledWhatsAppApple(ctx context.Context, s *store.Store, src config.W
 }
 
 type imessageCursor struct {
+	Version     int    `json:"version"`
 	FullReadDay string `json:"full_read_day"`
 	ROWID       int64  `json:"rowid"`
+	GUID        string `json:"guid"`
+	Path        string `json:"path"`
+	FileID      string `json:"file_id"`
 }
 
 func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessageConfig) (retErr error) {
@@ -84,11 +89,17 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	if sources, err := s.ListSourcesContext(ctx, sourceTypeAppleMessages); err == nil {
 		existing = store.SelectImessageSource(sources)
 	}
+	var cursor imessageCursor
+	validCursor := false
 	if existing != nil && existing.SyncCursor.Valid {
-		var cursor imessageCursor
-		if json.Unmarshal([]byte(existing.SyncCursor.String), &cursor) == nil && cursor.FullReadDay == today && cursor.ROWID >= 0 {
-			opts = append(opts, imessage.WithAfterROWID(cursor.ROWID))
+		var header struct {
+			Version int `json:"version"`
 		}
+		data := []byte(existing.SyncCursor.String)
+		if json.Unmarshal(data, &header) == nil && header.Version > 1 {
+			return fmt.Errorf("unsupported iMessage cursor version %d", header.Version)
+		}
+		validCursor = json.Unmarshal(data, &cursor) == nil
 	}
 	client, err := imessage.NewClient(ctx, path, opts...)
 	if err != nil {
@@ -97,6 +108,19 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 		return err
 	}
 	defer func() { _ = client.Close() }()
+	if validCursor && cursor.Version == 1 && cursor.FullReadDay == today && cursor.ROWID >= 0 {
+		path, fileID, err := client.DatabaseIdentity()
+		if err != nil {
+			return fmt.Errorf("identify iMessage database: %w", err)
+		}
+		if fileID != "" && cursor.Path == path && cursor.FileID == fileID && cursor.ROWID > 0 {
+			if guid, err := client.MessageGUID(ctx, cursor.ROWID); err == nil && guid == cursor.GUID {
+				client.ResumeAfter(cursor.ROWID)
+			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("verify iMessage cursor: %w", err)
+			}
+		}
+	}
 	src, err := resolveImessageSource(s)
 	if err != nil {
 		return fmt.Errorf("get or create source: %w", err)
