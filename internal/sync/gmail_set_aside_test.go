@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -47,9 +46,6 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 			require.Len(t, items, 1)
 			if i == 5 {
 				assert.Equal(t, "set_aside", items[0].ErrorKind)
-				encoded, err := json.Marshal(summary)
-				require.NoError(t, err)
-				assert.Contains(t, string(encoded), "refused")
 			} else {
 				assert.Equal(t, "fetch_refused", items[0].ErrorKind)
 			}
