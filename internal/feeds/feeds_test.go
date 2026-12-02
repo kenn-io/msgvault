@@ -805,8 +805,7 @@ func TestSyncSkipsItemsWithUnusableLinks(t *testing.T) {
 func TestSyncPreservesFeedItemTitleAndText(t *testing.T) {
 	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[
 		{"id":"titled","url":"https://example.org/titled","title":"A title"},
-		{"id":"text","url":"https://example.org/text","content_text":"A body"},
-		{"id":"external","external_url":"https://example.org/external"}
+		{"id":"text","url":"https://example.org/text","content_text":"A body"}
 	]}`
 	st := testutil.NewTestStore(t)
 	server := newFeedServer(t, map[string]string{"/feed.json": feed})
@@ -815,13 +814,52 @@ func TestSyncPreservesFeedItemTitleAndText(t *testing.T) {
 	summary, err := newTestSyncer(st, time.Now()).Sync(t.Context(), SyncOptions{})
 	require.NoError(t, err)
 	require.Len(t, summary.Feeds, 1)
-	assert.Equal(t, 3, summary.Added())
+	assert.Equal(t, 2, summary.Added())
 	assert.Zero(t, summary.Feeds[0].Skipped)
 	items := archivedItems(t, st)
-	require.Len(t, items, 3)
+	require.Len(t, items, 2)
 	assert.Equal(t, "A title", items["titled"].Subject)
 	assert.Empty(t, items["text"].Subject)
 	assert.Equal(t, "A body\n\nhttps://example.org/text", items["text"].Body)
-	assert.Equal(t, "https://example.org/external", items["external"].Subject)
-	assert.Equal(t, "https://example.org/external", items["external"].Body)
+}
+
+func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
+	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[
+		{"external_url":"https://example.org/one"},
+		{"external_url":"https://example.org/two"},
+		{"title":"Titled","external_url":"https://example.org/titled"}
+	]}`
+	st := testutil.NewTestStore(t)
+	server := newFeedServer(t, map[string]string{"/feed.json": feed})
+	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed.json"), "")
+	require.NoError(t, err)
+	firstSeen := time.Date(2026, time.November, 7, 20, 0, 0, 0, time.UTC)
+	syncer := newTestSyncer(st, firstSeen)
+	summary, err := syncer.Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	require.Len(t, summary.Feeds, 1)
+	assert.Equal(t, 3, summary.Added())
+	assert.Zero(t, summary.Feeds[0].Skipped)
+	before := archivedItems(t, st)
+	require.Len(t, before, 3)
+	for _, link := range []string{"https://example.org/one", "https://example.org/two"} {
+		item := before[link]
+		assert.Equal(t, link, item.Subject)
+		assert.Equal(t, link, item.Body)
+		assert.True(t, item.SentAt.Equal(firstSeen))
+	}
+	titledKey := "sha256:" + hashParts("Titled", "", "", "", "")
+	assert.Equal(t, "Titled", before[titledKey].Subject)
+	assert.Empty(t, before[titledKey].Body)
+	syncer.now = func() time.Time { return firstSeen.Add(24 * time.Hour) }
+	summary, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(t, err)
+	assert.Zero(t, summary.Added())
+	after := archivedItems(t, st)
+	require.Len(t, after, 3)
+	for key, original := range before {
+		assert.Equal(t, original.ID, after[key].ID)
+		assert.Equal(t, original.Key, after[key].Key)
+		assert.True(t, original.SentAt.Equal(after[key].SentAt))
+	}
 }
