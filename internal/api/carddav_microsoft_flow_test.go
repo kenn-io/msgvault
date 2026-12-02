@@ -150,5 +150,4 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "active Microsoft token request was not canceled")
 	}
-
 }
