@@ -32,14 +32,15 @@ func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
 			snapshot, err := config.ReadConfigFile(path)
 			require.NoError(t, err)
 			clientPath := filepath.Join(srv.cfg.TokensDir(), "google_client_secret.json")
-			if mode == "changed" {
+			switch mode {
+			case "changed":
 				require.NoError(t, os.WriteFile(path, []byte("[microsoft]\nclient_id = 'new'\n"), 0600))
-			} else if mode == "referenced" {
+			case "referenced":
 				_, err = config.EditConfigFilePrivate(path, snapshot.ETag, []config.Edit{{Key: "oauth.client_secrets", Value: clientPath}})
 				require.NoError(t, err)
 			}
 			secret := `{"installed":{"client_id":"client","client_secret":"secret","redirect_uris":["http://localhost"]}}`
-			_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
+			err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
 			if mode == "referenced" {
 				require.ErrorIs(t, err, config.ErrConfigConflict)
 				contents, readErr := os.ReadFile(clientPath)
@@ -359,7 +360,6 @@ func TestMailSignInServiceAccount(t *testing.T) {
 			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &result))
 			assert.True(t, result.GoogleClient)
 			assert.Equal(t, mode != "named client", result.GoogleServiceAccount)
-
 		})
 	}
 }

@@ -42,7 +42,7 @@ type mailSignInEvent struct {
 	Readonly bool   `json:"readonly,omitzero"`
 }
 
-var errMailAlreadyAdded = errors.New("Gmail account already added")
+var errMailAlreadyAdded = errors.New("gmail account already added")
 
 var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -182,7 +182,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && (req.ClientJSON != "" || req.ClientID != "") {
 		s.cfgMu.Lock()
-		_, err = s.saveMailClient(req, cfg, snapshot.ETag)
+		err = s.saveMailClient(req, cfg, snapshot.ETag)
 		s.cfgMu.Unlock()
 	}
 	if err != nil {
@@ -276,26 +276,26 @@ func (s *Server) mailAccountApp(provider, email string, rejectExisting bool) (st
 	return "", email, nil
 }
 
-func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag string) (published config.ConfigFile, err error) {
+func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag string) (err error) {
 	var edits []config.Edit
 	if req.Provider == "gmail" && req.ClientJSON != "" {
 		path := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
 		if err := os.MkdirAll(cfg.TokensDir(), 0700); err != nil {
-			return published, err
+			return err
 		}
 		var file *os.File
 		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return published, err
+			return err
 		}
 		if _, err = file.WriteString(req.ClientJSON); err != nil {
 			_ = file.Close()
 			_ = os.Remove(path)
-			return published, err
+			return err
 		}
 		if err = file.Close(); err != nil {
 			_ = os.Remove(path)
-			return published, err
+			return err
 		}
 		defer func() {
 			if err != nil {
@@ -312,7 +312,8 @@ func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag 
 	} else if req.Provider == "microsoft" && req.ClientID != "" {
 		edits = []config.Edit{{Key: "microsoft.client_id", Value: req.ClientID}}
 	}
-	return config.EditConfigFilePrivate(cfg.ConfigFilePath(), etag, edits)
+	_, err = config.EditConfigFilePrivate(cfg.ConfigFilePath(), etag, edits)
+	return err
 }
 func mailSignInError(err error) string {
 	if errors.Is(err, os.ErrExist) {
