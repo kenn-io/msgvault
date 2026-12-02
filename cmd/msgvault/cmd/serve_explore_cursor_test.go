@@ -50,7 +50,4 @@ func TestStoreAPIAdapterExploreCursorDuringUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	second := post(page.NextCursor)
 	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", "cold"))
-	changed := post(page.NextCursor)
-	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
 }

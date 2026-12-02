@@ -15,35 +15,29 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
-  it('reports a persistent timeout during an archive upgrade', async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }));
-      const api = createExploreAPI(createAPIClient(fetchFn));
-      let failure: unknown;
-      const result = api.explore({ filters: [], presentation: 'table' }).catch(error => { failure = error; });
-      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(10000);
-      expect(failure).toBeInstanceOf(ExploreAPIError);
-      await result;
-      expect(fetchFn).toHaveBeenCalledTimes(10);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it.each([
-    { header: 'pending', retries: true },
-    { header: '', retries: false }
-  ])('retries a query timeout for upgrade header $header', async ({ header, retries }) => {
+    { header: 'pending', outcome: 'retry' },
+    { header: '', outcome: 'error' },
+    { header: 'pending', outcome: 'timeout' }
+  ])('handles a query timeout for upgrade header $header with $outcome', async ({ header, outcome }) => {
     vi.useFakeTimers();
     try {
       const fetchFn = vi.fn<typeof fetch>()
         .mockResolvedValueOnce(Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: header ? { 'X-Msgvault-Archive-Upgrade': header } : {} }))
-        .mockResolvedValueOnce(Response.json({ rows: [], total_count: 0, cache_revision: 'cache-1', search_provenance: {} }));
+        .mockImplementation(async () => outcome === 'timeout'
+          ? Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } })
+          : Response.json({ rows: [], total_count: 0, cache_revision: 'cache-1', search_provenance: {} }));
       const api = createExploreAPI(createAPIClient(fetchFn));
       const result = api.explore({ filters: [], presentation: 'table' });
-      if (retries) {
+      if (outcome === 'timeout') {
+        let failure: unknown;
+        const caught = result.catch(error => { failure = error; });
+        await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(10000);
+        await caught;
+        expect(failure).toBeInstanceOf(ExploreAPIError);
+        expect(fetchFn).toHaveBeenCalledTimes(10);
+      } else if (outcome === 'retry') {
         await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
         await vi.advanceTimersByTimeAsync(1000);
         await expect(result).resolves.toMatchObject({ status: 'ready' });
