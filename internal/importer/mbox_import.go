@@ -558,7 +558,7 @@ func ImportMbox(
 		for _, p := range pending {
 			if p.RawHash == rawHash {
 				if flushPending() {
-					return summary, nil
+					return summary, runErr
 				}
 				break
 			}
