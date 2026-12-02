@@ -212,7 +212,7 @@ def run(binary, seed, scratch, name):
                 monitor_stop.set()
                 monitor_thread.join(timeout=5)
             result["upgrade_complete_seconds"] = completion[0]
-            result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic(), 50)
+            result["completed_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", time.monotonic(), 500)
             check_freshness(result["completed_reads"], False)
             if expect_pending:
                 result["completed_write_status"] = probe_write(url, False)
