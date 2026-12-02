@@ -102,14 +102,20 @@ export async function installMixedArchive(page: Page): Promise<MixedArchiveFixtu
   await page.route('**/api/v1/settings', (route) =>
     route.fulfill({
       json: {
+        groups: [{ id: 'browser', label: 'Browser' }],
         settings: [
-          { key: 'web.theme', value: { string: 'light' } },
-          { key: 'web.density', value: { string: 'compact' } },
+          { key: 'web.theme', group: 'browser', kind: 'string', label: 'Theme', value: { string: 'light' }, options: ['system', 'light', 'dark'], restart_required: false },
+          { key: 'web.density', group: 'browser', kind: 'string', label: 'Density', value: { string: 'compact' }, options: ['compact', 'comfortable'], restart_required: false },
         ],
+        person_enrichment_providers: [],
         pending_restart: false,
       },
     }),
   );
+  await page.route('**/api/v1/settings/people-inference', (route) => route.fulfill({
+    headers: { ETag: '"people-inference"' },
+    json: { profiles: [], configured_enabled: false, running_enabled: false, pending_restart: false },
+  }));
   await page.route('**/api/v1/explore', (route) => route.fulfill({ json: fixture.firstPage }));
   await page.route('**/api/v1/explore/groups', (route) =>
     route.fulfill({

@@ -471,6 +471,14 @@ func conversationActivityUnchanged(existing nullableTimestamp, next time.Time) b
 	return !next.IsZero() && existing.Time.UTC().Equal(next.UTC())
 }
 
+func parseConversationPolicyActivityExpiryCheckpoint(raw string) (time.Time, error) {
+	checkpoint, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse conversation activity expiry checkpoint: %w", err)
+	}
+	return checkpoint.UTC(), nil
+}
+
 func (s *Store) conversationPolicyActivityExpiryStartTx(
 	ctx context.Context, tx *loggedTx, now time.Time, window time.Duration,
 ) (time.Time, error) {
@@ -482,14 +490,14 @@ func (s *Store) conversationPolicyActivityExpiryStartTx(
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read conversation activity expiry checkpoint: %w", err)
 	}
-	checkpoint, err := time.Parse(time.RFC3339Nano, raw)
+	checkpoint, err := parseConversationPolicyActivityExpiryCheckpoint(raw)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("parse conversation activity expiry checkpoint: %w", err)
+		return time.Time{}, err
 	}
 	if checkpoint.After(now) {
 		return now.Add(-window).UTC(), nil
 	}
-	return checkpoint.UTC(), nil
+	return checkpoint, nil
 }
 
 // conversationPolicyActivityIDsInIntervalTx finds existing chat-policy rooms

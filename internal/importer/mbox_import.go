@@ -145,6 +145,9 @@ func ImportMbox(
 	defer func() {
 		retErr = errors.Join(retErr, execution.Release())
 	}()
+	if err := execution.RejectConflictingOperation(ownershipCtx); err != nil {
+		return nil, fmt.Errorf("check sync operation: %w", err)
+	}
 	rederive.Heal(ctx, slog.Default(), st, src)
 
 	// Resume from a recovered checkpoint, then create a new run under the
@@ -154,13 +157,14 @@ func ImportMbox(
 		cp     store.Checkpoint
 		offset int64
 		seq    int64
+		active *store.SyncRun
 	)
 
+	active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
+	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+		return nil, fmt.Errorf("check resumable sync: %w", err)
+	}
 	if !opts.NoResume {
-		active, err := st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
-		if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-			return nil, fmt.Errorf("check resumable sync: %w", err)
-		}
 		if active != nil {
 			cp.MessagesProcessed = active.MessagesProcessed
 			cp.MessagesAdded = active.MessagesAdded
@@ -194,24 +198,37 @@ func ImportMbox(
 		}
 	}
 
-	syncID, err = execution.StartSyncContext(ownershipCtx, "import-mbox", "")
-	if err != nil {
-		return nil, fmt.Errorf("start sync: %w", err)
+	initialCheckpoint := cp
+	startRun := func() error {
+		if syncID != 0 {
+			return nil
+		}
+		var err error
+		syncID, err = execution.StartSyncContext(ownershipCtx, "import-mbox", "")
+		if err != nil {
+			return fmt.Errorf("start sync: %w", err)
+		}
+		st = st.ScopedToSync(src.ID, syncID)
+		if err := saveMboxCheckpoint(st, syncID, cpFile, offset, seq, &initialCheckpoint); err != nil {
+			cp.ErrorsCount++
+			summary.Errors++
+			log.Warn("failed to save initial checkpoint", "error", err)
+		}
+		return nil
 	}
-	st = st.ScopedToSync(src.ID, syncID)
-
 	failSync := func(msg string) {
+		if err := startRun(); err != nil {
+			log.Warn("failed to start sync", "error", err)
+			return
+		}
 		if fsErr := st.FailSync(syncID, msg); fsErr != nil {
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
 	}
-
-	// Save an initial checkpoint so the active sync always records which file it's importing,
-	// even if the run is interrupted before the first periodic checkpoint.
-	if err := saveMboxCheckpoint(st, syncID, cpFile, offset, seq, &cp); err != nil {
-		cp.ErrorsCount++
-		summary.Errors++
-		log.Warn("failed to save initial checkpoint", "error", err)
+	if active != nil {
+		if err := startRun(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Ensure labels (once). Deduplicate to avoid PK violations.
@@ -300,6 +317,23 @@ func ImportMbox(
 
 	msgSeq := seq
 
+	var runErr error
+
+	stopCancelled := func() {
+		summary.FinalOffset = lastCheckpointOffset
+		summary.Duration = time.Since(start)
+		if syncID == 0 && lastCheckpointOffset > offset {
+			if runErr = startRun(); runErr != nil {
+				return
+			}
+		}
+		if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
+			cp.ErrorsCount++
+			summary.Errors++
+			log.Warn("failed to save checkpoint", "error", err)
+		}
+	}
+
 	// flushPending writes the buffered batch and returns true when the
 	// context was cancelled mid-flush so the caller can stop. Per-batch
 	// errors are recorded on the summary and logged, never propagated.
@@ -329,21 +363,22 @@ func ImportMbox(
 			log.Warn("existence check failed (any)", "error", err)
 		}
 
-		// stopCancelled saves the last safe offset and reports the stop.
-		stopCancelled := func() bool {
-			summary.FinalOffset = lastCheckpointOffset
-			summary.Duration = time.Since(start)
-			if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
-				log.Warn("failed to save checkpoint", "error", err)
+		var existingLabels map[int64][]int64
+		if len(labelIDs) > 0 || groupFallback != "" {
+			messageIDs := make([]int64, 0, len(existingWithRaw))
+			for _, id := range existingWithRaw {
+				messageIDs = append(messageIDs, id)
 			}
-			return true
+			existingLabels, err = st.MessageLabelIDsBatchContext(ctx, messageIDs)
+			if err != nil {
+				log.Warn("failed to load message labels", "error", err)
+			}
 		}
 
 		for _, p := range pending {
 			if ctx.Err() != nil {
-				return stopCancelled()
+				stopCancelled()
+				return true
 			}
 
 			cp.MessagesProcessed++
@@ -402,16 +437,22 @@ func ImportMbox(
 				// Add labels to existing message (same pattern as emlx importer).
 				if len(messageLabelIDs) > 0 {
 					if msgID, ok := existingWithRaw[p.SourceMsg]; ok && msgID > 0 {
-						if err := st.AddMessageLabels(ctx, msgID, messageLabelIDs); err != nil {
-							// A cancelled label write must not move the offset
-							// past this message; the next run retries it.
-							if ctx.Err() != nil {
-								return stopCancelled()
+						if len(store.MissingLabelIDs(existingLabels[msgID], messageLabelIDs)) > 0 {
+							if runErr = startRun(); runErr != nil {
+								return true
 							}
-							log.Warn("failed to add labels to existing message",
-								"source_message_id", p.SourceMsg, "error", err)
-						} else {
-							summary.LabelsUpdated++
+							if err := st.AddMessageLabels(ctx, msgID, messageLabelIDs); err != nil {
+								// A cancelled label write must not move the offset
+								// past this message; the next run retries it.
+								if ctx.Err() != nil {
+									stopCancelled()
+									return true
+								}
+								log.Warn("failed to add labels to existing message",
+									"source_message_id", p.SourceMsg, "error", err)
+							} else {
+								summary.LabelsUpdated++
+							}
 						}
 					}
 				}
@@ -445,6 +486,9 @@ func ImportMbox(
 				}
 			}
 
+			if runErr = startRun(); runErr != nil {
+				return true
+			}
 			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log); err != nil {
 				cp.ErrorsCount++
 				summary.Errors++
@@ -483,15 +527,8 @@ func ImportMbox(
 
 	for {
 		if err := ctx.Err(); err != nil {
-			summary.FinalOffset = lastCheckpointOffset
-			summary.Duration = time.Since(start)
-			// Record best-effort checkpoint before returning.
-			if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
-				cp.ErrorsCount++
-				summary.Errors++
-				log.Warn("failed to save checkpoint", "error", err)
-			}
-			return summary, nil
+			stopCancelled()
+			return summary, runErr
 		}
 
 		msg, err := r.Next()
@@ -500,7 +537,7 @@ func ImportMbox(
 				break
 			}
 			nextOffset := r.NextFromOffset()
-			if !checkpointBlocked {
+			if !checkpointBlocked && len(pending) == 0 {
 				lastCheckpointOffset = nextOffset
 			}
 			cp.ErrorsCount++
@@ -548,13 +585,13 @@ func ImportMbox(
 
 		if len(pending) >= existsCheckBatchSize || pendingBytes >= existsCheckBatchBytes {
 			if flushPending() {
-				return summary, nil
+				return summary, runErr
 			}
 		}
 	}
 
 	if flushPending() {
-		return summary, nil
+		return summary, runErr
 	}
 
 	finalOffset := r.Offset()
@@ -564,6 +601,16 @@ func ImportMbox(
 	summary.FinalOffset = finalOffset
 	summary.Duration = time.Since(start)
 
+	summary.HardErrors = hardErrors
+	if (hardErrors || summary.Errors > 0) && syncID == 0 {
+		if err := startRun(); err != nil {
+			return summary, err
+		}
+	}
+	if syncID == 0 {
+		return summary, nil
+	}
+
 	// Final checkpoint and mark sync complete.
 	if err := saveMboxCheckpoint(st, syncID, cpFile, finalOffset, lastCheckpointSeq, &cp); err != nil {
 		cp.ErrorsCount++
@@ -571,7 +618,6 @@ func ImportMbox(
 		log.Warn("failed to save checkpoint", "error", err)
 	}
 
-	summary.HardErrors = hardErrors
 	if hardErrors {
 		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
 			return summary, fmt.Errorf("fail sync: %w", err)
@@ -591,6 +637,9 @@ func ImportMbox(
 }
 
 func saveMboxCheckpoint(st *store.Store, syncID int64, file string, offset int64, seq int64, cp *store.Checkpoint) error {
+	if syncID == 0 {
+		return nil
+	}
 	b, err := json.Marshal(mboxCheckpoint{File: file, Offset: offset, Seq: seq}, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("marshal checkpoint: %w", err)

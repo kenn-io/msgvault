@@ -372,3 +372,114 @@ func TestConversationPolicyRuntimeMalformedReloadReattributesSelf(t *testing.T) 
 	requirements.Error(err, "the reload failure is still reported")
 	assertions.Equal(conversationpolicy.Cold, tier(), "the removed identity no longer counts as the user's activity")
 }
+
+func TestInitializeConversationPolicySkipsWritesWhenCurrent(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st, cfg, ctx, room := policyRuntimeFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := st.UpsertMessage(&store.Message{
+		SourceID: 1, ConversationID: room, SourceMessageID: "own", MessageType: "beeper",
+		IsFromMe: true, SentAt: sql.NullTime{Time: now.Add(-time.Hour), Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, now))
+
+	readMetadata := func() map[string]string {
+		t.Helper()
+		rows, err := st.DB().QueryContext(t.Context(), `SELECT key, value FROM archive_metadata`)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		out := make(map[string]string)
+		for rows.Next() {
+			var key, value string
+			require.NoError(t, rows.Scan(&key, &value))
+			out[key] = value
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	beforeMetadata := readMetadata()
+
+	// Block all writes to archive_metadata and conversation_policy so a
+	// steady-state restart proves it neither takes the identity write lock
+	// nor rewrites the expiry checkpoint.
+	if st.IsPostgreSQL() {
+		_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION reject_policy_write() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'unexpected policy write on steady-state startup'; END $$`)
+		requirements.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_metadata_write BEFORE INSERT OR UPDATE OR DELETE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION reject_policy_write()`)
+		requirements.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_policy_row_write BEFORE INSERT OR UPDATE OR DELETE ON conversation_policy FOR EACH ROW EXECUTE FUNCTION reject_policy_write()`)
+		requirements.NoError(err)
+	} else {
+		for _, table := range []string{"archive_metadata", "conversation_policy"} {
+			for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_`+table+`_`+strings.ToLower(event)+` BEFORE `+event+` ON `+table+` BEGIN SELECT RAISE(ABORT, 'unexpected policy write on steady-state startup'); END`)
+				requirements.NoError(err)
+			}
+		}
+	}
+
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, now.Add(time.Second)))
+	assertions.Equal(beforeMetadata, readMetadata(), "steady-state startup must leave archive_metadata untouched")
+
+	if st.IsPostgreSQL() {
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_metadata_write ON archive_metadata`)
+		requirements.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_policy_row_write ON conversation_policy`)
+		requirements.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION reject_policy_write()`)
+		requirements.NoError(err)
+	} else {
+		for _, table := range []string{"archive_metadata", "conversation_policy"} {
+			for _, event := range []string{"INSERT", "UPDATE", "DELETE"} {
+				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_`+table+`_`+strings.ToLower(event))
+				requirements.NoError(err)
+			}
+		}
+	}
+
+	// Once activity ages past the 1-day window, startup must detect that a
+	// refresh is due and demote the room to cold.
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, now.Add(24*time.Hour+time.Minute)))
+	rows, err := st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+}
+
+func TestInitializeConversationPolicyRefreshesAfterClockRollback(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st, cfg, ctx, room := policyRuntimeFixture(t)
+	initialNow := time.Now().UTC().Truncate(time.Second)
+	_, err := st.UpsertMessage(&store.Message{
+		SourceID: 1, ConversationID: room, SourceMessageID: "recent-own", MessageType: "beeper",
+		IsFromMe: true, SentAt: sql.NullTime{Time: initialNow.Add(-10 * time.Minute), Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, initialNow))
+	rows, err := st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	requirements.Equal(conversationpolicy.Full, rows[0].EffectiveTier, "recent own activity admits the room")
+
+	// Restarting after the clock steps behind the activity timestamp must run
+	// a refresh and demote the room, because future activity cannot admit it.
+	rolledBack := initialNow.Add(-20 * time.Minute)
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, rolledBack))
+	rows, err = st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier, "future-dated activity after clock rollback must demote the room")
+
+	// Once wall time moves past the message again, startup re-admits the room.
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, initialNow))
+	rows, err = st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
+}

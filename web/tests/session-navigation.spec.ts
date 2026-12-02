@@ -114,7 +114,7 @@ test('Settings navigation sends a CSRF-protected session mutation', async ({ pag
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await selectKitOption(page, 'Theme', 'Dark');
   await page.getByRole('button', { name: 'Save changes' }).click();
 
@@ -175,21 +175,21 @@ test('Settings keeps its category across reload and Back', async ({ context, pag
   await installSettingsDaemon(context);
   await page.goto('/?workspace=settings');
   const settings = page.getByRole('main', { name: 'Settings' });
-  await settings.getByRole('button', { name: 'Search & AI', exact: true }).click();
-  await expect(settings.getByRole('heading', { level: 2, name: 'Search & AI' })).toBeVisible();
+  await settings.getByRole('button', { name: 'Search by meaning', exact: true }).click();
+  await expect(settings.getByRole('heading', { level: 2, name: 'Search by meaning' })).toBeVisible();
   await expect.poll(() => JSON.parse(new URL(page.url()).searchParams.get('explore') ?? '{}').settingsCategory).toBe('search');
   await page.reload();
-  await expect(settings.getByRole('heading', { level: 2, name: 'Search & AI' })).toBeVisible();
+  await expect(settings.getByRole('heading', { level: 2, name: 'Search by meaning' })).toBeVisible();
   await settings.getByRole('button', { name: 'Advanced', exact: true }).click();
   await expect(settings.getByRole('heading', { level: 2, name: 'Advanced' })).toBeVisible();
   await page.goBack();
-  await expect(settings.getByRole('heading', { level: 2, name: 'Search & AI' })).toBeVisible();
+  await expect(settings.getByRole('heading', { level: 2, name: 'Search by meaning' })).toBeVisible();
 });
 
 test('a saved default search mode applies to new tabs', async ({ context, page }) => {
   await installSettingsDaemon(context);
   await page.goto('/?workspace=settings');
-  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await selectKitOption(page, 'Search opens in', 'Best match');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
@@ -203,7 +203,7 @@ test('a Display menu theme override wins over a saved theme', async ({ context, 
   await installSettingsDaemon(context);
   await page.goto('/?workspace=settings');
   await setKitTheme(page, 'light');
-  await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
   await selectKitOption(page, 'Theme', 'Dark');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);

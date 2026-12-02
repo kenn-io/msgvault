@@ -225,7 +225,7 @@ describe('application foundation', () => {
     render(App, { session });
     await session.bootstrap();
     await fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Appearance' }));
     await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     expect(await screen.findByRole('form', { name: 'Log in' })).toBeDefined();
@@ -679,6 +679,6 @@ async function openAppearance(fetchFn: ReturnType<typeof appearanceDaemon>) {
   const session = createSessionController(fetchFn);
   render(App, { session });
   await session.bootstrap();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }));
-  await screen.findByRole('heading', { level: 2, name: 'Advanced' });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Appearance' }));
+  await screen.findByRole('heading', { level: 2, name: 'Appearance' });
 }

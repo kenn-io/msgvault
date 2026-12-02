@@ -841,11 +841,11 @@ test('brief sentences keep visible word spacing', async ({ page }) => {
   expect(right.x - left.x - left.width).toBeGreaterThanOrEqual(2);
 });
 
-test('the Server warning keeps its tone in the accessibility tree', async ({ page }) => {
+test('the Advanced warning keeps its tone in the accessibility tree', async ({ page }) => {
   await page.route('**/api/session', route => route.fulfill({ json: {
     auth_mode: 'loopback', https: false, plain_http_warning: true
   } }));
-  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'settings', settingsCategory: 'server' })));
+  await page.goto('/?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'settings', settingsCategory: 'advanced' })));
   const warning = page.getByRole('status').filter({ hasText: 'This connection uses plain HTTP.' });
   await expect(warning).toBeVisible();
   expect(await warning.ariaSnapshot()).toContain('Warning');
