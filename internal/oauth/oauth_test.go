@@ -896,47 +896,43 @@ func TestAuthorizeManualPreservingGrantedScopesRejectsTokenMissingPreservedScope
 // flow, and it must reject a re-consent that drops a previously granted scope
 // so preserved grants (Calendar, permanent-delete) are never silently lost.
 func TestAuthorizePreservingGrantedScopesRejectsTokenMissingPreservedScope(t *testing.T) {
-	for _, email := range []string{"user@gmail.com"} {
-		t.Run(email, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
+	require := require.New(t)
+	assert := assert.New(t)
 
-			srv := httptest.NewServer(http.HandlerFunc(
-				func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = fmt.Fprint(w, `{"emailAddress":"user@gmail.com"}`)
-				}))
-			defer srv.Close()
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"emailAddress":"user@gmail.com"}`)
+		}))
+	defer srv.Close()
 
-			existingScopes := append(append([]string{}, Scopes...), ScopeCalendarReadonly)
-			mgr := setupTestManager(t, Scopes)
-			require.NoError(mgr.saveToken("user@gmail.com", &oauth2.Token{
-				AccessToken:  "old-access",
-				RefreshToken: "old-refresh",
-				TokenType:    "Bearer",
-			}, existingScopes), "seed existing token")
-			mgr.profileURL = srv.URL
-			mgr.browserFlowFn = func(
-				_ context.Context, _ string, _ bool,
-			) (*oauth2.Token, error) {
-				return (&oauth2.Token{
-					AccessToken:  "gmail-only",
-					RefreshToken: "new-refresh",
-					TokenType:    "Bearer",
-					Expiry:       time.Now().Add(time.Hour),
-				}).WithExtra(map[string]any{"scope": strings.Join(Scopes, " ")}), nil
-			}
-
-			err := mgr.AuthorizePreservingGrantedScopes(t.Context(), email)
-			require.Error(err)
-			require.ErrorContains(err, ScopeCalendarReadonly)
-
-			loaded, loadErr := mgr.loadTokenFile(t.Context(), "user@gmail.com")
-			require.NoError(loadErr, "loadTokenFile")
-			assert.Equal("old-access", loaded.AccessToken, "existing token must not be overwritten")
-			assert.ElementsMatch(existingScopes, loaded.Scopes, "existing scopes must be preserved")
-		})
+	existingScopes := append(append([]string{}, Scopes...), ScopeCalendarReadonly)
+	mgr := setupTestManager(t, Scopes)
+	require.NoError(mgr.saveToken("user@gmail.com", &oauth2.Token{
+		AccessToken:  "old-access",
+		RefreshToken: "old-refresh",
+		TokenType:    "Bearer",
+	}, existingScopes), "seed existing token")
+	mgr.profileURL = srv.URL
+	mgr.browserFlowFn = func(
+		_ context.Context, _ string, _ bool,
+	) (*oauth2.Token, error) {
+		return (&oauth2.Token{
+			AccessToken:  "gmail-only",
+			RefreshToken: "new-refresh",
+			TokenType:    "Bearer",
+			Expiry:       time.Now().Add(time.Hour),
+		}).WithExtra(map[string]any{"scope": strings.Join(Scopes, " ")}), nil
 	}
+
+	err := mgr.AuthorizePreservingGrantedScopes(t.Context(), "user@gmail.com")
+	require.Error(err)
+	require.ErrorContains(err, ScopeCalendarReadonly)
+
+	loaded, loadErr := mgr.loadTokenFile(t.Context(), "user@gmail.com")
+	require.NoError(loadErr, "loadTokenFile")
+	assert.Equal("old-access", loaded.AccessToken, "existing token must not be overwritten")
+	assert.ElementsMatch(existingScopes, loaded.Scopes, "existing scopes must be preserved")
 }
 
 // saveToken seeds OAuth fixtures without a pending authorization or refresh.

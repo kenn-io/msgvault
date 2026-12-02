@@ -16,7 +16,7 @@ import (
 
 func TestCardDAVMicrosoftServiceNeedsContactsToken(t *testing.T) {
 	t.Run("configured", func(t *testing.T) {
-		controller := &CardDAVController{cfg: &config.Config{Microsoft: config.MicrosoftConfig{ClientID: "synthetic-client"}}}
+		controller := &CardDAVController{cfg: &config.Config{HomeDir: t.TempDir(), Microsoft: config.MicrosoftConfig{ClientID: "synthetic-client"}}}
 		controller.cfg.Data.DataDir = t.TempDir()
 		_, err := controller.microsoftContactsManager("person@example.com")
 		require.ErrorIs(t, err, carddav.ErrMicrosoftAuthorizationRequired)
