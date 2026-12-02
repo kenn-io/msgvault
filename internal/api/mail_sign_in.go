@@ -226,7 +226,7 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 			return match.OAuthApp.String, match.Identifier, nil
 		}
 		if retired {
-			return "", "", fmt.Errorf("Gmail source for %s: %w", email, store.ErrSourceRetired)
+			return "", "", fmt.Errorf("gmail source for %s: %w", email, store.ErrSourceRetired)
 		}
 		return "", email, nil
 	}

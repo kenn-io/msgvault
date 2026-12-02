@@ -5308,7 +5308,7 @@ func TestHandleAddAccountDuringMailSignInRollback(t *testing.T) {
 		response = <-account
 	}
 	require.ErrorIs(t, err, writeErr)
-	assert.NotErrorIs(t, err, config.ErrConfigConflict)
+	require.NotErrorIs(t, err, config.ErrConfigConflict)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	saved, err := config.Load(path, "")
 	require.NoError(t, err)
