@@ -94,7 +94,6 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 		summary, err := importRawDirectory(t.Context(), st, root, EMLImportOptions{Identifier: "user@example.com"}, layout)
 		require.NoError(t, err)
 		assert.Equal(t, []string{filename + ": open: permission denied"}, summary.Failures)
-
 	})
 }
 
@@ -248,7 +247,6 @@ func TestImportMaildirRetryRenamedFailure(t *testing.T) {
 	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	assert.Empty(t, items)
-
 }
 
 func TestImportMaildirCoexistingNames(t *testing.T) {
