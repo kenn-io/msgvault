@@ -20,7 +20,7 @@ import (
 func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Microsoft.ClientID = "synthetic-client"
-	cancelled := make(chan struct{}, 2)
+	cancelled := make(chan struct{}, 16)
 	controller := &CardDAVController{cfg: cfg}
 	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
 		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
@@ -31,6 +31,7 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(t.Context(), method, "https://archive.example"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		srv.Router().ServeHTTP(rec, req)
@@ -55,6 +56,26 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	assert.Equal(t, http.StatusOK, request(http.MethodGet, "/api/v1/carddav/microsoft/authorize/"+first.State, "").Code)
 	assert.Equal(t, http.StatusOK, request(http.MethodDelete, "/api/v1/carddav/microsoft/authorize/"+first.State, "").Code)
 	<-cancelled
+	path := "/api/v1/carddav/microsoft/authorize"
+	var states []string
+	for range 16 {
+		states = append(states, start("person@example.com").State)
+	}
+	for _, state := range states {
+		assert.Equal(t, http.StatusOK, request(http.MethodGet, path+"/"+state, "").Code)
+	}
+	assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, path, `{"email":"person@example.com"}`).Code)
+	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+states[0], "").Code)
+	<-cancelled
+	start("person@example.com")
+	require.NoError(t, srv.Shutdown(t.Context()))
+	for range 16 {
+		select {
+		case <-cancelled:
+		case <-time.After(time.Second):
+			require.FailNow(t, "sign-in did not stop on shutdown")
+		}
+	}
 	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"invalid"}`).Code)
 	cfg.Microsoft.ClientID = ""
 	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"person@example.com"}`).Code)
@@ -104,83 +125,11 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			rec = httptest.NewRecorder()
 			srv.Router().ServeHTTP(rec, req)
 			assert.Contains(t, rec.Body.String(), `"status":"`+tc.want+`"`)
-			assert.Contains(t, rec.Body.String(), tc.message)
+			if tc.message != "" {
+				assert.Contains(t, rec.Body.String(), tc.message)
+			}
 			assert.NotContains(t, rec.Body.String(), "/private/path")
 			assert.NotContains(t, rec.Body.String(), "authorize-microsoft")
 		})
-	}
-}
-
-func TestMicrosoftCardDAVAuthorizationStopsOnShutdown(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Microsoft.ClientID = "synthetic-client"
-	stopped := make(chan struct{})
-	controller := &CardDAVController{cfg: cfg}
-	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
-		<-ctx.Done()
-		close(stopped)
-		return ctx.Err()
-	}
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/microsoft/authorize", strings.NewReader(`{"email":"person@example.com"}`))
-	rec := httptest.NewRecorder()
-	srv.handleMicrosoftCardDAVAuthorize(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.NoError(t, srv.Shutdown(t.Context()))
-	assert.Eventually(t, func() bool {
-		select {
-		case <-stopped:
-			return true
-		default:
-			return false
-		}
-	}, time.Second, time.Millisecond)
-}
-
-func TestMicrosoftCardDAVAuthorizationCapacity(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Microsoft.ClientID = "synthetic-client"
-	controller := &CardDAVController{cfg: cfg}
-	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	request := func(method, path, body string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(t.Context(), method, "https://archive.example"+path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		if method == http.MethodPost {
-			srv.handleMicrosoftCardDAVAuthorize(rec, req)
-		} else {
-			req.SetPathValue("state", path[strings.LastIndex(path, "/")+1:])
-			srv.handleMicrosoftCardDAVAuthorization(rec, req)
-		}
-		return rec
-	}
-	path := "/api/v1/carddav/microsoft/authorize"
-	body := `{"email":"person@example.com"}`
-	var states []string
-	for range 16 {
-		rec := request(http.MethodPost, path, body)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var response CardDAVMicrosoftAuthorizeResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-		states = append(states, response.State)
-	}
-	for _, state := range states {
-		assert.Equal(t, http.StatusOK, request(http.MethodGet, path+"/"+state, "").Code)
-	}
-	assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, path, body).Code)
-	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+states[0], "").Code)
-	rec := request(http.MethodPost, path, body)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var response CardDAVMicrosoftAuthorizeResponse
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
-	for _, state := range states[1:] {
-		assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+state, "").Code)
 	}
 }

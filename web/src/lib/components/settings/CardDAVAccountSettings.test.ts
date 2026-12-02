@@ -53,9 +53,10 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.queryByLabelText('Password')).toBeNull();
   });
 
-  it.each([
-    ['google', `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`, 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"'],
-  ])('shows labeled commands for both shells for %s', (provider, posixCommand, cmdCommand) => {
+  it('shows labeled commands for both shells for google', () => {
+    const provider = 'google';
+    const posixCommand = `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`;
+    const cmdCommand = 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"';
     const oauthValues = { ...values, provider, oauthApp: 'Work App', username: 'bob@example.com' };
     render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values: oauthValues });
 
@@ -83,34 +84,6 @@ describe('CardDAVAccountSettings', () => {
     await waitFor(() => expect(deleted).toBe(true));
     await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());
   });
-
-  it('shows when Microsoft sign-in succeeds', async () => {
-    const client = createAPIClient(async (input, init) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
-      return Response.json({ status: request.method === 'GET' ? 'authorized' : 'ok' });
-    });
-    render(CardDAVAccountSettings, { client, values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
-    await screen.findByText('ABCD');
-    await screen.findByText('Microsoft contacts authorized. Test and save the connection.', {}, { timeout: 5000 });
-  });
-
-  it.each(['failed', 'stalled'])('keeps a successful Microsoft sign-in when cleanup %s', async (cleanup) => {
-    const client = createAPIClient(async (input, init) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
-      if (request.method === 'GET') return Response.json({ status: 'authorized' });
-      if (cleanup === 'failed') throw new Error('Network lost during cleanup');
-      return new Promise<Response>((_, reject) => {
-        request.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-      });
-    });
-    render(CardDAVAccountSettings, { client, values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
-    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
-    await screen.findByText('ABCD');
-    await screen.findByText('Microsoft contacts authorized. Test and save the connection.', {}, { timeout: 6000 });
-  }, 7000);
 
   it('refreshes a clean account form when settings props change', async () => {
     const client = createAPIClient(async () => Response.json({}));

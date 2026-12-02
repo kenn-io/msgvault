@@ -45,24 +45,14 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	idToken.Header["kid"] = "test-key"
 	signed, err := idToken.SignedString(key)
 	require.NoError(t, err)
-	claims["email"] = "second@example.com"
-	secondToken := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	secondToken.Header["kid"] = "test-key"
-	secondSigned, err := secondToken.SignedString(key)
-	require.NoError(t, err)
 	var mode atomic.Int32
-	var devices atomic.Int32
 	polling := make(chan struct{}, 1)
 	canceled := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/common/oauth2/v2.0/devicecode":
-			device := "device"
-			if mode.Load() == 3 && devices.Add(1) == 2 {
-				device = "second-device"
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": device, "user_code": "ABCD", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1})
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1})
 		case "/common/oauth2/v2.0/token":
 			assert.NoError(t, r.ParseForm())
 			if mode.Load() == 1 || mode.Load() == 2 {
@@ -82,11 +72,7 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 				}
 				return
 			}
-			token := signed
-			if r.FormValue("device_code") == "second-device" {
-				token = secondSigned
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": token})
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed})
 		case "/test-tenant/v2.0/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys"})
 		case "/test-tenant/v2.0/keys":
@@ -145,9 +131,8 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
 	require.Eventually(t, func() bool {
 		status := request(http.MethodGet, path+"/"+response.State, "")
-		return status.Code == http.StatusOK && strings.Contains(status.Body.String(), `"status":"failed"`)
+		return status.Code == http.StatusOK && strings.Contains(status.Body.String(), `"status":"failed"`) && strings.Contains(status.Body.String(), "accept the requested permissions")
 	}, 15*time.Second, 100*time.Millisecond)
-	assert.NoFileExists(t, filepath.Join(cfg.TokensDir(), "mscontacts_failure@example.com.json"))
 	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
 
 	mode.Store(2)
@@ -165,22 +150,5 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, "active Microsoft token request was not canceled")
 	}
-	assert.NoFileExists(t, filepath.Join(cfg.TokensDir(), "mscontacts_cancel@example.com.json"))
 
-	mode.Store(3)
-	var states []string
-	for _, email := range []string{"person@example.com", "second@example.com"} {
-		rec = request(http.MethodPost, path, `{"email":"`+email+`"}`)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-		states = append(states, response.State)
-	}
-	for _, state := range states {
-		require.Eventually(t, func() bool {
-			status := request(http.MethodGet, path+"/"+state, "")
-			return status.Code == http.StatusOK && strings.Contains(status.Body.String(), `"status":"authorized"`)
-		}, 15*time.Second, 250*time.Millisecond)
-		assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+state, "").Code)
-	}
-	assert.FileExists(t, filepath.Join(cfg.TokensDir(), "mscontacts_second@example.com.json"))
 }

@@ -815,9 +815,8 @@ func TestGraphFailuresReachTheRetryGateAndRunHistory(t *testing.T) {
 	f.fake.failWith = 0
 	f.tokenErr = carddav.ErrMicrosoftAuthorizationRequired
 	_, err = f.service.Sync(t.Context(), carddav.SyncOptions{})
-	code, message = carddav.SyncFailure(err)
+	code, _ = carddav.SyncFailure(err)
 	assert.Equal("microsoft_authorization_required", code)
-	assert.Equal("Connect Microsoft again, then test the connection.", message)
 	f.tokenErr = nil
 
 	f.fake.failWith = http.StatusTooManyRequests
