@@ -953,3 +953,15 @@ func TestImportPst_RecoveredFolderWithUnrelatedFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, items)
 }
+
+func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
+	st := openIntegrationStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "lower@example.test", NoResume: true}
+	_, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	opts.MaxMessageBytes = 3000
+	summary, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, summary.Errors)
+}
