@@ -2129,6 +2129,11 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, account := range persisted.Accounts {
+		if account.SourceType == "" && account.Source == "" {
+			s.cfgMu.Unlock()
+			writeError(w, http.StatusConflict, "unbound_schedules", "Restart msgvault after resolving the schedule conversion error before adding an account")
+			return
+		}
 		if account.SourceType == "gmail" && account.Source == req.Email && account.Schedule != "" {
 			s.cfgMu.Unlock()
 			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})

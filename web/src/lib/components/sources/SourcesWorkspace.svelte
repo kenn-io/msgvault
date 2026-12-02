@@ -325,7 +325,7 @@
         data,
         error: responseError,
         response,
-      } = await generatedTriggerSync({ account: source.identifier }, { source_type: source.source_type }, {
+      } = await generatedTriggerSync({ account: source.identifier }, { source_type: source.source_type || 'gmail' }, {
         ...client,
         signal,
       });
@@ -539,6 +539,7 @@
       syncing={syncing(selectedSource)}
       starting={Boolean(triggering)}
       onSync={() => void syncNow(selectedSource)}
+      onRestart={refresh}
       onclose={() => (selected = undefined)}
       onOpenSettings={() => onOpenSettings('sources')}
     >

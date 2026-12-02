@@ -4926,6 +4926,11 @@ func runScheduledGmailSync(ctx context.Context, email string, src *store.Source,
 			return nil, fmt.Errorf("get source: %w", err)
 		}
 	}
+	if source.SourceType == "" {
+		legacy := *source
+		legacy.SourceType = sourceTypeGmail
+		source = &legacy
+	}
 
 	opts := sync.DefaultOptions()
 	opts.GmailSkipSpamTrash, err = gmailSkipsSpamTrash(ctx, cfg, s, source)

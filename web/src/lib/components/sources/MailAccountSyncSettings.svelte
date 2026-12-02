@@ -8,7 +8,7 @@
   import CronField from '../settings/CronField.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
 
-  let { client, sourceID, sourceType }: { client: APIClient; sourceID: number; sourceType: string } = $props();
+  let { client, sourceID, sourceType, onRestart }: { client: APIClient; sourceID: number; sourceType: string; onRestart?: () => void } = $props();
   let original = $state<Settings>();
   let etag = $state('');
   let schedule = $state('');
@@ -80,7 +80,7 @@
           const remaining = deadline - Date.now();
           if (remaining <= 0) break;
           const settings = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(Math.min(10_000, remaining))]) });
-          if (settings.data) { await load(); return; }
+          if (settings.data) { await load(); onRestart?.(); return; }
         } catch { /* The daemon is draining or starting. */ }
       }
       if (!current.signal.aborted) error = "msgvault didn't come back. Restart its service, then reload this page.";

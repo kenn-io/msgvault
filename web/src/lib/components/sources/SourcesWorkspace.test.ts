@@ -66,6 +66,29 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  it('selects Gmail for a legacy source when syncing', async () => {
+    let requested: URL | undefined;
+    const fetchFn = api([source({ source_type: '' })], (url, request) => {
+      if (request.method === 'POST') { requested = url; return Response.json({ message: 'requested' }, { status: 202 }); }
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
+    await waitFor(() => expect(requested?.searchParams.get('source_type')).toBe('gmail'));
+  });
+
+  it('refreshes source status after restarting the first schedule', async () => {
+    let restarted = false;
+    const fetchFn = api([source({ source_type: 'gmail', scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })], (url, request) => {
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ source_type: 'gmail', scheduled: restarted, can_sync: restarted, sync_unavailable_reason: restarted ? '' : 'sync_not_configured' })] });
+      if (url.pathname.endsWith('/sync-settings')) return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: !restarted }, { headers: { ETag: '"one"' } });
+      if (url.pathname.endsWith('/restart')) { restarted = true; return new Response(null, { status: 204 }); }
+      if (url.pathname.endsWith('/settings')) return Response.json({});
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+    expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
+  });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,

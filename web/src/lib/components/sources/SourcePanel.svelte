@@ -13,13 +13,14 @@
   import CommandLine from './CommandLine.svelte';
   import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
-  let { client, source, syncing = false, starting = false, notice, onSync, onclose, onOpenSettings }: {
+  let { client, source, syncing = false, starting = false, notice, onSync, onRestart, onclose, onOpenSettings }: {
     client: APIClient;
     source: SourceStatus;
     syncing?: boolean;
     starting?: boolean;
     notice: Snippet;
     onSync: () => void;
+    onRestart: () => void;
     onclose: () => void;
     onOpenSettings: () => void;
   } = $props();
@@ -89,7 +90,7 @@
       </section>
     {/if}
     {#if mail}
-      {#key source.id}<MailAccountSyncSettings {client} sourceID={source.id} sourceType={source.source_type} />{/key}
+      {#key source.id}<MailAccountSyncSettings {client} sourceID={source.id} sourceType={source.source_type} {onRestart} />{/key}
     {:else}
     <section class="block" aria-label="Schedule">
       <h3>Schedule</h3>

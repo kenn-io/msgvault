@@ -456,6 +456,27 @@ func TestGmailRecoveryResumedCatchupKeepsAcquisitionCounts(t *testing.T) {
 	assertRawDataExists(t, e.Store, "history-only")
 }
 
+func TestGmailRecoveryResumesLegacySourceCatchup(t *testing.T) {
+	t.Parallel()
+	e := recoveryStateEnv(t, false)
+	e.Mock.HistoryError = errors.New("synthetic catch-up failure")
+	_, err := e.Syncer.Full(t.Context(), testEmail)
+	require.ErrorContains(t, err, "synthetic catch-up failure")
+	source := gmailCoverageSource(t.Context(), t, e)
+	_, err = e.Store.DB().ExecContext(t.Context(), "UPDATE sources SET source_type = '' WHERE id = ?", source.ID)
+	require.NoError(t, err)
+	e.Mock.HistoryError = nil
+	e.Mock.HistoryCalls = nil
+	source.SourceType = sourceTypeGmail
+	_, err = e.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{15000}, e.Mock.HistoryCalls)
+	assertRawDataExists(t, e.Store, "history-only")
+	stored, err := e.Store.GetSourceByIDContext(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Empty(t, stored.SourceType)
+}
+
 func TestGmailRecoveryRepeatedInterruptions(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		for _, phase := range []string{"profile", "enumerate", "snapshot", "reconcile", "catchup", "history-page", "publish"} {

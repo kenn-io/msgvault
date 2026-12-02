@@ -5370,6 +5370,24 @@ func TestHandleAddAccountDuplicate(t *testing.T) {
 	assert.Equal(t, "exists", resp["status"], "status")
 }
 
+func TestHandleAddAccountRefusesUnboundSchedules(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	original := []byte("[[accounts]]\nemail = 'filtered@example.com'\nschedule = '0 2 * * *'\nenabled = true\ngmail_skip_spam_trash = true\n")
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), original, 0o600))
+	sched := newMockScheduler()
+	srv := NewServer(&config.Config{HomeDir: home}, nil, sched, testLogger())
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(`{"email":"filtered@example.com"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Empty(t, sched.addedAccts)
+	saved, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, original, saved)
+}
+
 func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
