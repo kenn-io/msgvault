@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
@@ -17,6 +18,42 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestImportImessageRecordedFinishesNamesWhenLabelCreationIsCanceled(t *testing.T) {
+	path, _ := testutil.NewIMessageChatDB(t)
+	st := testutil.NewSQLiteTestStore(t)
+	st.DB().SetMaxOpenConns(1)
+	src, err := resolveImessageSource(st)
+	require.NoError(t, err)
+	participantID, err := st.EnsureParticipant("peer@example.test", "", "example.test")
+	require.NoError(t, err)
+	contacts := filepath.Join(t.TempDir(), "contacts.vcf")
+	require.NoError(t, os.WriteFile(contacts, []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Example Person\nEMAIL:peer@example.test\nEND:VCARD\n"), 0600))
+	previousContacts := importImessageContacts
+	importImessageContacts = contacts
+	t.Cleanup(func() { importImessageContacts = previousContacts })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, err := st.DB().Conn(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, conn.Raw(func(raw any) error {
+		return raw.(*sqlite3.SQLiteConn).RegisterFunc("cancel_label_import", func() int { cancel(); return 0 }, false)
+	}))
+	require.NoError(t, conn.Close())
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER cancel_label BEFORE INSERT ON labels BEGIN SELECT cancel_label_import(); END`)
+	require.NoError(t, err)
+	client, err := imessage.NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	summary, err := importImessageRecorded(ctx, st, client, src.ID, func(_ *imessage.ImportSummary, _ error) {
+		finishImessageNames(ctx, st)
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, summary)
+	var name string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM participants WHERE id = ?`, participantID).Scan(&name))
+	assert.Equal(t, "Example Person", name)
+}
 
 func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
 	local := time.Local

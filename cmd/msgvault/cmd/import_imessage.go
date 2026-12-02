@@ -378,7 +378,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 	summary, retErr = client.ImportWithProgress(ctx, scoped, sourceID, func(sum imessage.ImportSummary) {
 		_ = record(sum)
 	})
-	if finish != nil && summary != nil {
+	if finish != nil {
 		finish(summary, retErr)
 	}
 	return summary, retErr
