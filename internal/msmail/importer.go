@@ -123,13 +123,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors}
-	capped := map[string]bool{}
-	for key := range cursors {
-		if id, ok := strings.CutPrefix(key, refusedPrefix); ok && s.refusalCount(id) >= refusalLimit {
-			capped[id] = true
-		}
-	}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, refusedThisRun: map[string]bool{}, checkpoint: func() error { return st.UpdateSyncCheckpoint(syncID, checkpoint()) }}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -235,7 +229,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}
 
-	if err = s.summarizeCapped(ctx, capped); err != nil {
+	if err = s.summarizeRefused(ctx); err != nil {
 		return sum, err
 	}
 	if err = st.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
@@ -266,7 +260,9 @@ func mergeCursors(dst map[string]string, blob string) {
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
 	// retryPrefix + message ID -> folder ID for messages to download again.
-	cursors map[string]string
+	cursors        map[string]string
+	refusedThisRun map[string]bool
+	checkpoint     func() error
 
 	st       *store.Store
 	c        *Client
@@ -612,10 +608,21 @@ func (s *syncer) refusalCount(id string) int {
 	return n
 }
 
-func (s *syncer) summarizeCapped(ctx context.Context, capped map[string]bool) error {
-	if len(capped) == 0 {
-		return nil
+func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *msgraph.StatusError) error {
+	n := s.refusalCount(msg.ID) + 1
+	message := fmt.Sprintf("Received %s: Graph %d %s (attempt %d of %d)", msg.ReceivedDateTime.Format(time.RFC3339), status.StatusCode, status.Reason, n, refusalLimit)
+	if n >= refusalLimit {
+		message += "; set aside"
 	}
+	if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_refused", ErrorMessage: message}); err != nil {
+		return err
+	}
+	s.cursors[refusedPrefix+msg.ID] = strconv.Itoa(n)
+	s.refusedThisRun[msg.ID] = true
+	return s.checkpoint()
+}
+
+func (s *syncer) summarizeRefused(ctx context.Context) error {
 	var before int64
 	for {
 		_, items, err := s.st.ListUnresolvedSyncItems(ctx, s.sourceID, before, 100)
@@ -623,7 +630,7 @@ func (s *syncer) summarizeCapped(ctx context.Context, capped map[string]bool) er
 			return err
 		}
 		for _, item := range items {
-			if capped[item.SourceMessageID] && s.refusalCount(item.SourceMessageID) >= refusalLimit && item.ErrorKind == "msmail_refused" {
+			if item.ErrorKind == "msmail_refused" {
 				s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
 			}
 		}
@@ -652,7 +659,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	folderLabel := s.labels[folderID]
 	filtered := make([]DeltaMessage, 0, len(msgs))
 	for _, m := range msgs {
-		if s.refusalCount(m.ID) < refusalLimit {
+		if s.refusalCount(m.ID) < refusalLimit && !s.refusedThisRun[m.ID] {
 			filtered = append(filtered, m)
 		}
 	}
@@ -723,16 +730,8 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.cursors[retryPrefix+r.msg.ID] = folderID
 			var status *msgraph.StatusError
 			if errors.As(r.err, &status) && status.StatusCode == http.StatusBadRequest {
-				n := s.refusalCount(r.msg.ID) + 1
-				message := fmt.Sprintf("Received %s: Graph %d %s (attempt %d of %d)", r.msg.ReceivedDateTime.Format(time.RFC3339), status.StatusCode, status.Reason, n, refusalLimit)
-				if n >= refusalLimit {
-					message += "; set aside"
-				}
-				if storeErr = s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_refused", ErrorMessage: message}); storeErr != nil {
+				if storeErr = s.recordRefusal(ctx, r.msg, status); storeErr != nil {
 					cancel()
-				} else {
-					s.cursors[refusedPrefix+r.msg.ID] = strconv.Itoa(n)
-					s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", r.msg.ID, message))
 				}
 			}
 			continue

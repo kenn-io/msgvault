@@ -1277,3 +1277,60 @@ func TestImportRefusalLedgerFailureStopsPage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), total)
 }
+
+func TestImportSummaryKeepsUnresolvedRefusals(t *testing.T) {
+	for _, failure := range []string{"download", "lookup"} {
+		t.Run(failure, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("bad", "inbox")
+			f.badValue["bad"] = true
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			require.Len(t, sum.Refused, 1)
+			if failure == "download" {
+				f.valueStatus["bad"] = http.StatusLocked
+			} else {
+				f.badLookup = map[string]bool{"bad": true}
+			}
+			sum, err = f.sync(t, st)
+			require.NoError(t, err)
+			require.Len(t, sum.Refused, 1)
+			assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
+			assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+		})
+	}
+}
+
+func TestImportRetryDuringWalkAttemptsOnce(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.expired["inbox"] = true
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.valueCalls["bad"])
+}
+
+func TestImportRefusalCountSurvivesInterruptedRun(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	c := NewClient(f.srv.URL, func(context.Context) (string, error) { return "tok", nil }, 1000)
+	require.Panics(t, func() {
+		_, _ = Import(t.Context(), st, c, Options{Email: "me@example.com", AttachmentsDir: t.TempDir(), Progress: func(string) { panic("interrupted") }}, slog.Default())
+	})
+	var runID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT MAX(id) FROM sync_runs`).Scan(&runID))
+	require.NoError(t, st.FailSync(runID, "interrupted"))
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	require.Len(t, sum.Refused, 1)
+	assert.Contains(t, sum.Refused[0], "attempt 3 of 3")
+}
