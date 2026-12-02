@@ -719,8 +719,6 @@ func TestApplyPersonFactGenerationPersistsOutsideValidityDecision(t *testing.T) 
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
 			st, personID, targets := newPersonFactProjectionStore(t)
 			claim := personFactProjectionClaim(
 				personID, targets[AttributeSlugPrimaryChannel], `"chat"`, "validity-"+test.name)
@@ -729,20 +727,20 @@ func TestApplyPersonFactGenerationPersistsOutsideValidityDecision(t *testing.T) 
 				personID, "validity-"+test.name, []personfacts.ProposedClaim{claim}, nil)
 
 			result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
-			require.NoError(err)
-			require.Len(result.Decisions, 1)
-			assert.Equal(personfacts.DecisionRetained, result.Decisions[0].Action)
-			assert.Equal(personfacts.ReasonOutsideValidity, result.Decisions[0].Reason)
-			assert.Empty(result.Projections)
+			require.NoError(t, err)
+			require.Len(t, result.Decisions, 1)
+			assert.Equal(t, personfacts.DecisionRetained, result.Decisions[0].Action)
+			assert.Equal(t, personfacts.ReasonOutsideValidity, result.Decisions[0].Reason)
+			assert.Empty(t, result.Projections)
 
 			decisions, err := st.ListPersonFactDecisionsContext(
 				t.Context(), personID, personfacts.DecisionFilter{})
-			require.NoError(err)
-			require.Len(decisions, 1)
-			assert.Equal(personfacts.ReasonOutsideValidity, decisions[0].Reason)
-			assert.Equal(personfacts.TargetRef{Kind: claim.Target.Kind, Key: claim.Target.Key, Revision: claim.Target.Revision}, decisions[0].Target)
-			assert.Equal(personfacts.ResolverVersionV1, decisions[0].ResolverVersion)
-			require.NotNil(decisions[0].ScoreMaxima)
+			require.NoError(t, err)
+			require.Len(t, decisions, 1)
+			assert.Equal(t, personfacts.ReasonOutsideValidity, decisions[0].Reason)
+			assert.Equal(t, personfacts.TargetRef{Kind: claim.Target.Kind, Key: claim.Target.Key, Revision: claim.Target.Revision}, decisions[0].Target)
+			assert.Equal(t, personfacts.ResolverVersionV2, decisions[0].ResolverVersion)
+			require.NotNil(t, decisions[0].ScoreMaxima)
 		})
 	}
 }

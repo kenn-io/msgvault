@@ -196,6 +196,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"listPersonFactEvidence":             {},
 	"listPersonFactEvidenceStatusEvents": {},
 	"listPersonFactPins":                 {},
+	"listPersonFactStaleness":            {},
 	"listPersonFactTargets":              {},
 	"setPersonFactPin":                   {},
 

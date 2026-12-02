@@ -665,12 +665,28 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		if err != nil {
 			return nil, fmt.Errorf("inspect source attribute definitions: %w", err)
 		}
+		hasStability, err := sourceColumnExists(ctx, tx, "attribute_definitions", "stability")
+		if err != nil {
+			return nil, fmt.Errorf("inspect source attribute stability: %w", err)
+		}
+		stabilityExpression := "COALESCE(provisional.stability, 'durable')"
+		if hasStability {
+			stabilityExpression = "source.stability"
+		}
+		hasInferenceEligibility, err := sourceColumnExists(ctx, tx, "attribute_definitions", "inference_eligible")
+		if err != nil {
+			return nil, fmt.Errorf("inspect source attribute inference eligibility: %w", err)
+		}
+		inferenceEligibilityExpression := "COALESCE(provisional.inference_eligible, TRUE)"
+		if hasInferenceEligibility {
+			inferenceEligibilityExpression = "source.inference_eligible"
+		}
 		sensitiveExpression := "FALSE"
 		if hasSensitive {
 			sensitiveExpression = "is_sensitive"
 		}
 		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE provisional_attribute_definition_ids AS
-			SELECT universal_id, id FROM attribute_definitions`); err != nil {
+			SELECT universal_id, id, stability, inference_eligible FROM attribute_definitions`); err != nil {
 			return nil, fmt.Errorf("remember provisional subset attribute definitions: %w", err)
 		}
 		// The destination is a brand-new archive and has no attribute values.
@@ -689,7 +705,7 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		    id, universal_id, object_type, slug, label, description,
 		    value_type, field_type, record_target, cardinality, display_order,
 		    is_required, ownership, ui_creatable, ui_editable, api_mutable,
-		    is_searchable, is_sensitive, is_audited, is_deletable, history_exempt,
+		    is_searchable, is_sensitive, stability, inference_eligible, is_audited, is_deletable, history_exempt,
 		    derived_source, options, vcard_property, is_active, revision,
 		    created_at, updated_at
 		)
@@ -699,7 +715,7 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		    source.description,
 		    value_type, field_type, record_target, cardinality, display_order,
 		    is_required, ownership, ui_creatable, ui_editable, api_mutable,
-		    is_searchable, %s AS is_sensitive, is_audited, is_deletable, history_exempt,
+		    is_searchable, %s AS is_sensitive, %s AS stability, %s AS inference_eligible, is_audited, is_deletable, history_exempt,
 		    derived_source, options, vcard_property, is_active, revision,
 		    created_at, updated_at
 		FROM src.attribute_definitions source
@@ -723,6 +739,8 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		    api_mutable = excluded.api_mutable,
 		    is_searchable = excluded.is_searchable,
 		    is_sensitive = excluded.is_sensitive,
+		    stability = excluded.stability,
+		    inference_eligible = excluded.inference_eligible,
 		    is_audited = excluded.is_audited,
 		    is_deletable = excluded.is_deletable,
 		    history_exempt = excluded.history_exempt,
@@ -732,7 +750,7 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		    is_active = excluded.is_active,
 		    revision = excluded.revision,
 		    created_at = excluded.created_at,
-		    updated_at = excluded.updated_at`, sensitiveExpression)); err != nil {
+		    updated_at = excluded.updated_at`, sensitiveExpression, stabilityExpression, inferenceEligibilityExpression)); err != nil {
 			return nil, fmt.Errorf("copy person attribute definitions: %w", err)
 		}
 

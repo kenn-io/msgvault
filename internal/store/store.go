@@ -2675,6 +2675,10 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("ensure seeded attribute definitions: %w", err)
 	}
 
+	if err := s.runOnceMigration(ctx, migrationAttributeDefinitionMetadataV1, 1, false, s.migrateAttributeDefinitionMetadata); err != nil {
+		return fmt.Errorf("backfill attribute definition metadata: %w", err)
+	}
+
 	// The CardDAV inference export backfill projects every person's vCard
 	// attributes, so it must run after LegacyColumnMigrations has added the
 	// attribute_definitions columns it selects and after seeding has installed

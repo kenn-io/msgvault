@@ -196,10 +196,18 @@ func newProjectionFreshnessSweep(t *testing.T) (personSweepJournalFixture, peopl
 		WorkerID: "freshness-worker"}
 	runFreshnessSweep(t, worker, f.alicePersonID)
 	require.Len(t, runner.requests, 1)
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, freshnessExtractionCatalog(t, catalog))
 	require.NoError(t, err)
 	require.Contains(t, projectedValues(t, state.Current), "Lisbon", "first real sweep must project the seeded claim")
 	return f, worker, catalog
+}
+
+// Sweep cursors use the full catalog. Provider state uses the extraction catalog.
+func freshnessExtractionCatalog(t *testing.T, catalog personfacts.Catalog) personfacts.Catalog {
+	t.Helper()
+	selected, err := peoplesweep.ExtractionCatalog(catalog)
+	require.NoError(t, err)
+	return selected
 }
 
 func emptyFreshnessRunner() *capturingSweepRunner {
@@ -261,7 +269,7 @@ func TestPersonSweepProviderPacketExcludesValueRetractedThisRun(t *testing.T) {
 	assertFreshnessAttemptCounts(t, f, result.People[0].AttemptID, 1, 1)
 	require.Len(runner.requests, 1)
 	assert.NotContains(projectedValues(t, packetFromRequest(t, runner.requests[0]).CurrentProjection), "Lisbon")
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, freshnessExtractionCatalog(t, catalog))
 	require.NoError(err)
 	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
 }
@@ -455,7 +463,7 @@ func TestPersonSweepDeletionOnlyRunMakesNoProviderCall(t *testing.T) {
 		AND program_fingerprint = ? AND catalog_fingerprint = ?`), f.alicePersonID,
 		peoplesweep.SourceConversationText, peoplesweep.ProgramFingerprint(), catalog.Fingerprint).Scan(&sequence))
 	assert.Equal(through, sequence)
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, freshnessExtractionCatalog(t, catalog))
 	require.NoError(err)
 	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
 }
@@ -589,7 +597,7 @@ func TestPersonSweepTwoPhaseApplyLeaseLossAbortsBeforeProvider(t *testing.T) {
 	assert.Equal(1, statuses)
 	assert.Equal(1, events)
 	assert.Equal(before, freshnessCursorSequence(t, f, catalog), "status phase must not advance cursors")
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, freshnessExtractionCatalog(t, catalog))
 	require.NoError(err)
 	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
 	var owner string
@@ -713,7 +721,7 @@ func TestPersonSweepRetractionWithProviderCallCommitsTwoGenerations(t *testing.T
 					PersonID: f.alicePersonID, DefinitionSlug: "location",
 				})
 				require.NoError(err)
-				state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+				state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, freshnessExtractionCatalog(t, catalog))
 				require.NoError(err)
 				require.NotContains(projectedValues(t, state.Current), "Lisbon")
 			}
@@ -783,7 +791,7 @@ func TestPersonSweepTwoPhaseApplyStaleFenceCommitsNothing(t *testing.T) {
 	assert.Zero(statuses)
 	assert.Zero(events)
 	assert.Equal(before, freshnessCursorSequence(t, f, catalog))
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, freshnessExtractionCatalog(t, catalog))
 	require.NoError(err)
 	assert.Contains(projectedValues(t, state.Current), "Lisbon")
 }

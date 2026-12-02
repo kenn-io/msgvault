@@ -10,6 +10,12 @@ All notable changes to msgvault, grouped by release.
 
 ### New features
 
+- [Automatic profile maintenance](usage/people-automation.md) excludes personality and desired contact frequency by default. Owners can change a definition's `inference_eligible` setting through the API. This requires archive schema 58 and HTTP API schema 5.36.0; embedded readers must use a matching archive schema.
+
+- Owners can inspect current fact verification dates with [`person facts stale`](usage/people-automation.md#review-stale-facts) or the owner-only API report. Reports use attribute stability and surviving supporting evidence without changing saved values. HTTP API schema 5.36.0 adds the report.
+
+- [Attribute definitions](usage/people.md#create-a-portable-field-definition) carry fixed, durable, or volatile stability metadata. Owners can edit the class through the API or `attribute-definition set-stability`. Subset exports preserve these choices. This requires archive schema 58 and HTTP API schema 5.36.0; embedded readers must use a matching archive schema.
+
 - Read the order, delivery, invoice and reservation details an email carries as schema.org markup with the MCP tool `get_message_records`, without sending the message anywhere.
 - Let owner MCP clients read person attributes and definitions, and enable attribute edits with `--allow-attribute-writes`. The owner approves the previewed value, and the write refuses if that value or empty slot changes before saving. The tools require an updated daemon. Existing archives migrate attribute JSON on writable open; upgrade applications using embedded archive readers alongside the daemon. Numbers stored before this change may have already lost their original spelling.
 
@@ -1178,7 +1184,7 @@ an existing installation.
   `person provider reverify NAME --yes` runs a synthetic check and records
   consent for the current program. Historical profiles remain available to
   `status --all` and `revoke --all`. See
-  [profile automation](usage/people-automation.md).
+  [profile automation](usage/people-automation.md#review-stale-facts).
 - **Review chat media settings.** Rooms with more than 20 participants skip
   media by default. Beeper, Slack, and Teams default to 250 MiB per attachment;
   Discord remains 50 MiB. Explicit size settings stay unchanged. See

@@ -36,7 +36,7 @@ function ledgerResponse(path: string): Response {
 }
 
 function fieldDefinition(universal_id: string, label: string) {
-  return { id: 8, universal_id, object_type: 'person' as const, slug: universal_id, label, value_type: 'text' as const, field_type: 'text' as const, cardinality: 'single' as const, display_order: 1, is_required: false, ownership: 'user' as const, ui_creatable: true, ui_editable: true, api_mutable: true, is_searchable: true, is_sensitive: false, is_audited: true, is_deletable: true, history_exempt: false, is_active: true, revision: 1, created_at: '2026-08-01', updated_at: '2026-08-01' };
+  return { id: 8, universal_id, object_type: 'person' as const, slug: universal_id, label, value_type: 'text' as const, field_type: 'text' as const, cardinality: 'single' as const, display_order: 1, is_required: false, ownership: 'user' as const, ui_creatable: true, ui_editable: true, api_mutable: true, is_searchable: true, is_sensitive: false, stability: 'durable' as const, inference_eligible: true, is_audited: true, is_deletable: true, history_exempt: false, is_active: true, revision: 1, created_at: '2026-08-01', updated_at: '2026-08-01' };
 }
 
 function controller(): FactLedgerController {
