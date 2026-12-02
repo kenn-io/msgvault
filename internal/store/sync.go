@@ -32,6 +32,8 @@ const (
 	SyncRunItemStatusError    = "error"
 	SyncRunItemStatusSkipped  = "skipped"
 	SyncRunItemStatusResolved = "resolved"
+	// SyncRunItemErrorDisplayLimit bounds the errors shown for a run.
+	SyncRunItemErrorDisplayLimit = 10
 	// SyncRunItemFilesPendingMessage identifies a synthetic retry obligation,
 	// rather than a failure encountered while saving a message's files.
 	SyncRunItemFilesPendingMessage = "Message files still need saving"
