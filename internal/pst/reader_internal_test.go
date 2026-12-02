@@ -159,13 +159,13 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, omitted)
 			require.Len(t, want, 2)
-			// The first attachment exceeds this budget, while the second fits.
+			// Once the budget is exceeded, later attachments are omitted too.
 			limited, skipped, err := ReadAttachments(msg, int64(want[1].Size))
 			require.NoError(t, err)
-			require.Len(t, limited, 1)
-			assert.Equal(t, want[1], limited[0])
-			require.Len(t, skipped, 1)
+			require.Empty(t, limited)
+			require.Len(t, skipped, 2)
 			assert.Equal(t, 1, skipped[0].Index)
+			assert.Equal(t, 2, skipped[1].Index)
 			assert.NoError(t, skipped[0].Error)
 			second, err := msg.GetAttachment(1)
 			require.NoError(t, err)
