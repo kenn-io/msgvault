@@ -365,7 +365,7 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 
 func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessage, expected *store.Message, recipients []int64, mms *MMS, connected *int) (bool, error) {
 	id := stored.ID
-	if stored.IsSent != expected.IsSent {
+	if stored.IsSent != expected.IsSent || stored.Subject != expected.Subject {
 		return false, nil
 	}
 	match, err := i.store.MessageRecipientsMatchContext(ctx, id, []store.RecipientSet{
