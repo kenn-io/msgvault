@@ -43,7 +43,7 @@
     : !!status && statusEmail === email.trim() && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
-    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' ? 'Add mailbox' : canRetryRegistration ? 'Retry' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
+    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (canRetryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
@@ -71,7 +71,8 @@
       let signedInEmail = canRetryRegistration ? signedIn!.email : email.trim();
       if (kind.id !== 'imap' && !canRetryRegistration) {
         urls = [];
-        stage = 'waiting';
+        account = email.trim();
+        stage = kind.id === 'gmail' && status?.google_service_account ? 'adding' : 'waiting';
         const result = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
         readonly = result.readonly;
         signedInEmail = result.email || signedInEmail;

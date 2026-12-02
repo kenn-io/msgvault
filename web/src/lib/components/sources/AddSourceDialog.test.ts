@@ -82,6 +82,15 @@ it('shows when Gmail uses administrator-approved Workspace access', async () => 
   render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
   await screen.findByText('Uses administrator-approved Google Workspace access.');
   expect(screen.queryByText('Google client file')).toBeNull();
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await screen.findByText('Adding reader@example.com…');
+  expect(screen.queryByText('Finish signing in to Google in your browser')).toBeNull();
+  fake.send({ type: 'complete', email: 'reader@example.com' });
+  await screen.findByText('First sync finished · 3 added');
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--', 'reader@example.com']);
 });
 
 it('registers a read-only Gmail grant with --readonly and hides a saved client file', async () => {
