@@ -116,16 +116,16 @@ describe('SourcesWorkspace', () => {
   });
 
   it.each([
-    { list: 'latest failed items', total: null, summary: '2 items failed' },
-    { list: 'unresolved items', total: 2, summary: '2 items still unresolved after the latest run' },
-  ])('labels only set-aside messages in $list', async ({ total, summary }) => {
+    { list: 'latest failed items', fail: true, summary: '2 items failed' },
+    { list: 'unresolved items', fail: false, summary: '2 items still unresolved after the latest run' },
+  ])('labels only set-aside messages in $list', async ({ fail, summary }) => {
     const items = [
       { id: 2, source_message_id: 'm-2', phase: 'fetch', error_kind: 'set_aside', error_message: 'Gmail refused the message', created_at: '2026-07-19T10:00:00Z' },
       { id: 1, source_message_id: 'm-1', phase: 'fetch', error_kind: 'fetch_error', error_message: 'Connection reset', created_at: '2026-07-19T10:00:00Z' },
     ];
     const latest = run('completed', 10, { errors_count: 2, item_errors: items });
     const fetchFn = api([source({ latest_sync: latest })], url => url.pathname.endsWith('/unresolved-items')
-      ? Response.json({ total, items: total === null ? [] : items, next_before_id: null }) : undefined);
+      ? (fail ? Response.json({ error: 'unavailable' }, { status: 500 }) : Response.json({ total: 2, items, next_before_id: null })) : undefined);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const disclosure = (await screen.findByText(summary)).closest('details')!;

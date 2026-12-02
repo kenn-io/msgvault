@@ -16,6 +16,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 	run, err := st.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
 	item := store.SyncRunItem{SyncRunID: run, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_refused"}
+	require.NoError(t, st.RecordSyncRunItem(item))
 	for _, reset := range []store.SyncRunItem{{Phase: "fetch", Status: "resolved", ErrorKind: "acquired"}, {Phase: "ingest", Status: "error", ErrorKind: "ingest_error"}, {Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}} {
 		reset.SyncRunID, reset.SourceMessageID = run, "message"
 		require.NoError(t, st.RecordSyncRunItem(reset))
