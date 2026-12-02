@@ -17,11 +17,9 @@ import (
 func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Config) error {
 	original := cfg.Accounts
 	bindings := make([][]config.AccountSchedule, len(cfg.Accounts))
-	var accounts []config.AccountSchedule
 	changed := false
 	for i, account := range cfg.Accounts {
 		if account.SourceType != "" || account.Source != "" {
-			accounts = append(accounts, account)
 			continue
 		}
 		sources, retired, err := findScheduledSyncSources(ctx, s, account.Email)
@@ -60,13 +58,12 @@ func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Confi
 				bindings[i] = append(bindings[i], bound)
 			}
 		}
-		accounts = append(accounts, bindings[i]...)
 		changed = true
 	}
 	if !changed {
 		return nil
 	}
-	cfg.Accounts = accounts
+	cfg.Accounts = boundAccounts(original, bindings)
 	snapshot, err := config.ReadConfigFile(cfg.ConfigFilePath())
 	if err != nil {
 		return err
@@ -96,4 +93,24 @@ func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Confi
 	}
 	_, err = config.BindAccountSchedules(cfg.ConfigFilePath(), snapshot.ETag, bindings)
 	return err
+}
+
+func boundAccounts(original []config.AccountSchedule, bindings [][]config.AccountSchedule) []config.AccountSchedule {
+	seen := make(map[string]bool)
+	var accounts []config.AccountSchedule
+	for i, account := range original {
+		if bindings[i] == nil {
+			accounts = append(accounts, account)
+			continue
+		}
+		for j := range bindings[i] {
+			bound := &bindings[i][j]
+			if bound.SourceType == sourceTypeGmail {
+				seen[bound.Source] = seen[bound.Source] || bound.GmailSkipSpamTrash
+				bound.GmailSkipSpamTrash = seen[bound.Source]
+			}
+			accounts = append(accounts, *bound)
+		}
+	}
+	return accounts
 }

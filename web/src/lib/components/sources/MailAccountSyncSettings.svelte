@@ -2,13 +2,13 @@
   import { Button, Toggle } from '@kenn-io/kit-ui';
   import { onMount, onDestroy } from 'svelte';
   import type { APIClient } from '../../api/client';
-  import { getSourceSyncSettings, putSourceSyncSettings } from '../../api/generated/api/api';
+  import { getSettings, getSourceSyncSettings, putSourceSyncSettings, restartDaemon } from '../../api/generated/api/api';
   import type { MailSyncSettings as Settings, MailSyncUpdate } from '../../api/generated/models';
   import { formatDateTime } from '../../util/format';
   import CronField from '../settings/CronField.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
 
-  let { client, sourceID, sourceType, onOpenSettings }: { client: APIClient; sourceID: number; sourceType: string; onOpenSettings: () => void } = $props();
+  let { client, sourceID, sourceType }: { client: APIClient; sourceID: number; sourceType: string } = $props();
   let original = $state<Settings>();
   let etag = $state('');
   let schedule = $state('');
@@ -17,6 +17,7 @@
   let folders = $state('');
   let loading = $state(true);
   let saving = $state(false);
+  let restarting = $state(false);
   let error = $state('');
   let conflict = $state(false);
   let controller: AbortController | undefined;
@@ -61,6 +62,31 @@
     finally { if (!current.signal.aborted) saving = false; }
   }
   function toggleSchedule(value: boolean) { enabled = value; if (value && !schedule) schedule = '0 2 * * *'; }
+  async function restart() {
+    controller?.abort();
+    const current = controller = new AbortController();
+    restarting = true; error = '';
+    try {
+      const result = await restartDaemon({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
+      if (!result.response.ok) throw new Error(result.error?.message ?? "Couldn't restart msgvault.");
+      const deadline = Date.now() + 35 * 60_000;
+      while (!current.signal.aborted && Date.now() < deadline) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => { current.signal.removeEventListener('abort', abort); resolve(); }, 1000);
+          const abort = () => { clearTimeout(timer); reject(current.signal.reason); };
+          current.signal.addEventListener('abort', abort, { once: true });
+        });
+        try {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          const settings = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(Math.min(10_000, remaining))]) });
+          if (settings.data) { await load(); return; }
+        } catch { /* The daemon is draining or starting. */ }
+      }
+      if (!current.signal.aborted) error = "msgvault didn't come back. Restart its service, then reload this page.";
+    } catch (cause) { if (!current.signal.aborted) error = cause instanceof Error ? cause.message : "Couldn't restart msgvault."; }
+    finally { restarting = false; }
+  }
 </script>
 
 <section class="block" aria-label="Schedule and import rules" data-form>
@@ -68,20 +94,20 @@
   {#if loading}<span class="muted">Loading…</span>
   {:else if error && !original}<InlineNotice message={error} actionLabel="Retry" onaction={() => void load()} />
   {:else if original}
-    <Toggle label="Sync on a schedule" checked={enabled} onchange={toggleSchedule} disabled={saving} />
-    {#if enabled}<CronField label="Schedule" bind:value={schedule} required disabled={saving} />{/if}
-    {#if original.next_sync_at}<span class="muted">Next sync <time datetime={original.next_sync_at}>{formatDateTime(original.next_sync_at)}</time></span>{/if}
+    <Toggle label="Sync on a schedule" checked={enabled} onchange={toggleSchedule} disabled={saving || restarting} />
+    {#if enabled}<CronField label="Schedule" bind:value={schedule} required disabled={saving || restarting} />{/if}
+    {#if original.next_sync_at && !original.pending_restart && enabled && schedule === original.schedule}<span class="muted">Next sync <time datetime={original.next_sync_at}>{formatDateTime(original.next_sync_at)}</time></span>{/if}
     {#if gmail}
-      <Toggle label="Skip Spam and Trash" bind:checked={skipSpamTrash} disabled={saving} />
+      <Toggle label="Skip Spam and Trash" bind:checked={skipSpamTrash} disabled={saving || restarting} />
       <span class="muted">New mail in Spam or Trash isn't archived. Mail already archived stays.</span>
     {:else if imap}
       <label for={`${uid}-skip-folders`}>Skip folders</label>
-      <textarea id={`${uid}-skip-folders`} bind:value={folders} disabled={saving} rows="3"></textarea>
+      <textarea id={`${uid}-skip-folders`} bind:value={folders} disabled={saving || restarting} rows="3"></textarea>
       <span class="muted">One full folder name per line, such as Junk. Case doesn't matter.</span>
     {/if}
     {#if conflict}<InlineNotice message="Settings changed elsewhere." actionLabel="Reload" onaction={() => void load()} />{/if}
     {#if error}<InlineNotice message={error} />{/if}
-    {#if original.pending_restart}<InlineNotice tone="warning" message="Saved. Restart msgvault to apply." actionLabel="Restart in Settings" onaction={onOpenSettings} />{/if}
+    {#if original.pending_restart}<InlineNotice tone="warning" message={restarting ? 'Restarting…' : 'Changes apply after restart. Syncs before then use the previous settings.'} actions={restarting || dirty || saving ? undefined : [{ label: 'Restart now', onclick: () => void restart() }]} />{/if}
     {#if dirty}<div class="actions"><Button label="Cancel" disabled={saving} onclick={() => adopt(original!)} /><Button label={saving ? 'Saving…' : 'Save'} disabled={saving} onclick={() => void save()} /></div>{/if}
   {/if}
 </section>

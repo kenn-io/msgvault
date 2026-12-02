@@ -3659,16 +3659,22 @@ config:
 ```toml
 [[accounts]]
 email = "you@gmail.com"
+source_type = "gmail"
+source = "you@gmail.com"
 schedule = "0 * * * *"    # every hour
 enabled = true
 
 [[accounts]]
 email = "user@example.com"
+source_type = "gmail"
+source = "user@example.com"
 schedule = "*/15 * * * *" # every 15 minutes
 enabled = true
 
 [[accounts]]
 email = "123456789012345678" # exact registered Discord guild ID
+source_type = "discord"
+source = "123456789012345678"
 schedule = "*/30 * * * *"
 enabled = true
 ```

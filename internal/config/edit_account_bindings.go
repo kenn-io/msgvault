@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,8 +44,10 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 				}
 				parts := make([]string, 0, len(bindings[n]))
 				for _, account := range bindings[n] {
-					parsed.Account["source_type"], parsed.Account["source"] = account.SourceType, account.Source
-					encoded, err := encodeInlineTOML(reflect.ValueOf(parsed.Account))
+					entry := maps.Clone(parsed.Account)
+					entry["source_type"], entry["source"] = account.SourceType, account.Source
+					preserveGmailRule(entry, account)
+					encoded, err := encodeInlineTOML(reflect.ValueOf(entry))
 					if err != nil {
 						return nil, err
 					}
@@ -86,13 +89,7 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 			block := lines[starts[n]:end]
 			var replacement []tomlLine
 			for _, account := range bindings[n] {
-				copyBlock := append([]tomlLine(nil), block...)
-				var err error
-				copyBlock, err = editProviderBlockAssignment(copyBlock, "source_type", account.SourceType)
-				if err != nil {
-					return nil, err
-				}
-				copyBlock, err = editProviderBlockAssignment(copyBlock, "source", account.Source)
+				copyBlock, err := bindAccountBlock(block, account)
 				if err != nil {
 					return nil, err
 				}
@@ -104,4 +101,25 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 		}
 		return joinTOMLLines(lines), nil
 	}, defaultConfigFileOps(), true)
+}
+
+func preserveGmailRule(entry map[string]any, account AccountSchedule) {
+	if account.GmailSkipSpamTrash {
+		entry["gmail_skip_spam_trash"] = true
+	}
+}
+
+func bindAccountBlock(block []tomlLine, account AccountSchedule) ([]tomlLine, error) {
+	block = append([]tomlLine(nil), block...)
+	for _, assignment := range []providerAssignment{{"source_type", account.SourceType}, {"source", account.Source}} {
+		var err error
+		block, err = editProviderBlockAssignment(block, assignment.key, assignment.value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if account.GmailSkipSpamTrash {
+		return editProviderBlockAssignment(block, "gmail_skip_spam_trash", true)
+	}
+	return block, nil
 }

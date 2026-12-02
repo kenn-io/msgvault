@@ -4,25 +4,31 @@ import { createAPIClient } from '../../api/client';
 import { formatDateTime } from '../../util/format';
 import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
-it('saves IMAP folder names with commas and opens restart settings', async () => {
-  const openSettings = vi.fn();
+it('saves IMAP folder names with commas and restarts', async () => {
+  let restarted = false;
+  let loads = 0;
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
+    if (request.method === 'POST') { restarted = true; return new Response(null, { status: 204 }); }
     if (request.method === 'PUT') {
       expect(await request.json()).toEqual({ skip_folders: ['Junk', 'Lists, Work'] });
       expect(request.headers.get('If-Match')).toBe('"one"');
       return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: ['Junk', 'Lists, Work'], pending_restart: true }, { headers: { ETag: '"two"' } });
     }
-    return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: ['Junk'], pending_restart: false }, { headers: { ETag: '"one"' } });
+    if (new URL(request.url).pathname.endsWith('/sync-settings')) loads++;
+    return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: restarted ? ['Junk', 'Lists, Work'] : ['Junk'], pending_restart: false }, { headers: { ETag: '"one"' } });
   });
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'imap', onOpenSettings: openSettings });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'imap' });
   const input = await screen.findByLabelText('Skip folders');
   expect(screen.getByText('At :00 past every 6th hour', { selector: 'span' })).toBeDefined();
   expect(screen.getByText(formatDateTime('2026-07-19T18:00:00Z'))).toBeDefined();
   await fireEvent.input(input, { target: { value: 'Junk\nLists, Work' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await fireEvent.click(await screen.findByRole('button', { name: 'Restart in Settings' }));
-  expect(openSettings).toHaveBeenCalledOnce();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(restarted).toBe(true));
+  await waitFor(() => expect(loads).toBe(2), { timeout: 5000 });
+  await waitFor(() => expect(screen.queryByText('Restarting…')).toBeNull());
+  expect(((await screen.findByLabelText('Skip folders')) as HTMLTextAreaElement).value).toBe('Junk\nLists, Work');
 });
 
 it.each([
@@ -34,7 +40,7 @@ it.each([
     if (request.method === 'PUT') return Response.json({ message }, { status });
     return Response.json({ enabled: false, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
   });
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: vi.fn() });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
   const toggle = await screen.findByRole('switch', { name: 'Skip Spam and Trash' });
   await fireEvent.click(toggle);
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -44,24 +50,22 @@ it.each([
 });
 
 it('shows the pending restart from the server when reopened', async () => {
-  const openSettings = vi.fn();
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: true, pending_restart: true }, { headers: { ETag: '"one"' } }));
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: openSettings });
-  await fireEvent.click(await screen.findByRole('button', { name: 'Restart in Settings' }));
-  expect(openSettings).toHaveBeenCalledOnce();
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
+  expect(await screen.findByRole('button', { name: 'Restart now' })).toBeDefined();
 });
 
 it('shows the Gmail import rule for the legacy empty source type', async () => {
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: false, schedule: '', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } }));
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: '', onOpenSettings: vi.fn() });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: '' });
   expect(await screen.findByRole('switch', { name: 'Skip Spam and Trash' })).toBeDefined();
-  expect(screen.queryByRole('button', { name: 'Restart in Settings' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(screen.queryByLabelText('Skip folders')).toBeNull();
 });
 
 it('shows Retry when settings cannot load', async () => {
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ message: 'Restart msgvault to finish updating schedules' }, { status: 409 }));
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: vi.fn() });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
   expect(await screen.findByText('Restart msgvault to finish updating schedules')).toBeDefined();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
   expect(screen.queryByRole('switch', { name: 'Sync on a schedule' })).toBeNull();
@@ -77,7 +81,7 @@ it('saves a schedule without unchanged import rules', async () => {
     }
     return Response.json({ enabled: false, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
   });
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: vi.fn() });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
   await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(sent).toEqual({ enabled: true, schedule: '0 2 * * *' }));

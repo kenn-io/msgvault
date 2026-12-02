@@ -582,7 +582,7 @@ settings shared by that source type. The panel also lists Runs, item errors,
 and **Sync now**, showing a latest run's error ahead of a scheduler error.
 Select **Sync history** to open Past runs filtered to source sync.
 
-Mail account panels let you change each account’s schedule and import rules. Save the changes and restart msgvault to apply them. **Settings › Sources** controls whether msgvault downloads remote email images.
+Mail account panels let you change each account’s schedule and import rules. Save the changes and select **Restart now** to apply them. **Settings › Sources** controls whether msgvault downloads remote email images.
 
 A contacts panel shows its repair reason and **Open Settings › Contacts** for
 sign-in recovery. That editor keeps the selected OAuth app and gives you

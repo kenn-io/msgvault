@@ -82,6 +82,54 @@ func TestBindAccountSchedulesDoesNotScheduleSourcesAddedLater(t *testing.T) {
 	assert.False(t, sched.IsScheduled(config.ScheduleKey("teams", "shared@example.test")))
 }
 
+func TestBindAccountSchedulesPreservesGmailRuleAcrossDuplicates(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Mail"))
+	path := filepath.Join(t.TempDir(), "config.toml")
+	input := "[[accounts]]\nemail = \"Mail\"\ngmail_skip_spam_trash = true\n\n[[accounts]]\nemail = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"
+	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	for _, current := range []*config.Config{cfg, saved} {
+		skip, err := gmailSkipsSpamTrash(t.Context(), current, st, src)
+		require.NoError(t, err)
+		assert.True(t, skip)
+	}
+	snapshot, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	disable := false
+	_, err = config.EditMailAccountSync(path, snapshot.ETag, "gmail", src.Identifier, config.MailAccountSync{KeepSchedule: true, SkipSpamTrash: &disable})
+	require.NoError(t, err)
+	saved, err = config.Load(path, "")
+	require.NoError(t, err)
+	skip, err := gmailSkipsSpamTrash(t.Context(), saved, st, src)
+	require.NoError(t, err)
+	assert.False(t, skip)
+}
+
+func TestBindAccountSchedulesPreservesInlineGmailRule(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Mail"))
+	path := filepath.Join(t.TempDir(), "config.toml")
+	input := "accounts = [{email = \"Mail\", gmail_skip_spam_trash = true}, {email = \"reader@example.test\", schedule = \"0 2 * * *\", enabled = true}]\n"
+	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	skip, err := gmailSkipsSpamTrash(t.Context(), saved, st, src)
+	require.NoError(t, err)
+	assert.True(t, skip)
+}
+
 func TestBindRetiredScheduleByDisplayName(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	retired, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "old@example.test")

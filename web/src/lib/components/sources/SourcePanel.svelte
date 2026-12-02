@@ -89,7 +89,7 @@
       </section>
     {/if}
     {#if mail}
-      {#key source.id}<MailAccountSyncSettings {client} sourceID={source.id} sourceType={source.source_type} {onOpenSettings} />{/key}
+      {#key source.id}<MailAccountSyncSettings {client} sourceID={source.id} sourceType={source.source_type} />{/key}
     {:else}
     <section class="block" aria-label="Schedule">
       <h3>Schedule</h3>
