@@ -1074,6 +1074,14 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		assert.Equal(t, []string{"bad: " + items[0].ErrorMessage}, sum.Refused)
 	}
 	assert.EqualValues(t, 5, f.mimeCalls.Load())
+	for range 3 {
+		f.put("bad", "inbox")
+		sum, err := f.sync(t, st)
+		require.NoError(t, err)
+		assert.Zero(t, sum.Errors)
+		assert.Len(t, sum.Refused, 1)
+	}
+	assert.EqualValues(t, 5, f.mimeCalls.Load())
 }
 
 func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
@@ -1127,6 +1135,35 @@ func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, sum.Refused, 1)
 		assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+		for range 2 {
+			_, err = f.sync(t, st)
+			require.NoError(t, err)
+		}
+		f.badValue["bad"] = false
+		f.put("bad", "inbox")
+		sum, err = f.sync(t, st)
+		require.NoError(t, err)
+		assert.Empty(t, sum.Refused)
+	})
+	t.Run("temporary error during recovery", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		f := newFakeGraph(t)
+		f.put("bad", "inbox")
+		f.badValue["bad"] = true
+		for range 3 {
+			_, err := f.sync(t, st)
+			require.NoError(t, err)
+		}
+		f.badValue["bad"] = false
+		f.valueStatus["bad"] = http.StatusLocked
+		f.put("bad", "inbox")
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+		delete(f.valueStatus, "bad")
+		sum, err := f.sync(t, st)
+		require.NoError(t, err)
+		assert.Equal(t, "Inbox", state(t, st)["bad"])
+		assert.Empty(t, sum.Refused)
 	})
 	t.Run("only HTTP 400 counts toward the limit", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
