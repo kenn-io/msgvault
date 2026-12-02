@@ -735,13 +735,14 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	require.Equal(2, messageCount, "messageCount")
 
 	// Resume the interrupted sync and ensure already-ingested messages are not duplicated.
-	_, err = ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
+	summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
 		SourceType:         "mbox",
 		Identifier:         "me@example.com",
 		NoResume:           false,
 		CheckpointInterval: 1,
 	})
 	require.NoError(err, "ImportMbox (resume)")
+	require.True(summary.WasResumed)
 
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages (resume)")
 	require.Equal(4, messageCount, "messageCount (resume)")

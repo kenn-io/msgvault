@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // Two good messages are pending when an oversized message triggers a read error.
@@ -25,6 +27,12 @@ func TestMboxStopAfterReadErrorSkipsUnwrittenMessages(t *testing.T) {
 	}, "\n")
 	path := filepath.Join(tmp, "export.mbox")
 	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+	src, err := st.GetOrCreateSource("mbox", "me@example.com")
+	require.NoError(t, err)
+	id, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":0,"seq":0}`, path)}))
+	require.NoError(t, st.FailSync(id, "worker stopped"))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -37,12 +45,14 @@ func TestMboxStopAfterReadErrorSkipsUnwrittenMessages(t *testing.T) {
 	}
 	first := opts
 	first.Logger = log
-	_, err := ImportMbox(ctx, st, path, first)
+	summary, err := ImportMbox(ctx, st, path, first)
 	require.NoError(t, err)
+	require.True(t, summary.WasResumed)
 
 	// Resume with the same command.
-	_, err = ImportMbox(t.Context(), st, path, opts)
+	summary, err = ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
+	require.True(t, summary.WasResumed)
 	var count, subjects int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT subject) FROM messages WHERE subject IN ('One', 'Two', 'Four')`).Scan(&count, &subjects))
 	assert.Equal(t, 3, count)

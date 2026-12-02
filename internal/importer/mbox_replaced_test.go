@@ -15,34 +15,61 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestBughuntMboxReplacedDuringResume(t *testing.T) {
+func TestImportMbox_ResumeRereadsReplacedFile(t *testing.T) {
 	a := "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: A\n\nA body\n"
 	c := "From c@example.com Mon Jan 1 12:00:00 2024\nFrom: c@example.com\nSubject: C\n\nC body\n"
 	b := "From b@example.com Mon Jan 1 13:00:00 2024\nFrom: b@example.com\nSubject: B\n\nB body\n"
 	require.Len(t, c, len(a))
 	for _, tc := range []struct {
-		name   string
-		offset int
-	}{{"replaced message", len(a)}, {"beyond EOF", len(c+b) + 1}} {
+		name                       string
+		offset                     int
+		zip, recordedExport, moved bool
+	}{
+		{name: "replaced message", offset: len(a)},
+		{name: "beyond EOF", offset: len(c+b) + 1},
+		{name: "legacy zip checkpoint", offset: len(a), zip: true},
+		{name: "replaced zip", offset: len(a), zip: true, recordedExport: true},
+		{name: "moved zip", offset: len(a), zip: true, recordedExport: true, moved: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			db := filepath.Join(dir, "archive.db")
 			path := filepath.Join(dir, "export.mbox")
+			previousPath := path
+			export := ""
+			previousExport := ""
+			if tc.zip {
+				export = filepath.Join(dir, "export.zip")
+				previousExport = export
+				previousPath = filepath.Join(dir, "old-content", "mail.mbox")
+				path = filepath.Join(dir, "new-content", "mail.mbox")
+				if tc.moved {
+					path = previousPath
+					export = filepath.Join(dir, "moved.zip")
+				}
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(previousPath), 0o700))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 			st := testutil.NewSQLiteTestStoreAt(t, db)
-			require.NoError(t, os.WriteFile(path, []byte(a), 0o600))
-			_, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "owner@example.com"})
+			require.NoError(t, os.WriteFile(previousPath, []byte(a), 0o600))
+			_, err := ImportMbox(t.Context(), st, previousPath, MboxImportOptions{Identifier: "owner@example.com"})
 			require.NoError(t, err)
 			src, err := st.GetOrCreateSource("mbox", "owner@example.com")
 			require.NoError(t, err)
 			id, err := st.StartSync(src.ID, "import-mbox")
 			require.NoError(t, err)
-			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":%d,"seq":1}`, path, tc.offset), MessagesProcessed: 1, MessagesAdded: 1}))
+			token := fmt.Sprintf(`{"file":%q,"offset":%d,"seq":1`, previousPath, tc.offset)
+			if tc.recordedExport {
+				token += fmt.Sprintf(`,"export":%q`, previousExport)
+			}
+			token += "}"
+			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: token, MessagesProcessed: 1, MessagesAdded: 1}))
 			require.NoError(t, st.Close())
 			require.NoError(t, os.WriteFile(path, []byte(c+b), 0o600))
 			reopened, err := store.Open(db)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = reopened.Close() })
-			summary, err := ImportMbox(t.Context(), reopened, path, MboxImportOptions{Identifier: "owner@example.com"})
+			summary, err := ImportMbox(t.Context(), reopened, path, MboxImportOptions{Identifier: "owner@example.com", Export: export})
 			require.NoError(t, err)
 			require.True(t, summary.WasResumed)
 			var count int
@@ -62,8 +89,6 @@ func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
 	first := filepath.Join(dir, "first.zip")
 	second := filepath.Join(dir, "second.zip")
 	opts := MboxImportOptions{Identifier: "owner@example.com", Export: first}
-	_, err := ImportMbox(t.Context(), st, member, opts)
-	require.NoError(t, err)
 	src, err := st.GetOrCreateSource("mbox", opts.Identifier)
 	require.NoError(t, err)
 	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
@@ -84,7 +109,7 @@ func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
 	require.ErrorContains(t, err, "different file")
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	require.Equal(t, 1, count)
+	require.Zero(t, count)
 	active, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
 	require.NoError(t, err)
 	require.NotNil(t, active)
