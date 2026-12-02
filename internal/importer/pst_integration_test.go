@@ -874,6 +874,45 @@ func TestImportPst_FolderWarningAfterMove(t *testing.T) {
 	assert.Empty(t, items)
 }
 
+func TestImportPst_FolderMoveCheckpointFailure(t *testing.T) {
+	st := openIntegrationStore(t)
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "original.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	src, err := st.GetOrCreateSource("pst", "folder@example.test")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	archiveID, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	cp := store.Checkpoint{}
+	require.NoError(t, savePstCheckpoint(st, syncID, path, archiveID, 0, "", 0, &cp))
+	key := "pst-folder-" + pstFolderArchiveID(path) + "-ROOT_FOLDER"
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "unreadable"}))
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	moved := filepath.Join(dir, "moved.pst")
+	require.NoError(t, os.Rename(path, moved))
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs BEGIN SELECT RAISE(FAIL, 'checkpoint unavailable'); END`)
+	require.NoError(t, err)
+	_, err = ImportPst(t.Context(), st, moved, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
+	require.ErrorContains(t, err, "checkpoint unavailable")
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, key, items[0].SourceMessageID)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_checkpoint`)
+	require.NoError(t, err)
+	movedAgain := filepath.Join(dir, "moved-again.pst")
+	require.NoError(t, os.Rename(moved, movedAgain))
+	_, err = ImportPst(t.Context(), st, movedAgain, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
 func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
 	for _, status := range []string{"error", "resolved"} {
 		t.Run(status, func(t *testing.T) {
