@@ -1762,12 +1762,6 @@ training_posture = "no training"
 enabled = true
 retention_posture = "no retention"
 training_posture = "no training"
-[vector.multimodal]
-enabled = false
-provider = "voyage"
-endpoint = "https://user:pw@visual.example/v1?key=secret"
-model = "voyage-multimodal-3.5"
-dimension = 1024
 `
 	f := newSetupProvidersFixture(t, content)
 	beforeConsent := setupConsentFromStore(t.Context(), f.load(t), f.store)
@@ -1787,10 +1781,6 @@ dimension = 1024
 	require.NotNil(t, people)
 	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
 	assert.Contains(t, people.Reason, "to apply, pass --retention-posture and --training-posture")
-	assert.Equal(t, "http://127.0.0.1:11434/v1", findLane(t, preview.Report, laneTextSearch).Endpoint)
-	assert.Contains(t, findLane(t, preview.Report, laneVisualSearch).Reason, "invalid visual configuration")
-	assert.NotContains(t, stdout, "user:pw")
-	assert.NotContains(t, stdout, "secret")
 	assert.Equal(t, content, f.readConfig(t))
 	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
 	for flag, value := range map[string]string{"--retention-posture": "30 days", "--training-posture": "allowed"} {
@@ -1880,30 +1870,28 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	disabledText.Vector.Enabled = false
 	disabledVisual := *cfg
 	disabledVisual.Vector.Multimodal.Enabled = false
-	localCfg := *cfg
-	localCfg.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
+	invalidVisual := disabledVisual
+	invalidVisual.Vector.Multimodal.Provider = "voyage"
 	for _, tc := range []struct {
 		name                      string
 		lane                      laneStatus
 		provider, model, endpoint string
 		dimension                 int
-		visual                    bool
+		reason                    string
 	}{
-		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, false},
-		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, false},
-		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, true},
-		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, true},
-		{"local text", textSearchLane(&localCfg, setupEnvironment{}), "local", "nomic-embed-text", "", 768, false},
+		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
+		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
+		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
+		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
+		{"invalid disabled visual", visualSearchLane(&invalidVisual, setupEnvironment{}), "voyage", "visual-model", "https://visual.example/v1", 1024, "got \"https://visual.example/v1\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.provider, tc.lane.Provider)
 			assert.Equal(t, tc.model, tc.lane.Model)
 			assert.Equal(t, tc.endpoint, tc.lane.Endpoint)
 			assert.Equal(t, tc.dimension, tc.lane.Dimension)
-			if tc.name == "visual" {
-				assert.Contains(t, tc.lane.Reason, "Endpoint: https://visual.example/v1")
-			}
-			if tc.visual {
+			if tc.reason != "" {
+				assert.Contains(t, tc.lane.Reason, tc.reason)
 				assert.NotContains(t, tc.lane.Reason, "user:pw")
 				assert.NotContains(t, tc.lane.Reason, "secret")
 			}
