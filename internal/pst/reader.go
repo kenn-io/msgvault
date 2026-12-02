@@ -229,6 +229,17 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")
 
+// AttachmentIteratorError identifies the table entries the iterator could not read.
+type AttachmentIteratorError struct {
+	First, Last int
+	Err         error
+}
+
+func (e *AttachmentIteratorError) Error() string {
+	return fmt.Sprintf("attachment iterator: %v", e.Err)
+}
+func (e *AttachmentIteratorError) Unwrap() error { return e.Err }
+
 // limitWriter wraps an io.Writer and returns errAttachmentTooLarge once the
 // remaining byte budget is exhausted.
 type limitWriter struct {
@@ -324,7 +335,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 	}
 
 	if err := iter.Err(); err != nil {
-		return attachments, omitted, fmt.Errorf("attachment iterator: %w", err)
+		return attachments, omitted, &AttachmentIteratorError{First: index + 1, Last: iter.Size(), Err: err}
 	}
 	return attachments, omitted, nil
 }
