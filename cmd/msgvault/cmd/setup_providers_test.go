@@ -1742,21 +1742,26 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 }
 
 func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
-	sameEndpoint := newSetupProvidersFixture(t, `[vector]
+	sameEndpointConfig := `[vector]
 enabled = true
 [vector.embeddings]
 endpoint = "https://server.example/v1"
-api_format = "kit"
 model = "nomic-embed-text"
 dimension = 768
 [vector.people]
 enabled = true
 retention_posture = "no retention"
 training_posture = "no training"
-`)
+`
+	otherFormat := newSetupProvidersFixture(t, sameEndpointConfig)
+	otherDeps := otherFormat.deps(t)
+	(&serverSetupSteps{}).install(&otherDeps)
+	_, err := runServerSetup(t, otherDeps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.ErrorContains(t, err, "--retention-posture")
+	sameEndpoint := newSetupProvidersFixture(t, strings.Replace(sameEndpointConfig, "[vector.embeddings]\n", "[vector.embeddings]\napi_format = \"kit\"\n", 1))
 	sameDeps := sameEndpoint.deps(t)
 	(&serverSetupSteps{}).install(&sameDeps)
-	_, err := runServerSetup(t, sameDeps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	_, err = runServerSetup(t, sameDeps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
 	require.NoError(t, err)
 	content := serverSetupOllamaText + `[vector.people]
 enabled = true
@@ -1779,8 +1784,10 @@ training_posture = "no training"
 	assert.Contains(t, people.Reason, "to apply, pass --retention-posture and --training-posture")
 	assert.Equal(t, content, f.readConfig(t))
 	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
-	for flag, value := range map[string]string{"--retention-posture": "30 days", "--training-posture": "allowed"} {
-		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flag, value, "--yes")...)
+	assert.Empty(t, steps.calls)
+	for _, flags := range [][]string{nil, {"--retention-posture", "30 days"}, {"--training-posture", "allowed"}} {
+		args := append(flags, "--yes")
+		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, args...)...)
 		require.ErrorContains(t, err, "--retention-posture")
 	}
 	stdout, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
@@ -1826,48 +1833,35 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 }
 
 func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
-	for _, tc := range []struct {
-		name, section string
-		configured    bool
-	}{
-		{name: "omitted"},
-		{name: "disabled defaults", section: "\n[vector.multimodal]\nenabled = false\n", configured: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newSetupProvidersFixture(t, serverSetupOllamaText+tc.section)
-			stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
-			require.NoError(t, err)
-			var result setupProvidersOutput
-			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-			assert.NotRegexp(t, `"dimension":\s*0\b`, stdout)
-			lane := findLane(t, result.Report, laneVisualSearch)
-			if tc.configured {
-				assert.Equal(t, "voyage", lane.Provider)
-				assert.NotEmpty(t, lane.Model)
-				assert.NotEmpty(t, lane.Endpoint)
-				assert.NotZero(t, lane.Dimension)
-			} else {
-				assert.Empty(t, lane.Provider)
-				assert.Empty(t, lane.Model)
-				assert.Empty(t, lane.Endpoint)
-				assert.Zero(t, lane.Dimension)
-			}
-		})
-	}
+	f := newSetupProvidersFixture(t, serverSetupOllamaText+"\n[vector.multimodal]\nenabled = false\n")
+	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	var result setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+	assert.NotRegexp(t, `"dimension":\s*0\b`, stdout)
+	lane := findLane(t, result.Report, laneVisualSearch)
+	assert.Equal(t, "voyage", lane.Provider)
+	assert.NotEmpty(t, lane.Model)
+	assert.NotEmpty(t, lane.Endpoint)
+	assert.NotZero(t, lane.Dimension)
 }
 
 func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
-	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://user:pw@old.example/v1/path?k=v", Model: "text-model", Dimension: 768}
-	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://user:pw@visual.example/v1?key=secret", Model: "visual-model", Dimension: 1024}
+	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://old.example/v1/path", Model: "text-model", Dimension: 768}
+	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://visual.example/v1", Model: "visual-model", Dimension: 1024}
 	cfg.MultimodalConfigured = true
 	localText := *cfg
 	localText.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
 	disabledText := *cfg
 	disabledText.Vector.Enabled = false
+	disabledText.Vector.Embeddings.Endpoint = "https://user:pw@old.example/v1/path?k=v"
 	disabledVisual := *cfg
 	disabledVisual.Vector.Multimodal.Enabled = false
+	disabledVisual.Vector.Multimodal.Endpoint = "https://user:pw@visual.example/v1?key=secret"
+	omittedVisual := disabledVisual
+	omittedVisual.MultimodalConfigured = false
 	invalidVisual := disabledVisual
 	invalidVisual.Vector.Multimodal.Provider = "voyage"
 	for _, tc := range []struct {
@@ -1882,6 +1876,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
 		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
+		{"omitted visual", visualSearchLane(&omittedVisual, setupEnvironment{}), "", "", "", 0, ""},
 		{"invalid disabled visual", visualSearchLane(&invalidVisual, setupEnvironment{}), "voyage", "visual-model", "https://visual.example/v1", 1024, "got \"https://visual.example/v1\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
