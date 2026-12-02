@@ -250,10 +250,10 @@ func (s *Syncer) incrementalWithRecovery(
 
 			for _, record := range historyResp.History {
 				for _, msg := range record.MessagesAdded {
-					if _, exists := existingMap[msg.Message.ID]; exists {
-						identityDiscoverySet[msg.Message.ID] = struct{}{}
-					} else {
+					if _, exists := existingMap[msg.Message.ID]; !exists {
 						newMsgThreads[msg.Message.ID] = msg.Message.ThreadID
+					} else {
+						identityDiscoverySet[msg.Message.ID] = struct{}{}
 					}
 				}
 				for _, msg := range record.MessagesDeleted {
@@ -365,7 +365,6 @@ func (s *Syncer) incrementalWithRecovery(
 							s.failStoppedSync(syncID, err)
 							return nil, fmt.Errorf("resolve deleted set-aside message: %w", err)
 						}
-						delete(s.setAsideIDs, id)
 					}
 				}
 			}

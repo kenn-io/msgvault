@@ -27,8 +27,6 @@
     ['media', 'Download attachments'], ['media_scope', 'From'],
     ['media_max_participants', 'Skip chats with more people than'], ['max_media_mb', 'Largest file (MiB)'],
   ] as const;
-  const itemMessage = (item: { error_kind: string; error_message: string }) =>
-    item.error_kind === 'set_aside' ? `Message set aside: ${item.error_message}` : item.error_message;
   let settings = $state<Setting[]>([]);
   let loading = $state(false);
   let error = $state('');
@@ -155,7 +153,7 @@
         </ul>
         {#if !itemLoading && unresolved?.total == null && latest?.item_errors?.length}
           {@const itemErrors = latest.item_errors}
-          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{itemMessage(item)}</li>{/each}</ul></Disclosure>
+          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
         {/if}
       </section>
     {/if}
@@ -170,7 +168,7 @@
             <Disclosure variant="plain" class="item-errors unresolved-items">
               {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} still unresolved after the latest run{/snippet}
               <ul>
-                {#each unresolved.items as item}<li>{itemMessage(item)} <span class="muted">{item.source_message_id} · <time datetime={item.created_at} title={formatDateTime(item.created_at, 'long')}>{formatDateTime(item.created_at)}</time></span></li>{/each}
+                {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id} · <time datetime={item.created_at} title={formatDateTime(item.created_at, 'long')}>{formatDateTime(item.created_at)}</time></span></li>{/each}
               </ul>
               <Pager {offset} count={unresolved.items.length} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
