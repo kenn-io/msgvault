@@ -3024,6 +3024,7 @@ it('checks local availability once and opens Settings from the full-text results
 });
 
 it.each([
+  { view: 'table', code: 'index_stale', detail: 'embedding scope account missing; fix [vector.embed.scope] accounts and restart the daemon', message: 'Check the embedding account scope in Settings and restart.', patch: {}, path: '/api/v1/explore' },
   { view: 'table', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: {}, path: '/api/v1/explore' },
   { view: 'table', code: 'index_stale', detail: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild', message: 'Check the embedding account scope in Settings and restart, or rebuild the search index.', patch: {}, path: '/api/v1/explore' },
   { view: 'grouped results', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { groupingChain: ['source'] as Array<'source'> }, path: '/api/v1/explore/groups' },

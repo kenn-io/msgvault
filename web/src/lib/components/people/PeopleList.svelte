@@ -207,10 +207,10 @@
 
   {#if degraded && (buildingCache || degraded.readiness === 'building')}
     <EmptyState title="Preparing the people list…" />
+  {:else if error && (degraded || rows.length === 0)}
+    <EmptyState title={error}>{#if onRetry}<Button label="Retry" onclick={onRetry} />{/if}</EmptyState>
   {:else if degraded}
     <EmptyState title="The people list needs the analytics cache"><Button label="Build the people list" onclick={onBuildCache} /></EmptyState>
-  {:else if error && rows.length === 0}
-    <EmptyState title={error}>{#if onRetry}<Button label="Retry" onclick={onRetry} />{/if}</EmptyState>
   {:else}
     {#if error}
       <div class="list-error" role="alert">

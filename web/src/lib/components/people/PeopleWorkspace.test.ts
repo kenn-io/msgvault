@@ -1108,9 +1108,11 @@ it('refreshes linked identities after a pending attribute save fails and keeps i
 });
 
 it('offers to retry a failed people cache build', async () => {
+  let builds = 0;
   const client = clientFor({
     '/api/v1/relationships': () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
     '/api/v1/cli/build-cache': request => {
+      builds++;
       expect(new URL(request.url).searchParams.get('full_rebuild')).toBe('true');
       return new Response('');
     },
@@ -1121,7 +1123,7 @@ it('offers to retry a failed people cache build', async () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('The operation did not complete.');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await screen.findByRole('button', { name: 'Build the people list' });
+    await waitFor(() => expect(builds).toBe(2));
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 

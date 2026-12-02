@@ -69,6 +69,7 @@ describe('SearchCoverage', () => {
 });
 
 it.each([
+  { detail: 'embedding scope account missing; fix [vector.embed.scope] accounts and restart the daemon', message: 'Check the embedding account scope in Settings and restart.' },
   { detail: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild', message: 'Check the embedding account scope in Settings and restart, or rebuild the search index.' },
   { detail: 'the embedding settings in config.toml changed after the daemon started; run `msgvault daemon restart` to search with them', message: 'Search by meaning needs a restart to use your saved settings.' },
   { detail: 'the configured embedding scope now resolves to "src-9" but vector search was initialized with "src-7"; restart the daemon to reinitialize, then run `msgvault embeddings build --full-rebuild` if the new scope is intended', message: 'The embedding account scope changed. Restart, then rebuild the search index if the new scope is intended.' },

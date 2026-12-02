@@ -216,13 +216,13 @@ export class RelationshipsController {
   async buildPeopleList(): Promise<void> {
     if (this.buildingCache) return;
     this.buildingCache = true;
+    this.listError = null;
     try {
       const { data, error, response } = await buildCLICache({ full_rebuild: true }, this.client);
       if (!response.ok) throw new Error(error?.message || 'Could not build the people list.');
       requireCompletedCLIRun(data ?? '');
       await this.reconcilePersonMerge(this.personMergeContextSnapshot());
     } catch (cause) {
-      this.degraded = null;
       this.listError = cause instanceof Error ? cause.message : 'Could not build the people list.';
     } finally {
       this.buildingCache = false;
