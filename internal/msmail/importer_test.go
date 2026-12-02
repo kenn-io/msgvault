@@ -1049,6 +1049,7 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		if i == 4 {
 			f.put("bad", "inbox")
+			f.badLookup = map[string]bool{"bad": true}
 		}
 		if i == 5 {
 			f.expired["inbox"] = true
@@ -1099,61 +1100,76 @@ func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
 	assert.Equal(t, [2]int{1, 1}, attachments(t, st))
 }
 
-func TestImportRefusedMessageRecovery(t *testing.T) {
-	for _, scenario := range []string{"changed", "deleted", "deleted-after-expiry", "deleted-archived", "locked"} {
-		t.Run(scenario, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			f := newFakeGraph(t)
-			f.put("bad", "inbox")
-			if scenario == "deleted-archived" {
-				_, err := f.sync(t, st)
-				require.NoError(t, err)
-				f.put("bad", "inbox")
-			}
-			if scenario == "locked" {
-				f.valueStatus["bad"] = http.StatusLocked
-			} else {
-				f.badValue["bad"] = true
-			}
-			for i := 0; i < 3; i++ {
-				if scenario == "changed" && i == 2 {
-					break
-				}
-				sum, err := f.sync(t, st)
-				require.NoError(t, err)
-				if scenario == "locked" {
-					total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-					require.NoError(t, err)
-					assert.Zero(t, total)
-				}
-			}
-			if scenario == "locked" {
-				assert.EqualValues(t, 3, f.mimeCalls.Load())
-				f.valueStatus["bad"] = 0
-			} else if scenario == "changed" {
-				f.badValue["bad"] = false
-				f.put("bad", "inbox")
-			} else {
-				f.remove("bad")
-				if scenario == "deleted-after-expiry" {
-					f.expired["inbox"] = true
-				}
-			}
+func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
+	t.Run("successful retry resets refusal count", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		f := newFakeGraph(t)
+		f.put("bad", "inbox")
+		f.badValue["bad"] = true
+		for range 2 {
+			_, err := f.sync(t, st)
+			require.NoError(t, err)
+		}
+		f.badValue["bad"] = false
+		f.put("bad", "inbox")
+		sum, err := f.sync(t, st)
+		require.NoError(t, err)
+		total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+		require.NoError(t, err)
+		assert.Zero(t, total)
+		assert.Equal(t, "Inbox", state(t, st)["bad"])
+		f.badValue["bad"] = true
+		f.put("bad", "inbox")
+		sum, err = f.sync(t, st)
+		require.NoError(t, err)
+		require.Len(t, sum.Refused, 1)
+		assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+	})
+	t.Run("only HTTP 400 counts toward the limit", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		f := newFakeGraph(t)
+		f.put("bad", "inbox")
+		f.valueStatus["bad"] = http.StatusLocked
+		for range 3 {
 			sum, err := f.sync(t, st)
 			require.NoError(t, err)
 			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
 			require.NoError(t, err)
 			assert.Zero(t, total)
-			if scenario == "changed" || scenario == "locked" {
-				assert.Equal(t, "Inbox", state(t, st)["bad"])
-			}
-			if scenario == "changed" {
-				f.badValue["bad"] = true
-				f.put("bad", "inbox")
-				sum, err = f.sync(t, st)
+		}
+		assert.EqualValues(t, 3, f.mimeCalls.Load())
+		f.valueStatus["bad"] = 0
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+		assert.Equal(t, "Inbox", state(t, st)["bad"])
+	})
+	for _, archived := range []bool{false, true} {
+		name := "delete set-aside message"
+		if archived {
+			name = "delete archived set-aside message"
+		}
+		t.Run(name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("bad", "inbox")
+			if archived {
+				_, err := f.sync(t, st)
 				require.NoError(t, err)
-				require.Len(t, sum.Refused, 1)
-				assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+				f.put("bad", "inbox")
+			}
+			f.badValue["bad"] = true
+			for range 3 {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+			}
+			f.remove("bad")
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+			require.NoError(t, err)
+			assert.Zero(t, total)
+			if archived {
+				assert.Equal(t, "deleted", state(t, st)["bad"])
 			}
 		})
 	}
@@ -1179,21 +1195,6 @@ func TestSetAsideMoveThenFolderWalk(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, total)
 	assert.EqualValues(t, 3, f.mimeCalls.Load())
-}
-
-func TestSetAsideSkipsUnchangedLookups(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("bad", "inbox")
-	f.badValue["bad"] = true
-	for range 3 {
-		_, err := f.sync(t, st)
-		require.NoError(t, err)
-	}
-	f.badLookup = map[string]bool{"bad": true}
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	assert.Zero(t, sum.Errors)
 }
 
 func TestRefusalRecoverySurvivesInterruptedSync(t *testing.T) {
