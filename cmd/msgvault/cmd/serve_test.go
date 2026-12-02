@@ -853,8 +853,10 @@ func TestRestartDrainsSlowHTTPRequest(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	requestDone := make(chan error, 1)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
 	go func() {
-		resp, err := server.Client().Get(server.URL)
+		resp, err := server.Client().Do(req)
 		if err == nil {
 			err = resp.Body.Close()
 		}
@@ -887,15 +889,17 @@ func TestStopTimesOutSlowHTTPRequest(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	requestDone := make(chan error, 1)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
 	go func() {
-		resp, err := server.Client().Get(server.URL)
+		resp, err := server.Client().Do(req)
 		if err == nil {
 			err = resp.Body.Close()
 		}
 		requestDone <- err
 	}()
 	<-started
-	err := shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, false)
+	err = shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, false)
 	close(release)
 	require.NoError(t, <-requestDone)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
