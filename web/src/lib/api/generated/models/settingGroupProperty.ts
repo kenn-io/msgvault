@@ -13,7 +13,6 @@ export const SettingGroupProperty = {
   sources: "sources",
   attachments: "attachments",
   enrichment: "enrichment",
-  deletion: "deletion",
   integrations: "integrations",
   sync: "sync",
   logging: "logging",
