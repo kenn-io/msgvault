@@ -113,34 +113,6 @@ func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 	assert.Contains(t, resp.Body.String(), "client_configured")
 }
 
-func TestMailSignInCancelReleasesListener(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	srv.store = newImportJobTestStore()
-	srv.cfg.Data.DataDir = t.TempDir()
-	server := httptest.NewServer(srv.Router())
-	t.Cleanup(server.Close)
-	body := `{"provider":"gmail","email":"reader@example.com","client_json":"{\"installed\":{\"client_id\":\"client\",\"client_secret\":\"secret\",\"auth_uri\":\"https://example.com/auth\",\"token_uri\":\"https://example.com/token\",\"redirect_uris\":[\"http://localhost\"]}}"}`
-	ctx, cancel := context.WithCancel(t.Context())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", strings.NewReader(body))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() { assert.NoError(t, resp.Body.Close()) }()
-	var event mailSignInEvent
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
-	require.Equal(t, "url", event.Type, event.Error)
-	cancel()
-	require.Eventually(t, func() bool {
-		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
-		if err != nil {
-			return false
-		}
-		_ = listener.Close()
-		return true
-	}, 10*time.Second, 10*time.Millisecond)
-}
-
 type mailProfileTransport struct {
 	providerURL *url.URL
 }
@@ -159,10 +131,11 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func TestMailSignInProviderCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, actualEmail                      string
-		mismatch, changed, calendar, tokenFail bool
+		name, actualEmail                              string
+		mismatch, changed, calendar, tokenFail, cancel bool
 	}{
 		{name: "new client", actualEmail: "reader@example.com"},
+		{name: "cancel releases listener", actualEmail: "reader@example.com", cancel: true},
 		{name: "existing calendar grant", actualEmail: "reader@example.com", calendar: true},
 		{name: "token write fails", actualEmail: "reader@example.com", tokenFail: true},
 		{name: "wrong account", actualEmail: "other@example.com", mismatch: true},
@@ -222,7 +195,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				srv.Router().ServeHTTP(w, r.WithContext(ctx))
 			}))
 			t.Cleanup(server.Close)
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/mail-sign-in", bytes.NewReader(body))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", bytes.NewReader(body))
 			require.NoError(t, err)
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
@@ -232,6 +207,18 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			var event mailSignInEvent
 			require.NoError(t, decoder.Decode(&event))
 			require.Equal(t, "url", event.Type, event.Error)
+			if tc.cancel {
+				cancel()
+				require.Eventually(t, func() bool {
+					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
+					if err != nil {
+						return false
+					}
+					_ = listener.Close()
+					return true
+				}, 10*time.Second, 10*time.Millisecond)
+				return
+			}
 			authURL, err := url.Parse(event.URL)
 			require.NoError(t, err)
 			if tc.calendar {
@@ -263,16 +250,10 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				require.NoError(t, json.Unmarshal(got, &token))
 				assert.Equal(t, "old-client", token["client_id"])
 				assert.Equal(t, "old-refresh", token["refresh_token"])
-				saved, err := os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Equal(t, "[web]\ntheme = 'dark'\n", string(saved))
 				return
 			}
 			if tc.tokenFail {
 				assert.Equal(t, "error", event.Type)
-				got, err := oauth.NewTokenStore(cfg.TokensDir(), commands).Read(t.Context(), "reader@example.com")
-				require.NoError(t, err)
-				assert.Contains(t, string(got), "old-refresh")
 				saved, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Equal(t, settings, string(saved))

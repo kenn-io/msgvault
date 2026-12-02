@@ -70,27 +70,6 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
 }, 15_000);
 
-it('shows when Gmail uses administrator-approved Workspace access', async () => {
-  const fake = daemon();
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    if (request.method === 'GET' && new URL(request.url).pathname === '/api/v1/mail-sign-in') {
-      return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
-    }
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
-  await screen.findByText('Uses administrator-approved Google Workspace access.');
-  expect(screen.queryByText('Google client file')).toBeNull();
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
-  await waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  await screen.findByText('First sync finished · 3 added');
-  expect(fake.posts('/mail-sign-in')).toHaveLength(0);
-  expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
-});
-
 it('shows a new link for Microsoft\'s second consent', async () => {
   const fake = daemon();
   open('microsoft', fake);
@@ -123,24 +102,7 @@ it('keeps the fields filled and shows a sign-in error under the form', async () 
   expect(fake.posts('/cli/run')).toHaveLength(0);
 });
 
-it('aborts the sign-in on Start over and on close', async () => {
-  const fake = daemon({ googleClient: true });
-  const view = open('gmail', fake);
-  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
-  await fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
-  expect(fake.posts('/mail-sign-in')[0].signal.aborted).toBe(true);
-  expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
-  expect(screen.queryByRole('alert')).toBeNull();
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(2));
-  view.unmount();
-  expect(fake.posts('/mail-sign-in')[1].signal.aborted).toBe(true);
-  expect(fake.posts('/cli/run')).toHaveLength(0);
-});
-
-it('refreshes saved client status after starting over', async () => {
+it('aborts sign-in and refreshes saved client status on Start over', async () => {
   const fake = daemon();
   let saved = false;
   const client = createAPIClient(async input => {
@@ -156,11 +118,20 @@ it('refreshes saved client status after starting over', async () => {
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
-  await screen.findByText('Finish signing in to Google in your browser');
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
   saved = true;
   await fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
+  expect(fake.posts('/mail-sign-in')[0].signal.aborted).toBe(true);
+  expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
+  expect(screen.queryByRole('alert')).toBeNull();
   await screen.findByText('Uses the Google credentials saved in msgvault.');
   expect(screen.queryByText('Google client file')).toBeNull();
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(2));
+  view.unmount();
+  expect(fake.posts('/mail-sign-in')[1].signal.aborted).toBe(true);
+  expect(fake.posts('/cli/run')).toHaveLength(0);
 });
 
 it('adds an IMAP mailbox with STARTTLS', async () => {
@@ -234,8 +205,9 @@ it('does not report an unfamiliar import status as a finished sync', async () =>
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   expect((await screen.findByRole('alert')).textContent).toContain('cancelled');
   expect(screen.queryByText(/First sync finished/)).toBeNull();
+  const reads = fake.calls.filter(call => call.method === 'GET' && call.path === '/api/v1/imports/job').length;
   await fireEvent.click(screen.getByRole('button', { name: 'Retry sync' }));
-  await waitFor(() => expect(fake.calls.some(call => call.method === 'GET' && call.path === '/api/v1/imports/job')).toBe(true));
+  await waitFor(() => expect(fake.calls.filter(call => call.method === 'GET' && call.path === '/api/v1/imports/job').length).toBeGreaterThan(reads));
   expect(fake.posts('/imports')).toHaveLength(1);
 });
 
@@ -288,27 +260,38 @@ it.each([
   }
 });
 
-it('rejects an existing Workspace mailbox before registration', async () => {
+it.each([false, true])('handles Workspace access with an existing mailbox: %s', async existing => {
   const fake = daemon();
   const client = createAPIClient(async input => {
     const request = input as Request;
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
-      if (url.searchParams.get('email') === 'reader@example.com') return Response.json({ message: 'This Gmail account is already added. Use a different address.' }, { status: 409 });
+      if (existing && url.searchParams.get('email') === 'reader@example.com') return Response.json({ message: 'This Gmail account is already added. Use a different address.' }, { status: 409 });
       return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
     }
     return fake.client.fetch(input);
   });
   render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
   await screen.findByText('Uses administrator-approved Google Workspace access.');
+  expect(screen.queryByText('Google client file')).toBeNull();
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  expect((await screen.findByRole('alert')).textContent).toContain('already added');
-  expect((screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement).disabled).toBe(true);
-  expect(fake.posts('/cli/run')).toHaveLength(0);
-  expect(fake.posts('/imports')).toHaveLength(0);
+  const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
+  if (existing) {
+    expect((await screen.findByRole('alert')).textContent).toContain('already added');
+    expect(button.disabled).toBe(true);
+    expect(fake.posts('/cli/run')).toHaveLength(0);
+    expect(fake.posts('/imports')).toHaveLength(0);
+  } else {
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await fireEvent.click(button);
+    await screen.findByText('First sync finished · 3 added');
+    expect(fake.posts('/mail-sign-in')).toHaveLength(0);
+    expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
+  }
 });
 
-it('ignores a slower lookup for an address that was changed', async () => {
+it.each(['stale response', 'failed lookup'])('handles address lookup: %s', async scenario => {
+  if (scenario === 'stale response') {
   const fake = daemon();
   let releaseOld: () => void = () => {};
   let oldStarted = false;
@@ -338,9 +321,9 @@ it('ignores a slower lookup for an address that was changed', async () => {
   expect(screen.queryByText('Uses the Google credentials saved in msgvault.')).toBeNull();
   expect(screen.getByText('Google client file')).toBeDefined();
   expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(true);
-});
+    return;
+  }
 
-it('keeps Sign in off until the new address is looked up, then clears a failed lookup', async () => {
   const fake = daemon({ googleClient: true });
   let failing = true;
   let release: () => void = () => {};
