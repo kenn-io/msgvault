@@ -103,7 +103,7 @@ func TestImportMbox_LegacyCheckpointRejectsDifferentZip(t *testing.T) {
 	require.Equal(t, id, active.ID)
 }
 
-func TestImportMbox_ResumeRenamedFile(t *testing.T) {
+func TestImportMbox_RenamedFileKeepsInterruptedCheckpoint(t *testing.T) {
 	dir := t.TempDir()
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
 	old := filepath.Join(dir, "old.mbox")
@@ -116,12 +116,11 @@ func TestImportMbox_ResumeRenamedFile(t *testing.T) {
 	require.NoError(t, saveMboxCheckpoint(st, id, old, old, &store.Checkpoint{}))
 	require.NoError(t, st.FailSync(id, "interrupted"))
 	require.NoError(t, os.Rename(old, current))
-	summary, err := ImportMbox(t.Context(), st, current, MboxImportOptions{Identifier: "owner@example.com"})
+	_, err = ImportMbox(t.Context(), st, current, MboxImportOptions{Identifier: "owner@example.com"})
+	require.ErrorContains(t, err, "different file")
+	active, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
 	require.NoError(t, err)
-	require.True(t, summary.WasResumed)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	require.Equal(t, 1, count)
+	require.Equal(t, id, active.ID)
 }
 
 func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
