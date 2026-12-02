@@ -170,6 +170,7 @@ func TestLiveExploreWarnings(t *testing.T) {
 
 func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	srv, st, _ := liveExploreTestServer(t)
+	srv.store = st
 	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<129)
 	 INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT n,1,'page-' || n,1,'email','2026-07-01T00:00:00Z' FROM ids`)
 	require.NoError(t, err)

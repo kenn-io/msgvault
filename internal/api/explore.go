@@ -284,12 +284,22 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 
 // Upgrade work changes SQLite's data version without changing unsearched page keys.
 // The gate's hold time identifies one attempt; writes can resume between attempts.
-func (s *Server) archiveUpgradeExploreRevision() string {
+func (s *Server) archiveUpgradeExploreRevision(ctx context.Context) string {
 	label, since, held := s.operationGateHolder()
 	if !held || label != "archive upgrade" || !s.archiveUpgradePending() {
 		return ""
 	}
-	return "upgrade-" + since.UTC().Format(time.RFC3339Nano)
+	policyStore, ok := s.store.(interface {
+		ConversationPolicyRevision(context.Context) (int64, error)
+	})
+	if !ok {
+		return ""
+	}
+	revision, err := policyStore.ConversationPolicyRevision(ctx)
+	if err != nil {
+		return ""
+	}
+	return "upgrade-" + since.UTC().Format(time.RFC3339Nano) + "-p" + strconv.FormatInt(revision, 10)
 }
 
 func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, scope *ExploreFilter) {
@@ -302,7 +312,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	explorer, _ := engine.(query.Explorer)
 	var entries query.EntryExplorer = explorer
 	reader, live := engine.(*query.LiveExploreEngine)
-	upgradeRevision := s.archiveUpgradeExploreRevision()
+	upgradeRevision := s.archiveUpgradeExploreRevision(r.Context())
 	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
@@ -373,7 +383,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		s.writeExploreError(r.Context(), w, err)
 		return
 	}
-	if live && searchSpec.Mode == query.SearchNone && upgradeRevision != "" && upgradeRevision == s.archiveUpgradeExploreRevision() {
+	if live && searchSpec.Mode == query.SearchNone && upgradeRevision != "" && upgradeRevision == s.archiveUpgradeExploreRevision(r.Context()) {
 		result.CacheRevision = upgradeRevision
 	}
 	if snapshotID != "" {
