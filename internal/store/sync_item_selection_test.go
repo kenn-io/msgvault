@@ -267,7 +267,11 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	assert.Less(t, second[0].ID, first[9].ID)
 	_, third, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, second[9].ID, 10)
 	require.NoError(t, err)
-	assert.Len(t, third, 5)
+	require.Len(t, third, 5)
+	total, empty, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, third[len(third)-1].ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+	assert.Equal(t, int64(25), total)
 	retry, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-0", Phase: "ingest", Status: "resolved", ErrorKind: "acquired"}))
@@ -290,4 +294,21 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(27), total)
+}
+
+func TestUnresolvedImportSkipsSurviveCleanIncremental(t *testing.T) {
+	f := storetest.New(t)
+	importRun, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-mbox")
+	require.NoError(t, err)
+	for i := range 25 {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: importRun, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
+	}
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), importRun, ""))
+	incremental, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), incremental, ""))
+	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(25), total)
+	assert.Len(t, items, 25)
 }
