@@ -4129,9 +4129,12 @@ grant provider consent or enroll a person in briefs.
 | `person facts evidence-status <person-id>` | Inspect changes to evidence support |
 | `person facts claims <person-id>` | Inspect proposed values |
 | `person facts decisions <person-id>` | Inspect resolver decisions |
+| `person facts stale <person-id> [--all] [--include-sensitive]` | Review current facts that need verification; `--all` includes fresh facts |
 | `person facts pins <person-id>` | List fields protected from automatic replacement |
 | `person facts pin <person-id> <kind> <key>` | Protect a field's current or empty value |
 | `person facts unpin <person-id> <kind> <key>` | Allow automatic resolution for the field again |
+
+The `person facts stale` command is available on `main` after the latest release.
 
 All of these commands accept `--json`. Pass catalog keys, not slugs, for fact
 pins. Evidence, claims, and decisions accept an exact `--target`, and
@@ -4781,6 +4784,7 @@ msgvault attribute-definition list [--object-type person|organization] [--includ
 msgvault attribute-definition get <definition-id> [--json]
 msgvault attribute-definition create --definition <json|@path|-> [--dry-run] [--json]
 msgvault attribute-definition rename <definition-id> [--label <text>] [--description <text> | --clear-description] [--json]
+msgvault attribute-definition set-stability <definition-id> <fixed|durable|volatile> [--json]
 msgvault attribute-definition delete <definition-id>
 ```
 
@@ -4788,6 +4792,13 @@ msgvault attribute-definition delete <definition-id>
 definitions already saved by the daemon. `rename` never changes the immutable
 slug or universal ID. You can delete only user-created, deletable definitions
 that have no stored values.
+
+`set-stability` changes the definition's stability class with revision protection.
+It accepts only `fixed`, `durable`, or `volatile`; `list` displays the class.
+See [attribute stability](usage/people.md#create-a-portable-field-definition) for
+the shipped defaults and API behavior.
+
+Available on `main` after the latest release.
 
 ---
 

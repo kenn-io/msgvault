@@ -23,6 +23,7 @@ import (
 // last_modified backfill alone is a full messages-table scan — seconds of
 // startup on a large archive).
 const (
+	migrationAttributeDefinitionMetadataV1  = "attribute_definition_metadata_v1"
 	migrationPersonFactOutcomes             = "person_fact_outcomes_v1"
 	migrationCalendarEventProjectionV1      = "calendar_event_projection_v1"
 	migrationMeetingProjectionV1            = "meeting_projection_v1"
