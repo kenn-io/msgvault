@@ -193,7 +193,7 @@
     {/if}
     <div class="forward">
       <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
-      <CommandLine command={`ssh -L ${signInForward} user@server`} />
+      <CommandLine command={`ssh -L "${signInForward}" user@server`} />
     </div>
     {#if urls.length}<a href={urls[urls.length - 1]} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
     <div><Button label="Start over" onclick={startOver} /></div>

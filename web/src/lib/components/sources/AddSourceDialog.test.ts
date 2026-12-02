@@ -98,7 +98,7 @@ it('uses the saved Microsoft app for the entered mailbox', async () => {
   await waitFor(() => expect(screen.queryByLabelText('Application (client) ID')).toBeNull());
   await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Microsoft' }) as HTMLButtonElement).disabled).toBe(false));
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
-  expect(await screen.findByRole('button', { name: 'Copy ssh -L 9099:localhost:9099 user@server' })).toBeDefined();
+  expect(await screen.findByRole('button', { name: 'Copy ssh -L "9099:localhost:9099" user@server' })).toBeDefined();
 });
 
 it('shows a new link for Microsoft\'s second consent', async () => {
@@ -289,12 +289,12 @@ it('shows the entered username and keeps the primary action steady while adding 
 });
 
 it.each([
-  ['gmail', 'https://localhost:8443/callback', 'ssh -L 8089:localhost:8089 user@server'],
-  ['microsoft', 'https://localhost/callback', 'ssh -L 443:localhost:443 user@server'],
-  ['microsoft', 'https://localhost:8443/callback', 'ssh -L 8443:localhost:8443 user@server'],
-  ['microsoft', 'http://localhost:8089/callback', 'ssh -L 8089:localhost:8089 user@server'],
-  ['microsoft', 'http://127.0.0.2:18089/callback', 'ssh -L 127.0.0.2:18089:127.0.0.2:18089 user@server'],
-  ['microsoft', 'http://[::1]:18089/callback', 'ssh -L [::1]:18089:[::1]:18089 user@server'],
+  ['gmail', 'https://localhost:8443/callback', 'ssh -L "8089:localhost:8089" user@server'],
+  ['microsoft', 'https://localhost/callback', 'ssh -L "443:localhost:443" user@server'],
+  ['microsoft', 'https://localhost:8443/callback', 'ssh -L "8443:localhost:8443" user@server'],
+  ['microsoft', 'http://localhost:8089/callback', 'ssh -L "8089:localhost:8089" user@server'],
+  ['microsoft', 'http://127.0.0.2:18089/callback', 'ssh -L "127.0.0.2:18089:127.0.0.2:18089" user@server'],
+  ['microsoft', 'http://[::1]:18089/callback', 'ssh -L "[::1]:18089:[::1]:18089" user@server'],
 ])('shows forwarding for %s %s', async (provider, redirectURI, command) => {
   const fake = daemon({ googleClient: true, microsoftClient: true, redirectURI });
   open(provider, fake);
