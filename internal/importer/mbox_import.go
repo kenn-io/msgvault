@@ -602,24 +602,9 @@ func ImportMbox(
 // member differs from ident only when it was extracted from a ZIP.
 func sameMboxExport(checkpoint mboxCheckpoint, ident, member string) bool {
 	if ident == member {
-		if checkpoint.Export != "" {
-			return false
-		}
-		if checkpoint.File == ident {
-			return true
-		}
-		current, err := os.Stat(ident)
-		if err != nil {
-			return false
-		}
-		previous, err := os.Stat(checkpoint.File)
-		return err == nil && os.SameFile(current, previous)
+		return checkpoint.Export == ""
 	}
-	if checkpoint.Export == "" {
-		// Released checkpoints name an extracted member but not its ZIP.
-		return filepath.Dir(filepath.Dir(checkpoint.File)) == filepath.Dir(filepath.Dir(member))
-	}
-	// The path matches a replaced ZIP; the content-keyed directory matches a moved one.
+	// The path matches a replaced ZIP; the content-keyed directory matches a moved one, including older checkpoints.
 	return checkpoint.Export == ident || filepath.Dir(checkpoint.File) == filepath.Dir(member)
 }
 
