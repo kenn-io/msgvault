@@ -115,13 +115,16 @@
         <ul class="runs">
           {#each runs as run (run.id)}
             {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span></li>
+            <li>
+              <div class="run-head"><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time></div>
+              <span class="muted">{runLine(run, source.source_type)}</span>
+              {#if run.id === latest?.id && run.item_errors?.length}
+                {@const itemErrors = run.item_errors}
+                <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
+              {/if}
+            </li>
           {/each}
         </ul>
-        {#if latest?.item_errors?.length}
-          {@const itemErrors = latest.item_errors}
-          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
-        {/if}
       </section>
     {/if}
   </div>
@@ -194,12 +197,16 @@
     padding: 0;
     list-style: none;
   }
-  .runs li {
+  .runs > li {
+    display: grid;
+    gap: var(--label-gap);
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm);
+  }
+  .run-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--label-gap) var(--control-gap);
-    color: var(--text-secondary);
-    font-size: var(--font-size-sm);
+    gap: var(--control-gap);
   }
 </style>
