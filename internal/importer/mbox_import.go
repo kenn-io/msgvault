@@ -64,6 +64,7 @@ type MboxImportOptions struct {
 type MboxImportSummary struct {
 	SourceID       int64
 	WasResumed     bool
+	AmbiguousZip   bool
 	FinalOffset    int64
 	Duration       time.Duration
 	BytesProcessed int64
@@ -176,8 +177,15 @@ func ImportMbox(
 			if active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var mcp mboxCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &mcp); err == nil {
+					if resolved, err := filepath.EvalSymlinks(mcp.File); err == nil {
+						mcp.File = resolved
+					}
 					if sameMboxExport(mcp.File, ident, cpFile) {
 						summary.WasResumed = true
+						if ident != cpFile && mcp.File != ident && mboxMemberDir(mcp.File) != mboxMemberDir(cpFile) {
+							summary.AmbiguousZip = true
+							ident = mcp.File
+						}
 						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
 					} else if mcp.File != "" {
 						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", mcp.File, ident)
@@ -582,6 +590,12 @@ func ImportMbox(
 		}
 		return summary, nil
 	}
+	if summary.AmbiguousZip {
+		if err := st.PauseSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil {
+			return summary, fmt.Errorf("pause sync: %w", err)
+		}
+		return summary, nil
+	}
 
 	finalMsg := fmt.Sprintf("offset:%d", r.Offset())
 	if cp.ErrorsCount > 0 {
@@ -612,7 +626,17 @@ func sameMboxExport(checkpoint, ident, member string) bool {
 	if resolved, err := filepath.EvalSymlinks(checkpoint); err == nil {
 		checkpoint = resolved
 	}
-	return filepath.Dir(filepath.Dir(checkpoint)) == filepath.Dir(filepath.Dir(member))
+	return filepath.Dir(mboxMemberDir(checkpoint)) == filepath.Dir(mboxMemberDir(member))
+}
+
+func mboxMemberDir(member string) string {
+	for dir := filepath.Dir(member); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		parent := filepath.Dir(dir)
+		if filepath.Base(parent) == "mbox" && filepath.Base(filepath.Dir(parent)) == "imports" {
+			return dir
+		}
+	}
+	return filepath.Dir(member)
 }
 
 func saveMboxCheckpoint(st *store.Store, syncID int64, file string, cp *store.Checkpoint) error {

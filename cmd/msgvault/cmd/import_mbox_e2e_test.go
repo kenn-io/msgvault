@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -302,6 +303,51 @@ func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
 }
 
 func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
+	t.Run("legacy checkpoint survives another zip", func(t *testing.T) {
+		markDaemonCLISubprocessForTest(t)
+		t.Cleanup(saveImportMboxState(t))
+		prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+		t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+		tmp := t.TempDir()
+		oldZip, newZip := filepath.Join(tmp, "old.zip"), filepath.Join(tmp, "new.zip")
+		message := func(subject string) string {
+			return "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: " + subject + "\n\nBody\n"
+		}
+		writeZipFile(t, oldZip, map[string]string{"a.mbox": message("Old one"), "b.mbox": message("Old two")})
+		writeZipFile(t, newZip, map[string]string{"a.mbox": message("New one"), "b.mbox": message("New two")})
+		files, err := mboxzip.ResolveMboxExport(oldZip, tmp, nil)
+		require.NoError(t, err)
+		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+		src, err := st.GetOrCreateSource("mbox", "me@example.com")
+		require.NoError(t, err)
+		id, err := st.StartSync(src.ID, "import-mbox")
+		require.NoError(t, err)
+		require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":42,"seq":1}`, files[1])}))
+		require.NoError(t, st.FailSync(id, "worker stopped"))
+		require.NoError(t, st.Close())
+		var output bytes.Buffer
+		rootCmd.SetOut(&output)
+		rootCmd.SetErr(io.Discard)
+		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", newZip, "--no-attachments"})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		require.Contains(t, output.String(), "earlier ZIP import is still unfinished")
+		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(t, err)
+		active, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
+		require.NoError(t, err)
+		require.Contains(t, active.CursorBefore.String, files[1])
+		require.NoError(t, st.Close())
+		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", oldZip, "--no-attachments"})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = st.Close() })
+		_, err = st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
+		require.ErrorIs(t, err, store.ErrSyncRunNotFound)
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+		require.Equal(t, 4, count)
+	})
 	t.Run("replaced zip reimports earlier file", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
 		t.Cleanup(saveImportMboxState(t))
