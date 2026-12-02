@@ -1,149 +1,100 @@
 package fbmessenger
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
-	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// messageIdentity is the evidence that identifies an incoming or stored message.
-type messageIdentity struct {
-	id                 int64
-	key, sender, body  string
-	sent               time.Time
-	coarse, positional bool // sent omits seconds; key is from an older version
-	attachments        []string
-	reactions          []string
-	details            [2]string // sorted reactions and attachment URIs
-	match              *messageIdentity
+func messageClass(format string, sent time.Time, sender, body string, attachments []string) string {
+	if format != "html" {
+		return fmt.Sprint(sent.UnixMilli())
+	}
+	return fmt.Sprintf("%d %q %q %q", sent.Truncate(time.Minute).Unix(), sender, stripReactionSuffix(body), attachments)
 }
 
-func (m *messageIdentity) setEvidence(sender, body string) {
-	if sender != "" {
-		m.sender = Address(sender).Email
-	}
-	m.body = strings.Join(strings.Fields(stripReactionSuffix(body)), " ") // JSON and HTML differ in whitespace
-	lists := [2][]string{m.reactions, m.attachments}
-	for i, list := range lists {
-		slices.Sort(list)
-		m.details[i] = fmt.Sprintf("%q", slices.Compact(list))
-	}
-}
-
-// tier ranks the evidence that two messages in one minute are the same. 1 is the
-// strongest, 9 counts only for a single candidate, and 0 is none.
-func (m *messageIdentity) tier(old *messageIdentity) int {
-	exact, sameText := m.sent.Equal(old.sent), m.sender == old.sender && m.body == old.body
-	tier, sameFiles := 1, m.details[1] == old.details[1]
-	if m.details[0] != old.details[0] || m.id != old.id && m.id == 0 && m.details[0] == `[""]` { // no reactions proves nothing
-		tier++
-	}
-	switch {
-	case sameFiles && sameText && exact:
-		return tier
-	case sameFiles && sameText && m.coarse != old.coarse:
-		return tier + 4
-	case sameFiles && exact && !m.sent.IsZero() && !m.coarse && !old.coarse && (m.sender == old.sender || m.body == old.body),
-		// A positional import could leave another message's attachments beside these.
-		sameText && exact && old.positional && !slices.ContainsFunc(m.attachments, func(a string) bool { return !strings.Contains(old.details[1], path.Base(a)+`"`) }):
-		return 9
-	}
-	return 0
-}
-
-// matchMessages gives each message its stored row or a new key before anything is written. It fails if
-// another pairing would give a stored row different details. Only the html_ prefix matches html_ rows.
-func matchMessages(ctx context.Context, st *store.Store, sourceID int64, threadKey, prefix string, thread *Thread) ([]*messageIdentity, error) {
+// messageKeys preserves positional keys for the same export in older archives.
+func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey, prefix string, thread *Thread) ([]string, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT m.id, m.source_message_id, m.sent_at,
-			COALESCE((SELECT mr.display_name FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), ''),
-			COALESCE(a.source_attachment_id, a.filename, ''), COALESCE(p.email_address || ' ' || r.reaction_value, '')
-		FROM conversations c JOIN messages m ON m.conversation_id = c.id LEFT JOIN attachments a ON a.message_id = m.id
-		LEFT JOIN reactions r ON r.message_id = m.id LEFT JOIN participants p ON p.id = r.participant_id
-		WHERE m.source_id = ? AND c.source_conversation_id = ? ORDER BY m.id`), sourceID, threadKey)
+  COALESCE((SELECT mr.display_name FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), ''),
+  COALESCE(a.source_attachment_id, '')
+  FROM conversations c JOIN messages m ON m.conversation_id = c.id LEFT JOIN attachments a ON a.message_id = m.id
+  WHERE m.source_id = ? AND c.source_conversation_id = ? ORDER BY m.id, a.id`), sourceID, threadKey)
 	if err != nil {
 		return nil, fmt.Errorf("query stored messages: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var stored []*messageIdentity
+	type oldMessage struct {
+		id          int64
+		key, sender string
+		sent        time.Time
+		number      int
+		attachments []string
+	}
+	var old []oldMessage
+	keyPrefix := threadKey + "__" + prefix
 	for rows.Next() {
-		old, sent, a, reaction := &messageIdentity{reactions: []string{""}}, sql.NullTime{}, "", ""
-		if err := rows.Scan(&old.id, &old.key, &sent, &old.sender, &a, &reaction); err != nil {
+		var id int64
+		var key, sender, attachment string
+		var sent sql.NullTime
+		if err := rows.Scan(&id, &key, &sent, &sender, &attachment); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("scan stored message: %w", err)
 		}
-		if strings.HasPrefix(old.key, threadKey+"__html_") != (prefix != "") {
+		if !strings.HasPrefix(key, keyPrefix) {
 			continue
 		}
-		if n := len(stored); n == 0 || stored[n-1].id != old.id {
-			stored, old.sent = append(stored, old), sent.Time
-			old.positional = !strings.Contains(old.key[strings.LastIndex(old.key, "__")+1:], "-")
-			old.coarse = !strings.HasSuffix(old.key, "-s") && sent.Time.Equal(sent.Time.Truncate(time.Minute))
+		suffix := strings.TrimPrefix(key, keyPrefix)
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n < 0 || strconv.Itoa(n) != suffix {
+			continue
 		}
-		old = stored[len(stored)-1]
-		if a != "" && !slices.Contains(old.attachments, a) {
-			old.attachments = append(old.attachments, a)
+		if len(old) == 0 || old[len(old)-1].id != id {
+			old = append(old, oldMessage{id: id, key: key, sender: sender, sent: sent.Time, number: n})
 		}
-		old.reactions = append(old.reactions, reaction)
+		if attachment != "" {
+			old[len(old)-1].attachments = append(old[len(old)-1].attachments, attachment)
+		}
 	}
-	for _, old := range stored {
-		body, bodyErr := st.GetMessageBodyText(ctx, old.id)
-		err = cmp.Or(err, bodyErr)
-		old.setEvidence(old.sender, body)
-	}
-	if err := cmp.Or(rows.Err(), err); err != nil {
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
 		return nil, fmt.Errorf("read stored messages: %w", err)
 	}
-	incoming := make([]*messageIdentity, len(thread.Messages))
+	slices.SortFunc(old, func(a, b oldMessage) int { return a.number - b.number })
+	classes := make(map[string][]string)
+	for _, m := range old {
+		body := ""
+		if thread.Format == "html" {
+			body, err = st.GetMessageBodyText(ctx, m.id)
+			if err != nil {
+				return nil, fmt.Errorf("read stored message body: %w", err)
+			}
+		}
+		class := messageClass(thread.Format, m.sent, m.sender, body, m.attachments)
+		classes[class] = append(classes[class], m.key)
+	}
+	counts := make(map[string]int)
+	keys := make([]string, len(thread.Messages))
 	for i, m := range thread.Messages {
-		in := &messageIdentity{reactions: []string{""}, sent: m.SentAt, coarse: thread.Format == "html" && !m.HTMLHasSeconds}
-		for _, att := range m.Attachments {
-			in.attachments = append(in.attachments, att.URI)
+		var attachments []string
+		for _, a := range m.Attachments {
+			attachments = append(attachments, a.URI)
 		}
-		for _, r := range m.Reactions {
-			in.reactions = append(in.reactions, Address(r.Actor).Email+" "+r.Reaction)
-		}
-		in.setEvidence(m.SenderName, m.Body)
-		incoming[i] = in
-	}
-	minute := func(m *messageIdentity) int64 { return m.sent.Truncate(time.Minute).Unix() }
-	minutes, used := make(map[int64][]*messageIdentity), make(map[string]bool)
-	for _, m := range slices.Concat(stored, incoming) {
-		minutes[minute(m)] = append(minutes[minute(m)], m)
-	}
-	mixed := func(all []*messageIdentity) bool {
-		return slices.ContainsFunc(all, func(m *messageIdentity) bool { return m.tier(all[0]) != 1 })
-	}
-	for tier := 1; tier <= 9; tier++ {
-		for _, in := range incoming {
-			var ins, olds []*messageIdentity
-			for _, m := range minutes[minute(in)] { // stored rows come first
-				if free := in.match == nil && m.match == nil; free && m.id != 0 && in.tier(m) == tier {
-					olds = append(olds, m)
-				} else if free && m.id == 0 && len(olds) > 0 && m.tier(olds[0]) == tier {
-					ins = append(ins, m)
-				}
-			}
-			if len(ins)*len(olds) > 1 && (tier == 9 || (len(ins) < len(olds) || mixed(ins)) && (len(ins) > len(olds) || mixed(olds))) {
-				return nil, fmt.Errorf("messages in %s match more than one stored message; left its %s messages unchanged", threadKey, thread.Format)
-			}
-			for i := range min(len(ins), len(olds)) {
-				ins[i].match, ins[i].key, olds[i].match, used[olds[i].key] = olds[i], olds[i].key, ins[i], true
-			}
+		class := messageClass(thread.Format, m.SentAt, m.SenderName, m.Body, attachments)
+		n := counts[class]
+		counts[class]++
+		if n < len(classes[class]) {
+			keys[i] = classes[class][n]
+		} else {
+			keys[i] = fmt.Sprintf("%s__%sv1-%x-%d", threadKey, prefix, sha256.Sum256([]byte(class)), n)
 		}
 	}
-	for _, in := range incoming {
-		for n := 0; in.match == nil && (in.key == "" || used[in.key]); n++ {
-			content := fmt.Appendf(nil, "%v %q %q %s", in.sent.UTC(), in.sender, in.body, in.details[1]) // lets a retry finish an interrupted row
-			in.key = fmt.Sprintf("%s__%s%x-%d%s", threadKey, prefix, sha256.Sum256(content), n, map[bool]string{false: "-s"}[in.coarse])
-		}
-		used[in.key] = true
-	}
-	return incoming, nil
+	return keys, nil
 }

@@ -88,8 +88,7 @@ type Message struct {
 	// unknown / system messages.
 	SenderName string
 	// SentAt is the message timestamp in UTC. Zero when we could not parse.
-	SentAt         time.Time
-	HTMLHasSeconds bool // whether an HTML timestamp includes seconds
+	SentAt time.Time
 	// Body is the rendered message body. Placeholders like "[sticker]" or
 	// "[call: 3m 12s]" are produced for non-text messages per plan D10.
 	Body string
