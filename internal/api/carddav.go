@@ -65,6 +65,7 @@ type CardDAVController struct {
 	connections                 map[string]*CardDAVController
 	createdConfigTable          bool
 	mu                          sync.RWMutex
+	microsoftGraphBaseURL       string
 	microsoftAuthMu             sync.Mutex
 	microsoftAuthorizations     map[string]*cardDAVMicrosoftAuthorization
 	microsoftAuthorize          func(context.Context, string, func(string, string, time.Time)) error
@@ -910,7 +911,7 @@ func cardDAVRunPublicFailure(code string) (string, string) {
 	case "google_authorization_required":
 		return code, "Google Contacts authorization is required. Check the selected OAuth app's client settings. Connect Google in CardDAV account settings."
 	case "microsoft_authorization_required":
-		return code, "Microsoft contacts authorization is required. Connect Microsoft again, then test the connection."
+		return code, "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection."
 	case "microsoft_contact_too_large":
 		return code, operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
 	case "upstream_failed":
@@ -1344,7 +1345,7 @@ func (s *Server) writeCardDAVAccountError(
 	case errors.Is(err, carddav.ErrGoogleAuthorizationRequired):
 		writeError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
 	case errors.Is(err, carddav.ErrMicrosoftAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Connect Microsoft again, then test the connection")
+		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
 	case errors.Is(err, errCardDAVValidation):
 		writeError(w, http.StatusBadRequest, "bad_request", message)
 	case errors.Is(err, store.ErrCardDAVCredentialChangePending),
@@ -1376,7 +1377,7 @@ func (s *Server) writeCardDAVOperationError(
 	case errors.Is(err, carddav.ErrGoogleAuthorizationRequired):
 		writeError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
 	case errors.Is(err, carddav.ErrMicrosoftAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Connect Microsoft again, then test the connection")
+		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.")
 	case errors.Is(err, carddav.ErrConnectionUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV connection is unavailable")
 	case errors.Is(err, errCardDAVValidation):

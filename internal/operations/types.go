@@ -513,7 +513,7 @@ var fixedPublicErrorMessages = map[PublicErrorCode]string{
 	PublicErrorRetryAfter:                     "CardDAV sync is temporarily paused.",
 	PublicErrorAuthenticationFailed:           "CardDAV authentication failed.",
 	PublicErrorGoogleAuthorizationRequired:    "Google Contacts authorization is required. Connect Google in CardDAV account settings.",
-	PublicErrorMicrosoftAuthorizationRequired: "Connect Microsoft again, then test the connection.",
+	PublicErrorMicrosoftAuthorizationRequired: "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.",
 	PublicErrorMicrosoftContactTooLarge:       "A published contact is over Outlook's 4 MB limit, and each sync reports it until it fits. The daemon log names its person ID. " + contactTooLargeRemedy,
 	PublicErrorUpstreamFailed:                 "CardDAV server request failed.",
 	PublicErrorSafetyLimit:                    "CardDAV sync exceeded its safety limits.",

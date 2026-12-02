@@ -287,7 +287,7 @@ func validateCardDAVSyncRunFinish(input CardDAVSyncRunFinish) (string, string, e
 	case "google_authorization_required":
 		return code, "Google Contacts authorization is required. Connect Google in CardDAV account settings.", nil
 	case "microsoft_authorization_required":
-		return code, "Connect Microsoft again, then test the connection.", nil
+		return code, "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.", nil
 	}
 	if cardDAVSyncRunMessageUnsafe(code) || cardDAVSyncRunMessageUnsafe(message) {
 		return cardDAVSyncRunRedactedErrorCode, cardDAVSyncRunRedactedError, nil

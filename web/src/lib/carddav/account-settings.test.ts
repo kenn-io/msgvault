@@ -3,48 +3,83 @@ import { expect, it, vi } from 'vitest';
 import { createAPIClient } from '../api/client';
 import { authorizeMicrosoftContacts } from './account-settings';
 
-it.each(['succeeds', 'failed', 'stalled'])('keeps a successful Microsoft sign-in when cleanup %s', async (cleanup) => {
+it('keeps waiting through a transient failure and a browser clock ahead of the daemon', async () => {
   vi.useFakeTimers();
   try {
+    let checks = 0;
+    const cancel = vi.fn();
     const client = createAPIClient(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
-      if (request.method === 'GET') return Response.json({ status: 'authorized' });
-      if (cleanup === 'succeeds') return Response.json({ status: 'ok' });
-      if (cleanup === 'failed') throw new Error('Network lost during cleanup');
-      return new Promise<Response>((_, reject) => {
-        request.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-      });
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2000-01-01T00:00:00Z' });
+      if (request.method === 'DELETE') { cancel(); return Response.json({ status: 'ok' }); }
+      checks++;
+      if (checks === 1) throw new Error('Network lost');
+      if (checks === 2) return Response.json({ status: 'pending' });
+      return Response.json({ status: 'authorized' });
     });
-    const showCode = vi.fn();
-    const result = authorizeMicrosoftContacts(client, 'bob@example.com', new AbortController().signal, showCode);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(showCode).toHaveBeenCalledWith('https://microsoft.com/devicelogin', 'ABCD');
-    await vi.advanceTimersByTimeAsync(2000);
-    await vi.advanceTimersByTimeAsync(2000);
+    const result = authorizeMicrosoftContacts(client, 'person@example.com', new AbortController().signal, vi.fn());
+    await vi.advanceTimersByTimeAsync(6000);
     await expect(result).resolves.toBeUndefined();
+    expect(checks).toBe(3);
+    expect(cancel).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }
 });
 
-it.each(['authorized', 'failed', 'pending'])('checks the final Microsoft sign-in status at expiry: %s', async (status) => {
+it.each(['succeeds', 'failed', 'stalled'])('preserves cancellation when cleanup %s', async (cleanup) => {
   vi.useFakeTimers();
   try {
-    const expiresAt = new Date(Date.now() + 2000).toISOString();
-    let checks = 0;
+    const controller = new AbortController();
     const client = createAPIClient(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: expiresAt });
-      if (request.method === 'GET') return Response.json(++checks === 1 ? { status: 'pending' } : { status, message: 'Sign-in failed.' });
-      return Response.json({ status: 'ok' });
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      if (cleanup === 'succeeds') return Response.json({ status: 'ok' });
+      if (cleanup === 'failed') throw new Error('Network lost during cleanup');
+      return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }));
     });
-    const result = authorizeMicrosoftContacts(client, 'bob@example.com', new AbortController().signal, vi.fn());
-    const outcome = result.then(() => 'authorized', (error: Error) => error.message);
+    const result = authorizeMicrosoftContacts(client, 'person@example.com', controller.signal, vi.fn());
+    const outcome = result.catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
     await vi.advanceTimersByTimeAsync(2000);
-    expect(await outcome).toBe(status === 'authorized' ? 'authorized' : status === 'failed' ? 'Sign-in failed.' : 'Microsoft sign-in expired. Connect again.');
-    expect(checks).toBe(2);
+    expect(await outcome).toBe('Microsoft sign-in cancelled.');
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([408, 429, 502])('retries status %s', async (status) => {
+  vi.useFakeTimers();
+  try {
+    let checks = 0;
+    const client = createAPIClient(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      if (++checks === 1) return Response.json({}, { status });
+      return Response.json({ status: 'authorized' });
+    });
+    const result = authorizeMicrosoftContacts(client, 'person@example.com', new AbortController().signal, vi.fn());
+    await vi.advanceTimersByTimeAsync(4000);
+    await expect(result).resolves.toBeUndefined();
+    expect(checks).toBe(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it('stops after repeated transient failures and cancels the pending sign-in', async () => {
+  vi.useFakeTimers();
+  try {
+    let cancelled = false;
+    const client = createAPIClient(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      if (request.method === 'DELETE') { cancelled = true; return Response.json({ status: 'ok' }); }
+      return Response.json({}, { status: 503 });
+    });
+    const result = authorizeMicrosoftContacts(client, 'person@example.com', new AbortController().signal, vi.fn());
+    const outcome = result.catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(await outcome).toContain('Lost contact with the daemon');
+    expect(cancelled).toBe(true);
+  } finally { vi.useRealTimers(); }
 });

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -20,21 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
+	"golang.org/x/oauth2"
 )
-
-type microsoftTestTransport struct {
-	target *url.URL
-	base   http.RoundTripper
-}
-
-func (tr microsoftTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Host != "login.microsoftonline.com" && req.URL.Host != "graph.microsoft.com" {
-		return tr.base.RoundTrip(req)
-	}
-	clone := req.Clone(req.Context())
-	clone.URL.Scheme, clone.URL.Host = tr.target.Scheme, tr.target.Host
-	return tr.base.RoundTrip(clone)
-}
 
 func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -58,7 +46,7 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 			if mode.Load() == 1 || mode.Load() == 2 {
 				w.WriteHeader(http.StatusBadRequest)
 				if mode.Load() == 1 {
-					_, _ = w.Write([]byte(`{"error":"access_denied"}`))
+					_, _ = w.Write([]byte(`{"error":"authorization_declined"}`))
 				} else {
 					select {
 					case polling <- struct{}{}:
@@ -90,15 +78,13 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	t.Cleanup(server.Close)
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	original := http.DefaultTransport
-	http.DefaultTransport = microsoftTestTransport{target: target, base: original}
-	t.Cleanup(func() { http.DefaultTransport = original })
 
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
 	cfg.Microsoft.ClientID = "synthetic-client"
-	controller := &CardDAVController{cfg: cfg, store: testutil.NewTestStore(t)}
+	controller := &CardDAVController{cfg: cfg, store: testutil.NewTestStore(t), microsoftGraphBaseURL: server.URL + "/v1.0"}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
+	srv.importContext = context.WithValue(srv.importContext, oauth2.HTTPClient, &http.Client{Transport: peopleInferenceRewriteTransport{target: target}})
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequestWithContext(t.Context(), method, "https://archive.example"+path, strings.NewReader(body))

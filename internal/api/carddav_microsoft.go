@@ -61,7 +61,11 @@ func (c *CardDAVController) microsoftService(credential carddav.Credential) (car
 		}
 		return accessToken, nil
 	}
-	remote := mscontacts.NewRemote(mscontacts.GraphBaseURL, token)
+	baseURL := mscontacts.GraphBaseURL
+	if c.root().microsoftGraphBaseURL != "" {
+		baseURL = c.root().microsoftGraphBaseURL
+	}
+	remote := mscontacts.NewRemote(baseURL, token)
 	return carddav.NewRemoteService(c.store, remote).ForConnection(c.connection(), credential.ConnectionGeneration), nil
 }
 

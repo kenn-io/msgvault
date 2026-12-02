@@ -20,11 +20,13 @@
     values,
     connection = undefined,
     onSaved = () => undefined,
+    onAuthorized = () => undefined,
   }: {
     client: APIClient;
     values: CardDAVAccountValues;
     connection?: string;
     onSaved?: () => void | Promise<void>;
+    onAuthorized?: () => void | Promise<void>;
   } = $props();
   const initialValues = untrack(() => values);
   let provider = $state(initialValues.provider);
@@ -174,7 +176,10 @@
     microsoftCode = undefined;
     try {
       await authorizeMicrosoftContacts(client, username, controller.signal, (uri, code) => { if (current(generation)) microsoftCode = { uri, code }; });
-      if (current(generation)) status = 'Microsoft contacts authorized. Test and save the connection.';
+      if (current(generation)) {
+        await onAuthorized();
+        if (current(generation)) status = 'Microsoft contacts authorized. Test and save the connection.';
+      }
     } catch (cause) {
       if (current(generation)) error = cause instanceof Error ? cause.message : 'Microsoft sign-in failed.';
     } finally {

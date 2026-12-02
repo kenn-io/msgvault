@@ -276,6 +276,9 @@ func (m *Manager) doBrowserFlow(ctx context.Context, email string, scopes []stri
 	return m.browserFlow(ctx, email, scopes)
 }
 
+// ErrDeviceCodeExpired means the device code expired before authorization completed.
+var ErrDeviceCodeExpired = errors.New("the device code expired before sign-in finished; run the command again")
+
 // deviceFlow runs the OAuth device authorization grant (RFC 8628). It returns
 // an empty nonce: the device flow sends none, so the ID token carries none.
 func (m *Manager) deviceFlow(ctx context.Context, scopes []string) (*oauth2.Token, string, error) {
@@ -292,7 +295,7 @@ func (m *Manager) deviceFlow(ctx context.Context, scopes []string) (*oauth2.Toke
 	}
 	token, err := cfg.DeviceAccessToken(ctx, da)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return nil, "", errors.New("the device code expired before sign-in finished; run the command again")
+		return nil, "", ErrDeviceCodeExpired
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("device code authorization: %w", err)

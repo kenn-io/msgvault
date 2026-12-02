@@ -63,7 +63,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	}
 	active := 0
 	for key, old := range c.microsoftAuthorizations {
-		if time.Now().After(old.expires) {
+		if old.status.Status != "pending" && time.Now().After(old.expires) {
 			delete(c.microsoftAuthorizations, key)
 		} else if old.status.Status == "pending" {
 			active++
@@ -93,6 +93,9 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 			authorize = func(ctx context.Context, email string) error { return c.microsoftAuthorize(ctx, email, present) }
 		}
 		err := authorize(ctx, req.Email)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			s.logger.Warn("Microsoft contacts sign-in failed", "error", err)
+		}
 		c.microsoftAuthMu.Lock()
 		if c.microsoftAuthorizations[state] == pending {
 			if now := time.Now(); now.After(pending.expires) {
@@ -129,11 +132,17 @@ func microsoftCardDAVAuthorizationError(err error) string {
 	if _, ok := errors.AsType[*microsoft.TokenMismatchError](err); ok {
 		return "The Microsoft account does not match this email. Sign in with the account that owns it."
 	}
-	if oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && oauthErr.ErrorCode == "access_denied" {
+	if oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && (oauthErr.ErrorCode == "access_denied" || oauthErr.ErrorCode == "authorization_declined") {
 		return "Microsoft denied access. Sign in again and accept the requested permissions, or ask your administrator to approve the app."
 	}
 	if _, ok := errors.AsType[*os.PathError](err); ok {
 		return "Unable to save the Microsoft sign-in. Check the permissions and free space of the daemon's data directory."
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, microsoft.ErrDeviceCodeExpired) {
+		return "Microsoft sign-in expired. Connect again."
+	}
+	if oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && oauthErr.ErrorCode == "expired_token" {
+		return "Microsoft sign-in expired. Connect again."
 	}
 	return "Microsoft sign-in failed. Try again."
 }
@@ -148,7 +157,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *h
 	defer c.microsoftAuthMu.Unlock()
 	state := r.PathValue("state")
 	pending := c.microsoftAuthorizations[state]
-	if pending == nil || time.Now().After(pending.expires) {
+	if pending == nil || (pending.status.Status != "pending" && time.Now().After(pending.expires)) {
 		writeError(w, http.StatusNotFound, "oauth_expired", "Microsoft sign-in expired or was cancelled")
 		return
 	}

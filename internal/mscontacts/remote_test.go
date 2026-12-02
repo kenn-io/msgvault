@@ -810,7 +810,7 @@ func TestGraphFailuresReachTheRetryGateAndRunHistory(t *testing.T) {
 	_, err := f.service.Sync(t.Context(), carddav.SyncOptions{})
 	code, message := carddav.SyncFailure(err)
 	assert.Equal("microsoft_authorization_required", code, "a refused token asks for sign-in")
-	assert.Equal("Connect Microsoft again, then test the connection.", message)
+	assert.Equal("Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.", message)
 
 	f.fake.failWith = 0
 	f.tokenErr = carddav.ErrMicrosoftAuthorizationRequired

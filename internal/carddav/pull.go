@@ -232,7 +232,7 @@ func cardDAVSyncPublicFailure(err error) (string, string) {
 		return "google_authorization_required", "Google Contacts authorization is required. Check the selected OAuth app's client settings. Connect Google in CardDAV account settings."
 	}
 	if errors.Is(err, ErrMicrosoftAuthorizationRequired) {
-		return "microsoft_authorization_required", "Connect Microsoft again, then test the connection."
+		return "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection."
 	}
 	if errors.Is(err, store.ErrCardDAVRetryAfter) {
 		return "retry_after", "CardDAV sync is temporarily paused."

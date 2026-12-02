@@ -1442,3 +1442,20 @@ func TestBeginActivityNestingAndIdempotentEnd(t *testing.T) {
 	_, _, active = srv.currentActivity()
 	assert.False(active, "last end must clear the activity")
 }
+
+func TestOperationGateAllowsMicrosoftSignIn(t *testing.T) {
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/carddav/microsoft/authorize"},
+		{http.MethodDelete, "/api/v1/carddav/microsoft/authorize/state"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			gate := &recordingOperationGate{allow: false}
+			handler := operationGateMiddleware(gate, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil))
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+		})
+	}
+}
