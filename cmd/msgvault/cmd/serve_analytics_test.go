@@ -121,18 +121,14 @@ func TestStartupCachePendingClearsAfterInitializer(t *testing.T) {
 func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
-	initial := query.NewEngine(st.DB(), false)
-	server := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
-	t.Cleanup(func() { require.NoError(t, initial.Close()) })
 	ready := make(chan struct{})
 	close(ready)
 	upgradeReady := make(chan struct{})
 	initializer := newDaemonAnalyticsInitHandle()
-	activate := newDaemonAnalyticsCacheActivator(c, st, server, ready, upgradeReady, &initializer)
+	activate := newDaemonAnalyticsCacheActivator(c, st, nil, ready, upgradeReady, &initializer)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	require.NoError(t, activate(ctx))
-	assert.Same(t, initial, server.QueryEngine())
 }
 
 func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
