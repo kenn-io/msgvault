@@ -17,7 +17,7 @@ function entry(index: number) {
 
 const saved = view(3, 'Project notes');
 
-test('aligns a failed job with the widened upgrade notice', async ({ page }) => {
+test('keeps a failed job aligned under the upgrade notice', async ({ page }) => {
   await page.route('**/api/v1/sources/status', route => route.fulfill({
     headers: { 'X-Msgvault-Archive-Upgrade': 'pending' },
     json: { sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] }
