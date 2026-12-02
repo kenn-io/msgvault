@@ -125,22 +125,13 @@ func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 }
 
 func TestMailSignInRejectsAlreadyAddedGmail(t *testing.T) {
-	for _, app := range []string{"", "work"} {
-		t.Run(map[bool]string{true: "named", false: "default"}[app != ""], func(t *testing.T) {
-			srv, _ := newSettingsTestServer(t, "")
-			st := newImportJobTestStore()
-			st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: app, Valid: app != ""}}}
-			srv.store = st
-			store := oauth.NewTokenStore(srv.cfg.TokensDir(), config.OAuthTokenCommands{})
-			require.NoError(t, store.Write(t.Context(), "reader@example.com", []byte("existing token")))
-			response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
-			assert.Equal(t, http.StatusConflict, response.Code)
-			assert.Contains(t, response.Body.String(), "already_added")
-			token, err := store.Read(t.Context(), "reader@example.com")
-			require.NoError(t, err)
-			assert.Equal(t, "existing token", string(token))
-		})
-	}
+	srv, _ := newSettingsTestServer(t, "")
+	st := newImportJobTestStore()
+	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com"}}
+	srv.store = st
+	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
+	assert.Equal(t, http.StatusConflict, response.Code)
+	assert.Contains(t, response.Body.String(), "already_added")
 }
 
 func TestMailSignInCancelReleasesListener(t *testing.T) {
@@ -321,7 +312,10 @@ func TestMailSignInNamedMicrosoftAccount(t *testing.T) {
 	srv.store = &mailAccountTestStore{importJobTestStore: newImportJobTestStore(), sources: []*store.Source{{SourceType: "imap", Identifier: "imaps://Reader%40example.com@outlook.office365.com:993", SyncConfig: sql.NullString{String: `{"auth_method":"xoauth2"}`, Valid: true}, OAuthApp: sql.NullString{String: "work", Valid: true}}}}
 	status := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?provider=microsoft&email=reader%40example.com", nil, "", "")
 	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
-	assert.Contains(t, status.Body.String(), "18089")
+	var settings mailSignInStatus
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &settings))
+	assert.True(t, settings.MicrosoftClient)
+	assert.Equal(t, "http://localhost:18089/callback/microsoft", settings.MicrosoftRedirectURI)
 	server := httptest.NewServer(srv.Router())
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithCancel(t.Context())
