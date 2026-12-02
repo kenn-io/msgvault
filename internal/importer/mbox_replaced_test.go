@@ -2,7 +2,6 @@ package importer
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -87,50 +86,4 @@ func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, active)
 	require.Equal(t, checkpoint.ID, active.ID)
-}
-
-func TestImportMbox_AmbiguousReleasedZipKeepsCheckpoint(t *testing.T) {
-	dir := t.TempDir()
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
-	oldMember := filepath.Join(dir, "imports", "mbox", "old", "a.mbox")
-	newDir := filepath.Join(dir, "imports", "mbox", "new")
-	require.NoError(t, os.MkdirAll(filepath.Dir(oldMember), 0o700))
-	require.NoError(t, os.MkdirAll(newDir, 0o700))
-	message := func(subject string) []byte {
-		return []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: " + subject + "\n\nBody\n")
-	}
-	require.NoError(t, os.WriteFile(oldMember, message("Old"), 0o600))
-	src, err := st.GetOrCreateSource("mbox", "owner@example.com")
-	require.NoError(t, err)
-	id, err := st.StartSync(src.ID, "import-mbox")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":42,"seq":1}`, oldMember)}))
-	require.NoError(t, st.FailSync(id, "worker stopped"))
-	for i, subject := range []string{"New one", "New two"} {
-		member := filepath.Join(newDir, subject+".mbox")
-		require.NoError(t, os.WriteFile(member, message(subject), 0o600))
-		summary, err := ImportMbox(t.Context(), st, member, MboxImportOptions{Identifier: "owner@example.com", Export: filepath.Join(dir, "new.zip")})
-		require.NoError(t, err)
-		if i == 0 {
-			require.True(t, summary.WasResumed)
-		}
-		active, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
-		require.NoError(t, err)
-		var checkpoint mboxCheckpoint
-		require.NoError(t, json.Unmarshal([]byte(active.CursorBefore.String), &checkpoint))
-		want, err := filepath.EvalSymlinks(oldMember)
-		require.NoError(t, err)
-		got, err := filepath.EvalSymlinks(checkpoint.File)
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-	}
-	otherOldMember := filepath.Join(filepath.Dir(oldMember), "other.mbox")
-	require.NoError(t, os.WriteFile(otherOldMember, message("Old"), 0o600))
-	_, err = ImportMbox(t.Context(), st, otherOldMember, MboxImportOptions{Identifier: "owner@example.com", Export: filepath.Join(dir, "old.zip")})
-	require.NoError(t, err)
-	_, err = st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
-	require.ErrorIs(t, err, store.ErrSyncRunNotFound)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	require.Equal(t, 3, count)
 }

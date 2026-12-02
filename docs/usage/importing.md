@@ -444,10 +444,11 @@ and still skips unchanged files.
 ## Resumable imports
 
 Imports resume by default. If a run is interrupted by Ctrl+C, a power loss, or
-an error, run the same command again to pick up from the last checkpoint. Apple
-Mail (EMLX) imports are an exception. They always revisit every file and rely
-on file receipts rather than a checkpoint position to skip completed work. To
-discard saved progress and start fresh, pass `--no-resume`.
+an error, run the same command again to pick up from the last checkpoint. MBOX
+imports reread the file or every ZIP member and skip mail already archived.
+Apple Mail (EMLX) imports always revisit every file and rely on file receipts
+rather than a checkpoint position to skip completed work. To discard saved
+progress and start fresh, pass `--no-resume`.
 
 When an import finishes, msgvault prints a completion summary:
 
