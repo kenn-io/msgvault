@@ -129,7 +129,9 @@ func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
 	upgradeReady := make(chan struct{})
 	initializer := newDaemonAnalyticsInitHandle()
 	activate := newDaemonAnalyticsCacheActivator(c, st, server, ready, upgradeReady, &initializer)
-	require.NoError(t, activate(t.Context()))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.NoError(t, activate(ctx))
 	assert.Same(t, initial, server.QueryEngine())
 }
 

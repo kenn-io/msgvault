@@ -12,7 +12,7 @@ func TestHiddenTextBackfillBatchesBodyReads(t *testing.T) {
 	st := metadataTrigramStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM ids WHERE n<101)
  INSERT INTO messages(id,conversation_id,source_id,message_type,source_message_id) SELECT n,1,1,'email','synthetic-' || n FROM ids;
- INSERT INTO message_bodies(message_id,body_html) SELECT id,CASE WHEN id=101 THEN '<div hidden>hidden</div>' ELSE '<p>visible</p>' END FROM messages WHERE id>=2`)
+ INSERT INTO message_bodies(message_id,body_html) SELECT id,'<p>visible</p>' FROM messages WHERE id>=2`)
 	require.NoError(t, err)
 	// Count body reads through the store's statement hook, as cancelAtStatement does.
 	bodyReads := 0

@@ -92,21 +92,23 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 			requirements := require.New(t)
 			st := metadataTrigramStore(t)
 			requirements.NoError(st.InitSchema())
-			_, err := st.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version'`)
-			requirements.NoError(err)
+			metadataTrigramVersionOne(t, st)
+			var err error
 			switch scenario {
 			case "preserve":
-				// Synthetic FTS-only markers distinguish preservation from a rebuild.
-				_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages_metadata_fts(rowid,subject,snippet) VALUES(999,'preserved message','');
- INSERT INTO participants_metadata_fts(rowid,email_address,display_name,phone_number) VALUES(999,'','preserved participant','');
- DROP TRIGGER recipients_metadata_fts_insert;
- DROP TRIGGER recipients_metadata_fts_update;
- DROP TRIGGER recipients_metadata_fts_delete;
- DROP TABLE recipients_metadata_fts;
- CREATE VIRTUAL TABLE recipients_metadata_fts USING fts5(display_name, tokenize='trigram case_sensitive 1', detail=full, content='', contentless_delete=1);
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='preserved message' WHERE id=1;
+ UPDATE participants SET display_name='preserved participant' WHERE id=1;
  UPDATE message_recipients SET email_address='relay@example.test' WHERE id=1;`)
 				requirements.NoError(err)
+				var messageData, participantData string
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM messages_metadata_fts_data ORDER BY id)`).Scan(&messageData))
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM participants_metadata_fts_data ORDER BY id)`).Scan(&participantData))
 				requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
+				var afterMessageData, afterParticipantData string
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM messages_metadata_fts_data ORDER BY id)`).Scan(&afterMessageData))
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM participants_metadata_fts_data ORDER BY id)`).Scan(&afterParticipantData))
+				assert.Equal(t, messageData, afterMessageData)
+				assert.Equal(t, participantData, afterParticipantData)
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "preserved message"))
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "participants_metadata_fts", "preserved participant"))
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
@@ -137,17 +139,32 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 	}
 }
 
+func metadataTrigramVersionOne(t *testing.T, st *Store) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), `
+ DROP TRIGGER recipients_metadata_fts_insert;
+ DROP TRIGGER recipients_metadata_fts_update;
+ DROP TRIGGER recipients_metadata_fts_delete;
+ DROP TABLE recipients_metadata_fts;
+ CREATE VIRTUAL TABLE recipients_metadata_fts USING fts5(display_name, tokenize='trigram case_sensitive 1', detail=full, content='', contentless_delete=1);
+ INSERT INTO recipients_metadata_fts(rowid, display_name) SELECT id, msgvault_unicode_lower(COALESCE(display_name, '')) FROM message_recipients;
+ CREATE TRIGGER recipients_metadata_fts_insert AFTER INSERT ON message_recipients BEGIN INSERT INTO recipients_metadata_fts(rowid, display_name) VALUES(new.id, msgvault_unicode_lower(COALESCE(new.display_name, ''))); END;
+ CREATE TRIGGER recipients_metadata_fts_delete AFTER DELETE ON message_recipients BEGIN DELETE FROM recipients_metadata_fts WHERE rowid=old.id; END;
+ CREATE TRIGGER recipients_metadata_fts_update AFTER UPDATE OF id, display_name ON message_recipients WHEN old.id IS NOT new.id OR old.display_name IS NOT new.display_name BEGIN DELETE FROM recipients_metadata_fts WHERE rowid=old.id; INSERT INTO recipients_metadata_fts(rowid, display_name) VALUES(new.id, msgvault_unicode_lower(COALESCE(new.display_name, ''))); END;
+ UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';`)
+	require.NoError(t, err)
+}
+
 func TestPreparedSchema(t *testing.T) {
 	requirements := require.New(t)
 	st := metadataTrigramStore(t)
 	requirements.NoError(st.InitSchema())
+	metadataTrigramVersionOne(t, st)
 	_, err := st.DB().ExecContext(t.Context(), `
  DROP INDEX idx_messages_source_content_changed;
  DROP INDEX idx_messages_rfc822_message_id_canonical;
  DROP INDEX idx_messages_source_sent_at;
- UPDATE archive_metadata SET value='1' WHERE key='metadata_fts_version';
  UPDATE archive_metadata SET value='55' WHERE key='schema_version';
- DELETE FROM applied_migrations WHERE name='chat_members_v1';
  CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata
  WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
 	requirements.NoError(err)

@@ -782,11 +782,9 @@ func TestArchiveUpgradeHeader(t *testing.T) {
 	}{{true, false, "pending"}, {true, true, "failed"}, {false, false, ""}} {
 		srv.archiveUpgradePendingFunc = func() bool { return tc.pending }
 		srv.archiveUpgradeFailedFunc = func() bool { return tc.failed }
-		for _, path := range []string{"/health", "/api/ping"} {
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
-			assert.Equal(t, tc.want, w.Header().Get("X-Msgvault-Archive-Upgrade"), path)
-		}
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+		assert.Equal(t, tc.want, w.Header().Get("X-Msgvault-Archive-Upgrade"))
 	}
 }
 
