@@ -379,8 +379,14 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 }
 
 func printSetAside(summary *gmail.SyncSummary) {
+	if len(summary.SetAside) == 0 {
+		return
+	}
+	fmt.Println("Items failed:")
 	for _, id := range slices.Sorted(maps.Keys(summary.SetAside)) {
-		fmt.Printf("  %s: %s\n", id, summary.SetAside[id])
+		reason, _, _ := strings.Cut(summary.SetAside[id], "{")
+		reason = strings.TrimRight(strings.Join(strings.Fields(reason), " "), ": ")
+		fmt.Printf("  %s: %s\n", id, reason)
 	}
 }
 
