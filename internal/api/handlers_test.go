@@ -9826,11 +9826,11 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	var imapResult UnresolvedSyncItemsResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&imapResult))
-	assert.Nil(t, imapResult.Total)
+	assert.NotNil(t, imapResult.Total)
 	for _, tc := range []struct {
 		typeName string
 		mail     bool
-	}{{"msmail", true}, {"pst", true}, {"eml", true}, {"maildir", true}, {"hey", false}, {"apple-mail", false}} {
+	}{{"msmail", true}, {"pst", true}, {"eml", true}, {"maildir", true}, {"hey", true}, {"apple-mail", true}, {"google-groups", true}} {
 		t.Run(tc.typeName, func(t *testing.T) {
 			source, err := st.GetOrCreateSource(tc.typeName, tc.typeName+"@example.com")
 			require.NoError(t, err)
