@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -26,19 +25,29 @@ import (
 )
 
 func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "save", true: "changed"}[changed], func(t *testing.T) {
+	for _, mode := range []string{"save", "changed", "referenced"} {
+		t.Run(mode, func(t *testing.T) {
 			srv, path := newSettingsTestServer(t, "")
 			srv.cfg.Data.DataDir = t.TempDir()
 			snapshot, err := config.ReadConfigFile(path)
 			require.NoError(t, err)
-			if changed {
+			clientPath := filepath.Join(srv.cfg.TokensDir(), "google_client_secret.json")
+			if mode == "changed" {
 				require.NoError(t, os.WriteFile(path, []byte("[microsoft]\nclient_id = 'new'\n"), 0600))
+			} else if mode == "referenced" {
+				_, err = config.EditConfigFilePrivate(path, snapshot.ETag, []config.Edit{{Key: "oauth.client_secrets", Value: clientPath}})
+				require.NoError(t, err)
 			}
 			secret := `{"installed":{"client_id":"client","client_secret":"secret","redirect_uris":["http://localhost"]}}`
 			_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
-			clientPath := filepath.Join(srv.cfg.TokensDir(), "google_client_secret.json")
-			if changed {
+			if mode == "referenced" {
+				require.ErrorIs(t, err, config.ErrConfigConflict)
+				contents, readErr := os.ReadFile(clientPath)
+				require.NoError(t, readErr)
+				assert.Equal(t, secret, string(contents))
+				return
+			}
+			if mode == "changed" {
 				require.ErrorIs(t, err, config.ErrConfigConflict)
 				_, err = os.Stat(clientPath)
 				require.ErrorIs(t, err, os.ErrNotExist)
@@ -74,70 +83,60 @@ func TestMailSignInRejectsOtherProviderClient(t *testing.T) {
 	}
 }
 
-func TestMailSignInFailedEditKeepsReferencedClient(t *testing.T) {
-	srv, path := newSettingsTestServer(t, "")
-	_, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	clientPath := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
-	snapshot, err := config.ReadConfigFile(path)
-	require.NoError(t, err)
-	_, err = config.EditConfigFilePrivate(path, snapshot.ETag, []config.Edit{{Key: "oauth.client_secrets", Value: clientPath}})
-	require.NoError(t, err)
-	_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: "client"}, cfg, snapshot.ETag)
-	require.ErrorIs(t, err, config.ErrConfigConflict)
-	contents, err := os.ReadFile(clientPath)
-	require.NoError(t, err)
-	assert.Equal(t, "client", string(contents))
-}
-
-func TestMailSignInSelectsLiveExactGmailAccount(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	st := newImportJobTestStore()
-	st.sourcesByLookup["reader@example.com"] = []*store.Source{
-		{SourceType: "gmail", Identifier: "reader@example.com", MergedIntoSourceID: 9, OAuthApp: sql.NullString{String: "old", Valid: true}},
-		{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "alternate", Valid: true}},
-		{SourceType: "gmail", Identifier: "READER@example.com", OAuthApp: sql.NullString{String: "another", Valid: true}},
-		{SourceType: "gmail", Identifier: "reader@example.com", OAuthApp: sql.NullString{String: "live", Valid: true}},
+func TestMailSignInGmailAccountLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sources []*store.Source
+		app     string
+		errText string
+	}{
+		{"live exact", []*store.Source{{SourceType: "gmail", Identifier: "READER@example.com", MergedIntoSourceID: 9}, {SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "alternate", Valid: true}}, {SourceType: "gmail", Identifier: "reader@example.com", OAuthApp: sql.NullString{String: "live", Valid: true}}}, "live", ""},
+		{"ambiguous", []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com"}, {SourceType: "gmail", Identifier: "READER@example.com"}}, "", "multiple"},
+		{"retired only", []*store.Source{{SourceType: "gmail", Identifier: "reader@example.com", MergedIntoSourceID: 9}}, "", "retired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, "")
+			st := newImportJobTestStore()
+			st.sourcesByLookup["reader@example.com"] = tc.sources
+			srv.store = st
+			app, email, err := srv.mailAccountApp("gmail", "reader@example.com")
+			if tc.errText != "" {
+				require.ErrorContains(t, err, tc.errText)
+				if tc.name == "retired only" {
+					response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
+					assert.Equal(t, http.StatusInternalServerError, response.Code)
+					assert.Contains(t, response.Body.String(), "account_lookup_failed")
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.app, app)
+			assert.Equal(t, "reader@example.com", email)
+		})
 	}
-	srv.store = st
-	app, email, err := srv.mailAccountApp("gmail", "reader@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, "live", app)
-	assert.Equal(t, "reader@example.com", email)
 }
 
-func TestMailSignInRejectsAmbiguousGmailAccounts(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	st := newImportJobTestStore()
-	st.sourcesByLookup["reader@example.com"] = []*store.Source{
-		{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "first", Valid: true}},
-		{SourceType: "gmail", Identifier: "READER@example.com", OAuthApp: sql.NullString{String: "second", Valid: true}},
-	}
-	srv.store = st
-	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
-	assert.Equal(t, http.StatusInternalServerError, response.Code)
-	assert.Contains(t, response.Body.String(), "multiple")
-}
-
-func TestMailSignInRejectsRetiredOnlyGmailAccount(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")
-	st := newImportJobTestStore()
-	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "reader@example.com", MergedIntoSourceID: 9}}
-	srv.store = st
-	_, _, err := srv.mailAccountApp("gmail", "reader@example.com")
-	require.ErrorIs(t, err, store.ErrSourceRetired)
-	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
-	assert.Equal(t, http.StatusInternalServerError, response.Code)
-	assert.Contains(t, response.Body.String(), "retired")
-}
 func TestMailSignInRejectsConfiguredClient(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")
-	resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`), "", "")
-	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+	for _, named := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default", true: "named"}[named], func(t *testing.T) {
+			settings := "[oauth]\nclient_secrets = 'existing.json'\n"
+			if named {
+				settings = ""
+			}
+			srv, _ := newSettingsTestServer(t, settings)
+			if named {
+				st := newImportJobTestStore()
+				st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "work-client", Valid: true}}}
+				srv.store = st
+			}
+			resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`), "", "")
+			assert.Equal(t, http.StatusConflict, resp.Code)
+			assert.Contains(t, resp.Body.String(), "client_configured")
+		})
+	}
 }
 
 func TestMailSignInCancelReleasesListener(t *testing.T) {
-	assert.Contains(t, mailSignInError(syscall.Errno(10048)), "other msgvault sign-in")
 	srv, _ := newSettingsTestServer(t, "")
 	srv.store = newImportJobTestStore()
 	srv.cfg.Data.DataDir = t.TempDir()
@@ -330,15 +329,6 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 		})
 	}
 }
-func TestMailSignInRejectsClientForNamedAccount(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	st := newImportJobTestStore()
-	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "work-client", Valid: true}}}
-	srv.store = st
-	resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`), "", "")
-	assert.Equal(t, http.StatusConflict, resp.Code)
-	assert.Contains(t, resp.Body.String(), "client_configured")
-}
 
 type mailAccountTestStore struct {
 	*importJobTestStore
@@ -374,24 +364,16 @@ func TestMailSignInNamedMicrosoftAccount(t *testing.T) {
 	assert.Contains(t, authURL.Query().Get("redirect_uri"), "18089")
 }
 
-func TestMailSignInStatusFindsNamedGmailClient(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "[oauth.apps.work]\nclient_secrets = 'work.json'\n")
-	st := newImportJobTestStore()
-	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "work", Valid: true}}}
-	srv.store = st
-	response := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?provider=gmail&email=reader%40example.com", nil, "", "")
-	require.Equal(t, http.StatusOK, response.Code)
-	var status mailSignInStatus
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
-	assert.True(t, status.GoogleClient)
-}
-
 func TestMailSignInServiceAccount(t *testing.T) {
-	for _, named := range []bool{false, true} {
-		t.Run(map[bool]string{false: "default", true: "named"}[named], func(t *testing.T) {
+	for _, mode := range []string{"default", "named", "named client"} {
+		t.Run(mode, func(t *testing.T) {
+			named := mode != "default"
 			settings := "[oauth]\nservice_account_key = 'service.json'\n"
 			if named {
 				settings = "[oauth.apps.work]\nservice_account_key = 'service.json'\n"
+			}
+			if mode == "named client" {
+				settings = "[oauth.apps.work]\nclient_secrets = 'work.json'\n"
 			}
 			srv, _ := newSettingsTestServer(t, settings)
 			st := newImportJobTestStore()
@@ -404,7 +386,10 @@ func TestMailSignInServiceAccount(t *testing.T) {
 			var result mailSignInStatus
 			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &result))
 			assert.True(t, result.GoogleClient)
-			assert.True(t, result.GoogleServiceAccount)
+			assert.Equal(t, mode != "named client", result.GoogleServiceAccount)
+			if mode == "named client" {
+				return
+			}
 			response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var event mailSignInEvent

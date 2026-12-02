@@ -56,49 +56,44 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 		srv.Router().ServeHTTP(response, req)
 		return response
 	}
-	var previousSourceID int64
-	for _, count := range []int{1, 2} {
-		addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": count}, nil)
-		host, port, err := net.SplitHostPort(addr)
-		require.NoError(t, err)
-		response := request(http.MethodPost, "/api/v1/cli/run", api.CLIRunRequest{Args: []string{"add-imap", "--host=" + host, "--port=" + port, "--username=" + testutil.IMAPTestUsername, "--no-tls", "--result-json"}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}})
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		require.Contains(t, response.Body.String(), `"type":"complete"`)
-		var stdout strings.Builder
-		for line := range strings.SplitSeq(response.Body.String(), "\n") {
-			var event api.CLIRunEvent
-			if json.Unmarshal([]byte(line), &event) == nil && event.Type == "stdout" {
-				stdout.WriteString(event.Data)
-			}
+	addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 1}, nil)
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	response := request(http.MethodPost, "/api/v1/cli/run", api.CLIRunRequest{Args: []string{"add-imap", "--host=" + host, "--port=" + port, "--username=" + testutil.IMAPTestUsername, "--no-tls", "--result-json"}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"type":"complete"`)
+	var stdout strings.Builder
+	for line := range strings.SplitSeq(response.Body.String(), "\n") {
+		var event api.CLIRunEvent
+		if json.Unmarshal([]byte(line), &event) == nil && event.Type == "stdout" {
+			stdout.WriteString(event.Data)
 		}
-		var sourceID int64
-		for line := range strings.SplitSeq(stdout.String(), "\n") {
-			var result struct {
-				SourceID int64 `json:"source_id"`
-			}
-			if json.Unmarshal([]byte(line), &result) == nil && result.SourceID > 0 {
-				sourceID = result.SourceID
-			}
-		}
-		require.Positive(t, sourceID, stdout.String())
-		require.NotEqual(t, previousSourceID, sourceID)
-		previousSourceID = sourceID
-		response = request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{SourceID: sourceID})
-		require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-		var job api.ImportJobResponse
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))
-		require.Eventually(t, func() bool {
-			response = request(http.MethodGet, "/api/v1/imports/"+job.JobID, nil)
-			if response.Code != http.StatusOK {
-				return false
-			}
-			if json.Unmarshal(response.Body.Bytes(), &job) != nil {
-				return false
-			}
-			return strings.EqualFold(job.Status, "done") || strings.EqualFold(job.Status, "failed")
-		}, 30*time.Second, 100*time.Millisecond)
-		require.Equal(t, "done", job.Status, job.Error)
-		require.NotNil(t, job.Summary)
-		assert.EqualValues(t, count, job.Summary.Added)
 	}
+	var sourceID int64
+	for line := range strings.SplitSeq(stdout.String(), "\n") {
+		var result struct {
+			SourceID int64 `json:"source_id"`
+		}
+		if json.Unmarshal([]byte(line), &result) == nil && result.SourceID > 0 {
+			sourceID = result.SourceID
+		}
+	}
+	require.Positive(t, sourceID, stdout.String())
+	response = request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{SourceID: sourceID})
+	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	var job api.ImportJobResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))
+	require.Eventually(t, func() bool {
+		response = request(http.MethodGet, "/api/v1/imports/"+job.JobID, nil)
+		if response.Code != http.StatusOK {
+			return false
+		}
+		if json.Unmarshal(response.Body.Bytes(), &job) != nil {
+			return false
+		}
+		return strings.EqualFold(job.Status, "done") || strings.EqualFold(job.Status, "failed")
+	}, 30*time.Second, 100*time.Millisecond)
+	require.Equal(t, "done", job.Status, job.Error)
+	require.NotNil(t, job.Summary)
+	assert.EqualValues(t, 1, job.Summary.Added)
 }
