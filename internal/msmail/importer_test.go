@@ -46,11 +46,12 @@ type fakeGraph struct {
 	broken         map[string]bool   // message IDs whose MIME does not parse
 	goneOnValue    map[string]bool   // message IDs deleted just before their $value
 	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
-	valueStatus    map[string]int    // message IDs whose $value answers a given status
-	badValue       map[string]bool   // message IDs whose $value answers 400
-	attachDir      string            // attachments directory; a fresh one when empty
-	throttle       bool              // answer the next $value with 429 once
-	denied         bool              // answer move and permanentDelete with 403
+	lookupCalls    atomic.Int32
+	valueStatus    map[string]int  // message IDs whose $value answers a given status
+	badValue       map[string]bool // message IDs whose $value answers 400
+	attachDir      string          // attachments directory; a fresh one when empty
+	throttle       bool            // answer the next $value with 429 once
+	denied         bool            // answer move and permanentDelete with 403
 	pageSize       int
 	stopAt         int    // fail the delta page at this skip offset, when non-zero
 	stopStatus     int    // HTTP status returned by stopAt
@@ -187,6 +188,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, r)
 	case strings.HasPrefix(p, "/me/messages/"):
 		id := strings.TrimPrefix(p, "/me/messages/")
+		f.lookupCalls.Add(1)
 		if f.badLookup[id] {
 			http.Error(w, "bad lookup", http.StatusBadRequest)
 			return
@@ -953,14 +955,15 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			assert.Equal(1, sum.Errors)
 			assert.Equal("Archive", state(t, st)["good3"])
 
-			f.badLookup = map[string]bool{"bad": true}
+			f.valueStatus["bad"] = http.StatusLocked
+			f.badValue["bad"] = false
 			f.put("good4", "archive")
 			sum, err = f.sync(t, st)
 			require.NoError(err)
 			assert.Equal(1, sum.Errors)
 			assert.Equal("Archive", state(t, st)["good4"])
 
-			f.badLookup["bad"] = false
+			f.valueStatus["bad"] = 0
 			f.badValue["bad"] = false
 			f.folder["bad"] = "archive" // Retry must find its current folder, without a delta entry.
 			sum, err = f.sync(t, st)
@@ -1320,4 +1323,37 @@ func TestImportRefusalCountSurvivesInterruptedRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, sum.Refused, 1)
 	assert.Contains(t, sum.Refused[0], "attempt 3 of 3")
+}
+
+func TestRefusedMetadataLookupReachesLimit(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.badLookup = map[string]bool{"bad": true}
+	for range 4 {
+		_, err = f.sync(t, st)
+		require.NoError(t, err)
+	}
+	assert.EqualValues(t, 2, f.lookupCalls.Load())
+}
+
+func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	for range 3 {
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+	}
+	f.badLookup = map[string]bool{"bad": true}
+	f.put("bad", "archive")
+	f.put("good", "archive")
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, "Archive", state(t, st)["good"])
+	require.Len(t, sum.Refused, 1)
 }

@@ -122,7 +122,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, refusedThisRun: map[string]bool{}, checkpoint: func() error { return st.UpdateSyncCheckpoint(syncID, checkpoint()) }}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, refusedThisRun: map[string]bool{}}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -131,6 +131,9 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	if err = s.retryMessages(ctx); err != nil {
+		return sum, err
+	}
+	if err = st.UpdateSyncCheckpoint(syncID, checkpoint()); err != nil {
 		return sum, err
 	}
 	for id := range cursors {
@@ -261,7 +264,6 @@ type syncer struct {
 	// retryPrefix + message ID -> folder ID for messages to download again.
 	cursors        map[string]string
 	refusedThisRun map[string]bool
-	checkpoint     func() error
 
 	st       *store.Store
 	c        *Client
@@ -487,6 +489,11 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			var status *msgraph.StatusError
+			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && s.refusalCount(id) > 0 {
+				s.cursors[refusedPrefix+id] = strconv.Itoa(s.refusalCount(id) + 1)
+				s.refusedThisRun[id] = true
+			}
 			s.log.Warn("message lookup failed, retrying on the next sync", "id", id, "error", err)
 			s.sum.Errors++
 			continue
@@ -564,6 +571,10 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 			continue
 		}
 		if err != nil {
+			var status *msgraph.StatusError
+			if s.refusalCount(id) >= refusalLimit && errors.As(err, &status) && status.StatusCode == http.StatusBadRequest {
+				continue
+			}
 			return fmt.Errorf("look up removed message: %w", err)
 		}
 		if s.refusalCount(id) >= refusalLimit {
@@ -615,7 +626,7 @@ func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *ms
 	}
 	s.cursors[refusedPrefix+msg.ID] = strconv.Itoa(n)
 	s.refusedThisRun[msg.ID] = true
-	return s.checkpoint()
+	return nil
 }
 
 func (s *syncer) summarizeRefused(ctx context.Context) error {
