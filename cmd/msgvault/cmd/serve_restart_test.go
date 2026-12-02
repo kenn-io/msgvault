@@ -56,6 +56,20 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 	}
 }
 
+func TestRestartAfterContextCancellation(t *testing.T) {
+	originalReexec := reexecServe
+	t.Cleanup(func() { reexecServe = originalReexec })
+	reexecServe = func(ctx context.Context, _, _ []string) error { return ctx.Err() }
+	ctx, cancel := context.WithCancel(t.Context())
+	root := &cobra.Command{Use: "probe", RunE: func(command *cobra.Command, _ []string) error {
+		invocationFromCommand(command).restart.Store(&restartError{})
+		cancel()
+		return nil
+	}}
+	root.SetArgs([]string{})
+	require.NoError(t, executeAndRestart(ctx, root))
+}
+
 func containsEnvKey(env []string, key string) bool {
 	for _, entry := range env {
 		if strings.HasPrefix(entry, key+"=") {

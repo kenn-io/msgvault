@@ -429,6 +429,7 @@ func ExecuteContext(ctx context.Context) error {
 	return executeAndRestart(ctx, rootCmd)
 }
 
+// A requested restart must finish starting its replacement after shutdown cancels ctx.
 func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
 	if restart, ok := errors.AsType[*restartError](err); ok {
@@ -436,7 +437,7 @@ func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 		if restart.port != 0 {
 			args = append(args, "--port", strconv.Itoa(restart.port))
 		}
-		return reexecServe(ctx, args, withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone))
+		return reexecServe(context.WithoutCancel(ctx), args, withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone))
 	}
 	return err
 }
