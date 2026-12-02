@@ -303,7 +303,10 @@ func TestMailSignInRefusedBeforeConsent(t *testing.T) {
 			`{"provider":"gmail","email":"reader@example.com","client_json":"{}","client_id":"unexpected"}`,
 		} {
 			resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(body), "", "")
-			assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+			require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+			var failure ErrorResponse
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &failure))
+			assert.Equal(t, "bad_request", failure.Error)
 		}
 	})
 	t.Run("configured client", func(t *testing.T) {
