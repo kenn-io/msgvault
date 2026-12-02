@@ -585,7 +585,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					break
 				}
 				gm := &collected[i]
-				if fullRead && newDelta == "" && gm.DeletedDateTime != nil {
+				if fullRead && (!channelComplete || channelTruncated) && gm.DeletedDateTime != nil {
 					continue
 				}
 				messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, channelSourceMessageID(team.ID, ch.ID, gm.ID), gm, channelOpts, sum, nil)
