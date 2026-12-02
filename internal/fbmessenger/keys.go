@@ -24,7 +24,7 @@ func messageClass(format string, sent time.Time, sender, body string, attachment
 func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey, prefix string, thread *Thread) ([]string, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT m.id, m.source_message_id, m.sent_at,
   COALESCE((SELECT mr.display_name FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), ''),
-  COALESCE(m.snippet, ''), COALESCE(a.source_attachment_id, ''), COALESCE(a.source_part_key, ''), COALESCE(a.content_hash, ''), COALESCE(a.id, 0), COALESCE(p.email_address, ''), COALESCE(r.reaction_value, '')
+  COALESCE(m.snippet, ''), COALESCE(a.source_attachment_id, ''), COALESCE(a.source_part_key, ''), COALESCE(a.content_hash, ''), COALESCE(a.filename, ''), COALESCE(a.id, 0), COALESCE(p.email_address, ''), COALESCE(r.reaction_value, '')
   FROM conversations c JOIN messages m ON m.conversation_id = c.id LEFT JOIN attachments a ON a.message_id = m.id
   LEFT JOIN reactions r ON r.message_id = m.id LEFT JOIN participants p ON p.id = r.participant_id
   WHERE m.source_id = ? AND c.source_conversation_id = ? ORDER BY m.id, a.id, r.id`), sourceID, threadKey)
@@ -36,6 +36,8 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 		id                     int64
 		key, sender, snippet   string
 		unknownAttachments     bool
+		legacyHTMLAttachments  bool
+		filenames              []string
 		sent                   time.Time
 		number                 int
 		attachments, reactions []string
@@ -45,9 +47,9 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	keyPrefix := threadKey + "__" + prefix
 	for rows.Next() {
 		var id, attachmentID int64
-		var key, sender, snippet, attachment, partKey, contentHash, actor, reaction string
+		var key, sender, snippet, attachment, partKey, contentHash, filename, actor, reaction string
 		var sent sql.NullTime
-		if err := rows.Scan(&id, &key, &sent, &sender, &snippet, &attachment, &partKey, &contentHash, &attachmentID, &actor, &reaction); err != nil {
+		if err := rows.Scan(&id, &key, &sent, &sender, &snippet, &attachment, &partKey, &contentHash, &filename, &attachmentID, &actor, &reaction); err != nil {
 			return nil, fmt.Errorf("scan stored message: %w", err)
 		}
 		if !strings.HasPrefix(key, keyPrefix) {
@@ -72,6 +74,10 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 				m.unknownAttachments = true
 			}
 			if thread.Format == formatHTML {
+				m.filenames = append(m.filenames, filename)
+				if attachment == "" && partKey == "" {
+					m.legacyHTMLAttachments = true
+				}
 				if attachment != "" {
 					attachment = fbAttachmentHash(Attachment{URI: attachment}, 0)
 				} else if partKey != "" {
@@ -99,6 +105,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	}
 	slices.SortFunc(old, func(a, b oldMessage) int { return a.number - b.number })
 	classes := make(map[string][]string)
+	legacyHTML := make(map[string][]string)
 	groups := make(map[string][]keyReactionEntry)
 	for _, m := range old {
 		if thread.Format != formatHTML {
@@ -116,10 +123,28 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 			}
 		}
 		class := messageClass(thread.Format, m.sent, m.sender, body, m.attachments)
-		classes[class] = append(classes[class], m.key)
+		if !m.legacyHTMLAttachments {
+			classes[class] = append(classes[class], m.key)
+		}
+		if m.legacyHTMLAttachments {
+			legacyClass := messageClass(thread.Format, m.sent, m.sender, body, m.filenames)
+			legacyHTML[legacyClass] = append(legacyHTML[legacyClass], m.key)
+		}
 	}
 	counts := make(map[string]int)
+	legacyCounts := make(map[string]int)
+	if thread.Format == formatHTML {
+		for _, m := range thread.Messages {
+			var filenames []string
+			for _, a := range m.Attachments {
+				filenames = append(filenames, a.Filename)
+			}
+			legacyCounts[messageClass(thread.Format, m.SentAt, m.SenderName, m.Body, filenames)]++
+		}
+	}
 	keys := make([]string, len(thread.Messages))
+	matched := make([]bool, len(thread.Messages))
+	used := make(map[string]bool)
 	for i, m := range thread.Messages {
 		var attachments []string
 		for i, a := range m.Attachments {
@@ -134,8 +159,30 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 		counts[class]++
 		if n < len(classes[class]) {
 			keys[i] = classes[class][n]
+			matched[i] = true
+			used[keys[i]] = true
 		} else {
 			keys[i] = fmt.Sprintf("%s__%sv1-%x-%d", threadKey, prefix, sha256.Sum256([]byte(class)), n)
+		}
+	}
+	if thread.Format == formatHTML {
+		for i, m := range thread.Messages {
+			if matched[i] {
+				continue
+			}
+			var filenames []string
+			for _, a := range m.Attachments {
+				filenames = append(filenames, a.Filename)
+			}
+			class := messageClass(thread.Format, m.SentAt, m.SenderName, m.Body, filenames)
+			candidates := legacyHTML[class]
+			if len(candidates) > 0 && (len(candidates) != 1 || legacyCounts[class] != 1 || used[candidates[0]] || slices.Contains(filenames, "")) {
+				return nil, fmt.Errorf("ambiguous Messenger messages at %s", class)
+			}
+			if len(candidates) == 1 {
+				keys[i] = candidates[0]
+				used[keys[i]] = true
+			}
 		}
 	}
 	if thread.Format != formatHTML {

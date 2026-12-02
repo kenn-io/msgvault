@@ -345,8 +345,47 @@ func TestImportDYI_LegacyHTMLAttachmentWithoutSourceID(t *testing.T) {
 	require.False(t, importFixture(t, st, root).HardErrors)
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL`)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL, source_part_key = NULL, content_hash = NULL`)
 	require.NoError(t, err)
 	require.False(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, 1, countMessages(t, st, ""))
+}
+
+func TestImportDYI_LegacyHTMLHashlessAmbiguousAttachments(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="one/x.jpg"><div>Sep 13, 2020, 12:26 PM</div><div>Alice</div><div>ok</div><img src="two/x.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL, source_part_key = NULL, content_hash = NULL`)
+	require.NoError(t, err)
+	before := messageDetails(t, st)
+	require.Len(t, before, 2)
+	assert.True(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, before, messageDetails(t, st))
+}
+
+func TestImportDYI_LegacyHTMLHashlessDistinctAttachments(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="x.jpg"><div>Sep 13, 2020, 12:26 PM</div><div>Alice</div><div>ok</div><img src="y.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL, source_part_key = NULL, content_hash = NULL`)
+	require.NoError(t, err)
+	before := messageDetails(t, st)
+	require.Len(t, before, 2)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	var names []string
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT filename FROM attachments ORDER BY message_id`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		names = append(names, name)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"x.jpg", "y.jpg"}, names)
 }
