@@ -1198,14 +1198,9 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 
 // ListUnresolvedDirectoryImportErrors includes failures from all runs of the format.
 func (s *Store) ListUnresolvedDirectoryImportErrors(ctx context.Context, sourceID int64, format string) ([]SyncRunItem, error) {
-	var filter string
-	switch format {
-	case "eml":
+	filter := " AND r.sync_type = 'import-maildir'"
+	if format == "eml" {
 		filter = " AND r.sync_type = 'import-eml'"
-	case "maildir":
-		filter = " AND r.sync_type = 'import-maildir'"
-	default:
-		return nil, fmt.Errorf("unknown directory import format %q", format)
 	}
 	return s.listUnresolvedSyncItemErrors(ctx, sourceID, 0, filter)
 }
