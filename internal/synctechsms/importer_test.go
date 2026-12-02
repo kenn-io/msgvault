@@ -408,6 +408,7 @@ func TestImporterRestoresMissingAttachmentsAcrossMessages(t *testing.T) {
 	require.NoError(t, err)
 	rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT storage_path FROM attachments ORDER BY id`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	var paths []string
 	for rows.Next() {
 		var path string
@@ -462,7 +463,7 @@ func TestImporterRestoresMissingPackedMMSAttachment(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 	reader, _, err := blobs.Open(t.Context(), hash)
 	require.NoError(t, err)
-	defer reader.Close()
+	t.Cleanup(func() { assert.NoError(t, reader.Close()) })
 	data, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	assert.Equal(t, "hello", string(data))

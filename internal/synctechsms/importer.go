@@ -422,7 +422,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
-		defer blobs.Close()
+		defer func() { _ = blobs.Close() }()
 		for index, part := range mms.Parts {
 			if len(part.Data) == 0 {
 				continue
