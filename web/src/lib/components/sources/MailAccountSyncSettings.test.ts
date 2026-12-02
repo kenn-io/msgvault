@@ -36,3 +36,19 @@ it('keeps a Gmail draft after a conflict', async () => {
   expect((toggle as HTMLInputElement).checked).toBe(true);
   expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined();
 });
+
+it('shows the pending restart from the server when reopened', async () => {
+  const openSettings = vi.fn();
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: true, pending_restart: true }, { headers: { ETag: '"one"' } }));
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: openSettings });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart in Settings' }));
+  expect(openSettings).toHaveBeenCalledOnce();
+});
+
+it('shows the Gmail import rule for the legacy empty source type', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: false, schedule: '', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } }));
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: '', onOpenSettings: vi.fn() });
+  expect(await screen.findByRole('switch', { name: 'Skip Spam and Trash' })).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Restart in Settings' })).toBeNull();
+  expect(screen.queryByLabelText('Skip folders')).toBeNull();
+});

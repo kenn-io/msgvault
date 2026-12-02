@@ -19,7 +19,6 @@
   let saving = $state(false);
   let error = $state('');
   let conflict = $state(false);
-  let saved = $state(false);
   let controller: AbortController | undefined;
   const uid = $props.id();
   const gmail = $derived(sourceType === '' || sourceType === 'gmail');
@@ -39,7 +38,7 @@
       const result = await getSourceSyncSettings({ sourceId: sourceID }, { ...client, signal: current.signal });
       if (!result.data) throw new Error(result.error?.message ?? 'Unable to load settings.');
       etag = result.response.headers.get('ETag') ?? '';
-      adopt(result.data); saved = false;
+      adopt(result.data);
     } catch (cause) { if (!current.signal.aborted) error = cause instanceof Error ? cause.message : 'Unable to load settings.'; }
     finally { if (!current.signal.aborted) loading = false; }
   }
@@ -56,14 +55,14 @@
       if (result.response.status === 412) { conflict = true; return; }
       if (!result.data) throw new Error(result.error?.message ?? 'Unable to save settings.');
       etag = result.response.headers.get('ETag') ?? '';
-      adopt(result.data); saved = true;
+      adopt(result.data);
     } catch (cause) { if (!current.signal.aborted) error = cause instanceof Error ? cause.message : 'Unable to save settings.'; }
     finally { if (!current.signal.aborted) saving = false; }
   }
   function toggleSchedule(value: boolean) { enabled = value; if (value && !schedule) schedule = '0 2 * * *'; }
 </script>
 
-<section class="block" aria-label="Schedule and import rules">
+<section class="block" aria-label="Schedule and import rules" data-form>
   <h3>Schedule and import rules</h3>
   {#if loading}<span class="muted">Loading…</span>
   {:else if error && !original}<InlineNotice message={error} actionLabel="Retry" onaction={() => void load()} />
@@ -81,7 +80,7 @@
     {/if}
     {#if conflict}<InlineNotice message="Settings changed elsewhere." actionLabel="Reload" onaction={() => void load()} />{/if}
     {#if error}<InlineNotice message={error} />{/if}
-    {#if saved}<InlineNotice tone="warning" message="Saved. Restart msgvault to apply." actionLabel="Restart in Settings" onaction={onOpenSettings} />{/if}
+    {#if original.pending_restart}<InlineNotice tone="warning" message="Saved. Restart msgvault to apply." actionLabel="Restart in Settings" onaction={onOpenSettings} />{/if}
     {#if dirty}<div class="actions"><Button label="Cancel" disabled={saving} onclick={() => adopt(original!)} /><Button label={saving ? 'Saving…' : 'Save'} disabled={saving} onclick={() => void save()} /></div>{/if}
   {/if}
 </section>
@@ -91,6 +90,6 @@
   h3 { margin: 0; color: var(--text-primary); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
   .muted { color: var(--text-muted); font-size: var(--font-size-sm); }
   label { color: var(--text-secondary); font-size: var(--font-size-sm); }
-  textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--text-primary); background: var(--bg-canvas); border: 1px solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-2); }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--text-primary); background: var(--bg-canvas); border: 1px solid var(--border-default); border-radius: var(--radius-sm); }
   .actions { display: flex; justify-content: flex-end; gap: var(--control-gap); }
 </style>

@@ -99,3 +99,92 @@ func TestSourceSyncSettingsRejectsNonMail(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "source_not_mail")
 }
+
+func TestSourceSyncSettingsThenAddAccountPreservesPendingChanges(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
+	require.NoError(t, err)
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"imaps://reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_folders":["Junk"]}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	add := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/accounts", []byte(`{"email":"other@example.test","schedule":"0 4 * * *"}`), "", "")
+	require.Equal(t, http.StatusCreated, add.Code, add.Body.String())
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, saved.Accounts, 2)
+	assert.Equal(t, "0 3 * * *", saved.Accounts[0].Schedule)
+	assert.Equal(t, []string{"Junk"}, saved.Sync.IMAPSkipFolders[source.Identifier])
+	assert.Equal(t, "0 2 * * *", srv.cfg.Accounts[0].Schedule)
+	assert.Empty(t, srv.cfg.Sync.IMAPSkipFolders)
+}
+
+func TestSourceSyncSettingsRejectsAmbiguousNewSelector(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+	require.NoError(t, err)
+	_, err = st.GetOrCreateSourceContext(t.Context(), "msmail", "shared@example.test")
+	require.NoError(t, err)
+	srv, path := newSettingsTestServer(t, "")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 2 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, put.Code, put.Body.String())
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Empty(t, content)
+}
+
+func TestSourceSyncSettingsFolderOnlyDoesNotCreateAccount(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
+	require.NoError(t, err)
+	// The folder map applies only to IMAP sources, even when another provider
+	// uses the same identifier.
+	_, err = st.GetOrCreateSourceContext(t.Context(), "gmail", source.Identifier)
+	require.NoError(t, err)
+	srv, path := newSettingsTestServer(t, "")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"","skip_folders":["Junk"]}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	assert.Empty(t, saved.Accounts)
+	assert.Equal(t, []string{"Junk"}, saved.Sync.IMAPSkipFolders[source.Identifier])
+	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"","skip_folders":[]}`), put.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "imap_skip_folders")
+	assert.NotContains(t, string(content), "[[accounts]]")
+}
+
+func TestSourceSyncSettingsUsesUniqueDisplayName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+	require.NoError(t, err)
+	_, err = st.GetOrCreateSourceContext(t.Context(), "msmail", source.Identifier)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Personal mail"))
+	srv, path := newSettingsTestServer(t, "")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 2 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, saved.Accounts, 1)
+	assert.Equal(t, "Personal mail", saved.Accounts[0].Email)
+	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	assert.Equal(t, http.StatusOK, get.Code, get.Body.String())
+}

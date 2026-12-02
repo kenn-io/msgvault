@@ -5346,11 +5346,13 @@ func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
 func TestHandleAddAccountDuplicate(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
-		Server: config.ServerConfig{APIPort: 8080},
+		HomeDir: t.TempDir(),
+		Server:  config.ServerConfig{APIPort: 8080},
 		Accounts: []config.AccountSchedule{
 			{Email: "existing@gmail.com", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@gmail.com\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0o600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
@@ -5376,6 +5378,7 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 		HomeDir:  tmpDir,
 		Accounts: []config.AccountSchedule{{Email: "filtered@example.com", GmailSkipSpamTrash: true}},
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"filtered@example.com\"\ngmail_skip_spam_trash = true\n"), 0o600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 

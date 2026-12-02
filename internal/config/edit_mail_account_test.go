@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,15 +41,55 @@ func TestEditMailAccountSync(t *testing.T) {
 	}
 }
 
-func TestEditMailAccountRefusesInlineArray(t *testing.T) {
+func TestEditMailAccountInlineArray(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	original := `accounts = [{ email = "reader@example.test", enabled = false }]` + "\n"
+	original := `accounts = [
+  { email = "reader@example.test", enabled = false, extra = "keep" }, # first account
+  { email = "other@example.test", schedule = "0 4 * * *" }, # other account
+] # retain` + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	snapshot, err := ReadConfigFile(path)
 	require.NoError(t, err)
-	_, err = EditMailAccountSync(path, snapshot.ETag, "reader@example.test", "reader@example.test", MailAccountSync{Enabled: true, Schedule: "0 2 * * *"})
-	require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
-	after, err := os.ReadFile(path)
+	written, err := EditMailAccountSync(path, snapshot.ETag, "reader@example.test", "reader@example.test", MailAccountSync{Enabled: true, Schedule: "0 2 * * *"})
 	require.NoError(t, err)
-	assert.Equal(t, original, string(after))
+	var result struct {
+		Accounts []map[string]any `toml:"accounts"`
+	}
+	_, err = toml.Decode(string(written.Content), &result)
+	require.NoError(t, err)
+	require.Len(t, result.Accounts, 2)
+	assert.Equal(t, "keep", result.Accounts[0]["extra"])
+	assert.Equal(t, "0 2 * * *", result.Accounts[0]["schedule"])
+	assert.Equal(t, "0 4 * * *", result.Accounts[1]["schedule"])
+	assert.Contains(t, string(written.Content), "# retain")
+	assert.Contains(t, string(written.Content), "# first account")
+	assert.Contains(t, string(written.Content), "# other account")
+	written, err = EditMailAccountSync(path, written.ETag, "new@example.test", "new@example.test", MailAccountSync{Enabled: true, Schedule: "0 5 * * *"})
+	require.NoError(t, err)
+	_, err = toml.Decode(string(written.Content), &result)
+	require.NoError(t, err)
+	assert.Len(t, result.Accounts, 3)
+	assert.Contains(t, string(written.Content), "# other account")
+}
+
+func TestEditMailAccountFoldersWithoutSchedule(t *testing.T) {
+	for _, initial := range []string{"", "[sync]\n", "[sync.imap_skip_folders]\n"} {
+		t.Run(initial, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+			snapshot, err := ReadConfigFile(path)
+			require.NoError(t, err)
+			folders := []string{"Junk"}
+			written, err := EditMailAccountSync(path, snapshot.ETag, "imap://example.test", "imap://example.test", MailAccountSync{SkipFolders: &folders})
+			require.NoError(t, err)
+			loaded, err := LoadConfigFile(written, "")
+			require.NoError(t, err)
+			assert.Empty(t, loaded.Accounts)
+			assert.Equal(t, folders, loaded.Sync.IMAPSkipFolders["imap://example.test"])
+			folders = []string{}
+			written, err = EditMailAccountSync(path, written.ETag, "imap://example.test", "imap://example.test", MailAccountSync{SkipFolders: &folders})
+			require.NoError(t, err)
+			assert.NotContains(t, string(written.Content), "imap_skip_folders")
+		})
+	}
 }

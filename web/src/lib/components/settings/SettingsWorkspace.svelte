@@ -994,7 +994,8 @@
     font-size: var(--type-small-size);
     line-height: var(--type-small-line);
   }
-  .setting--switch .setting__hint { grid-column: 2; }
+  /* As wide as the column's widest field, the schedule. */
+  .setting--switch .setting__hint { grid-column: 2; max-width: 30rem; }
 
   .disclosures {
     display: grid;

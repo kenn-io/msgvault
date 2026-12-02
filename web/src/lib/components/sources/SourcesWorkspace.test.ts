@@ -48,6 +48,7 @@ function api(sources: unknown[], handler: Handler = () => undefined, contacts: A
     if (url.pathname.endsWith('/carddav/status')) return Response.json(contacts.find(contact => contact.connection === url.searchParams.get('connection'))?.status);
     if (url.pathname.endsWith('/carddav/books')) return Response.json({ books: [] });
     if (url.pathname.endsWith('/carddav/runs')) return Response.json({ runs: [] });
+    if (url.pathname.endsWith('/sync-settings')) return Response.json({ enabled: false, schedule: '', pending_restart: false }, { headers: { ETag: '"one"' } });
     return Response.json({}, { status: 404 });
   });
 }

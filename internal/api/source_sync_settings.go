@@ -135,6 +135,38 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		if !request.Enabled {
 			request.Schedule = account.Schedule
 		}
+		if !found && (request.Enabled || request.Schedule != "" || request.SkipSpamTrash != nil) {
+			candidates := []string{source.Identifier}
+			if source.DisplayName.Valid && source.DisplayName.String != "" {
+				candidates = append(candidates, source.DisplayName.String)
+			}
+			if source.Alias != "" {
+				candidates = append(candidates, source.Alias)
+			}
+			unique := false
+			for _, candidate := range candidates {
+				matches, err := st.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), candidate)
+				if err != nil {
+					writeError(w, 500, "internal_error", "Failed to resolve account")
+					return
+				}
+				active, selected := 0, false
+				for _, match := range matches {
+					if match.MergedIntoSourceID == 0 {
+						active++
+						selected = selected || match.ID == source.ID
+					}
+				}
+				if active == 1 && selected {
+					selector, unique = candidate, true
+					break
+				}
+			}
+			if !unique {
+				writeError(w, 409, "ambiguous_account", "Account selector matches multiple sources")
+				return
+			}
+		}
 		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, selector, source.Identifier, config.MailAccountSync{Schedule: request.Schedule, Enabled: request.Enabled, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
 		if err != nil {
 			if errors.Is(err, config.ErrConfigChanged) {

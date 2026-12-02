@@ -2079,31 +2079,19 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cfgMu.Lock()
-
-	// An existing entry without a schedule holds other account settings, such
-	// as gmail_skip_spam_trash. Keep them and add the schedule to that entry.
-	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool {
-		return acc.Email == req.Email
-	})
-	if index >= 0 && s.cfg.Accounts[index].Schedule != "" {
+	snapshot, persisted, err := s.readPersistedSettings()
+	if err != nil {
 		s.cfgMu.Unlock()
-		writeJSON(w, http.StatusOK, StatusMessageResponse{
-			Status:  "exists",
-			Message: "Account already configured for " + req.Email,
-		})
+		s.logger.Error("failed to read config", "error", err)
+		writeError(w, http.StatusInternalServerError, "save_error", fmt.Errorf("%w: %w", config.ErrSaveRefused, err).Error())
 		return
 	}
-	var previous config.AccountSchedule
-	if index >= 0 {
-		previous = s.cfg.Accounts[index]
-		s.cfg.Accounts[index].Schedule = req.Schedule
-		s.cfg.Accounts[index].Enabled = req.Enabled
-	} else {
-		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{
-			Email:    req.Email,
-			Schedule: req.Schedule,
-			Enabled:  req.Enabled,
-		})
+	for _, account := range persisted.Accounts {
+		if account.Email == req.Email && account.Schedule != "" {
+			s.cfgMu.Unlock()
+			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
+			return
+		}
 	}
 
 	// Preserve clients saved by sign-in since the daemon started.
@@ -2111,23 +2099,25 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	s.cfg.OAuth.ClientSecrets = currentClients.OAuth.ClientSecrets
 	s.cfg.OAuth.ClientSecretsCommand = currentClients.OAuth.ClientSecretsCommand
 	s.cfg.Microsoft.ClientID = currentClients.Microsoft.ClientID
-	// Save config; rollback in-memory state on failure
-	if err := s.cfg.Save(); err != nil {
-		if index >= 0 {
-			s.cfg.Accounts[index] = previous
-		} else {
-			s.cfg.Accounts = s.cfg.Accounts[:len(s.cfg.Accounts)-1]
+	_, err = config.EditMailAccountSync(s.cfg.ConfigFilePath(), snapshot.ETag, req.Email, req.Email, config.MailAccountSync{Schedule: req.Schedule, Enabled: req.Enabled})
+	if err != nil {
+		if errors.Is(err, config.ErrConfigChanged) {
+			s.settingsPendingRestart.Store(true)
 		}
 		s.cfgMu.Unlock()
 		s.logger.Error("failed to save config", "error", err)
-		message := "Failed to save configuration"
-		if errors.Is(err, config.ErrSaveRefused) {
-			message = err.Error()
-		}
-		writeError(w, http.StatusInternalServerError, "save_error", message)
+		writeError(w, http.StatusInternalServerError, "save_error", "Failed to save configuration")
 		return
 	}
-
+	// Only the newly registered schedule becomes live. Other saved changes
+	// remain pending until restart.
+	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == req.Email })
+	if index >= 0 {
+		s.cfg.Accounts[index].Schedule = req.Schedule
+		s.cfg.Accounts[index].Enabled = req.Enabled
+	} else {
+		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{Email: req.Email, Schedule: req.Schedule, Enabled: req.Enabled})
+	}
 	s.cfgMu.Unlock()
 
 	// Register with live scheduler (best-effort — config is already saved)
