@@ -3844,6 +3844,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		{name: "root refused", failRoot: true},
 		{name: "root refused without link", failRoot: true, noLink: true},
 		{name: "prime refused", failPrime: true},
+		{name: "deleted root and prime refused", failPrime: true, deletedRoot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
@@ -3959,7 +3960,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			for _, item := range []struct {
 				channel, id string
 				deleted     bool
-			}{{"chanA", "c1", false}, {"chanA", "r1", false}, {"chanA", "c2", !tc.refuseReply && !tc.failMark && !tc.failRoot && !tc.failPrime}, {"chanB", "other", false}} {
+			}{{"chanA", "c1", tc.deletedRoot && tc.failPrime}, {"chanA", "r1", false}, {"chanA", "c2", !tc.refuseReply && !tc.failMark && !tc.failRoot && !tc.failPrime}, {"chanB", "other", false}} {
 				var deleted sql.NullTime
 				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", item.channel, item.id)).Scan(&deleted)
 				require.NoError(t, err)
