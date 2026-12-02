@@ -110,7 +110,7 @@ func Discover(root string) ([]Mailbox, error) {
 // flags are ignored. Absence of the seen flag denotes an unread message.
 func Flags(path string) []string {
 	name := filepath.Base(path)
-	_, flags, _ := strings.CutLast(name, ":2,")
+	_, flags, _ := SplitInfo(name)
 	var labels []string
 	if !strings.Contains(flags, "S") {
 		labels = append(labels, "UNREAD")
@@ -123,4 +123,9 @@ func Flags(path string) []string {
 		}
 	}
 	return labels
+}
+
+// SplitInfo separates a Maildir filename from its flag suffix.
+func SplitInfo(name string) (string, string, bool) {
+	return strings.CutLast(name, ":2,")
 }

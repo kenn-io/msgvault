@@ -55,6 +55,28 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 	assert.Equal(t, map[string]string{large: "directory_read_error", bad: "directory_ingest_error"}, kinds)
 }
 
+func TestDirectoryReadFailureShowsPathOnce(t *testing.T) {
+	st, root := openTestStore(t)
+	filename := filepath.Join(root, "one.eml")
+	layout := rawDirectoryLayout{
+		sourceType: "eml",
+		discover: func(string) ([]directoryMailbox, error) {
+			return []directoryMailbox{{Path: root, Label: "Inbox", Files: []string{filename}}}, nil
+		},
+		read: func(string, int64) ([]byte, error) {
+			return nil, &os.PathError{Op: "open", Path: filename, Err: os.ErrPermission}
+		},
+	}
+	summary, err := importRawDirectory(t.Context(), st, root, EMLImportOptions{Identifier: "user@example.com"}, layout)
+	require.NoError(t, err)
+	assert.Equal(t, []string{filename + ": open: permission denied"}, summary.Failures)
+}
+
+func TestDirectoryFileKeyUsesLastMaildirFlagMarker(t *testing.T) {
+	path := filepath.Join("mail", "cur", "one:2,part:2,S")
+	assert.Equal(t, filepath.Join("mail", "one:2,part"), directoryFileKey("maildir", path))
+}
+
 func TestImportEMLPartialSummaryAfterFatalError(t *testing.T) {
 	for _, tc := range []struct {
 		name, trigger, want string

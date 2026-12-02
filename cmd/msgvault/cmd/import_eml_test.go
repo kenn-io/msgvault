@@ -132,6 +132,13 @@ func TestImportDirectoryCommandShowsFailures(t *testing.T) {
 	}
 }
 
+func TestImportDirectoryFailureOutputEscapesControls(t *testing.T) {
+	var output bytes.Buffer
+	printDirectoryFailures(&output, []string{"/mail/one\x1b[2J\nfile: failed"})
+	assert.NotContains(t, output.String(), "\x1b")
+	assert.NotContains(t, output.String(), "\nfile")
+}
+
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

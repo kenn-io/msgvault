@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 type importEMLFlags struct {
@@ -133,7 +134,7 @@ func printDirectoryFailures(out io.Writer, failures []string) {
 	}
 	_, _ = fmt.Fprintln(out, "Not imported:")
 	for _, failure := range failures {
-		_, _ = fmt.Fprintf(out, "  %s\n", failure)
+		_, _ = fmt.Fprintf(out, "  %s\n", textutil.SanitizeTerminal(failure))
 	}
 }
 

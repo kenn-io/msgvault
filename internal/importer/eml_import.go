@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/eml"
@@ -360,7 +359,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.MessagesProcessed++
 			raw, err := layout.read(filename, opts.MaxMessageBytes)
 			if err != nil {
-				failure := fmt.Sprintf("%s: %v", filename, err)
+				failure := directoryReadFailure(filename, err)
 				if recordErr := rememberFailure(filename, "fetch", "directory_read_error", failure); recordErr != nil {
 					failSync(recordErr.Error())
 					return nil, fmt.Errorf("record directory read failure: %w", recordErr)
@@ -492,6 +491,13 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	return finishRawDirectory(st, syncID, summary)
 }
 
+func directoryReadFailure(filename string, err error) string {
+	if pathErr, ok := err.(*os.PathError); ok && pathErr.Path == filename {
+		return fmt.Sprintf("%s: %s: %v", filename, pathErr.Op, pathErr.Err)
+	}
+	return fmt.Sprintf("%s: %v", filename, err)
+}
+
 func resolveMissingDirectoryFiles(root, format string, mailboxes []directoryMailbox, pending map[string][]store.SyncRunItem, record func(string, string, string, string, string) error) ([]string, error) {
 	discovered := make(map[string]bool)
 	for _, mailbox := range mailboxes {
@@ -536,7 +542,7 @@ func directoryFileKey(format, path string) string {
 	if base := filepath.Base(dir); base != "new" && base != "cur" {
 		return path
 	}
-	name, _, _ := strings.Cut(filepath.Base(path), ":2,")
+	name, _, _ := maildir.SplitInfo(filepath.Base(path))
 	return filepath.Join(filepath.Dir(dir), name)
 }
 
