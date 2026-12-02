@@ -170,8 +170,8 @@ available on a first import.
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
 
 msgvault identifies the backup's own account from its messages. It refuses the
-backup when that account has a different number than `--phone` or the backup
-does not record that account's number.
+backup when no messages identify that account, when it has a different number
+than `--phone`, or when the backup does not record that account's number.
 
 ### What is imported
 

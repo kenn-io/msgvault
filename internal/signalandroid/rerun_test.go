@@ -97,11 +97,13 @@ func TestImportVerifiesOwnerFromBackupEvidence(t *testing.T) {
 		{name: "full backup of another number", phone: "+15555550199", wantError: "--phone does not match"},
 		{name: "incoming-only backup of another number", phone: "+15555550199", changes: []string{dropOutgoing}, wantError: "--phone does not match", checkNoSource: true},
 		{name: "incoming-only backup with formatted owner number", phone: "+1 555 555 0100", changes: []string{dropOutgoing}, added: 5},
-		{name: "migrated incoming-only backup", phone: signalfixture.OwnPhone, layout: signalfixture.V185, changes: []string{dropOutgoing, `UPDATE message SET to_recipient_id = from_recipient_id WHERE thread_id IN (10, 12)`}, added: 5},
-		{name: "group-only backup", phone: signalfixture.OwnPhone, changes: []string{dropOutgoing, `DELETE FROM message WHERE thread_id <> 11`}, added: 1},
+		{name: "migrated incoming-only backup", phone: signalfixture.OwnPhone, layout: signalfixture.V185, changes: []string{dropOutgoing, `UPDATE message SET to_recipient_id = from_recipient_id WHERE thread_id IN (10, 12)`}, wantError: "cannot verify --phone", checkNoSource: true},
+		{name: "migrated incoming-only backup with contact phone", phone: signalfixture.AlicePhone, layout: signalfixture.V185, changes: []string{dropOutgoing, `UPDATE message SET to_recipient_id = from_recipient_id WHERE thread_id IN (10, 12)`}, wantError: "cannot verify --phone", checkNoSource: true},
+		{name: "group-only backup", phone: signalfixture.OwnPhone, changes: []string{dropOutgoing, `DELETE FROM message WHERE thread_id <> 11`}, wantError: "cannot verify --phone", checkNoSource: true},
+		{name: "group-only backup with contact phone", phone: signalfixture.AlicePhone, changes: []string{dropOutgoing, `DELETE FROM message WHERE thread_id <> 11`}, wantError: "cannot verify --phone", checkNoSource: true},
 		{name: "owner number not recorded", phone: signalfixture.OwnPhone, changes: []string{`UPDATE recipient SET e164 = NULL WHERE _id = 1`}, wantError: "cannot verify --phone"},
 		{name: "owner account ID not recorded", phone: signalfixture.OwnPhone, changes: []string{`UPDATE recipient SET aci = NULL WHERE _id = 1`}, added: 7},
-		{name: "owner absent from empty backup", phone: "+15555550199", changes: []string{`DELETE FROM message`}, wantError: "cannot find your Signal account for --phone", checkNoSource: true},
+		{name: "owner absent from empty backup", phone: "+15555550199", changes: []string{`DELETE FROM message`}, wantError: "cannot verify --phone", checkNoSource: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -375,6 +377,42 @@ func TestRerunAttachmentOrderKeepsOccurrences(t *testing.T) {
 	summary = runImport(t, st, dir, storage)
 	assert.Zero(summary.AttachmentsStored)
 	assert.Equal(3, countRows(t, st, `SELECT COUNT(*) FROM attachments`))
+}
+
+func TestRerunIdenticalAttachmentsWithMissingFilePreservesMetadata(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir,
+		`UPDATE attachment SET file_name = 'a.jpg', display_order = 0 WHERE _id = 500`,
+		`INSERT INTO attachment (_id, message_id, content_type, file_name, display_order) VALUES (504, 200, 'image/jpeg', 'b.jpg', 1)`)
+	fileA := filepath.Join(dir, "Attachment_500_-1.bin")
+	fileB := filepath.Join(dir, "Attachment_504_-1.bin")
+	require.NoError(os.WriteFile(fileB, []byte("photo bytes"), 0o600))
+	runImport(t, st, dir, storage)
+
+	var messageID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT DISTINCT message_id FROM attachments`).Scan(&messageID))
+	before, err := st.MessageMIMEAttachmentsContext(t.Context(), messageID)
+	require.NoError(err)
+	require.Len(before, 2)
+	assert.Equal([]string{"a.jpg", "b.jpg"}, []string{before[0].Filename, before[1].Filename})
+
+	// Missing the first identical file must not overwrite its metadata with the second's.
+	require.NoError(os.Remove(fileA))
+	runImport(t, st, dir, storage)
+	during, err := st.MessageMIMEAttachmentsContext(t.Context(), messageID)
+	require.NoError(err)
+	assert.Equal(before, during)
+
+	// Once both files are available again, metadata updates apply cleanly.
+	require.NoError(os.WriteFile(fileA, []byte("photo bytes"), 0o600))
+	changeFixture(t, dir, `UPDATE attachment SET file_name = 'b-renamed.jpg' WHERE _id = 504`)
+	runImport(t, st, dir, storage)
+	after, err := st.MessageMIMEAttachmentsContext(t.Context(), messageID)
+	require.NoError(err)
+	require.Len(after, 2)
+	assert.Equal([]string{"a.jpg", "b-renamed.jpg"}, []string{after[0].Filename, after[1].Filename})
 }
 
 func TestUnresolvedRepliesCountOnlyThisRun(t *testing.T) {

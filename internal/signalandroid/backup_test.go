@@ -249,7 +249,7 @@ func TestPhoneAppearsForArchivedSender(t *testing.T) {
 		wantPhone         bool
 	}{
 		{name: "phone learned after message expires", revision: []string{`DELETE FROM message WHERE _id = 200`, `UPDATE recipient SET e164 = '+15555550102' WHERE _id = 3`}, wantPhone: true},
-		{name: "historical sender absent from membership", initial: []string{`DELETE FROM message WHERE thread_id <> 11`, `DELETE FROM group_membership WHERE recipient_id = 3`}},
+		{name: "historical sender absent from membership", initial: []string{`DELETE FROM thread WHERE _id <> 11`, `DELETE FROM group_membership WHERE recipient_id = 3`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

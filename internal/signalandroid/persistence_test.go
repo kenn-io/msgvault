@@ -90,7 +90,7 @@ func TestCheckpointWriteFailureFailsImport(t *testing.T) {
 			st, dir := testutil.NewSQLiteTestStore(t), t.TempDir()
 			path := signalfixture.Write(t, dir, signalfixture.Current, 0)
 			if stage == "final" {
-				changeFixture(t, dir, `DELETE FROM reaction`, `DELETE FROM message`)
+				changeFixture(t, dir, `DELETE FROM reaction`, `DELETE FROM thread`)
 			}
 			wantError := "checkpoint failure"
 			trigger := `CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs WHEN NEW.messages_processed <= 1 BEGIN SELECT RAISE(ABORT, 'checkpoint failure'); END`
@@ -146,7 +146,7 @@ func TestRerunPreservesGroupRecipients(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			st, dir, storage := testutil.NewSQLiteTestStore(t), t.TempDir(), t.TempDir()
 			path := signalfixture.Write(t, dir, signalfixture.Current, 0)
-			changeFixture(t, dir, `DELETE FROM message WHERE _id <> 200`, `DELETE FROM reaction`)
+			changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`, `DELETE FROM message WHERE thread_id = 11 AND _id <> 200`, `DELETE FROM reaction`)
 			opts := DefaultOptions()
 			opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, storage
 			switch stage {

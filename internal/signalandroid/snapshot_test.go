@@ -115,7 +115,7 @@ func TestImportSnapshotReportsWriteFailures(t *testing.T) {
 			path := signalfixture.Write(t, dir, signalfixture.Current, 0)
 			readFailure := stage == "attachment-read" || stage == "mention-read"
 			if readFailure {
-				changeFixture(t, dir, `DELETE FROM message WHERE thread_id <> 11`, `INSERT INTO attachment (_id, message_id, content_type) VALUES (503, 200, 'text/x-signal-plain')`)
+				changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`, `INSERT INTO attachment (_id, message_id, content_type) VALUES (503, 200, 'text/x-signal-plain')`)
 				require.NoError(os.WriteFile(filepath.Join(dir, "Attachment_503_-1.bin"), []byte("Hi \uFFFC, look searchablesuffix"), 0o600))
 			}
 			if stage == "reactor-conflict" {

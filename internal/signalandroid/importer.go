@@ -187,8 +187,7 @@ func (imp *Importer) Import(ctx context.Context, dbPath string, opts ImportOptio
 // itself: the author of outgoing messages and the recipient of incoming
 // direct messages. --phone must match that row's number. A backup whose
 // owner cannot be determined, or whose owner has another number, is refused
-// before anything is written. Without message evidence, --phone identifies
-// the owner's recipient record.
+// before anything is written.
 func (r *run) resolveSelf(ctx context.Context) error {
 	evidence, err := ownerEvidence(ctx, r.db)
 	if err != nil {
@@ -206,14 +205,7 @@ func (r *run) resolveSelf(ctx context.Context) error {
 		}
 	}
 	if r.selfRecipientID < 0 {
-		for id, recipient := range r.recipients {
-			if recipient.GroupID == "" && recipient.E164 == r.opts.Phone && (r.selfRecipientID < 0 || id < r.selfRecipientID) {
-				r.selfRecipientID = id
-			}
-		}
-		if r.selfRecipientID < 0 {
-			return errors.New("cannot find your Signal account for --phone")
-		}
+		return errors.New("cannot verify --phone: the backup has no outgoing or direct incoming messages identifying its own account")
 	}
 	self := r.recipients[r.selfRecipientID]
 	if self.E164 == "" {
@@ -739,7 +731,7 @@ func (r *run) writeMessage(
 		return 0, err
 	}
 	prepared, mediaFound, mediaMissing := r.prepareAttachments(ctx, attachments)
-	writes, err := r.attachmentChanges(ctx, archivedID, prepared)
+	writes, err := r.attachmentChanges(ctx, archivedID, prepared, mediaMissing > 0)
 	if err != nil {
 		return 0, err
 	}
@@ -906,7 +898,9 @@ func (r *run) resolveReplies(ctx context.Context) error {
 }
 
 // attachmentChanges selects new source parts and changed metadata for persistence.
-func (r *run) attachmentChanges(ctx context.Context, archivedID int64, prepared []store.AttachmentWrite) ([]store.AttachmentWrite, error) {
+// When incomplete is true, metadata updates to already-archived parts are
+// deferred until all files on the message are available.
+func (r *run) attachmentChanges(ctx context.Context, archivedID int64, prepared []store.AttachmentWrite, incomplete bool) ([]store.AttachmentWrite, error) {
 	archived := make(map[string]store.AttachmentRef)
 	if archivedID != 0 {
 		refs, err := r.imp.store.MessageMIMEAttachmentsContext(ctx, archivedID)
@@ -919,9 +913,10 @@ func (r *run) attachmentChanges(ctx context.Context, archivedID int64, prepared 
 	}
 	var writes []store.AttachmentWrite
 	for _, a := range prepared {
-		if ref, ok := archived[a.SourcePartKey]; ok && ref.Filename == a.Filename && ref.MimeType == a.MIMEType &&
+		ref, ok := archived[a.SourcePartKey]
+		if ok && (incomplete || (ref.Filename == a.Filename && ref.MimeType == a.MIMEType &&
 			ref.Width == a.Width && ref.Height == a.Height && ref.MediaType == a.MediaType &&
-			ref.Role == a.Role && ref.RoleSource == a.RoleSource {
+			ref.Role == a.Role && ref.RoleSource == a.RoleSource)) {
 			continue
 		}
 		writes = append(writes, a)
