@@ -142,12 +142,14 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 }
 
 func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
 	st := metadataTrigramStore(t)
-	require.NoError(t, st.InitSchema())
+	require.NoError(st.InitSchema())
 	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE recipients_metadata_fts`)
-	require.NoError(t, err)
-	require.NoError(t, st.InitSchema())
-	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
+	require.NoError(err)
+	require.NoError(st.InitSchema())
+	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 }
 
 func metadataTrigramVersionOne(t *testing.T, st *Store) {
