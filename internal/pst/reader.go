@@ -119,7 +119,7 @@ type AttachmentEntry struct {
 	Filename  string
 	MIMEType  string
 	ContentID string
-	Size      int32
+	Size      int64
 	Content   []byte
 }
 
@@ -292,9 +292,9 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 			filename = att.GetAttachFilename()
 		}
 
-		size := int64(att.GetAttachSize())
+		size := int64(uint32(att.GetAttachSize())) // PST stores this size as an unsigned 32-bit value.
 		if maxBytes > 0 && size > 0 && totalBytes+size > maxBytes {
-			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size)})
+			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: size})
 			continue
 		}
 
@@ -313,10 +313,10 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		written, err := att.WriteTo(w)
 		if err != nil {
 			if errors.Is(err, errAttachmentTooLarge) {
-				omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size)})
+				omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: size})
 				continue
 			}
-			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size), Error: err})
+			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: size, Error: err})
 			continue
 		}
 		totalBytes += written
@@ -325,7 +325,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 			Filename:  filename,
 			MIMEType:  mimeType,
 			ContentID: att.GetAttachContentId(),
-			Size:      att.GetAttachSize(),
+			Size:      size,
 			Content:   buf.Bytes(),
 		})
 	}
