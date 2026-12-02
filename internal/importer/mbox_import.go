@@ -587,6 +587,7 @@ func ImportMbox(
 		}
 		return summary, nil
 	}
+
 	finalMsg := fmt.Sprintf("offset:%d", r.Offset())
 	if cp.ErrorsCount > 0 {
 		finalMsg = fmt.Sprintf("offset:%d errors:%d", r.Offset(), cp.ErrorsCount)
