@@ -436,7 +436,7 @@ func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 		if restart.port != 0 {
 			args = append(args, "--port", strconv.Itoa(restart.port))
 		}
-		return reexecServe(ctx, args, os.Environ())
+		return reexecServe(ctx, args, withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone))
 	}
 	return err
 }

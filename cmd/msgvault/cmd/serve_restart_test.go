@@ -19,6 +19,7 @@ import (
 )
 
 func TestRestartArgumentsPreserveFlags(t *testing.T) {
+	t.Setenv(daemonStartupCacheBuildEnv, string(startupCacheBuildIntentFull))
 	originalArgs := os.Args
 	originalReexec := reexecServe
 	t.Cleanup(func() { os.Args = originalArgs; reexecServe = originalReexec })
@@ -34,8 +35,8 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			os.Args = append([]string(nil), tc.args...)
-			var got []string
-			reexecServe = func(_ context.Context, args, _ []string) error { got = args; return nil }
+			var got, gotEnv []string
+			reexecServe = func(_ context.Context, args, env []string) error { got, gotEnv = args, env; return nil }
 			root := &cobra.Command{Use: "probe", RunE: func(command *cobra.Command, _ []string) error {
 				invocationFromCommand(command).restart.Store(&restartError{port: tc.port})
 				return nil
@@ -43,6 +44,7 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 			root.SetArgs([]string{})
 			require.NoError(t, executeAndRestart(t.Context(), root))
 			assert.Equal(t, tc.want, got)
+			assert.False(t, containsEnvKey(gotEnv, daemonStartupCacheBuildEnv))
 			assert.Equal(t, tc.args, os.Args)
 			serve := &cobra.Command{Use: "serve"}
 			addServeConfigFlags(serve)
@@ -52,6 +54,15 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 			assert.Equal(t, 4321, port)
 		})
 	}
+}
+
+func containsEnvKey(env []string, key string) bool {
+	for _, entry := range env {
+		if strings.HasPrefix(entry, key+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestServeRestartValidatesAndReexecutes(t *testing.T) {
