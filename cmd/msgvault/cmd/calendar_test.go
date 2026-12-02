@@ -183,13 +183,13 @@ func TestCalendarAddOAuthAppDecisionInheritsStoredBinding(t *testing.T) {
 	require := require.New(t)
 
 	st := newCalendarDecisionStore(t)
-	src, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.com/primary")
+	src, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.example/primary")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncConfig(t.Context(), src.ID,
-		`{"account_email":"user@acme.com","calendar_id":"primary"}`))
+		`{"account_email":"user@acme.example","calendar_id":"primary"}`))
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), src.ID, sql.NullString{String: "acme", Valid: true}))
 
-	decision, err := calendarAddOAuthAppDecision(t.Context(), st, "user@acme.com", "", false)
+	decision, err := calendarAddOAuthAppDecision(t.Context(), st, "user@acme.example", "", false)
 	require.NoError(err)
 
 	assert.Equal("acme", decision.OAuthApp)
@@ -219,15 +219,15 @@ func TestCalendarAddOAuthAppDecisionKeepsCalendarDefaultOverGmailBinding(t *test
 	require := require.New(t)
 
 	st := newCalendarDecisionStore(t)
-	gmailSrc, err := st.GetOrCreateSource(sourceTypeGmail, "User@Acme.com")
+	gmailSrc, err := st.GetOrCreateSource(sourceTypeGmail, "User@Acme.example")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), gmailSrc.ID, sql.NullString{String: "acme", Valid: true}))
-	calendarSrc, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.com/primary")
+	calendarSrc, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.example/primary")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncConfig(t.Context(), calendarSrc.ID,
-		`{"account_email":"user@acme.com","calendar_id":"primary"}`))
+		`{"account_email":"user@acme.example","calendar_id":"primary"}`))
 
-	decision, err := calendarAddOAuthAppDecision(t.Context(), st, "user@acme.com", "", false)
+	decision, err := calendarAddOAuthAppDecision(t.Context(), st, "user@acme.example", "", false)
 	require.NoError(err)
 
 	assert.Empty(decision.OAuthApp)
@@ -281,13 +281,13 @@ func TestCalendarAddOAuthAppDecisionDetectsExplicitRebind(t *testing.T) {
 	require := require.New(t)
 
 	st := newCalendarDecisionStore(t)
-	src, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.com/primary")
+	src, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.example/primary")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncConfig(t.Context(), src.ID,
-		`{"account_email":"user@acme.com","calendar_id":"primary"}`))
+		`{"account_email":"user@acme.example","calendar_id":"primary"}`))
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), src.ID, sql.NullString{String: "old-app", Valid: true}))
 
-	decision, err := calendarAddOAuthAppDecision(t.Context(), st, "user@acme.com", "new-app", true)
+	decision, err := calendarAddOAuthAppDecision(t.Context(), st, "user@acme.example", "new-app", true)
 	require.NoError(err)
 
 	assert.Equal("new-app", decision.OAuthApp)
@@ -304,7 +304,7 @@ func TestCalendarSyncOAuthAppDecisionRespectsExplicitDefault(t *testing.T) {
 		{OAuthApp: sql.NullString{String: "old-app", Valid: true}},
 	}
 
-	decision, err := calendarSyncOAuthAppDecision(t.Context(), st, "user@acme.com", existing, "", true)
+	decision, err := calendarSyncOAuthAppDecision(t.Context(), st, "user@acme.example", existing, "", true)
 	require.NoError(err)
 
 	assert.Empty(decision.OAuthApp)
@@ -332,17 +332,17 @@ func TestCalendarSyncOAuthAppDecisionKeepsCalendarDefaultOverGmailBinding(t *tes
 	require := require.New(t)
 
 	st := newCalendarDecisionStore(t)
-	gmailSrc, err := st.GetOrCreateSource(sourceTypeGmail, "User@Acme.com")
+	gmailSrc, err := st.GetOrCreateSource(sourceTypeGmail, "User@Acme.example")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceOAuthApp(t.Context(), gmailSrc.ID, sql.NullString{String: "acme", Valid: true}))
-	calendarSrc, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.com/primary")
+	calendarSrc, err := st.GetOrCreateSource(sourceTypeCalendar, "user@acme.example/primary")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncConfig(t.Context(), calendarSrc.ID,
-		`{"account_email":"user@acme.com","calendar_id":"primary"}`))
-	existing, err := st.GetSourcesByTypeAndAccount(sourceTypeCalendar, "user@acme.com")
+		`{"account_email":"user@acme.example","calendar_id":"primary"}`))
+	existing, err := st.GetSourcesByTypeAndAccount(sourceTypeCalendar, "user@acme.example")
 	require.NoError(err)
 
-	decision, err := calendarSyncOAuthAppDecision(t.Context(), st, "user@acme.com", existing, "", false)
+	decision, err := calendarSyncOAuthAppDecision(t.Context(), st, "user@acme.example", existing, "", false)
 	require.NoError(err)
 
 	assert.Empty(decision.OAuthApp)

@@ -110,7 +110,7 @@ func writeOAuthError(w http.ResponseWriter, code string) {
 func TestManager_Authorize_DeviceCode(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
+	idToken := makeIDToken(t, map[string]any{"email": "user@company.example", "tid": "org-tid"})
 	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
 
 	m := NewManager("test-client", "my-tenant", "", t.TempDir(), slog.Default())
@@ -118,18 +118,18 @@ func TestManager_Authorize_DeviceCode(t *testing.T) {
 	m.verifyIDTokenFn = testVerifyFn
 	m.UseDeviceCode()
 
-	require.NoError(m.Authorize(t.Context(), "user@company.com"))
+	require.NoError(m.Authorize(t.Context(), "user@company.example"))
 
-	want := strings.Join(scopesForEmail("user@company.com"), " ")
+	want := strings.Join(scopesForEmail("user@company.example"), " ")
 	assert.Equal([]string{"my-tenant"}, srv.tenants)
 	assert.Equal([]string{want}, srv.grantedScopes)
 
-	tf, err := m.loadTokenFile("user@company.com")
+	tf, err := m.loadTokenFile("user@company.example")
 	require.NoError(err)
 	assert.Equal("access-device-a", tf.AccessToken)
 	assert.Equal("refresh-device-a", tf.RefreshToken)
 	assert.Equal("org-tid", tf.TenantID)
-	assert.Equal(scopesForEmail("user@company.com"), tf.Scopes)
+	assert.Equal(scopesForEmail("user@company.example"), tf.Scopes)
 }
 
 func TestManager_Authorize_DeviceCodeCorrectsPersonalScope(t *testing.T) {
@@ -160,7 +160,7 @@ func TestManager_Authorize_DeviceCodeCorrectsPersonalScope(t *testing.T) {
 func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
+	idToken := makeIDToken(t, map[string]any{"email": "user@company.example", "tid": "org-tid"})
 	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
 
 	m := NewGraphManager("test-client", "common", "", t.TempDir(), slog.Default())
@@ -168,11 +168,11 @@ func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 	m.verifyIDTokenFn = testVerifyFn
 	m.UseDeviceCode()
 
-	require.NoError(m.Authorize(t.Context(), "user@company.com"))
+	require.NoError(m.Authorize(t.Context(), "user@company.example"))
 
 	assert.Equal([]string{strings.Join(GraphScopes(), " ")}, srv.grantedScopes)
 
-	tf, err := m.loadTokenFile("user@company.com")
+	tf, err := m.loadTokenFile("user@company.example")
 	require.NoError(err)
 	assert.Equal("access-device-a", tf.AccessToken)
 	assert.Equal("org-tid", tf.TenantID)

@@ -3899,7 +3899,7 @@ func TestFindSimilarMessages_NoGenerations(t *testing.T) {
 func TestSearchByDomains(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchResults: []query.MessageSummary{
-			testutil.NewMessageSummary(1).WithSubject("From Acme").WithFromEmail("alice@acme.com").Build(),
+			testutil.NewMessageSummary(1).WithSubject("From Acme").WithFromEmail("alice@acme.example").Build(),
 			testutil.NewMessageSummary(2).WithSubject("To Acme").WithFromEmail("bob@example.com").Build(),
 		},
 	}
@@ -3907,13 +3907,13 @@ func TestSearchByDomains(t *testing.T) {
 
 	t.Run("valid domains", func(t *testing.T) {
 		response := runTool[dataResponse[query.MessageSummary]](t, "search_by_domains", h.searchByDomains,
-			map[string]any{"domains": "acme.com,example.com"})
+			map[string]any{"domains": "acme.example,example.com"})
 		assert.Len(t, response.Data, 2, "msgs")
 	})
 
 	t.Run("domains with whitespace", func(t *testing.T) {
 		response := runTool[dataResponse[query.MessageSummary]](t, "search_by_domains", h.searchByDomains,
-			map[string]any{"domains": " acme.com , example.com "})
+			map[string]any{"domains": " acme.example , example.com "})
 		assert.Len(t, response.Data, 2, "msgs")
 	})
 
@@ -3954,7 +3954,7 @@ func TestSearchByDomains(t *testing.T) {
 
 		response := runTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains,
 			map[string]any{
-				"domains": "acme.com,globex.com",
+				"domains": "acme.example,globex.com",
 				"limit":   float64(1),
 				"offset":  float64(10),
 				"after":   "2024-01-01",
@@ -3964,7 +3964,7 @@ func TestSearchByDomains(t *testing.T) {
 		assert.Equal(1, response.Returned, "returned")
 		assert.Equal(10, response.Offset, "offset echoed")
 		assert.True(response.HasMore, "the engine's has_more is reported as is")
-		assert.Equal([]string{"acme.com", "globex.com"}, capturedDomains, "domains")
+		assert.Equal([]string{"acme.example", "globex.com"}, capturedDomains, "domains")
 		assert.Equal(1, capturedLimit, "limit")
 		assert.Equal(10, capturedOffset, "offset")
 	})
@@ -3982,7 +3982,7 @@ func TestSearchByDomains(t *testing.T) {
 		h := newTestHandlers(eng)
 
 		runTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains,
-			map[string]any{"domains": "acme.com"})
+			map[string]any{"domains": "acme.example"})
 		assert.Equal(t, 1, calls, "one engine call per page")
 		assert.Equal(t, 100, capturedLimit, "default limit")
 		assert.Equal(t, 0, capturedOffset, "default offset")
