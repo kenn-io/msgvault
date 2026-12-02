@@ -92,12 +92,21 @@ func TestShutdownReportsActiveHTTPHandler(t *testing.T) {
 		}
 	}()
 	<-started
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	err = srv.Shutdown(ctx)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	close(release)
 	<-done
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+type expiredOnCancelContext struct{ context.Context }
+
+func (c expiredOnCancelContext) Err() error {
+	if c.Context.Err() != nil {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func TestShutdownWaitsForHandlerAfterClosingConnection(t *testing.T) {
@@ -123,11 +132,12 @@ func TestShutdownWaitsForHandlerAfterClosingConnection(t *testing.T) {
 		}
 	}()
 	<-started
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	httpServer.Config.RegisterOnShutdown(cancel)
 	drainCtx, drainCancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer drainCancel()
-	err = srv.ShutdownWithDrain(ctx, drainCtx)
+	err = srv.ShutdownWithDrain(expiredOnCancelContext{ctx}, drainCtx)
 	require.NoError(t, err)
 	select {
 	case <-exited:

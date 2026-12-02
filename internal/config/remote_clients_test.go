@@ -176,7 +176,7 @@ api_key_file = "missing-key"
 	cfg, err := Load("", home)
 	require.NoError(t, err)
 	require.NoError(t, cfg.ValidateServerKey())
-	assert.ErrorContains(t, cfg.ValidateRemoteClientKeys(), "credential file")
+	require.ErrorContains(t, cfg.ValidateRemoteClientKeys(), "credential file")
 	assert.NoFileExists(t, cfg.ServerKeyFilePath())
 	require.NoError(t, fileutil.SecureWriteFile(filepath.Join(home, "missing-key"), []byte("reader-key"), 0o600))
 	assert.NoError(t, cfg.ValidateRemoteClientKeys())
