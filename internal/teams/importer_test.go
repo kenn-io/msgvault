@@ -3829,11 +3829,16 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		failRoot    bool
 		failPrime   bool
 		deletedRoot bool
+		primeOnly   bool
 	}{
 		{name: "complete"},
 		{name: "reply refused", refuseReply: true},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true},
 		{name: "deleted root and reply refused without link", refuseReply: true, noLink: true, deletedRoot: true},
+		{name: "root only in prime", primeOnly: true},
+		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true},
+		{name: "root only in prime without link", primeOnly: true, noLink: true},
+		{name: "root only in prime and reply refused without link", primeOnly: true, refuseReply: true, noLink: true},
 		{name: "no saved link", refuseReply: true, noLink: true},
 		{name: "deletion write fails", failMark: true},
 		{name: "root refused", failRoot: true},
@@ -3876,6 +3881,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					if tc.failMark && stage == 1 && channel == "A" {
 						messages = `{"id":"c2","deletedDateTime":"2025-02-02T00:00:00Z"}`
 					}
+					if tc.primeOnly && stage == 1 && channel == "A" {
+						messages = `{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"one"}}`
+					}
 					_, _ = w.Write([]byte(`{"value":[` + messages + `],"@odata.deltaLink":"` + serverURL + link + `"}`))
 				case strings.HasSuffix(r.URL.Path, "/replies"):
 					if stage == 0 && tc.noLink && strings.Contains(r.URL.Path, "/c2/replies") {
@@ -3904,6 +3912,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						message = `{"id":"other","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"other"}}`
 					} else if stage == 0 {
 						message += `,{"id":"c2","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"two"}}`
+					}
+					if tc.primeOnly && stage == 1 && strings.Contains(r.URL.Path, "chanA") {
+						message = ""
 					}
 					_, _ = w.Write([]byte(`{"value":[` + message + `]}`))
 				case strings.HasSuffix(r.URL.Path, "/members"):
@@ -3964,7 +3975,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime {
 				link = "/deltaA"
 			}
-			if tc.noLink {
+			if tc.noLink && (tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime) {
 				link = ""
 			}
 			if link != "" {
