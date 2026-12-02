@@ -6389,9 +6389,16 @@ references. Without `--label`, `gc` purges every source-deleted message. Active
 messages and messages hidden only by deduplication remain. This command never
 contacts providers and does not run on PostgreSQL.
 
+Purge only source-deleted messages labeled Spam:
+
+```bash
+msgvault gc --label SPAM
+```
+
+Purge every source-deleted message in the archive:
+
 ```bash
 msgvault gc
-msgvault gc --label SPAM
 ```
 
 | Flag | Default | Description |
