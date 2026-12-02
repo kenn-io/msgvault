@@ -14,8 +14,8 @@ import (
 )
 
 func messageClass(format string, sent time.Time, sender, body string, attachments []string) string {
-	if format != "html" {
-		return fmt.Sprint(sent.UnixMilli())
+	if format != formatHTML {
+		return strconv.FormatInt(sent.UnixMilli(), 10)
 	}
 	return fmt.Sprintf("%d %q %q %q", sent.Truncate(time.Minute).Unix(), sender, stripReactionSuffix(body), attachments)
 }
@@ -31,6 +31,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	if err != nil {
 		return nil, fmt.Errorf("query stored messages: %w", err)
 	}
+	defer func() { _ = rows.Close() }()
 	type oldMessage struct {
 		id                     int64
 		key, sender            string
@@ -56,7 +57,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 		n, err := strconv.Atoi(suffix)
 		if err != nil || n < 0 || strconv.Itoa(n) != suffix {
 			class := messageClass(thread.Format, sent.Time, "", "", nil)
-			if thread.Format == "html" || !strings.HasPrefix(suffix, fmt.Sprintf("v1-%x-", sha256.Sum256([]byte(class)))) {
+			if thread.Format == formatHTML || !strings.HasPrefix(suffix, fmt.Sprintf("v1-%x-", sha256.Sum256([]byte(class)))) {
 				continue
 			}
 			n = -1
@@ -86,7 +87,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	classes := make(map[string][]string)
 	groups := make(map[string][]keyReactionEntry)
 	for _, m := range old {
-		if thread.Format != "html" {
+		if thread.Format != formatHTML {
 			class := messageClass(thread.Format, m.sent, "", "", nil)
 			groups[class] = append(groups[class], keyReactionEntry{id: m.id, key: m.key, reactions: m.reactions})
 		}
@@ -94,7 +95,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 			continue
 		}
 		body := ""
-		if thread.Format == "html" {
+		if thread.Format == formatHTML {
 			body, err = st.GetMessageBodyText(ctx, m.id)
 			if err != nil {
 				return nil, fmt.Errorf("read stored message body: %w", err)
@@ -119,7 +120,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 			keys[i] = fmt.Sprintf("%s__%sv1-%x-%d", threadKey, prefix, sha256.Sum256([]byte(class)), n)
 		}
 	}
-	if thread.Format != "html" {
+	if thread.Format != formatHTML {
 		if err := matchReactionGroups(ctx, st, threadKey, prefix, thread, keys, groups); err != nil {
 			return nil, err
 		}
