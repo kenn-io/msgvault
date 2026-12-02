@@ -1176,6 +1176,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
 				return err
 			}
+			if fresh.Activity.Schedule != "" {
+				if err := scheduler.ValidateCronExpr(fresh.Activity.Schedule); err != nil {
+					return err
+				}
+			}
 			if fresh.People.Sweep.Enabled {
 				if err := scheduler.ValidateCronExpr(fresh.People.Sweep.Schedule); err != nil {
 					return err
@@ -1192,6 +1197,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 				}
 			}
 			if fresh.People.Enrichment.Enabled {
+				if err := scheduler.ValidateCronExpr(fresh.People.Enrichment.Schedule); err != nil {
+					return err
+				}
 				hasher, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv)
 				if err != nil {
 					return err

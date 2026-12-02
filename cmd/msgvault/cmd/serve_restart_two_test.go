@@ -168,6 +168,8 @@ func TestServeRestartRejectsInvalidConfig(t *testing.T) {
 		{"server key", "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", "server API key", ""},
 		{"log level", "[analytics]", "[log]\nlevel = 'loud'\n[analytics]", "invalid log level", ""},
 		{"sweep", "[people.sweep]\nenabled = false", invalidSweep, "invalid cron expression", ""},
+		{"activity", "[analytics]", "[activity]\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
+		{"enrichment schedule", "[analytics]", strings.Replace(invalidEnrichment, "enabled = true", "enabled = true\nschedule = '0 2 * * ,'", 1) + "\n[analytics]", "invalid cron expression", "01234567890123456789012345678901"},
 		{"vector", "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", "without vector support", ""},
 		{"default CardDAV", "[analytics]", "[carddav]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
 		{"named CardDAV", "[analytics]", "[carddav_connections.work]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
