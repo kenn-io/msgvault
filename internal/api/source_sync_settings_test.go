@@ -188,3 +188,33 @@ func TestSourceSyncSettingsUsesUniqueDisplayName(t *testing.T) {
 	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
 	assert.Equal(t, http.StatusOK, get.Code, get.Body.String())
 }
+
+func TestSourceSyncSettingsIgnoresImportedSourcesWithSameIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial string
+	}{
+		{"existing schedule", "[[accounts]]\nemail = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"},
+		{"new schedule", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+			require.NoError(t, err)
+			_, err = st.GetOrCreateSourceContext(t.Context(), "mbox", source.Identifier)
+			require.NoError(t, err)
+			srv, path := newSettingsTestServer(t, tc.initial)
+			srv.store = st
+			route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+			get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+			put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
+			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+			saved, err := config.Load(path, "")
+			require.NoError(t, err)
+			require.Len(t, saved.Accounts, 1)
+			assert.Equal(t, source.Identifier, saved.Accounts[0].Email)
+			assert.Equal(t, "0 3 * * *", saved.Accounts[0].Schedule)
+			assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
+		})
+	}
+}

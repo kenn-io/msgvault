@@ -35,6 +35,15 @@ type mailSyncStore interface {
 	GetSourcesByIdentifierOrDisplayNameContext(context.Context, string) ([]*store.Source, error)
 }
 
+func isMailSyncSource(sourceType string) bool {
+	switch sourceType {
+	case "", sourceTypeGmail, "imap", "msmail":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
 	for _, spec := range []struct{ id, method string }{{"getSourceSyncSettings", http.MethodGet}, {"putSourceSyncSettings", http.MethodPut}} {
 		op := rawAPIV1Operation(spec.id, spec.method, sourceSyncSettingsRoute, "Read or update mail account sync settings")
@@ -72,7 +81,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, "internal_error", "Failed to retrieve source")
 		return
 	}
-	if source.SourceType != "" && source.SourceType != "gmail" && source.SourceType != "imap" && source.SourceType != "msmail" {
+	if !isMailSyncSource(source.SourceType) {
 		writeError(w, 400, "source_not_mail", "Source is not a mail account")
 		return
 	}
@@ -112,7 +121,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		contains := false
 		active := 0
 		for _, match := range matches {
-			if match.MergedIntoSourceID != 0 {
+			if match.MergedIntoSourceID != 0 || !isMailSyncSource(match.SourceType) {
 				continue
 			}
 			active++
@@ -152,7 +161,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 				}
 				active, selected := 0, false
 				for _, match := range matches {
-					if match.MergedIntoSourceID == 0 {
+					if match.MergedIntoSourceID == 0 && isMailSyncSource(match.SourceType) {
 						active++
 						selected = selected || match.ID == source.ID
 					}
