@@ -184,7 +184,7 @@ func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
 		}
 		markText(feed.Items[i], customDescriptionIsText)
 		parsed := feed.Items[i]
-		if parsed != nil && strings.TrimSpace(parsed.GUID) != "" && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
+		if strings.TrimSpace(parsed.GUID) != "" && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
 			if body, _ := itemBody(parsed); body == "" {
 				parsed.Link = strings.ReplaceAll(item.ExternalURL, "\x00", "")
 			}
