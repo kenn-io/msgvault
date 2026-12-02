@@ -191,12 +191,10 @@
     {#if kind.id === 'microsoft' && status && new URL(status.microsoft_redirect_uri).protocol === 'https:'}
       <p>Msgvault uses a self-signed certificate for its local return address. If your browser warns about that address, choose Advanced and continue.</p>
     {/if}
-    {#if !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)}
-      <div class="forward">
-        <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
-        <CommandLine command={`ssh -L ${signInForward} user@server`} />
-      </div>
-    {/if}
+    <div class="forward">
+      <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
+      <CommandLine command={`ssh -L ${signInForward} user@server`} />
+    </div>
     {#if urls.length}<a href={urls[urls.length - 1]} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
     <div><Button label="Start over" onclick={startOver} /></div>
   {:else if stage === 'adding'}<p role="status">Adding {account}…</p>
@@ -226,7 +224,7 @@
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
-  p[role='alert'] { color: var(--status-error-ink); }
+  p[role='alert'] { color: var(--status-error-ink); white-space: pre-wrap; }
   a { justify-self: start; color: var(--link-ink); font-size: var(--type-meta-size); line-height: var(--type-meta-line); text-decoration: none; }
   a:hover { text-decoration: underline; }
   @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }

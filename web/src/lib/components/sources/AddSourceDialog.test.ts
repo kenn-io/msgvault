@@ -188,6 +188,22 @@ it('handles a registration error for imap', async () => {
   expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
 });
 
+it('shows the full Gmail registration diagnostic', async () => {
+  const fake = daemon({ googleClient: true });
+  const diagnostic = 'reader@example.com and r.eader@example.com hold stored tokens for the same Google account\nRevoke access and re-add the account.\nCalendar and Drive need separate authorization.';
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (new URL(request.url).pathname === '/api/v1/cli/run') return new Response(`${JSON.stringify({ type: 'stderr', data: `Error: ${diagnostic}\n` })}\n${JSON.stringify({ type: 'error', error: 'exit status 1' })}\n`);
+    return fake.client.fetch(input);
+  });
+  open('gmail', { ...fake, client });
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  fake.send({ type: 'complete' });
+  expect((await screen.findByRole('alert')).textContent).toBe(diagnostic);
+});
+
 it('retries registration after the mailbox was saved but setup failed', async () => {
   const fake = daemon({ googleClient: true });
   let registrations = 0, refreshed = 0;
@@ -316,6 +332,14 @@ it.each([
   } finally {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
   }
+});
+
+it.each(['gmail', 'microsoft'])('shows forwarding through localhost for %s', async provider => {
+  const fake = daemon({ googleClient: true, microsoftClient: true });
+  open(provider, fake);
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
+  expect(await screen.findByRole('button', { name: 'Copy ssh -L 8089:localhost:8089 user@server' })).toBeDefined();
 });
 
 it('adds a Workspace mailbox', async () => {

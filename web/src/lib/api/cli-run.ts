@@ -25,7 +25,8 @@ export function requireCompletedCLIRun(stream: string, label = 'Command'): strin
       event.type === 'failed' ||
       (event.type === 'complete' && typeof event.error === 'string' && event.error)
     ) {
-      const detail = stderr.split('\n').find(line => line.startsWith('Error:'))?.slice(6).trim();
+      const errorStart = stderr.search(/^Error:/m);
+      const detail = errorStart < 0 ? stderr.trim() : stderr.slice(errorStart + 6).trim();
       throw new Error(detail || (typeof event.error === 'string' && event.error ? event.error : `${label} failed`));
     }
     if (event.type === 'complete') completed = true;
