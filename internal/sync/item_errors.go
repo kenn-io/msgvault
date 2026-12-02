@@ -2,10 +2,12 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -156,7 +158,7 @@ func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64
 		return nil, fmt.Errorf("list unresolved acquisition errors: %w", err)
 	}
 
-	counts, err := s.store.FetchFailureStreaks(ctx, sourceID, items, gmailFetchAttemptLimit)
+	counts, err := s.store.FetchFailureStreaks(ctx, sourceID, items, gmailFetchAttemptLimit, sameGmailFailure)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +190,35 @@ func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64
 type fetchStreak struct {
 	message string
 	count   int
+}
+
+func gmailFailureReason(message string) string {
+	start := strings.IndexByte(message, '{')
+	if start >= 0 {
+		var body struct {
+			Error struct {
+				Errors []struct {
+					Reason string `json:"reason"`
+				} `json:"errors"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(message[start:]), &body) == nil && len(body.Error.Errors) > 0 && body.Error.Errors[0].Reason != "" {
+			return body.Error.Errors[0].Reason
+		}
+	}
+	return message
+}
+
+func sameGmailFailure(a, b string) bool {
+	return gmailFailureReason(a) == gmailFailureReason(b)
+}
+
+func recoverableGmailQuota(message string) bool {
+	switch strings.ToLower(gmailFailureReason(message)) {
+	case "dailylimitexceeded", "ratelimitexceeded", "userratelimitexceeded", "quotaexceeded":
+		return true
+	}
+	return false
 }
 
 // initAcquisitionReplay snapshots earlier failures for this run.
@@ -291,8 +322,8 @@ func (s *Syncer) recordAcquisitionFailure(syncID int64, sourceMessageID, phase, 
 	var statusErr *gmail.StatusError
 	if phase == syncItemPhaseFetch && kind == syncItemKindFetchError {
 		streak := s.fetchStreaks[sourceMessageID]
-		if errors.As(acquisitionErr, &statusErr) && statusErr.StatusCode >= 400 && statusErr.StatusCode < 500 && statusErr.StatusCode != http.StatusUnauthorized && !gmail.IsInsufficientScopeError(acquisitionErr.Error()) {
-			if streak.message != acquisitionErr.Error() {
+		if errors.As(acquisitionErr, &statusErr) && statusErr.StatusCode >= 400 && statusErr.StatusCode < 500 && statusErr.StatusCode != http.StatusUnauthorized && statusErr.StatusCode != http.StatusTooManyRequests && !gmail.IsInsufficientScopeError(acquisitionErr.Error()) && !recoverableGmailQuota(acquisitionErr.Error()) {
+			if !sameGmailFailure(streak.message, acquisitionErr.Error()) {
 				streak = fetchStreak{message: acquisitionErr.Error()}
 			}
 			streak.count++

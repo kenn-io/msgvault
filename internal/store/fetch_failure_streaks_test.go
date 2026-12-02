@@ -20,14 +20,15 @@ func TestFetchFailureStreaks(t *testing.T) {
 	item.ErrorMessage = "changed"
 	require.NoError(t, st.RecordSyncRunItem(item))
 	require.NoError(t, st.RecordSyncRunItem(item))
-	counts, err := st.FetchFailureStreaks(t.Context(), source.ID, []store.SyncRunItem{item}, 5)
+	same := func(a, b string) bool { return a == b }
+	counts, err := st.FetchFailureStreaks(t.Context(), source.ID, []store.SyncRunItem{item}, 5, same)
 	require.NoError(t, err)
 	assert.Equal(t, 2, counts["message"])
 	resolved := item
 	resolved.Status, resolved.ErrorKind = "resolved", "acquired"
 	require.NoError(t, st.RecordSyncRunItem(resolved))
 	require.NoError(t, st.RecordSyncRunItem(item))
-	counts, err = st.FetchFailureStreaks(t.Context(), source.ID, []store.SyncRunItem{item}, 5)
+	counts, err = st.FetchFailureStreaks(t.Context(), source.ID, []store.SyncRunItem{item}, 5, same)
 	require.NoError(t, err)
 	assert.Equal(t, 1, counts["message"])
 
@@ -39,7 +40,7 @@ func TestFetchFailureStreaks(t *testing.T) {
 	for range 5 {
 		require.NoError(t, st.RecordSyncRunItem(item))
 	}
-	counts, err = st.FetchFailureStreaks(t.Context(), source.ID, []store.SyncRunItem{item}, 5)
+	counts, err = st.FetchFailureStreaks(t.Context(), source.ID, []store.SyncRunItem{item}, 5, same)
 	require.NoError(t, err)
 	assert.Equal(t, 5, counts["message"])
 }
