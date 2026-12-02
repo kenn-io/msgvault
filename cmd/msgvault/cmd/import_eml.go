@@ -93,6 +93,7 @@ duplicate messages receive every mailbox label where they appear.`,
 			_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
 			_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
 				summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.Errors)
+			printDirectoryFailures(out, summary.Failures)
 			if summary.WasResumed {
 				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
 			}
@@ -123,6 +124,16 @@ Example:
 	cmd.Flags().BoolVar(&flags.noAttachments, "no-attachments", false, "Do not write attachment files")
 	cmd.Flags().BoolVar(&flags.noDefaultIdentity, "no-default-identity", false, "Do not confirm the identifier as the source's default identity")
 	return cmd
+}
+
+func printDirectoryFailures(out io.Writer, failures []string) {
+	if len(failures) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(out, "Not imported:")
+	for _, failure := range failures {
+		_, _ = fmt.Fprintf(out, "  %s\n", failure)
+	}
 }
 
 func runEMLPostImportMigrations(
