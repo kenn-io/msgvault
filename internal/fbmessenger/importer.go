@@ -637,17 +637,27 @@ func writeThreadToStore(
 			logger.Warn("fbmessenger: upsert body", "err", err)
 		}
 
-		// Raw bytes — store once per thread (first message only) to avoid bloat.
-		storeRaw := mi == 0 && len(thread.RawBytes) > 0
-		if storeRaw {
-			if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT NOT EXISTS (SELECT 1 FROM message_raw r JOIN messages m ON m.id = r.message_id
-				WHERE m.source_id = ? AND m.conversation_id = ? AND (r.raw_format = ? OR r.message_id = ?))`), sourceID, convID, rawFormat, messageID).Scan(&storeRaw); err != nil {
-				return fmt.Errorf("check stored raw export: %w", err)
+		// Keep one copy per thread and format, updating it with the latest export.
+		if mi == 0 && len(thread.RawBytes) > 0 {
+			rawMessageID := messageID
+			err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT r.message_id FROM message_raw r JOIN messages m ON m.id = r.message_id
+				WHERE m.source_id = ? AND m.conversation_id = ? AND r.raw_format = ? LIMIT 1`), sourceID, convID, rawFormat).Scan(&rawMessageID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("find stored raw export: %w", err)
 			}
-		}
-		if storeRaw {
-			if err := st.UpsertMessageRawWithFormatContext(ctx, messageID, thread.RawBytes, rawFormat); err != nil {
-				logger.Warn("fbmessenger: upsert raw", "err", err)
+			if errors.Is(err, sql.ErrNoRows) {
+				var occupied bool
+				if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT EXISTS (SELECT 1 FROM message_raw WHERE message_id = ?)`), messageID).Scan(&occupied); err != nil {
+					return fmt.Errorf("check stored raw export: %w", err)
+				}
+				if occupied {
+					rawMessageID = 0
+				}
+			}
+			if rawMessageID != 0 {
+				if err := st.UpsertMessageRawWithFormatContext(ctx, rawMessageID, thread.RawBytes, rawFormat); err != nil {
+					logger.Warn("fbmessenger: upsert raw", "err", err)
+				}
 			}
 		}
 

@@ -17,7 +17,7 @@ func messageClass(format string, sent time.Time, sender, body string, attachment
 	if format != formatHTML {
 		return strconv.FormatInt(sent.UnixMilli(), 10)
 	}
-	return fmt.Sprintf("%d %q %q %q", sent.Truncate(time.Minute).Unix(), sender, stripReactionSuffix(body), attachments)
+	return fmt.Sprintf("%d %q %q %q", sent.Unix(), sender, stripReactionSuffix(body), attachments)
 }
 
 // messageKeys preserves positional keys for the same export in older archives.
@@ -47,7 +47,6 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 		var key, sender, attachment, actor, reaction string
 		var sent sql.NullTime
 		if err := rows.Scan(&id, &key, &sent, &sender, &attachment, &attachmentID, &actor, &reaction); err != nil {
-			_ = rows.Close()
 			return nil, fmt.Errorf("scan stored message: %w", err)
 		}
 		if !strings.HasPrefix(key, keyPrefix) {
@@ -57,7 +56,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 		n, err := strconv.Atoi(suffix)
 		if err != nil || n < 0 || strconv.Itoa(n) != suffix {
 			class := messageClass(thread.Format, sent.Time, "", "", nil)
-			if thread.Format == formatHTML || !strings.HasPrefix(suffix, fmt.Sprintf("v1-%x-", sha256.Sum256([]byte(class)))) {
+			if thread.Format == formatHTML && !strings.HasPrefix(suffix, "v1-") || thread.Format != formatHTML && !strings.HasPrefix(suffix, fmt.Sprintf("v1-%x-", sha256.Sum256([]byte(class)))) {
 				continue
 			}
 			n = -1
@@ -89,9 +88,9 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	for _, m := range old {
 		if thread.Format != formatHTML {
 			class := messageClass(thread.Format, m.sent, "", "", nil)
-			groups[class] = append(groups[class], keyReactionEntry{id: m.id, key: m.key, reactions: m.reactions})
+			groups[class] = append(groups[class], keyReactionEntry{id: m.id, key: m.key, sender: m.sender, attachments: m.attachments, reactions: m.reactions})
 		}
-		if m.number < 0 {
+		if m.number < 0 && thread.Format != formatHTML {
 			continue
 		}
 		body := ""
@@ -129,10 +128,16 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 }
 
 type keyReactionEntry struct {
-	id        int64
-	key       string
-	reactions []string
-	body      string
+	id          int64
+	key         string
+	reactions   []string
+	body        string
+	sender      string
+	attachments []string
+}
+
+func messageEvidence(sender, body string, attachments []string) string {
+	return fmt.Sprintf("%q %q %q", sender, stripReactionSuffix(body), attachments)
 }
 
 // matchReactionGroups keeps reactions on their message when a timestamp group changes.
@@ -147,13 +152,66 @@ func matchReactionGroups(ctx context.Context, st *store.Store, threadKey, prefix
 		if len(old) == 0 || (len(old) == 1 && len(indexes) == 1) {
 			continue
 		}
+		allOld := old
+		oldEvidence, newEvidence := map[string][]int{}, map[string][]int{}
 		for i := range old {
-			if len(old[i].reactions) == 0 {
-				body, err := st.GetMessageBodyText(ctx, old[i].id)
-				if err != nil {
-					return fmt.Errorf("read stored message body: %w", err)
+			body, err := st.GetMessageBodyText(ctx, old[i].id)
+			if err != nil {
+				return fmt.Errorf("read stored message body: %w", err)
+			}
+			old[i].body = body
+			evidence := messageEvidence(old[i].sender, body, old[i].attachments)
+			oldEvidence[evidence] = append(oldEvidence[evidence], i)
+		}
+		for _, i := range indexes {
+			m := thread.Messages[i]
+			var attachments []string
+			for _, attachment := range m.Attachments {
+				attachments = append(attachments, attachment.URI)
+			}
+			evidence := messageEvidence(m.SenderName, m.Body, attachments)
+			newEvidence[evidence] = append(newEvidence[evidence], i)
+		}
+		usedOld, usedNew := map[int]bool{}, map[int]bool{}
+		for evidence, newIndexes := range newEvidence {
+			oldIndexes := oldEvidence[evidence]
+			if len(oldIndexes) == 1 && len(newIndexes) == 1 {
+				i, j := newIndexes[0], oldIndexes[0]
+				keys[i], usedNew[i], usedOld[j] = old[j].key, true, true
+			}
+		}
+		var unmatchedOld []keyReactionEntry
+		for i, m := range old {
+			if !usedOld[i] {
+				unmatchedOld = append(unmatchedOld, m)
+			}
+		}
+		var unmatchedNew []int
+		for _, i := range indexes {
+			if !usedNew[i] {
+				unmatchedNew = append(unmatchedNew, i)
+			}
+		}
+		old, indexes = unmatchedOld, unmatchedNew
+		if len(old) > 0 && len(indexes) > 0 {
+			// Reactions can distinguish duplicates only when the message evidence agrees.
+			var evidence string
+			for _, m := range old {
+				next := messageEvidence(m.sender, m.body, m.attachments)
+				if evidence != "" && evidence != next {
+					return fmt.Errorf("ambiguous Messenger messages at %s", class)
 				}
-				old[i].body = body
+				evidence = next
+			}
+			for _, i := range indexes {
+				m := thread.Messages[i]
+				var attachments []string
+				for _, attachment := range m.Attachments {
+					attachments = append(attachments, attachment.URI)
+				}
+				if messageEvidence(m.SenderName, m.Body, attachments) != evidence {
+					return fmt.Errorf("ambiguous Messenger messages at %s", class)
+				}
 			}
 		}
 		oldByReaction, newByReaction := map[string][]int{}, map[string][]int{}
@@ -218,7 +276,10 @@ func matchReactionGroups(ctx context.Context, st *store.Store, threadKey, prefix
 			}
 		}
 		// Equal-size replays can finish interrupted rows or retain identical reactions.
-		if len(old) == len(indexes) && len(remainingOld) > 1 && len(oldByReaction) == 1 && (len(oldByReaction["[]"]) > 0 || (len(newByReaction) == 1 && len(newByReaction[fmt.Sprint(old[0].reactions)]) > 0)) {
+		if len(old) == len(indexes) && len(remainingOld) > 1 && len(oldByReaction) == 1 && len(newByReaction) == 1 && len(newByReaction[fmt.Sprint(old[0].reactions)]) > 0 {
+			for i, j := range remainingOld {
+				keys[remainingNew[i]] = old[j].key
+			}
 			continue
 		}
 		if len(remainingOld) == 1 && len(remainingNew) == 1 {
@@ -229,7 +290,7 @@ func matchReactionGroups(ctx context.Context, st *store.Store, threadKey, prefix
 			return fmt.Errorf("ambiguous Messenger messages at %s", class)
 		}
 		reserved := map[string]bool{}
-		for _, m := range old {
+		for _, m := range allOld {
 			reserved[m.key] = true
 		}
 		for _, i := range remainingNew {
