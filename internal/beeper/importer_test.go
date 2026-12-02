@@ -106,6 +106,109 @@ func newTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store, func
 	return imp, st, srv.Close
 }
 
+// serial: changes tailScanInterval.
+func TestFailedReplyLinkIsRetried(t *testing.T) {
+	oldInterval := tailScanInterval
+	tailScanInterval = 0
+	t.Cleanup(func() { tailScanInterval = oldInterval })
+
+	for name, tc := range map[string]struct {
+		age  time.Duration
+		full bool
+	}{"old": {age: 90 * 24 * time.Hour}, "recent": {age: time.Hour}, "full without reply": {age: 90 * 24 * time.Hour, full: true}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeBeeper(t)
+			chat := budgetTestChat("!retry:example.test", 4, time.Now().Add(-tc.age))
+			for i := range chat.Msgs {
+				chat.Msgs[i].ID = "f" + strconv.Itoa(i)
+			}
+			chat.Msgs[2].LinkedMessageID = "f0"
+			chat.Msgs[3].LinkedMessageID = "f1"
+			f.addChat(chat)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.source_message_id = 'f2' AND NEW.reply_to_message_id IS NOT NULL")
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			checkLinks := func(wantF2 bool) {
+				t.Helper()
+				for child, parent := range map[string]string{"f2": "f0", "f3": "f1"} {
+					var linked sql.NullString
+					err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages m LEFT JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`), child).Scan(&linked)
+					require.NoError(t, err)
+					if child == "f2" && !wantF2 {
+						assert.False(t, linked.Valid)
+					} else {
+						assert.Equal(t, sql.NullString{String: parent, Valid: true}, linked)
+					}
+				}
+			}
+			for range 2 {
+				sum, err := imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, sum.Errors)
+				checkLinks(false)
+				assert.Equal(t, [][2]string{{"f2", "f0"}}, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
+				source, err := st.GetOrCreateSource("beeper", "signal")
+				require.NoError(t, err)
+				run, err := st.GetLastSuccessfulSync(source.ID)
+				require.NoError(t, err)
+				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, "f2", items[0].SourceMessageID)
+				assert.Contains(t, items[0].ErrorMessage, "link reply f2 in chat "+chat.ID+": ")
+			}
+			release()
+			if tc.full {
+				f.mu.Lock()
+				chat.Msgs = append(chat.Msgs[:2], chat.Msgs[3:]...)
+				f.mu.Unlock()
+				opts.Full = true
+			}
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.Errors)
+			checkLinks(true)
+			assert.Empty(t, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
+			assert.Equal(t, 4, countBeeperMessages(t, imp))
+		})
+	}
+}
+
+func TestRepairedReplyCheckpointSurvivesInterruptedRun(t *testing.T) {
+	t.Parallel()
+	f := newFakeBeeper(t)
+	chat := budgetTestChat("!checkpoint:example.test", 2, time.Now().Add(-90*24*time.Hour))
+	chat.Msgs[1].LinkedMessageID = chat.Msgs[0].ID
+	f.addChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sum.Errors)
+	release()
+
+	state, err := imp.loadResumeState(t.Context(), sum.SourceID, false)
+	require.NoError(t, err)
+	require.Len(t, state.Chats[chat.ID].PendingReplies, 1)
+	runID, err := st.StartSync(sum.SourceID, sourceTypeBeeper)
+	require.NoError(t, err)
+	scoped := imp.scopedToSync(sum.SourceID, runID)
+	scoped.flushReplies(t.Context(), &chatScope{chatID: chat.ID, sourceID: sum.SourceID, syncID: runID, cs: state.Chats[chat.ID]}, &ImportSummary{})
+	require.Empty(t, state.Chats[chat.ID].PendingReplies)
+	require.NoError(t, scoped.checkpointNowContext(t.Context(), runID, state, &ImportSummary{}))
+	require.NoError(t, st.FailSync(runID, "interrupted"))
+
+	resumed, err := imp.loadResumeState(t.Context(), sum.SourceID, false)
+	require.NoError(t, err)
+	assert.Empty(t, resumed.Chats[chat.ID].PendingReplies)
+	var parent string
+	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages m JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`), chat.Msgs[1].ID).Scan(&parent)
+	require.NoError(t, err)
+	assert.Equal(t, chat.Msgs[0].ID, parent)
+}
+
 func newHandlerTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)

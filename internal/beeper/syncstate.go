@@ -25,7 +25,7 @@ type ChatState struct {
 	Done            bool   `json:"done,omitzero"`
 	// PendingReplies holds [child, parent] source-message-ID pairs whose
 	// parents were not yet archived when the walk stopped (backfill walks
-	// newest→oldest); they are linked once the backfill completes.
+	// newest→oldest) or whose link write failed; they are retried on a later sync.
 	PendingReplies [][2]string `json:"pending_replies,omitempty"`
 	// TailProbed is the tail-scan cycle (SyncState.TailScanStarted) that last
 	// visited this chat, so a budget-limited scan resumes instead of
@@ -135,8 +135,8 @@ func (s *SyncState) EnsureChat(chatID string) *ChatState {
 // that cannot be compared by value; like the Teams deltaLink merge, we prefer
 // other's non-empty values wholesale on the assumption that other represents a
 // more recent (checkpoint) run whose cursors are at least as advanced. Tail
-// scan cursors and unfinished messages are authoritative in a checkpoint
-// because an empty value clears a completed probe or a repaired message. Checkpoint Done values are authoritative so a reopened
+// scan cursors, pending replies, and unfinished messages are authoritative in
+// a checkpoint because an empty value clears completed work. Checkpoint Done values are authoritative so a reopened
 // chat can clear a previous completion. The later ListWatermark wins
 // (RFC3339 is order-comparable).
 func (s *SyncState) Merge(other *SyncState) {
@@ -156,9 +156,7 @@ func (s *SyncState) Merge(other *SyncState) {
 		}
 		cs.Visited = ocs.Visited
 		cs.TailProbeCursor = ocs.TailProbeCursor
-		if len(ocs.PendingReplies) > 0 {
-			cs.PendingReplies = ocs.PendingReplies
-		}
+		cs.PendingReplies = ocs.PendingReplies
 		cs.Done = ocs.Done
 		cs.Gone = ocs.Gone
 		cs.RosterRetryAfter = ocs.RosterRetryAfter
