@@ -7,6 +7,10 @@ import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 it('saves IMAP folder names with commas and restarts', async () => {
   let restarted = false;
   let loads = 0;
+  let polls = 0;
+  let loadsAtOldResponse = 0;
+  let refreshedAtOldResponse = false;
+  const onRestart = vi.fn();
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
     if (request.method === 'POST') { restarted = true; return new Response(null, { status: 204 }); }
@@ -15,10 +19,15 @@ it('saves IMAP folder names with commas and restarts', async () => {
       expect(request.headers.get('If-Match')).toBe('"one"');
       return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: ['Junk', 'Lists, Work'], pending_restart: true }, { headers: { ETag: '"two"' } });
     }
-    if (new URL(request.url).pathname.endsWith('/sync-settings')) loads++;
+    if (!new URL(request.url).pathname.endsWith('/sync-settings')) {
+      if (restarted) polls++;
+      if (polls === 1) { loadsAtOldResponse = loads; refreshedAtOldResponse = onRestart.mock.calls.length > 0; }
+      return Response.json({ instance_id: polls < 2 ? 'old' : 'new' });
+    }
+    loads++;
     return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: restarted ? ['Junk', 'Lists, Work'] : ['Junk'], pending_restart: false }, { headers: { ETag: '"one"' } });
   });
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'imap' });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'imap', onRestart });
   const input = await screen.findByLabelText('Skip folders');
   expect(screen.getByText('At :00 past every 6th hour', { selector: 'span' })).toBeDefined();
   expect(screen.getByText(formatDateTime('2026-07-19T18:00:00Z'))).toBeDefined();
@@ -27,6 +36,10 @@ it('saves IMAP folder names with commas and restarts', async () => {
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
   await waitFor(() => expect(restarted).toBe(true));
   await waitFor(() => expect(loads).toBe(2), { timeout: 5000 });
+  await waitFor(() => expect(onRestart).toHaveBeenCalledOnce());
+  expect(polls).toBe(2);
+  expect(loadsAtOldResponse).toBe(1);
+  expect(refreshedAtOldResponse).toBe(false);
   await waitFor(() => expect(screen.queryByText('Restarting…')).toBeNull());
   expect(((await screen.findByLabelText('Skip folders')) as HTMLTextAreaElement).value).toBe('Junk\nLists, Work');
 });

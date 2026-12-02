@@ -67,6 +67,8 @@
     const current = controller = new AbortController();
     restarting = true; error = '';
     try {
+      const before = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
+      if (!before.data) throw new Error(before.error?.message ?? "Can't load settings.");
       const result = await restartDaemon({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
       if (!result.response.ok) throw new Error(result.error?.message ?? "Couldn't restart msgvault.");
       const deadline = Date.now() + 35 * 60_000;
@@ -80,7 +82,7 @@
           const remaining = deadline - Date.now();
           if (remaining <= 0) break;
           const settings = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(Math.min(10_000, remaining))]) });
-          if (settings.data) { await load(); onRestart?.(); return; }
+          if (settings.data && settings.data.instance_id !== before.data.instance_id) { await load(); onRestart?.(); return; }
         } catch { /* The daemon is draining or starting. */ }
       }
       if (!current.signal.aborted) error = "msgvault didn't come back. Restart its service, then reload this page.";
