@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -86,6 +88,7 @@ type refusal struct {
 	Tries    int       `json:"tries"`
 	Received time.Time `json:"received"`
 	Reason   string    `json:"reason"`
+	Folder   string    `json:"folder"`
 }
 
 // Import syncs every folder of the mailbox. A folder with no saved cursor is
@@ -100,7 +103,8 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	sum = &Summary{SourceID: src.ID}
 
 	// Cursors: the last completed run, then any checkpoint of an interrupted
-	// run after it. A delta link is opaque, so the newer checkpoint wins.
+	// run after it. Each checkpoint contains the full cursor map, so it replaces
+	// the earlier map, including keys removed during the interrupted run.
 	cursors := map[string]string{}
 	if prev, perr := st.GetLastSuccessfulSyncContext(ctx, src.ID); perr == nil && prev != nil && prev.CursorAfter.Valid {
 		mergeCursors(cursors, prev.CursorAfter.String)
@@ -131,7 +135,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, sum: sum, cursors: cursors}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, sum: sum, cursors: cursors, attempted: map[string]bool{}, failed: map[string]bool{}}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -194,7 +198,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 				return sum, fmt.Errorf("folder %s: %w", f.Path, err)
 			}
 			if page.NextLink == "" && seen != nil {
-				if err = s.reconcileWalk(ctx, s.labels[f.ID], seen); err != nil {
+				if err = s.reconcileWalk(ctx, f.ID, s.labels[f.ID], seen); err != nil {
 					return sum, fmt.Errorf("folder %s: %w", f.Path, err)
 				}
 			}
@@ -237,14 +241,17 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}
 
-	for key, value := range cursors {
-		id, ok := strings.CutPrefix(key, refusedPrefix)
-		if !ok {
-			continue
+	var refusedIDs []string
+	for key := range cursors {
+		if id, ok := strings.CutPrefix(key, refusedPrefix); ok && s.refusal(id).Tries >= refusalLimit {
+			refusedIDs = append(refusedIDs, id)
 		}
-		var r refusal
-		if json.Unmarshal([]byte(value), &r) != nil || r.Tries < refusalLimit {
-			continue
+	}
+	sort.Strings(refusedIDs)
+	for _, id := range refusedIDs {
+		r := s.refusal(id)
+		if !s.failed[id] {
+			sum.Errors++
 		}
 		item := SetAside{ID: id, Received: r.Received, Reason: r.Reason}
 		message := fmt.Sprintf("Message %s (received %s) set aside after %d failed attempts: %s", id, r.Received.Format(time.RFC3339), refusalLimit, r.Reason)
@@ -258,6 +265,9 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	cp := checkpoint()
+	if err = st.UpdateSyncCheckpoint(syncID, cp); err != nil {
+		return sum, err
+	}
 	// Complete through the source so last_sync_at moves. The cursors live in
 	// the run's checkpoint, so the source cursor stays unchanged.
 	if err = st.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, src.ID, cp.PageToken); err != nil {
@@ -272,6 +282,7 @@ func mergeCursors(dst map[string]string, blob string) {
 	if json.Unmarshal([]byte(blob), &m) != nil {
 		return
 	}
+	clear(dst)
 	for k, v := range m {
 		if v != "" {
 			dst[k] = v
@@ -282,7 +293,9 @@ func mergeCursors(dst map[string]string, blob string) {
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
 	// retryPrefix + message ID -> folder ID for messages to download again.
-	cursors map[string]string
+	cursors   map[string]string
+	attempted map[string]bool
+	failed    map[string]bool
 
 	st       *store.Store
 	c        *Client
@@ -378,6 +391,9 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	}
 	var todo []DeltaMessage
 	for _, m := range live {
+		if seen == nil && !s.attempted[m.ID] && s.refusal(m.ID).Tries >= refusalLimit {
+			s.clearRetry(m.ID)
+		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
 			if err := s.st.ClearMessageDeletedFromSourceContext(ctx, s.sourceID, m.ID); err != nil {
@@ -404,6 +420,10 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	for _, id := range removedIDs {
 		if msgID, ok := known[id]; ok {
 			removed[id] = msgID
+		} else if s.refusal(id).Tries > 0 {
+			if err := s.clearRefusalIfGone(ctx, id); err != nil {
+				return err
+			}
 		}
 	}
 	return s.relocate(ctx, removed)
@@ -535,13 +555,21 @@ func (s *syncer) retireFolder(ctx context.Context, folderID string) error {
 	if err != nil {
 		return err
 	}
-	return s.reconcileWalk(ctx, labelID, nil)
+	return s.reconcileWalk(ctx, folderID, labelID, nil)
 }
 
 // reconcileWalk looks up the archived messages of a folder that a complete
 // walk did not return. They left the folder while no delta cursor covered it,
 // for example after the cursor expired.
-func (s *syncer) reconcileWalk(ctx context.Context, folderLabel int64, seen map[string]bool) error {
+func (s *syncer) reconcileWalk(ctx context.Context, folderID string, folderLabel int64, seen map[string]bool) error {
+	for key := range s.cursors {
+		id, ok := strings.CutPrefix(key, refusedPrefix)
+		if ok && s.refusal(id).Folder == folderID && !seen[id] {
+			if err := s.clearRefusalIfGone(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
 	missing, err := s.st.MessageIDsWithLabelContext(ctx, s.sourceID, folderLabel)
 	if err != nil {
 		return err
@@ -563,6 +591,7 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 		info, err := s.c.LookupMessage(ctx, id)
 		parent := info.ParentFolderID
 		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
+			s.clearRetry(id)
 			gone = append(gone, id)
 			continue
 		}
@@ -599,6 +628,18 @@ type fetched struct {
 	err error
 }
 
+func (s *syncer) clearRefusalIfGone(ctx context.Context, id string) error {
+	info, err := s.c.LookupMessage(ctx, id)
+	if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && info.ParentFolderID == s.deletions) {
+		s.clearRetry(id)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("look up refused message: %w", err)
+	}
+	return nil
+}
+
 func (s *syncer) clearRetry(id string) {
 	delete(s.cursors, retryPrefix+id)
 	delete(s.cursors, refusedPrefix+id)
@@ -617,7 +658,8 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	folderLabel := s.labels[folderID]
 	filtered := make([]DeltaMessage, 0, len(msgs))
 	for _, m := range msgs {
-		if s.refusal(m.ID).Tries < refusalLimit {
+		if s.refusal(m.ID).Tries < refusalLimit && !s.attempted[m.ID] {
+			s.attempted[m.ID] = true
 			filtered = append(filtered, m)
 		}
 	}
@@ -682,12 +724,14 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 		if r.err != nil {
 			s.log.Warn("message download failed, retrying on the next sync", "id", r.msg.ID, "error", r.err)
 			s.sum.Errors++
+			s.failed[r.msg.ID] = true
 			s.cursors[retryPrefix+r.msg.ID] = folderID
 			var status *msgraph.StatusError
-			if errors.As(r.err, &status) && status.StatusCode >= 400 && status.StatusCode < 500 {
+			if errors.As(r.err, &status) && status.StatusCode == http.StatusBadRequest {
 				refused := s.refusal(r.msg.ID)
 				refused.Tries++
 				refused.Received = r.msg.ReceivedDateTime
+				refused.Folder = folderID
 				refused.Reason = fmt.Sprintf("Graph %d %s: %s", status.StatusCode, status.Code, status.Message)
 				data, marshalErr := json.Marshal(refused)
 				if marshalErr != nil {

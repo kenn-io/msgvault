@@ -46,10 +46,11 @@ type fakeGraph struct {
 	broken         map[string]bool   // message IDs whose MIME does not parse
 	goneOnValue    map[string]bool   // message IDs deleted just before their $value
 	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
-	badValue       map[string]bool   // message IDs whose $value answers 400
-	attachDir      string            // attachments directory; a fresh one when empty
-	throttle       bool              // answer the next $value with 429 once
-	denied         bool              // answer move and permanentDelete with 403
+	valueStatus    map[string]int
+	badValue       map[string]bool // message IDs whose $value answers 400
+	attachDir      string          // attachments directory; a fresh one when empty
+	throttle       bool            // answer the next $value with 429 once
+	denied         bool            // answer move and permanentDelete with 403
 	pageSize       int
 	stopAt         int    // fail the delta page at this skip offset, when non-zero
 	stopStatus     int    // HTTP status returned by stopAt
@@ -67,7 +68,7 @@ type change struct{ id, from string }
 
 func newFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
-	f := &fakeGraph{t: t, folder: map[string]string{}, expired: map[string]bool{}, gone: map[string]bool{}, version: map[string]int{}, withAttachment: map[string]bool{}, shifted: map[string]bool{}, attachmentBody: map[string]string{}, broken: map[string]bool{}, goneOnValue: map[string]bool{}, badValue: map[string]bool{}, valueCalls: map[string]int{}, pageSize: 2, stopStatus: http.StatusBadRequest}
+	f := &fakeGraph{t: t, folder: map[string]string{}, expired: map[string]bool{}, gone: map[string]bool{}, version: map[string]int{}, withAttachment: map[string]bool{}, shifted: map[string]bool{}, attachmentBody: map[string]string{}, broken: map[string]bool{}, goneOnValue: map[string]bool{}, badValue: map[string]bool{}, valueStatus: map[string]int{}, valueCalls: map[string]int{}, pageSize: 2, stopStatus: http.StatusBadRequest}
 	f.folders = []string{"inbox", "archive"}
 	f.expiredStatus = http.StatusGone
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -160,6 +161,10 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.Split(p, "/")[3]
 		f.valueCalls[id]++
+		if status := f.valueStatus[id]; status != 0 {
+			http.Error(w, "temporary failure", status)
+			return
+		}
 		if f.badValue[id] {
 			http.Error(w, `{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`, http.StatusBadRequest)
 			return
@@ -1068,9 +1073,75 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		assert.Contains(t, items[0].ErrorMessage, "2024-01-01T10:00:00Z")
 		assert.Contains(t, items[0].ErrorMessage, "Graph 400 ErrorInvalidMessage: Cannot download message")
 		require.Len(t, sum.SetAside, 1)
-		if i > 3 {
-			assert.Zero(t, sum.Errors)
-		}
+		assert.Equal(t, 1, sum.Errors)
+		assert.Equal(t, int64(1), run.ErrorsCount)
 	}
 	assert.Equal(t, 3, f.valueCalls["bad"])
+}
+
+func TestImportRefusedMessageRecovery(t *testing.T) {
+	for _, scenario := range []string{"changed", "deleted", "deleted-after-expiry", "deleted-archived", "locked"} {
+		t.Run(scenario, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("bad", "inbox")
+			if scenario == "deleted-archived" {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+				f.put("bad", "inbox")
+			}
+			if scenario == "locked" {
+				f.valueStatus["bad"] = http.StatusLocked
+			} else {
+				f.badValue["bad"] = true
+			}
+			for range 3 {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+			}
+			if scenario == "locked" {
+				f.valueStatus["bad"] = 0
+			} else if scenario == "changed" {
+				f.badValue["bad"] = false
+				f.put("bad", "inbox")
+			} else {
+				f.remove("bad")
+				if scenario == "deleted-after-expiry" {
+					f.expired["inbox"] = true
+				}
+			}
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			assert.Empty(t, sum.SetAside)
+			assert.Zero(t, sum.Errors)
+			if scenario == "changed" || scenario == "locked" {
+				assert.Equal(t, "Inbox", state(t, st)["bad"])
+			}
+			run, err := st.GetLastSuccessfulSyncContext(t.Context(), sum.SourceID)
+			require.NoError(t, err)
+			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
+	}
+}
+
+func TestImportRefusalRemovalSurvivesInterruptedSync(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	for range 3 {
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+	}
+	f.remove("bad")
+	f.gone["archive"] = true
+	_, err := f.sync(t, st)
+	require.Error(t, err)
+	f.gone["archive"] = false
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Empty(t, sum.SetAside)
+	assert.Zero(t, sum.Errors)
 }
