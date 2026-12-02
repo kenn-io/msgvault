@@ -458,6 +458,10 @@ func TestImporterRestoresMissingPackedMMSAttachment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, summary.MMSImported)
 	assert.Equal(t, 1, summary.AttachmentsImported)
+	// No pack pass runs here, as with loose_attachments = true.
+	summary, err = imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, summary.MessageIDs)
 	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
