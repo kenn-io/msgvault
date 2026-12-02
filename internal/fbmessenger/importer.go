@@ -106,7 +106,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		format = formatAuto
 	}
 	switch format {
-	case formatAuto, formatJSON, "html", "both":
+	case formatAuto, formatJSON, formatHTML, "both":
 		// valid
 	default:
 		return nil, fmt.Errorf("fbmessenger: unknown --format %q (valid: auto, json, html, both)", format)
@@ -265,15 +265,15 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		if effective != "e2ee_json" {
 			switch format {
 			case formatJSON:
-				if effective == "html" {
+				if effective == formatHTML {
 					continue
 				}
 				effective = formatJSON
-			case "html":
+			case formatHTML:
 				if effective == formatJSON {
 					continue
 				}
-				effective = "html"
+				effective = formatHTML
 			case "both":
 				// Keep as-is; "both" threads get both parsed.
 			case formatAuto:
@@ -432,7 +432,7 @@ func importThread(
 		if err := runJSON(""); err != nil {
 			return err
 		}
-	case effective == "html":
+	case effective == formatHTML:
 		if err := runHTML(""); err != nil {
 			return err
 		}
