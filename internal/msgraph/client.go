@@ -5,6 +5,7 @@ package msgraph
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json/v2"
@@ -261,14 +262,9 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			}
 			continue
 		default:
-			reason := strings.TrimSpace(string(body))
+			reason := cmp.Or(textutil.PrefixRunes(strings.TrimSpace(string(body)), 200), http.StatusText(resp.StatusCode))
 			if graphError.Error.Code != "" && graphError.Error.Message != "" {
 				reason = graphError.Error.Code + ": " + graphError.Error.Message
-			} else {
-				reason = textutil.PrefixRunes(reason, 200)
-			}
-			if reason == "" {
-				reason = http.StatusText(resp.StatusCode)
 			}
 			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode, Reason: reason})
 		}

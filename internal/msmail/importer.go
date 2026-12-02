@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -496,7 +497,6 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			var status *msgraph.StatusError
 			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && s.refusalCount(id) > 0 {
 				s.cursors[refusedPrefix+id] = strconv.Itoa(s.refusalCount(id) + 1)
-				s.refusedThisRun[id] = true
 			}
 			s.log.Warn("message lookup failed, retrying on the next sync", "id", id, "error", err)
 			s.sum.Errors++
@@ -639,9 +639,7 @@ func (s *syncer) summarizeRefused(ctx context.Context) error {
 		return err
 	}
 	for _, item := range items {
-		if item.ErrorKind == "msmail_refused" {
-			s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
-		}
+		s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
 	}
 	return nil
 }
@@ -662,13 +660,9 @@ func (s *syncer) settle(ctx context.Context, id, kind string) error {
 // skipped. Other download failures are saved for retry while the page advances.
 func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMessage) error {
 	folderLabel := s.labels[folderID]
-	filtered := make([]DeltaMessage, 0, len(msgs))
-	for _, m := range msgs {
-		if s.refusalCount(m.ID) < refusalLimit && !s.refusedThisRun[m.ID] {
-			filtered = append(filtered, m)
-		}
-	}
-	msgs = filtered
+	msgs = slices.DeleteFunc(msgs, func(m DeltaMessage) bool {
+		return s.refusalCount(m.ID) >= refusalLimit || s.refusedThisRun[m.ID]
+	})
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -722,7 +716,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 		if errors.Is(r.err, msgraph.ErrNotFound) {
 			if storeErr = s.settle(ctx, r.msg.ID, "message_gone"); storeErr != nil {
 				cancel()
-				continue
 			}
 			if r.msg.archiveID != 0 {
 				vanished[r.msg.ID] = r.msg.archiveID
@@ -766,7 +759,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.cursors[retryPrefix+r.msg.ID] = folderID
 		} else if storeErr = s.settle(ctx, r.msg.ID, "acquired"); storeErr != nil {
 			cancel()
-			continue
 		}
 		if r.msg.archiveID == 0 {
 			s.sum.Added++

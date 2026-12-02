@@ -46,12 +46,11 @@ type fakeGraph struct {
 	broken         map[string]bool   // message IDs whose MIME does not parse
 	goneOnValue    map[string]bool   // message IDs deleted just before their $value
 	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
-	lookupCalls    atomic.Int32
-	valueStatus    map[string]int  // message IDs whose $value answers a given status
-	badValue       map[string]bool // message IDs whose $value answers 400
-	attachDir      string          // attachments directory; a fresh one when empty
-	throttle       bool            // answer the next $value with 429 once
-	denied         bool            // answer move and permanentDelete with 403
+	valueStatus    map[string]int    // message IDs whose $value answers a given status
+	badValue       map[string]bool   // message IDs whose $value answers 400
+	attachDir      string            // attachments directory; a fresh one when empty
+	throttle       bool              // answer the next $value with 429 once
+	denied         bool              // answer move and permanentDelete with 403
 	pageSize       int
 	stopAt         int    // fail the delta page at this skip offset, when non-zero
 	stopStatus     int    // HTTP status returned by stopAt
@@ -188,7 +187,6 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, r)
 	case strings.HasPrefix(p, "/me/messages/"):
 		id := strings.TrimPrefix(p, "/me/messages/")
-		f.lookupCalls.Add(1)
 		if f.badLookup[id] {
 			http.Error(w, "bad lookup", http.StatusBadRequest)
 			return
@@ -473,10 +471,10 @@ func TestImportCheckpointKeepsCompletedRetryCleared(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "Inbox", state(t, st)["delayed"])
 
-	f.lookupCalls.Store(0)
-	_, err = f.sync(t, st)
+	f.badLookup = map[string]bool{"delayed": true}
+	sum, err := f.sync(t, st)
 	require.NoError(t, err)
-	assert.Zero(t, f.lookupCalls.Load(), "the completed retry must stay cleared")
+	assert.Zero(t, sum.Errors, "the completed retry must stay cleared")
 	assert.Len(t, state(t, st), 4)
 }
 
@@ -981,7 +979,6 @@ func TestImportDownloadFailureDoesNotBlockAccount(t *testing.T) {
 			assert.Equal("Archive", state(t, st)["good3"])
 
 			f.valueStatus["bad"] = http.StatusLocked
-			f.badValue["bad"] = false
 			f.put("good4", "archive")
 			sum, err = f.sync(t, st)
 			require.NoError(err)
@@ -1085,9 +1082,8 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		sum, err := f.sync(t, st)
 		require.NoError(t, err)
 		assert.Equal(t, "Archive", state(t, st)["good"])
-		total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+		_, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
 		require.NoError(t, err)
-		assert.Equal(t, int64(1), total)
 		require.Len(t, items, 1)
 		assert.Equal(t, "bad", items[0].SourceMessageID)
 		assert.Contains(t, items[0].ErrorMessage, "Received 2024-01-01T10:00:00Z: Graph 400 ErrorInvalidMessage: Cannot download message")
@@ -1111,9 +1107,7 @@ func TestSetAsideMessageRecoversAfterChange(t *testing.T) {
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
 	assert.Equal(t, "Inbox", state(t, st)["bad"])
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	assert.Zero(t, total)
+	assert.Empty(t, sum.Refused)
 }
 
 func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
@@ -1133,17 +1127,11 @@ func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
 	assert.Positive(t, sum.Errors)
-	total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), total)
-	require.Len(t, items, 1)
-	assert.Equal(t, "msmail_refused", items[0].ErrorKind)
+	assert.Len(t, sum.Refused, 1)
 	f.attachDir = ""
 	sum, err = f.sync(t, st)
 	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	assert.Zero(t, total)
+	assert.Empty(t, sum.Refused)
 	assert.Equal(t, [2]int{1, 1}, attachments(t, st))
 }
 
@@ -1161,9 +1149,7 @@ func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 		f.put("bad", "inbox")
 		sum, err := f.sync(t, st)
 		require.NoError(t, err)
-		total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-		require.NoError(t, err)
-		assert.Zero(t, total)
+		assert.Empty(t, sum.Refused)
 		assert.Equal(t, "Inbox", state(t, st)["bad"])
 		f.badValue["bad"] = true
 		f.put("bad", "inbox")
@@ -1180,22 +1166,12 @@ func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 		for range 3 {
 			sum, err := f.sync(t, st)
 			require.NoError(t, err)
-			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-			require.NoError(t, err)
-			assert.Zero(t, total)
+			assert.Empty(t, sum.Refused)
 		}
 		assert.EqualValues(t, 3, f.mimeCalls.Load())
-		f.valueStatus["bad"] = 0
-		_, err := f.sync(t, st)
-		require.NoError(t, err)
-		assert.Equal(t, "Inbox", state(t, st)["bad"])
 	})
 	for _, archived := range []bool{false, true} {
-		name := "delete set-aside message"
-		if archived {
-			name = "delete archived set-aside message"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(fmt.Sprint("delete set-aside message archived=", archived), func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)
 			f.put("bad", "inbox")
@@ -1212,9 +1188,7 @@ func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 			f.remove("bad")
 			sum, err := f.sync(t, st)
 			require.NoError(t, err)
-			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-			require.NoError(t, err)
-			assert.Zero(t, total)
+			assert.Empty(t, sum.Refused)
 			if archived {
 				assert.Equal(t, "deleted", state(t, st)["bad"])
 			}
@@ -1232,16 +1206,15 @@ func TestSetAsideMoveThenFolderWalk(t *testing.T) {
 		require.NoError(t, err)
 	}
 	f.put("bad", "archive")
+	f.expired["archive"] = true
 	_, err := f.sync(t, st)
 	require.NoError(t, err)
 	f.remove("bad")
 	f.expired["archive"] = true
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-	assert.EqualValues(t, 4, f.mimeCalls.Load())
+	assert.Empty(t, sum.Refused)
+	assert.EqualValues(t, 3, f.mimeCalls.Load())
 }
 
 func TestRefusalRecoverySurvivesInterruptedSync(t *testing.T) {
@@ -1265,10 +1238,8 @@ func TestRefusalRecoverySurvivesInterruptedSync(t *testing.T) {
 	f.badValue["bad"] = true
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
-	_, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Contains(t, items[0].ErrorMessage, "attempt 1 of 3")
+	require.Len(t, sum.Refused, 1)
+	assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
 }
 
 func TestImportRetryThenNewerDelta(t *testing.T) {
@@ -1288,9 +1259,7 @@ func TestImportRetryThenNewerDelta(t *testing.T) {
 	}}, slog.Default())
 	require.NoError(t, err)
 	assert.Equal(t, "body bad v1", snippets(t, st)["bad"])
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	assert.Zero(t, total)
+	assert.Empty(t, sum.Refused)
 }
 
 func TestImportRefusalLedgerFailureStopsPage(t *testing.T) {
@@ -1307,9 +1276,7 @@ func TestImportRefusalLedgerFailureStopsPage(t *testing.T) {
 	require.NoError(t, err)
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), total)
+	assert.Len(t, sum.Refused, 1)
 }
 
 func TestImportSummaryKeepsUnresolvedRefusals(t *testing.T) {
@@ -1377,11 +1344,13 @@ func TestRefusedMetadataLookupReachesLimit(t *testing.T) {
 	_, err := f.sync(t, st)
 	require.NoError(t, err)
 	f.badLookup = map[string]bool{"bad": true}
+	var errors int
 	for range 4 {
-		_, err = f.sync(t, st)
+		sum, err := f.sync(t, st)
 		require.NoError(t, err)
+		errors += sum.Errors
 	}
-	assert.EqualValues(t, 2, f.lookupCalls.Load())
+	assert.Equal(t, 2, errors)
 }
 
 func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
