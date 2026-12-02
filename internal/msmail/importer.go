@@ -580,6 +580,16 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			var status *msgraph.StatusError
+			if _, retrying := s.cursors[retryPrefix+id]; retrying && errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && s.refusalCount(id) < refusalLimit {
+				if !s.refusedThisRun[id] {
+					if err := s.recordRefusal(ctx, DeltaMessage{ID: id}, status); err != nil {
+						return err
+					}
+					s.sum.Errors++
+				}
+				continue
+			}
 			if s.refusalCount(id) >= refusalLimit {
 				s.log.Warn("set-aside message lookup failed", "id", id, "error", err)
 				s.sum.Errors++

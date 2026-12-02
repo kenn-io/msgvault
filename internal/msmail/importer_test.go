@@ -1325,3 +1325,23 @@ func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestRetryingMovedMessageWithRefusedLookup(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.badValue["bad"] = true
+	f.put("bad", "inbox")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	f.badLookup = map[string]bool{"bad": true}
+	f.put("bad", "archive")
+	f.put("good", "archive")
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, "Archive", state(t, st)["good"])
+	require.Len(t, sum.Refused, 1)
+	assert.Contains(t, sum.Refused[0], "attempt 2 of 3")
+}
