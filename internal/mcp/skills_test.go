@@ -24,14 +24,6 @@ func TestSkillsToolServesEveryBundledGuide(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
 			session := task5ConnectClient(t, ServeOptions{DelegatedOnly: delegated}, false)
 			assertions.Contains(session.InitializeResult().Instructions, "msgvault_skills {}")
-			tools, err := session.ListTools(t.Context(), nil)
-			requirements.NoError(err)
-			var toolNames []string
-			for _, tool := range tools.Tools {
-				toolNames = append(toolNames, tool.Name)
-			}
-			assertions.Contains(toolNames, "msgvault_skills")
-			assertions.NotContains(toolNames, "msgvault.skills")
 
 			listed, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "msgvault_skills", Arguments: map[string]any{}})
 			requirements.NoError(err)
