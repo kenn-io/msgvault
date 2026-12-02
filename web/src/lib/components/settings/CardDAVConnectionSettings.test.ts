@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import CardDAVConnectionSettings from './CardDAVConnectionSettings.svelte';
 
@@ -20,7 +20,13 @@ it('refreshes the repair notice after Microsoft sign-in', async () => {
     connection: 'default', orphaned: false, onSaved: () => undefined, onAvailabilityChange: () => undefined,
   });
   await screen.findByRole('alert');
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
-  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull(), { timeout: 5000 });
-  rendered.unmount();
+  vi.useFakeTimers();
+  try {
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally {
+    rendered.unmount();
+    vi.useRealTimers();
+  }
 });

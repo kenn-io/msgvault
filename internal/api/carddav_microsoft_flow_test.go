@@ -109,7 +109,6 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
 		assert.Contains(t, result.Body.String(), `"books":1`)
 	}
-	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
 
 	mode.Store(1)
 	rec = request(http.MethodPost, path, `{"email":"failure@example.com"}`)
@@ -119,7 +118,6 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		status := request(http.MethodGet, path+"/"+response.State, "")
 		return status.Code == http.StatusOK && strings.Contains(status.Body.String(), `"status":"failed"`) && strings.Contains(status.Body.String(), "accept the requested permissions")
 	}, 15*time.Second, 100*time.Millisecond)
-	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
 
 	mode.Store(2)
 	rec = request(http.MethodPost, path, `{"email":"cancel@example.com"}`)

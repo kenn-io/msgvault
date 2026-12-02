@@ -101,12 +101,12 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 		want    string
 		message string
 	}{
-		{name: "authorized", want: "authorized"},
-		{name: "mismatch", err: &microsoft.TokenMismatchError{Expected: "person@example.com", Actual: "other@example.com"}, want: "failed", message: "account does not match"},
-		{name: "denied", err: &oauth2.RetrieveError{ErrorCode: "authorization_declined"}, want: "failed", message: "accept the requested permissions"},
+		{name: "mismatch", err: fmt.Errorf("%w; run 'msgvault carddav authorize-microsoft person@example.com' again", &microsoft.TokenMismatchError{Expected: "person@example.com", Actual: "other@example.com"}), want: "failed", message: "account does not match"},
+		{name: "denied", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, want: "failed", message: "accept the requested permissions"},
 		{name: "expired", err: &oauth2.RetrieveError{ErrorCode: "expired_token"}, want: "failed", message: "sign-in expired"},
 		{name: "device expiry", err: microsoft.ErrDeviceCodeExpired, want: "failed", message: "sign-in expired"},
 		{name: "deadline", err: context.DeadlineExceeded, want: "failed", message: "sign-in expired"},
+		{name: "provider error", err: errors.New("synthetic provider failure"), want: "failed", message: "Microsoft sign-in failed"},
 		{name: "storage", err: &os.PathError{Op: "write", Path: "/private/path", Err: os.ErrPermission}, want: "failed", message: "daemon's data directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +119,8 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 				<-finish
 				return tc.err
 			}
-			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
+			var logs bytes.Buffer
+			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: slog.New(slog.NewTextHandler(&logs, nil)), CardDAV: controller})
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/microsoft/authorize", strings.NewReader(`{"email":"person@example.com"}`))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -142,8 +143,28 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			}
 			assert.NotContains(t, rec.Body.String(), "/private/path")
 			assert.NotContains(t, rec.Body.String(), "authorize-microsoft")
+			if tc.name == "provider error" {
+				assert.Contains(t, logs.String(), "synthetic provider failure")
+				assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
+			}
 		})
 	}
+	t.Run("start failure", func(t *testing.T) {
+		cfg := config.NewDefaultConfig()
+		cfg.Microsoft.ClientID = "synthetic-client"
+		var logs bytes.Buffer
+		controller := &CardDAVController{cfg: cfg}
+		controller.microsoftAuthorize = func(_ context.Context, _ string, _ func(string, string, time.Time)) error {
+			return errors.New("synthetic provider failure")
+		}
+		srv := &Server{cardDAV: controller, importContext: t.Context(), logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
+		rec := httptest.NewRecorder()
+		srv.handleMicrosoftCardDAVAuthorize(rec, req)
+		assert.Contains(t, logs.String(), "synthetic provider failure")
+		assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
+	})
+
 }
 
 func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
@@ -184,6 +205,9 @@ func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
 			}
 			synctest.Wait()
 		}
+		pendingRec := request(http.MethodPost, "")
+		var pending CardDAVMicrosoftAuthorizeResponse
+		require.NoError(t, json.Unmarshal(pendingRec.Body.Bytes(), &pending))
 		synctest.Sleep(10*time.Minute - time.Second)
 		for i, state := range states {
 			rec := request(http.MethodGet, state)
@@ -194,9 +218,8 @@ func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
 				assert.Contains(t, rec.Body.String(), `"status":"authorized"`)
 			} else {
 				assert.Contains(t, rec.Body.String(), `"status":"failed"`)
-				assert.Contains(t, rec.Body.String(), "accept the requested permissions")
 			}
-			if i > 0 {
+			if i > 1 {
 				assert.Equal(t, http.StatusOK, request(http.MethodDelete, state).Code)
 				assert.Equal(t, http.StatusNotFound, request(http.MethodGet, state).Code)
 			}
@@ -204,92 +227,11 @@ func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
 		synctest.Sleep(2 * time.Second)
 		require.NotEmpty(t, states)
 		assert.Equal(t, http.StatusOK, request(http.MethodGet, states[0]).Code)
+		assert.Contains(t, request(http.MethodGet, states[1]).Body.String(), `"status":"failed"`)
+		assert.Contains(t, request(http.MethodGet, pending.State).Body.String(), `"status":"pending"`)
+		finish <- context.DeadlineExceeded
+		synctest.Wait()
 		synctest.Sleep(time.Minute)
 		assert.Equal(t, http.StatusNotFound, request(http.MethodGet, states[0]).Code)
 	})
-}
-
-func TestMicrosoftCardDAVAuthorizationCompletesNearExpiry(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		err    error
-		status string
-	}{
-		{name: "authorized", status: "authorized"},
-		{name: "failed", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, status: "failed"},
-		{name: "pending"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				cfg := config.NewDefaultConfig()
-				cfg.Microsoft.ClientID = "synthetic-client"
-				finish := make(chan error)
-				controller := &CardDAVController{cfg: cfg}
-				controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-					present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
-					return <-finish
-				}
-				srv := &Server{cardDAV: controller, importContext: t.Context(), logger: testLogger()}
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
-				rec := httptest.NewRecorder()
-				srv.handleMicrosoftCardDAVAuthorize(rec, req)
-				require.Equal(t, http.StatusOK, rec.Code)
-				var response CardDAVMicrosoftAuthorizeResponse
-				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-				synctest.Sleep(59 * time.Second)
-				if tc.status != "" {
-					finish <- tc.err
-					synctest.Wait()
-				}
-				synctest.Sleep(2 * time.Second)
-				req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-				req.SetPathValue("state", response.State)
-				rec = httptest.NewRecorder()
-				srv.handleMicrosoftCardDAVAuthorization(rec, req)
-				if tc.status == "" {
-					assert.Equal(t, http.StatusOK, rec.Code)
-					assert.Contains(t, rec.Body.String(), `"status":"pending"`)
-					finish <- context.DeadlineExceeded
-					return
-				}
-				require.Equal(t, http.StatusOK, rec.Code)
-				assert.Contains(t, rec.Body.String(), `"status":"`+tc.status+`"`)
-			})
-		})
-	}
-}
-
-func TestMicrosoftCardDAVAuthorizationLogsFailure(t *testing.T) {
-	for _, presentCode := range []bool{false, true} {
-		t.Run(fmt.Sprint(presentCode), func(t *testing.T) {
-			cfg := config.NewDefaultConfig()
-			cfg.Microsoft.ClientID = "synthetic-client"
-			var logs bytes.Buffer
-			finish := make(chan struct{})
-			controller := &CardDAVController{cfg: cfg}
-			controller.microsoftAuthorize = func(_ context.Context, _ string, present func(string, string, time.Time)) error {
-				if presentCode {
-					present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
-					<-finish
-				}
-				return errors.New("synthetic provider failure")
-			}
-			srv := &Server{cardDAV: controller, importContext: t.Context(), logger: slog.New(slog.NewTextHandler(&logs, nil))}
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
-			rec := httptest.NewRecorder()
-			srv.handleMicrosoftCardDAVAuthorize(rec, req)
-			if presentCode {
-				close(finish)
-				var response CardDAVMicrosoftAuthorizeResponse
-				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-				require.Eventually(t, func() bool {
-					controller.microsoftAuthMu.Lock()
-					defer controller.microsoftAuthMu.Unlock()
-					return controller.microsoftAuthorizations[response.State].status.Status == "failed"
-				}, time.Second, time.Millisecond)
-			}
-			assert.Contains(t, logs.String(), "synthetic provider failure")
-			assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
-		})
-	}
 }

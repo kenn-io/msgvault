@@ -2,6 +2,7 @@ package microsoft
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -159,28 +160,38 @@ func TestManager_Authorize_DeviceCodeCorrectsPersonalScope(t *testing.T) {
 }
 
 func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
-	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
+	for _, presenter := range []bool{false, true} {
+		t.Run(fmt.Sprint(presenter), func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
+			srv := newFakeDeviceCodeServer(t, "test-client", idToken)
 
-	m := NewGraphManager("test-client", "common", "", t.TempDir(), slog.Default())
-	m.authorityURL = srv.URL
-	m.verifyIDTokenFn = testVerifyFn
-	var uri, code string
-	var expires time.Time
-	m.UseDeviceCodePresenter(func(u, c string, e time.Time) { uri, code, expires = u, c, e })
+			m := NewGraphManager("test-client", "common", "", t.TempDir(), slog.Default())
+			m.authorityURL = srv.URL
+			m.verifyIDTokenFn = testVerifyFn
+			var uri, code string
+			var expires time.Time
+			if presenter {
+				m.UseDeviceCodePresenter(func(u, c string, e time.Time) { uri, code, expires = u, c, e })
+			} else {
+				m.UseDeviceCode()
+			}
 
-	require.NoError(m.Authorize(t.Context(), "user@company.com"))
-	assert.Equal("https://microsoft.com/devicelogin", uri)
-	assert.Equal("USER-CODE", code)
-	assert.True(expires.After(time.Now()))
+			require.NoError(m.Authorize(t.Context(), "user@company.com"))
+			if presenter {
+				assert.Equal("https://microsoft.com/devicelogin", uri)
+				assert.Equal("USER-CODE", code)
+				assert.True(expires.After(time.Now()))
+			}
 
-	assert.Equal([]string{strings.Join(GraphScopes(), " ")}, srv.grantedScopes)
+			assert.Equal([]string{strings.Join(GraphScopes(), " ")}, srv.grantedScopes)
 
-	tf, err := m.loadTokenFile("user@company.com")
-	require.NoError(err)
-	assert.Equal("access-device-a", tf.AccessToken)
-	assert.Equal("org-tid", tf.TenantID)
-	assert.Equal(GraphScopes(), tf.Scopes)
+			tf, err := m.loadTokenFile("user@company.com")
+			require.NoError(err)
+			assert.Equal("access-device-a", tf.AccessToken)
+			assert.Equal("org-tid", tf.TenantID)
+			assert.Equal(GraphScopes(), tf.Scopes)
+		})
+	}
 }

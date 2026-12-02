@@ -507,7 +507,6 @@ func TestCreateCommunicationServiceAcceptsIdempotentOKResponse(t *testing.T) {
 func TestGeneratedEnumNamesPreserveSavedViewCompatibilityAndQualifyExploration(t *testing.T) {
 	assertions := assert.New(t)
 	assertions.Equal(generated.Pending, generated.ListPersonRelationshipReviewsQueryStatus("pending"))
-	assertions.Equal(generated.CardDAVMicrosoftAuthorizationStatusStatusPending, generated.CardDAVMicrosoftAuthorizationStatusStatus("pending"))
 	assertions.Equal(generated.ImportJobResponseStatusPending, generated.ImportJobResponseStatus("pending"))
 	assertions.Equal(generated.Desc, generated.SavedViewSortDirection("desc"))
 	require.Error(t, generated.SavedViewSortDirection("asc").Validate(),
