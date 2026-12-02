@@ -272,7 +272,7 @@ it('shows restart errors and keeps fields locked during the request', async () =
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
 });
 
-it('waits for the replacement after a lost restart response', async () => {
+it.each(['accepted', 'lost'] as const)('waits for the replacement after a %s restart response', async outcome => {
   let started = false;
   let probes = 0;
   let phase: 'stalled' | 'network' | 'unavailable' | 'same' | 'new' = 'stalled';
@@ -282,7 +282,7 @@ it('waits for the replacement after a lost restart response', async () => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') {
       started = true;
-      return new Promise<Response>((_resolve, reject) => { finish = () => reject(new TypeError('Network error')); });
+      return new Promise<Response>((resolve, reject) => { finish = () => outcome === 'accepted' ? resolve(new Response(null, { status: 202 })) : reject(new TypeError('Network error')); });
     }
     if (started && path === '/api/v1/settings') {
       probes += 1;
