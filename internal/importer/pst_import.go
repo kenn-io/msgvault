@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	stdmime "mime"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,9 +275,13 @@ func importPstWithBatchSize(
 		return nil, fmt.Errorf("list unresolved import items: %w", err)
 	}
 	unresolved := make(map[string]bool, len(unresolvedItems))
+	archiveUnresolved := false
 	heldAttachments := make(map[string][]store.SyncRunItem)
 	for _, item := range unresolvedItems {
 		unresolved[item.SourceMessageID] = true
+		if strings.HasPrefix(item.SourceMessageID, "pst-"+archiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-"+archiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-messages-"+archiveID+"-") {
+			archiveUnresolved = true
+		}
 		if messageID, _, ok := strings.Cut(item.SourceMessageID, "#"); ok {
 			heldAttachments[messageID] = append(heldAttachments[messageID], item)
 		}
@@ -385,6 +391,14 @@ func importPstWithBatchSize(
 	const batchBytes = 32 << 20 // 32 MiB
 
 	type note struct{ key, kind, text, filename string }
+	hasUnreadableAttachments := func(notes []note) bool {
+		for _, n := range notes {
+			if n.kind == "pst_attachments_unreadable" {
+				return true
+			}
+		}
+		return false
+	}
 	type pendingPstMessage struct {
 		Raw          []byte
 		RawHash      string
@@ -466,14 +480,23 @@ func importPstWithBatchSize(
 					archivedRaw, err := st.GetMessageRawContext(ctx, existingID)
 					if err == nil {
 						var parsed *mime.Message
-						parsed, err = mime.Parse(archivedRaw)
+						parsed, err = mime.ParseWithRecovery(archivedRaw, "")
+						if parsed != nil {
+							err = nil
+						}
 						if err == nil {
 							counts := make(map[string]int)
-							for _, attachment := range mime.DistinctAttachments(parsed.Attachments) {
+							for _, attachment := range parsed.Attachments {
 								counts[attachment.Filename]++
 							}
 							for _, attachment := range p.Attachments {
 								name := pstreader.SanitizeFilename(attachment.Filename)
+								if decoded, decodeErr := new(stdmime.WordDecoder).DecodeHeader(name); decodeErr == nil {
+									name = decoded
+								}
+								if counts[name] == 0 {
+									name = strings.Trim(strconv.Quote(name), `"`)
+								}
 								if counts[name] > 0 {
 									counts[name]--
 								} else if key := fmt.Sprintf("%s#%d", p.SourceMsgID, attachment.Index); !unresolved[key] {
@@ -482,7 +505,16 @@ func importPstWithBatchSize(
 							}
 							for _, n := range p.Notes {
 								name := pstreader.SanitizeFilename(n.filename)
-								if n.kind != "pst_attachments_unreadable" && counts[name] > 0 {
+								if decoded, decodeErr := new(stdmime.WordDecoder).DecodeHeader(name); decodeErr == nil {
+									name = decoded
+								}
+								if counts[name] == 0 {
+									name = strings.Trim(strconv.Quote(name), `"`)
+								}
+								if n.kind == "pst_attachments_unreadable" {
+									continue
+								}
+								if counts[name] > 0 {
 									counts[name]--
 								} else if !unresolved[n.key] {
 									recordItem(n.key, n.kind, n.text)
@@ -509,6 +541,10 @@ func importPstWithBatchSize(
 					continue
 				}
 				for _, item := range heldAttachments[p.SourceMsgID] {
+					if item.ErrorKind == "pst_attachments_unreadable" && !hasUnreadableAttachments(p.Notes) {
+						resolve(item.SourceMessageID)
+						continue
+					}
 					if recordItem(item.SourceMessageID, item.ErrorKind, item.ErrorMessage) != nil {
 						break
 					}
@@ -602,7 +638,7 @@ func importPstWithBatchSize(
 		if ctx.Err() != nil {
 			break
 		}
-		if summary.WasResumed && fi < resume.FolderIndex && len(unresolved) == 0 {
+		if summary.WasResumed && fi < resume.FolderIndex && !archiveUnresolved {
 			continue
 		}
 
@@ -690,7 +726,7 @@ func importPstWithBatchSize(
 				if attachment.Error != nil {
 					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", filename: attachment.Filename, text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error)})
 				} else {
-					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", filename: attachment.Filename, text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (over the %s limit)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes)))})
+					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", filename: attachment.Filename, text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (attachment budget of %s exhausted)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes)))})
 				}
 			}
 			if err != nil {
@@ -706,13 +742,17 @@ func importPstWithBatchSize(
 			}
 
 			if opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
-				recordItem(sourceMsgID, "pst_message_oversized", fmt.Sprintf("Message %q in %s (%s): size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
-				log.Warn("message exceeds size limit; skipping",
-					"entry_id", entry.EntryID,
-					"size", len(raw),
-					"limit", opts.MaxMessageBytes,
-				)
-				continue
+				existing, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{sourceMsgID})
+				if err != nil {
+					checkpointBlocked, hardErrors = true, true
+					ledgerErr = errors.Join(ledgerErr, fmt.Errorf("check archived PST message: %w", err))
+					continue
+				}
+				if _, ok := existing[sourceMsgID]; !ok {
+					recordItem(sourceMsgID, "pst_message_oversized", fmt.Sprintf("Message %q in %s (%s): size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
+					log.Warn("message exceeds size limit; skipping", "entry_id", entry.EntryID, "size", len(raw), "limit", opts.MaxMessageBytes)
+					continue
+				}
 			}
 
 			sum := sha256.Sum256(raw)
