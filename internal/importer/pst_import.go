@@ -490,33 +490,13 @@ func importPstWithBatchSize(
 								counts[attachment.Filename]++
 							}
 							for _, attachment := range p.Attachments {
-								name := pstreader.SanitizeFilename(attachment.Filename)
-								if decoded, decodeErr := new(stdmime.WordDecoder).DecodeHeader(name); decodeErr == nil {
-									name = decoded
-								}
-								if counts[name] == 0 {
-									name = strings.Trim(strconv.Quote(name), `"`)
-								}
-								if counts[name] > 0 {
-									counts[name]--
-								} else if key := fmt.Sprintf("%s#%d", p.SourceMsgID, attachment.Index); !unresolved[key] {
+								key := fmt.Sprintf("%s#%d", p.SourceMsgID, attachment.Index)
+								if !takePstAttachment(counts, attachment.Filename) && !unresolved[key] {
 									recordItem(key, "pst_attachment_omitted", fmt.Sprintf("%s: attachment %q is missing from the archived message", p.Description, attachment.Filename))
 								}
 							}
 							for _, n := range p.Notes {
-								name := pstreader.SanitizeFilename(n.filename)
-								if decoded, decodeErr := new(stdmime.WordDecoder).DecodeHeader(name); decodeErr == nil {
-									name = decoded
-								}
-								if counts[name] == 0 {
-									name = strings.Trim(strconv.Quote(name), `"`)
-								}
-								if n.kind == "pst_attachments_unreadable" {
-									continue
-								}
-								if counts[name] > 0 {
-									counts[name]--
-								} else if !unresolved[n.key] {
+								if n.kind != "pst_attachments_unreadable" && !takePstAttachment(counts, n.filename) && !unresolved[n.key] {
 									recordItem(n.key, n.kind, n.text)
 								}
 							}
@@ -904,4 +884,20 @@ func savePstCheckpoint(st *store.Store, syncID int64, file, archiveID string, fo
 	}
 	cp.PageToken = string(b)
 	return st.UpdateSyncCheckpoint(syncID, cp)
+}
+
+// takePstAttachment matches one archived MIME attachment against a PST name.
+func takePstAttachment(counts map[string]int, filename string) bool {
+	name := pstreader.SanitizeFilename(filename)
+	if decoded, err := new(stdmime.WordDecoder).DecodeHeader(name); err == nil {
+		name = decoded
+	}
+	if counts[name] == 0 {
+		name = strings.Trim(strconv.Quote(name), `"`)
+	}
+	if counts[name] == 0 {
+		return false
+	}
+	counts[name]--
+	return true
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	stdmime "mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	msgmime "go.kenn.io/msgvault/internal/mime"
 	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -984,4 +986,22 @@ func TestImportPst_ResolvesUnreadableAttachmentWarning(t *testing.T) {
 	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
 	require.NoError(t, err)
 	assert.Empty(t, items)
+}
+
+func TestPstArchivedAttachmentNameMatchesLegacyMIME(t *testing.T) {
+	for _, name := range []string{"Screenshot 10.00\u202fAM.png", "file\u00a0name.txt", "=?UTF-8?Q?encoded_name.txt?="} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{BodyText: "Body"}, []pstreader.AttachmentEntry{{Filename: name, Content: []byte("content")}})
+			require.NoError(t, err)
+			current := stdmime.FormatMediaType("attachment", map[string]string{"filename": name})
+			legacy := fmt.Sprintf("attachment; filename=%q", name)
+			require.Contains(t, string(raw), current)
+			parsed, err := msgmime.Parse(bytes.Replace(raw, []byte(current), []byte(legacy), 1))
+			require.NoError(t, err)
+			require.Len(t, parsed.Attachments, 1)
+			counts := map[string]int{parsed.Attachments[0].Filename: 1}
+			assert.True(t, takePstAttachment(counts, name))
+			assert.False(t, takePstAttachment(counts, name))
+		})
+	}
 }

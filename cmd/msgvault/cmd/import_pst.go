@@ -125,7 +125,7 @@ Examples:
 			RelayedSenders:     cfg.RelayedSenders,
 			Logger:             logger,
 		})
-		if err != nil {
+		if err != nil && summary == nil {
 			return err
 		}
 		// These steps run for interrupted imports too (see the function), so
@@ -164,6 +164,9 @@ Examples:
 
 		if ctx.Err() != nil {
 			return context.Canceled
+		}
+		if err != nil {
+			return err
 		}
 		if summary.HardErrors {
 			return fmt.Errorf("import completed with %d errors", summary.Errors)
