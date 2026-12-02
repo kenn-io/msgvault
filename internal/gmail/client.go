@@ -647,7 +647,7 @@ func classifyDraftWrite(err error) error {
 // IsRefusal reports a message-specific client error that is unlikely to clear on retry.
 func IsRefusal(err error) bool {
 	status, ok := errors.AsType[*StatusError](err)
-	if !ok || status.StatusCode < 400 || status.StatusCode >= 500 || status.StatusCode == http.StatusUnauthorized || status.StatusCode == http.StatusTooManyRequests || IsInsufficientScopeError(err.Error()) {
+	if !ok || status.StatusCode < 400 || status.StatusCode >= 500 || status.StatusCode == http.StatusUnauthorized || status.StatusCode == http.StatusRequestTimeout || status.StatusCode == http.StatusTooManyRequests || IsInsufficientScopeError(err.Error()) {
 		return false
 	}
 	message := err.Error()
