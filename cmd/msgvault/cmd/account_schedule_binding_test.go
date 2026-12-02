@@ -60,6 +60,22 @@ func TestBindAccountSchedules(t *testing.T) {
 	}
 }
 
+func TestBindAccountSchedulesRejectsIncompleteBackup(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	_, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	input := "[[accounts]]\nemail = \"reader@example.test\"\n"
+	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+	require.NoError(t, os.WriteFile(path+".pre-source-bound", []byte("[[accounts]]\n"), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.Error(t, bindAccountSchedules(t.Context(), st, cfg))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, input, string(data))
+}
+
 func TestBindAccountSchedulesDoesNotScheduleSourcesAddedLater(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	_, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")

@@ -7595,7 +7595,7 @@ func (m MailSyncSettings) Validate() error {
 type MailSyncUpdate struct {
 	Enabled       *bool    `json:"enabled,omitempty"`
 	Schedule      *string  `json:"schedule,omitzero"`
-	SkipFolders   []string `json:"skip_folders,omitempty"`
+	SkipFolders   []string `json:"skip_folders,omitzero"`
 	SkipSpamTrash *bool    `json:"skip_spam_trash,omitempty"`
 }
 

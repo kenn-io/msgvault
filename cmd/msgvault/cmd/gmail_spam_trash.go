@@ -15,6 +15,9 @@ func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store
 		if account.SourceType == sourceTypeGmail && account.Source == src.Identifier {
 			return account.GmailSkipSpamTrash, nil
 		}
+	}
+	skip := false
+	for _, account := range slices.Backward(cfg.Accounts) {
 		// Remove with the startup conversion after the second tagged release containing source-bound schedules.
 		if account.SourceType == "" && account.Source == "" {
 			matches, _, err := findScheduledSyncSources(ctx, s, account.Email)
@@ -23,10 +26,11 @@ func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store
 			}
 			for _, match := range matches {
 				if match.ID == src.ID || (match.SourceType == "" || match.SourceType == sourceTypeGmail) && (src.SourceType == "" || src.SourceType == sourceTypeGmail) && strings.EqualFold(match.Identifier, src.Identifier) {
-					return account.GmailSkipSpamTrash, nil
+					skip = skip || account.GmailSkipSpamTrash
+					break
 				}
 			}
 		}
 	}
-	return false, nil
+	return skip, nil
 }

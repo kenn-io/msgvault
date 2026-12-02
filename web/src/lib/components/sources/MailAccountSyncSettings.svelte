@@ -107,7 +107,7 @@
     {/if}
     {#if conflict}<InlineNotice message="Settings changed elsewhere." actionLabel="Reload" onaction={() => void load()} />{/if}
     {#if error}<InlineNotice message={error} />{/if}
-    {#if original.pending_restart}<InlineNotice tone="warning" message={restarting ? 'Restarting…' : 'Changes apply after restart. Syncs before then use the previous settings.'} actions={restarting || dirty || saving ? undefined : [{ label: 'Restart now', onclick: () => void restart() }]} />{/if}
+    {#if original.pending_restart}<InlineNotice tone="warning" message={restarting ? 'Restarting…' : 'Changes apply after restart. Scheduled syncs and Sync now use the previous settings until then.'} actions={restarting || dirty || saving ? undefined : [{ label: 'Restart now', onclick: () => void restart() }]} />{/if}
     {#if dirty}<div class="actions"><Button label="Cancel" disabled={saving} onclick={() => adopt(original!)} /><Button label={saving ? 'Saving…' : 'Save'} disabled={saving} onclick={() => void save()} /></div>{/if}
   {/if}
 </section>

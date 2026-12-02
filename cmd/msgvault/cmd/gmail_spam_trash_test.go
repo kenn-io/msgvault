@@ -79,6 +79,8 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 		{"matching source", `email = "work mail"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\ngmail_skip_spam_trash = true", true},
 		{"another source", `email = "other@example.com"` + "\nsource_type = \"gmail\"\nsource = \"other@example.com\"\ngmail_skip_spam_trash = true", false},
 		{"setting off", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"", false},
+		{"legacy duplicates aggregate", `email = "work mail"` + "\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"user@example.com\"", true},
+		{"bound false overrides legacy", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\n[[accounts]]\nemail = \"work mail\"\ngmail_skip_spam_trash = true", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

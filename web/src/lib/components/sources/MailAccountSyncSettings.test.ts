@@ -53,6 +53,7 @@ it('shows the pending restart from the server when reopened', async () => {
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: true, pending_restart: true }, { headers: { ETag: '"one"' } }));
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
   expect(await screen.findByRole('button', { name: 'Restart now' })).toBeDefined();
+  expect(screen.getByText('Changes apply after restart. Scheduled syncs and Sync now use the previous settings until then.')).toBeDefined();
 });
 
 it('shows the Gmail import rule for the legacy empty source type', async () => {
