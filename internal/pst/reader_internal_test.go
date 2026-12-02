@@ -159,6 +159,14 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, omitted)
 			require.Len(t, want, 2)
+			// The first attachment exceeds this budget, while the second fits.
+			limited, skipped, err := ReadAttachments(msg, int64(want[1].Size))
+			require.NoError(t, err)
+			require.Len(t, limited, 1)
+			assert.Equal(t, want[1], limited[0])
+			require.Len(t, skipped, 1)
+			assert.Equal(t, 1, skipped[0].Index)
+			assert.NoError(t, skipped[0].Error)
 			second, err := msg.GetAttachment(1)
 			require.NoError(t, err)
 			reader.offsets = nil
@@ -167,10 +175,28 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			require.NotEmpty(t, reader.offsets)
 			reader.failAt = reader.offsets[len(reader.offsets)-1]
 			got, omitted, err := ReadAttachments(msg, 0)
-			require.ErrorContains(t, err, "read attachment")
+			require.NoError(t, err)
 			require.Len(t, got, 1)
 			assert.Equal(t, want[0], got[0])
-			assert.Empty(t, omitted)
+			require.Len(t, omitted, 1)
+			assert.Equal(t, 2, omitted[0].Index)
+			assert.Error(t, omitted[0].Error)
+			reader.failAt = -1
+			first, err := msg.GetAttachment(0)
+			require.NoError(t, err)
+			reader.offsets = nil
+			_, err = first.WriteTo(io.Discard)
+			require.NoError(t, err)
+			require.NotEmpty(t, reader.offsets)
+			reader.failAt = reader.offsets[len(reader.offsets)-1]
+			got, omitted, err = ReadAttachments(msg, 0)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, want[1], got[0])
+			require.Len(t, omitted, 1)
+			assert.Equal(t, 1, omitted[0].Index)
+			assert.Error(t, omitted[0].Error)
+			reader.failAt = -1
 		}
 		return iter.Err()
 	}, nil)
