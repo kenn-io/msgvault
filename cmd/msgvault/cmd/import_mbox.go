@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -125,8 +123,6 @@ Examples:
 			return err
 		}
 
-		isZip := strings.EqualFold(filepath.Ext(exportPath), ".zip")
-
 		var (
 			totalProcessed     int64
 			totalAdded         int64
@@ -146,10 +142,11 @@ Examples:
 
 		for _, mboxPath := range mboxFiles {
 			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
+				Export:             exportPath,
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,
-				NoResume:           importMboxNoResume || isZip,
+				NoResume:           importMboxNoResume,
 				CheckpointInterval: importMboxCheckpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),

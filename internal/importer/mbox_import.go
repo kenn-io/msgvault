@@ -24,6 +24,8 @@ import (
 )
 
 type MboxImportOptions struct {
+	// Export identifies the original export when mboxPath is an extracted member.
+	Export string
 	// SourceType is the sources.source_type value (e.g. "mbox" or "hey").
 	SourceType string
 
@@ -128,6 +130,16 @@ func ImportMbox(
 	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
 		cpFile = resolved
 	}
+	ident := cpFile
+	if opts.Export != "" {
+		ident, err = filepath.Abs(opts.Export)
+		if err != nil {
+			return nil, fmt.Errorf("abs export path: %w", err)
+		}
+		if resolved, err := filepath.EvalSymlinks(ident); err == nil {
+			ident = resolved
+		}
+	}
 	// Ensure / get the source.
 	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
 	if err != nil {
@@ -164,22 +176,11 @@ func ImportMbox(
 			if active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var mcp mboxCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &mcp); err == nil {
-					sameFile := false
-					if mcp.File == absPath || mcp.File == cpFile {
-						sameFile = true
-					} else if mcp.File != "" {
-						if curInfo, err := os.Stat(absPath); err == nil {
-							if cpInfo, err := os.Stat(mcp.File); err == nil && os.SameFile(curInfo, cpInfo) {
-								sameFile = true
-							}
-						}
-					}
-
-					if sameFile {
+					if sameMboxExport(mcp.File, ident, cpFile, log) {
 						summary.WasResumed = true
 						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
-					} else if mcp.File != "" && !sameFile {
-						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", mcp.File, absPath)
+					} else if mcp.File != "" {
+						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", mcp.File, ident)
 					}
 				}
 			}
@@ -197,7 +198,7 @@ func ImportMbox(
 			return fmt.Errorf("start sync: %w", err)
 		}
 		st = st.ScopedToSync(src.ID, syncID)
-		if err := saveMboxCheckpoint(st, syncID, cpFile, &initialCheckpoint); err != nil {
+		if err := saveMboxCheckpoint(st, syncID, ident, &initialCheckpoint); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save initial checkpoint", "error", err)
@@ -287,7 +288,7 @@ func ImportMbox(
 				return
 			}
 		}
-		if err := saveMboxCheckpoint(st, syncID, cpFile, &cp); err != nil {
+		if err := saveMboxCheckpoint(st, syncID, ident, &cp); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
@@ -422,7 +423,7 @@ func ImportMbox(
 					lastCheckpointOffset = p.NextOffset
 				}
 				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					if err := saveMboxCheckpoint(st, syncID, cpFile, &cp); err != nil {
+					if err := saveMboxCheckpoint(st, syncID, ident, &cp); err != nil {
 						cp.ErrorsCount++
 						summary.Errors++
 						log.Warn("failed to save checkpoint", "error", err)
@@ -469,7 +470,7 @@ func ImportMbox(
 			}
 
 			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				if err := saveMboxCheckpoint(st, syncID, cpFile, &cp); err != nil {
+				if err := saveMboxCheckpoint(st, syncID, ident, &cp); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
 					log.Warn("failed to save checkpoint", "error", err)
@@ -569,7 +570,7 @@ func ImportMbox(
 	}
 
 	// Final checkpoint and mark sync complete.
-	if err := saveMboxCheckpoint(st, syncID, cpFile, &cp); err != nil {
+	if err := saveMboxCheckpoint(st, syncID, ident, &cp); err != nil {
 		cp.ErrorsCount++
 		summary.Errors++
 		log.Warn("failed to save checkpoint", "error", err)
@@ -591,6 +592,31 @@ func ImportMbox(
 	}
 
 	return summary, nil
+}
+
+func sameMboxExport(checkpoint, ident, member string, log *slog.Logger) bool {
+	if checkpoint == ident {
+		return true
+	}
+	if ident == member {
+		current, err := os.Stat(ident)
+		if err != nil {
+			return false
+		}
+		previous, err := os.Stat(checkpoint)
+		return err == nil && os.SameFile(current, previous)
+	}
+	if strings.EqualFold(filepath.Ext(checkpoint), ".zip") {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(checkpoint); err == nil {
+		checkpoint = resolved
+	}
+	if filepath.Dir(filepath.Dir(checkpoint)) == filepath.Dir(filepath.Dir(member)) {
+		log.Info("resuming released-format zip checkpoint; archived mail will be skipped", "file", checkpoint)
+		return true
+	}
+	return false
 }
 
 func saveMboxCheckpoint(st *store.Store, syncID int64, file string, cp *store.Checkpoint) error {
