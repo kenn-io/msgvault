@@ -1185,9 +1185,13 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 // each source message since the latest completed incremental run, keeping only
 // errors. That run supersedes older debt by recording anything still failing.
 func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
-	lowerBound, err := s.unresolvedSyncBoundary(ctx, sourceID)
-	if err != nil {
-		return nil, err
+	var lowerBound int64
+	last, err := s.getLastSuccessfulSyncContext(ctx, sourceID, "=", "incremental")
+	if err != nil && !errors.Is(err, ErrSyncRunNotFound) {
+		return nil, fmt.Errorf("find latest completed incremental: %w", err)
+	}
+	if last != nil {
+		lowerBound = last.ID
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sync_run_id, source_message_id, phase, status,
@@ -1201,18 +1205,6 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	}
 	defer func() { _ = rows.Close() }()
 	return scanSyncRunItems(rows)
-}
-
-func (s *Store) unresolvedSyncBoundary(ctx context.Context, sourceID int64) (int64, error) {
-	var lowerBound int64
-	last, err := s.getLastSuccessfulSyncContext(ctx, sourceID, "=", "incremental")
-	if err != nil && !errors.Is(err, ErrSyncRunNotFound) {
-		return 0, fmt.Errorf("find latest completed incremental: %w", err)
-	}
-	if last != nil {
-		lowerBound = last.ID
-	}
-	return lowerBound, nil
 }
 
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
