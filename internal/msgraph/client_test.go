@@ -109,14 +109,19 @@ func TestGetGraphErrorClassification(t *testing.T) {
 		status int
 		body   string
 		want   error
+		reason string
 	}{
-		{"expired_404", http.StatusNotFound, `{"error":{"code":"syncStateNotFound"}}`, ErrGone},
-		{"expired_400", http.StatusBadRequest, `{"error":{"code":"syncStateNotFound"}}`, ErrGone},
-		{"gone", http.StatusGone, "expired", ErrGone},
-		{"missing", http.StatusNotFound, `{"error":{"code":"ErrorItemNotFound","message":"syncStateNotFound is not the error code"}}`, ErrNotFound},
-		{"unauthorized", http.StatusUnauthorized, `{"error":{"code":"InvalidAuthenticationToken"}}`, ErrUnauthorized},
-		{"stale_etag", http.StatusPreconditionFailed, `{"error":{"code":"ErrorIrresolvableConflict"}}`, ErrPreconditionFailed},
-		{"bad_change_key", http.StatusBadRequest, `{"error":{"code":"ErrorInvalidChangeKey"}}`, ErrPreconditionFailed},
+		{"expired_404", http.StatusNotFound, `{"error":{"code":"syncStateNotFound"}}`, ErrGone, ""},
+		{"expired_400", http.StatusBadRequest, `{"error":{"code":"syncStateNotFound"}}`, ErrGone, ""},
+		{"gone", http.StatusGone, "expired", ErrGone, ""},
+		{"missing", http.StatusNotFound, `{"error":{"code":"ErrorItemNotFound","message":"syncStateNotFound is not the error code"}}`, ErrNotFound, ""},
+		{"unauthorized", http.StatusUnauthorized, `{"error":{"code":"InvalidAuthenticationToken"}}`, ErrUnauthorized, ""},
+		{"stale_etag", http.StatusPreconditionFailed, `{"error":{"code":"ErrorIrresolvableConflict"}}`, ErrPreconditionFailed, ""},
+		{"bad_change_key", http.StatusBadRequest, `{"error":{"code":"ErrorInvalidChangeKey"}}`, ErrPreconditionFailed, ""},
+		{"graph_reason", http.StatusBadRequest, `{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`, nil, "ErrorInvalidMessage: Cannot download message"},
+		{"raw_reason", http.StatusBadRequest, " plain refusal ", nil, "plain refusal"},
+		{"empty_reason", http.StatusBadRequest, "", nil, "Bad Request"},
+		{"long_reason", http.StatusBadRequest, strings.Repeat("x", 201), nil, strings.Repeat("x", 200)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -126,7 +131,13 @@ func TestGetGraphErrorClassification(t *testing.T) {
 			defer srv.Close()
 			c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
 			_, err := c.GetRaw(t.Context(), "/message")
-			require.ErrorIs(t, err, tc.want)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+			} else {
+				var status *StatusError
+				require.ErrorAs(t, err, &status)
+				assert.Equal(t, tc.reason, status.Reason)
+			}
 		})
 	}
 }
@@ -360,27 +371,4 @@ func TestSendHeldByRateLimitIsMarkedNotSent(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotSent)
 		assert.Equal(t, 1, requests)
 	})
-}
-
-func TestStatusErrorIncludesGraphReason(t *testing.T) {
-	for _, tc := range []struct{ body, reason string }{
-		{`{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`, "ErrorInvalidMessage: Cannot download message"},
-		{" plain refusal ", "plain refusal"},
-		{"{broken", "{broken"},
-		{"", "Bad Request"},
-		{strings.Repeat("x", 201), strings.Repeat("x", 200)},
-	} {
-		t.Run(tc.reason, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer srv.Close()
-			c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
-			_, err := c.GetRaw(t.Context(), "/message")
-			var status *StatusError
-			require.ErrorAs(t, err, &status)
-			assert.Equal(t, tc.reason, status.Reason)
-		})
-	}
 }

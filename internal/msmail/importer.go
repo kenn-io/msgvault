@@ -264,7 +264,7 @@ type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
 	// retryPrefix + message ID -> folder ID for messages to download again.
 	cursors        map[string]string
-	refusedThisRun map[string]bool
+	refusedThisRun map[string]bool // presence means counted; true means MIME refused
 
 	st       *store.Store
 	c        *Client
@@ -364,6 +364,7 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 		// An incremental change permits one more attempt, but a walk does not.
 		if seen == nil && !s.refusedThisRun[m.ID] && s.refusalCount(m.ID) >= refusalLimit {
 			s.cursors[refusedPrefix+m.ID] = strconv.Itoa(refusalLimit - 1)
+			delete(s.refusedThisRun, m.ID)
 		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
@@ -495,7 +496,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 				return ctx.Err()
 			}
 			var status *msgraph.StatusError
-			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && !s.refusedThisRun[id] {
+			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest {
 				if err := s.recordRefusal(ctx, DeltaMessage{ID: id}, status); err != nil {
 					return err
 				}
@@ -582,7 +583,7 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 			}
 			var status *msgraph.StatusError
 			if _, retrying := s.cursors[retryPrefix+id]; retrying && errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && s.refusalCount(id) < refusalLimit {
-				if !s.refusedThisRun[id] {
+				if _, counted := s.refusedThisRun[id]; !counted {
 					if err := s.recordRefusal(ctx, DeltaMessage{ID: id}, status); err != nil {
 						return err
 					}
@@ -648,7 +649,7 @@ func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *ms
 		return err
 	}
 	s.cursors[refusedPrefix+msg.ID] = strconv.Itoa(n)
-	s.refusedThisRun[msg.ID] = true
+	s.refusedThisRun[msg.ID] = s.refusedThisRun[msg.ID]
 	return nil
 }
 
@@ -680,7 +681,8 @@ func (s *syncer) settle(ctx context.Context, id, kind string) error {
 func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMessage) error {
 	folderLabel := s.labels[folderID]
 	msgs = slices.DeleteFunc(msgs, func(m DeltaMessage) bool {
-		return s.refusalCount(m.ID) >= refusalLimit || s.refusedThisRun[m.ID]
+		_, counted := s.refusedThisRun[m.ID]
+		return s.refusalCount(m.ID) >= refusalLimit || counted
 	})
 	if len(msgs) == 0 {
 		return nil
@@ -750,6 +752,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 				if storeErr = s.recordRefusal(ctx, r.msg, status); storeErr != nil {
 					cancel()
 				}
+				s.refusedThisRun[r.msg.ID] = true
 			}
 			continue
 		}
