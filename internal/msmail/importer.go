@@ -42,6 +42,7 @@ const retryPrefix = "retry:"
 
 const refusedPrefix = "refused:"
 const relocatePrefix = "relocate:"
+const recoveredPrefix = "recovered:"
 
 const refusalLimit = 3
 
@@ -143,7 +144,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	for id := range cursors {
-		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) || strings.HasPrefix(id, relocatePrefix) {
+		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) || strings.HasPrefix(id, relocatePrefix) || strings.HasPrefix(id, recoveredPrefix) {
 			continue
 		}
 		if err = s.retireFolder(ctx, id); err != nil {
@@ -267,7 +268,7 @@ func mergeCursors(dst map[string]string, blob string) {
 
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
-	// retryPrefix + message ID -> folder ID, and refusal markers.
+	// retryPrefix + message ID -> folder ID, and refusal and recovery markers.
 	cursors        map[string]string
 	refusedThisRun map[string]bool // presence means counted; true means MIME refused
 	unresolved     map[string]string
@@ -367,6 +368,12 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	}
 	var todo []DeltaMessage
 	for _, m := range live {
+		// One incremental change may reopen one attempt; a walk may not.
+		if seen == nil && !s.refusedThisRun[m.ID] && s.refusalCount(m.ID) >= refusalLimit && s.cursors[recoveredPrefix+m.ID] == "" {
+			s.cursors[recoveredPrefix+m.ID] = "1"
+			s.cursors[refusedPrefix+m.ID] = strconv.Itoa(refusalLimit - 1)
+			delete(s.refusedThisRun, m.ID)
+		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
 			if err := s.st.ClearMessageDeletedFromSourceContext(ctx, s.sourceID, m.ID); err != nil {
@@ -714,6 +721,7 @@ func (s *syncer) settle(ctx context.Context, id, kind string) error {
 	delete(s.cursors, retryPrefix+id)
 	delete(s.cursors, refusedPrefix+id)
 	delete(s.cursors, relocatePrefix+id)
+	delete(s.cursors, recoveredPrefix+id)
 	return nil
 }
 

@@ -1059,10 +1059,50 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		require.Len(t, items, 1)
 		assert.Equal(t, "bad", items[0].SourceMessageID)
 		assert.Contains(t, items[0].ErrorMessage, "Received 2024-01-01T10:00:00Z: Graph 400 ErrorInvalidMessage: Cannot download message")
-		assert.Equal(t, i <= 3, sum.Errors > 0)
+		assert.Equal(t, i <= 4, sum.Errors > 0)
 		assert.Equal(t, []string{"bad: " + items[0].ErrorMessage}, sum.Unresolved)
 	}
-	assert.EqualValues(t, 4, f.mimeCalls.Load())
+	for range 3 {
+		f.put("bad", "inbox")
+		sum, err := f.sync(t, st)
+		require.NoError(t, err)
+		assert.Zero(t, sum.Errors)
+		assert.Len(t, sum.Unresolved, 1)
+	}
+	assert.EqualValues(t, 5, f.mimeCalls.Load())
+}
+
+func TestRefusedMessageRecoveryRetriesTransientError(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.valueStatus["bad"] = http.StatusBadRequest
+	for range 3 {
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+	}
+	f.valueStatus["bad"] = http.StatusLocked
+	f.put("bad", "inbox")
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Len(t, sum.Unresolved, 1)
+	delete(f.valueStatus, "bad")
+	sum, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Empty(t, sum.Unresolved)
+	assert.Equal(t, "Inbox", state(t, st)["bad"])
+
+	f.valueStatus["bad"] = http.StatusBadRequest
+	f.put("bad", "inbox")
+	for range 3 {
+		_, err = f.sync(t, st)
+		require.NoError(t, err)
+	}
+	delete(f.valueStatus, "bad")
+	f.put("bad", "inbox")
+	sum, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Empty(t, sum.Unresolved)
 }
 
 func TestRefusalSettlesAfterAttachmentsStored(t *testing.T) {
