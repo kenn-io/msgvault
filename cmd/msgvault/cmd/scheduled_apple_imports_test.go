@@ -127,6 +127,35 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	assert.Equal("3", items[0].SourceMessageID)
 }
 
+func TestScheduledIMessageReportsNamedChatWithoutGUID(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+	path, chat := testutil.NewIMessageChatDB(t)
+	cfg.IMessage.DBPath = path
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+INSERT INTO chat VALUES (NULL, 'Example group', NULL);
+INSERT INTO message (date, attributedBody) VALUES (725760000, X'00'), (725760001, X'00');
+INSERT INTO chat_message_join VALUES (1, 1), (1, 2)`)
+	require.NoError(t, err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	src, err := resolveImessageSource(st)
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
+		run, err := st.GetLatestSync(src.ID)
+		require.NoError(t, err)
+		items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+		require.NoError(t, err)
+		require.Len(t, items, 2)
+		for _, item := range items {
+			assert.Contains(t, item.ErrorMessage, "in Example group")
+		}
+	}
+}
+
 func TestRunScheduledIMessage(t *testing.T) {
 	req := require.New(t)
 	check := assert.New(t)
