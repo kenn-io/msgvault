@@ -181,7 +181,7 @@
               <ul>
                 {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id} · <time datetime={item.created_at} title={formatDateTime(item.created_at, 'long')}>{formatDateTime(item.created_at)}</time></span></li>{/each}
               </ul>
-              <Pager {offset} count={unresolved.items.length} total={count} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
+              <Pager {offset} count={unresolved.items.length} hasNext={Boolean(unresolved.next_before_id)} disabled={itemLoading} onprevious={previousPage} onnext={nextPage} />
             </Disclosure>
           {/if}
         {/if}
