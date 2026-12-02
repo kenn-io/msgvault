@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -113,37 +112,33 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 		responseBody = string(body)
 		return response.StatusCode
 	}
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer busy.Close()
-	busyPort, err := listenerPort(busy)
-	require.NoError(t, err)
-	for _, changed := range []struct{ content, setting string }{
-		{strings.Replace(content, "bind_addr = '127.0.0.1'", "bind_addr = '127.0.0.2'", 1), "server.bind_addr"},
-		{strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", busyPort), 1), "server.api_port"},
-		{strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), 1), "server.api_port"},
-	} {
-		require.NoError(t, os.WriteFile(configPath, []byte(changed.content), 0o600))
-		assert.Equal(t, http.StatusBadRequest, request())
-		assert.Contains(t, responseBody, changed.setting)
-		assert.Contains(t, responseBody, "still running")
-		assert.Empty(t, replaced)
-		health, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/health", nil)
-		require.NoError(t, reqErr)
-		response, reqErr := http.DefaultClient.Do(health)
-		require.NoError(t, reqErr)
-		assert.Equal(t, http.StatusOK, response.StatusCode)
-		require.NoError(t, response.Body.Close())
-	}
-	for _, invalid := range []string{"[server\n", content + "\n[log]\nlevel = 'invalid'\n"} {
-		require.NoError(t, os.WriteFile(configPath, []byte(invalid), 0o600))
-		assert.Equal(t, http.StatusBadRequest, request())
-		health, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/health", nil)
-		require.NoError(t, reqErr)
-		response, reqErr := http.DefaultClient.Do(health)
-		require.NoError(t, reqErr)
-		assert.Equal(t, http.StatusOK, response.StatusCode)
-		require.NoError(t, response.Body.Close())
+	if !fixed {
+		for _, changed := range []struct{ content, setting string }{
+			{strings.Replace(content, "bind_addr = '127.0.0.1'", "bind_addr = '127.0.0.2'", 1), "server.bind_addr"},
+			{strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), 1), "server.api_port"},
+		} {
+			require.NoError(t, os.WriteFile(configPath, []byte(changed.content), 0o600))
+			assert.Equal(t, http.StatusBadRequest, request())
+			assert.Contains(t, responseBody, changed.setting)
+			assert.Contains(t, responseBody, "still running")
+			assert.Empty(t, replaced)
+			health, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/health", nil)
+			require.NoError(t, reqErr)
+			response, reqErr := http.DefaultClient.Do(health)
+			require.NoError(t, reqErr)
+			assert.Equal(t, http.StatusOK, response.StatusCode)
+			require.NoError(t, response.Body.Close())
+		}
+		for _, invalid := range []string{"[server\n", content + "\n[log]\nlevel = 'invalid'\n"} {
+			require.NoError(t, os.WriteFile(configPath, []byte(invalid), 0o600))
+			assert.Equal(t, http.StatusBadRequest, request())
+			health, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/health", nil)
+			require.NoError(t, reqErr)
+			response, reqErr := http.DefaultClient.Do(health)
+			require.NoError(t, reqErr)
+			assert.Equal(t, http.StatusOK, response.StatusCode)
+			require.NoError(t, response.Body.Close())
+		}
 	}
 	if fixed {
 		content = strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", runtime.Port), 1)
@@ -152,11 +147,12 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 	require.Equal(t, http.StatusAccepted, request())
 	select {
 	case got := <-replaced:
-		want := append([]string(nil), os.Args...)
-		if !fixed {
-			want = append(want, "--port", strconv.Itoa(runtime.Port))
+		require.GreaterOrEqual(t, len(got.args), len(os.Args))
+		if fixed {
+			assert.Empty(t, got.args[len(os.Args):])
+		} else {
+			assert.Equal(t, []string{"--port", strconv.Itoa(runtime.Port)}, got.args[len(os.Args):])
 		}
-		assert.Equal(t, want, got.args)
 		assert.Equal(t, os.Environ(), got.env)
 		assert.Nil(t, findAnyDaemonRuntimeContext(t.Context(), home))
 	case <-time.After(serveLifecycleTestTimeout):

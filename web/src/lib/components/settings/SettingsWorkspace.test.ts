@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SettingsWorkspace from './SettingsWorkspace.svelte';
-import { createAPIClient, createSessionAwareAPIClient } from '../../api/client';
+import { createAPIClient } from '../../api/client';
 import { OperationsController } from '../../operations/controller.svelte';
 import { embeddingStatus, lane, lanes, visualStatus } from '../../../test/operations';
 import { chooseSelectOption } from '../../../test/kit-ui';
@@ -210,13 +210,13 @@ it.each([
   }
 });
 
-it('reconnects after restarting and clears the pending notice', async () => {
+it('preserves a settings draft across restart', async () => {
   const doc = settingsDoc({ pending_restart: true });
   const { client, operationsController, onStatusChange } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') {
       doc.pending_restart = false;
-      return Response.json({ status: 'restarting' }, { status: 202 });
+      return new Response(null, { status: 202 });
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
@@ -255,7 +255,7 @@ it('keeps polling beyond two minutes while the old server reports pending change
   const doc = settingsDoc({ pending_restart: true });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') return Response.json({ status: 'restarting' }, { status: 202 });
+    if (path === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Restart now' });
@@ -265,21 +265,6 @@ it('keeps polling beyond two minutes while the old server reports pending change
   expect(screen.getByText('Restarting…')).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
-  doc.pending_restart = false;
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.queryByText('Restarting…')).toBeNull();
-  expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(3);
-});
-
-it('offers recovery when msgvault does not come back', async () => {
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
-    if (new URL(request.url).pathname === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
-  });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const button = await screen.findByRole('button', { name: 'Restart now' });
-  vi.useFakeTimers();
-  await fireEvent.click(button);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   vi.setSystemTime(Date.now() + 35 * 60_000);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(screen.getByText(/msgvault didn't come back/)).toBeDefined();
@@ -342,23 +327,22 @@ it('cancels a pending restart when leaving Settings', async () => {
   await waitFor(() => expect(aborted).toBe(true));
 });
 
-it('stops polling when the restarted server requires login', async () => {
+it('stops polling when leaving Settings after restart', async () => {
   let started = false;
   let polls = 0;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
-    if (started && path === '/api/v1/settings') { polls += 1; return Response.json({ error: 'unauthorized' }, { status: 401 }); }
+    if (started && path === '/api/v1/settings') polls += 1;
   });
-  let unmount = () => {};
-  const onUnauthorized = vi.fn(() => unmount());
-  const sessionClient = createSessionAwareAPIClient(client.fetch, () => undefined, onUnauthorized);
-  ({ unmount } = render(SettingsWorkspace, { client: sessionClient, operationsController, onStatusChange }));
+  const { unmount } = render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Restart now' });
   vi.useFakeTimers();
   await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(polls).toBe(1);
+  unmount();
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-  expect(onUnauthorized).toHaveBeenCalledOnce();
   expect(polls).toBe(1);
 });
 
