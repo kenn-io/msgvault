@@ -86,8 +86,8 @@ it('shows when Gmail uses administrator-approved Workspace access', async () => 
   const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
   await fireEvent.click(button);
-  await screen.findByText('Adding reader@example.com…');
-  expect(screen.queryByText('Finish signing in to Google in your browser')).toBeNull();
+  await screen.findByText('First sync finished · 3 added');
+  expect(fake.posts('/mail-sign-in')).toHaveLength(0);
   expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
 });
 
@@ -152,6 +152,29 @@ it('aborts the sign-in on Start over and on close', async () => {
   view.unmount();
   expect(fake.posts('/mail-sign-in')[1].signal.aborted).toBe(true);
   expect(fake.posts('/cli/run')).toHaveLength(0);
+});
+
+it('refreshes saved client status after starting over', async () => {
+  const fake = daemon();
+  let saved = false;
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (request.method === 'GET' && new URL(request.url).pathname === '/api/v1/mail-sign-in') {
+      return Response.json({ google_client: saved, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    }
+    return fake.client.fetch(input);
+  });
+  const view = render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await screen.findByText('Google client file');
+  await fireEvent.change(view.container.querySelector('input[type=file]')!, { target: { files: [new File(['{}'], 'client.json')] } });
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+  await screen.findByText('Finish signing in to Google in your browser');
+  saved = true;
+  await fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
+  await screen.findByText('Uses the Google credentials saved in msgvault.');
+  expect(screen.queryByText('Google client file')).toBeNull();
 });
 
 it('adds an IMAP mailbox with STARTTLS', async () => {

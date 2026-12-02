@@ -42,6 +42,8 @@ type mailSignInEvent struct {
 	Readonly bool   `json:"readonly,omitzero"`
 }
 
+var errMailAlreadyAdded = errors.New("Gmail account already added")
+
 var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (s *Server) registerMailSignInRoutes(api huma.API) {
@@ -61,7 +63,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 	status := mailSignInStatus{GoogleServiceAccount: cfg.OAuth.ServiceAccountKeyFor("") != "", GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
 	provider, email := r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))
 	if email != "" && (provider == sourceTypeGmail || provider == "microsoft") {
-		app, _, lookupErr := s.mailAccountApp(provider, email)
+		app, _, lookupErr := s.mailAccountApp(provider, email, false)
 		if lookupErr != nil {
 			writeError(w, http.StatusInternalServerError, "account_lookup_failed", lookupErr.Error())
 			return
@@ -99,23 +101,22 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	if (req.Provider == "gmail" && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && cfg.Microsoft.ClientID != "") {
-		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
+	app, canonicalEmail, err := s.mailAccountApp(req.Provider, req.Email, true)
+	if errors.Is(err, errMailAlreadyAdded) {
+		writeError(w, http.StatusConflict, "already_added", "This Gmail account is already added. Use a different address.")
 		return
 	}
-	app, canonicalEmail, err := s.mailAccountApp(req.Provider, req.Email)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "account_lookup_failed", err.Error())
+		return
+	}
+	if (req.Provider == "gmail" && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && cfg.Microsoft.ClientID != "") {
+		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
 	req.Email = canonicalEmail
 	if app != "" && (req.ClientJSON != "" || req.ClientID != "") {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
-		return
-	}
-	if req.Provider == "gmail" && cfg.OAuth.ServiceAccountKeyFor(app) != "" {
-		// Registration validates the delegated account before creating the source.
-		_ = newCLINDJSONEventWriter[mailSignInEvent](w)(mailSignInEvent{Type: cliStreamEventTypeComplete, Email: req.Email})
 		return
 	}
 	msApp, tokenDir, err := microsoft.MailApp(cfg, appIfMicrosoft(req.Provider, app))
@@ -198,7 +199,7 @@ func appIfMicrosoft(provider, app string) string {
 	return ""
 }
 
-func (s *Server) mailAccountApp(provider, email string) (string, string, error) {
+func (s *Server) mailAccountApp(provider, email string, rejectExisting bool) (string, string, error) {
 	if provider == "gmail" {
 		st, ok := s.store.(importJobStore)
 		if !ok {
@@ -217,6 +218,9 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 			if source.MergedIntoSourceID != 0 {
 				retired = true
 				continue
+			}
+			if rejectExisting {
+				return "", "", errMailAlreadyAdded
 			}
 			if source.Identifier == email {
 				return source.OAuthApp.String, source.Identifier, nil

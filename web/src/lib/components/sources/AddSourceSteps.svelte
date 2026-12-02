@@ -20,7 +20,7 @@
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
   let status = $state<MailSignInStatus>();
-  let statusEmail = $state(''), lookupError = $state('');
+  let statusEmail = $state(''), lookupError = $state(''), lookupRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
   let signedIn = $state<{ requested: string; email: string; readonly: boolean }>();
@@ -49,6 +49,7 @@
   });
   $effect(() => {
     if (kind.id === 'imap') return;
+    void lookupRevision;
     const address = email.trim();
     const lookup = /^[^\s@]+@[^\s@]+$/.test(address) ? address : '';
     const controller = new AbortController();
@@ -61,7 +62,7 @@
   onDestroy(() => attempt.abort());
 
   function message(e: unknown, fallback: string): string { return e instanceof Error && e.message ? e.message : fallback; }
-  function startOver(): void { attempt.abort(); attempt = new AbortController(); urls = []; stage = 'form'; }
+  function startOver(): void { attempt.abort(); attempt = new AbortController(); urls = []; statusEmail = ''; lookupRevision++; stage = 'form'; }
 
   async function begin(): Promise<void> {
     const { signal } = attempt;
@@ -69,10 +70,10 @@
     try {
       let readonly = canRetryRegistration ? signedIn!.readonly : false;
       let signedInEmail = canRetryRegistration ? signedIn!.email : email.trim();
-      if (kind.id !== 'imap' && !canRetryRegistration) {
+      if (kind.id !== 'imap' && !canRetryRegistration && !(kind.id === 'gmail' && status?.google_service_account)) {
         urls = [];
         account = email.trim();
-        stage = kind.id === 'gmail' && status?.google_service_account ? 'adding' : 'waiting';
+        stage = 'waiting';
         const result = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
         readonly = result.readonly;
         signedInEmail = result.email || signedInEmail;
@@ -91,6 +92,7 @@
     } catch (e) {
       if (signal.aborted) return;
       error = message(e, 'Could not add the account');
+      if (kind.id !== 'imap' && !canRetryRegistration) { statusEmail = ''; lookupRevision++; }
       stage = 'form';
     }
   }
