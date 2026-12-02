@@ -146,6 +146,26 @@ func TestImportAdvancesPastAFullPageOfFailures(t *testing.T) {
 	assert.Zero(t, retried.Skipped)
 }
 
+func TestReviewUnreadableNamedChatWithoutGUID(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO chat VALUES (NULL, 'Example group', NULL);
+INSERT INTO message (date, attributedBody) VALUES (725760000, X'00');
+INSERT INTO chat_message_join VALUES (1, 1)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	require.Len(t, summary.Unreadable, 1)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), src.ID, []string{summary.Unreadable[0].ChatGUID})
+	require.NoError(t, err)
+	assert.Equal(t, "Example group", titles[summary.Unreadable[0].ChatGUID])
+}
+
 func TestImportRecordsUnreadableMessages(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite trigger injection")
 	path, db := testutil.NewIMessageChatDB(t)

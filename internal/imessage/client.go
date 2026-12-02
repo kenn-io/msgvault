@@ -529,10 +529,7 @@ func (c *Client) importMessage(
 		if len(summary.Unreadable) == store.SyncRunItemErrorDisplayLimit {
 			summary.Unreadable = summary.Unreadable[1:]
 		}
-		item := UnreadableMessage{RowID: msg.ROWID, Date: msgDate}
-		if msg.ChatGUID != nil {
-			item.ChatGUID = *msg.ChatGUID
-		}
+		item := UnreadableMessage{RowID: msg.ROWID, Date: msgDate, ChatGUID: chatGUID}
 		if msg.ChatIdentifier != nil {
 			item.ChatIdentifier = *msg.ChatIdentifier
 		}
