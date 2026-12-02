@@ -46,11 +46,12 @@ func TestMboxStopAfterReadErrorSkipsUnwrittenMessages(t *testing.T) {
 	var subjects []string
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT subject FROM messages ORDER BY subject`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var s string
 		require.NoError(t, rows.Scan(&s))
 		subjects = append(subjects, s)
 	}
-	require.NoError(t, rows.Close())
+	require.NoError(t, rows.Err())
 	assert.Equal(t, []string{"Four", "One", "Two"}, subjects)
 }

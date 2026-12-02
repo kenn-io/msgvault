@@ -14,7 +14,7 @@ func TestBughuntMboxReplacedDuringResume(t *testing.T) {
 	a := "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: A\n\nA body\n"
 	c := "From c@example.com Mon Jan 1 12:00:00 2024\nFrom: c@example.com\nSubject: C\n\nC body\n"
 	b := "From b@example.com Mon Jan 1 13:00:00 2024\nFrom: b@example.com\nSubject: B\n\nB body\n"
-	require.Equal(t, len(a), len(c))
+	require.Len(t, c, len(a))
 	for _, tc := range []struct {
 		name, replacement string
 		count             int
