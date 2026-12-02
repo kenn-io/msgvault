@@ -46,17 +46,17 @@ func TestMicrosoftMailSignInUsesSavedApp(t *testing.T) {
 	_, dir, _, err := srv.microsoftMailSignInApp(cfg, "reader@example.com")
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(cfg.TokensDir(), "microsoft-apps", "90d5b0a26955772ebda61cd86cef90ec4f0a4efd29b8a7099df640bc94a8cc0a"), dir)
+	statusResponse := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?email=reader%40example.com", nil, "", "")
+	require.Equal(t, http.StatusOK, statusResponse.Code)
+	var status mailSignInStatus
+	require.NoError(t, json.Unmarshal(statusResponse.Body.Bytes(), &status))
+	assert.True(t, status.MicrosoftClient)
+	assert.Equal(t, "http://localhost:9099/callback", status.MicrosoftRedirectURI)
 	for _, tc := range []struct{ name, client string }{
 		{"saved app", ""},
 		{"entered matching client", `,"client_id":"00000000-0000-0000-0000-000000000002"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			statusResponse := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?email=reader%40example.com", nil, "", "")
-			require.Equal(t, http.StatusOK, statusResponse.Code)
-			var status mailSignInStatus
-			require.NoError(t, json.Unmarshal(statusResponse.Body.Bytes(), &status))
-			assert.True(t, status.MicrosoftClient)
-			assert.Equal(t, "http://localhost:9099/callback", status.MicrosoftRedirectURI)
 			server := httptest.NewServer(srv.Router())
 			t.Cleanup(server.Close)
 			ctx, cancel := context.WithCancel(t.Context())

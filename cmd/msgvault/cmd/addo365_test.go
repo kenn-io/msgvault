@@ -169,6 +169,7 @@ func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
 	got := output()
 	require.NoError(t, err)
 	assert.Contains(t, got, `"identifier":"imaps://user@example.com@outlook.office365.com:993"`)
+	assert.Contains(t, got, fmt.Sprintf(`"source_id":%d,`, src.ID))
 }
 
 func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {

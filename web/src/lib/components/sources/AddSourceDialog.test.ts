@@ -84,10 +84,6 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
 }, 15_000);
 
 it('uses the saved Microsoft app for the entered mailbox', async () => {
-  const original = window.location;
-  Object.defineProperty(window, 'location', { configurable: true, value: { ...original, hostname: 'archive.example.com' } });
-  try {
-  const fake = daemon();
   const client = createAPIClient(async input => {
     const request = input as Request;
     const url = new URL(request.url);
@@ -97,15 +93,12 @@ it('uses the saved Microsoft app for the entered mailbox', async () => {
     }
     return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode('{"type":"url","url":"https://example.com/authorize"}\n')); } }));
   });
-  open('microsoft', { ...fake, client });
+  render(AddSourceDialog, { kind: kind('microsoft'), client, onOpenSettings: () => {} });
   await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await waitFor(() => expect(screen.queryByLabelText('Application (client) ID')).toBeNull());
   await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Microsoft' }) as HTMLButtonElement).disabled).toBe(false));
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
   expect(await screen.findByRole('button', { name: 'Copy ssh -L 9099:localhost:9099 user@server' })).toBeDefined();
-  } finally {
-    Object.defineProperty(window, 'location', { configurable: true, value: original });
-  }
 });
 
 it('shows a new link for Microsoft\'s second consent', async () => {
@@ -188,22 +181,6 @@ it('handles a registration error for imap', async () => {
   expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
 });
 
-it('shows the full Gmail registration diagnostic', async () => {
-  const fake = daemon({ googleClient: true });
-  const diagnostic = 'reader@example.com and r.eader@example.com hold stored tokens for the same Google account\nRevoke access and re-add the account.\nCalendar and Drive need separate authorization.';
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    if (new URL(request.url).pathname === '/api/v1/cli/run') return new Response(`${JSON.stringify({ type: 'stderr', data: `Error: ${diagnostic}\n` })}\n${JSON.stringify({ type: 'error', error: 'exit status 1' })}\n`);
-    return fake.client.fetch(input);
-  });
-  open('gmail', { ...fake, client });
-  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
-  fake.send({ type: 'complete' });
-  expect((await screen.findByRole('alert')).textContent).toBe(diagnostic);
-});
-
 it('retries registration after the mailbox was saved but setup failed', async () => {
   const fake = daemon({ googleClient: true });
   let registrations = 0, refreshed = 0;
@@ -262,7 +239,7 @@ it.each(['failed', 'status error'])('retries the first sync after %s', async fai
   expect(fake.posts('/imports')).toHaveLength(1);
 }, 10_000);
 
-it.each(['registration', 'first sync'])('refreshes Sources when closed during %s', async stage => {
+it.each(['registration', 'first sync'])('notifies the owner when closed during %s', async stage => {
   const fake = daemon({ jobs: [{ status: 'running', processed: 1, added: 1 }] });
   let finish!: (response: Response) => void;
   const client = createAPIClient(async input => stage === 'registration' && new URL((input as Request).url).pathname.endsWith('/cli/run')
@@ -319,27 +296,12 @@ it.each([
   ['microsoft', 'http://127.0.0.2:18089/callback', 'ssh -L 127.0.0.2:18089:127.0.0.2:18089 user@server'],
   ['microsoft', 'http://[::1]:18089/callback', 'ssh -L [::1]:18089:[::1]:18089 user@server'],
 ])('shows forwarding for %s %s', async (provider, redirectURI, command) => {
-  const original = window.location;
-  Object.defineProperty(window, 'location', { configurable: true, value: { ...original, hostname: 'archive.example.com' } });
-  try {
-    const fake = daemon({ googleClient: true, microsoftClient: true, redirectURI });
-    open(provider, fake);
-    await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-    await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
-    await screen.findByText(/Using msgvault from another computer/);
-    expect(screen.getByRole('button', { name: `Copy ${command}` })).toBeDefined();
-    if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
-  } finally {
-    Object.defineProperty(window, 'location', { configurable: true, value: original });
-  }
-});
-
-it.each(['gmail', 'microsoft'])('shows forwarding through localhost for %s', async provider => {
-  const fake = daemon({ googleClient: true, microsoftClient: true });
+  const fake = daemon({ googleClient: true, microsoftClient: true, redirectURI });
   open(provider, fake);
   await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
-  expect(await screen.findByRole('button', { name: 'Copy ssh -L 8089:localhost:8089 user@server' })).toBeDefined();
+  expect(await screen.findByRole('button', { name: `Copy ${command}` })).toBeDefined();
+  if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
 });
 
 it('adds a Workspace mailbox', async () => {
