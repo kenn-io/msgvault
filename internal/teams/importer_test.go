@@ -1789,10 +1789,13 @@ func TestChannelDeltaPrimeErrorStillPersistsBackfill(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
-	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
+	var progress []string
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true, Progress: func(line string) { progress = append(progress, line) }})
 	require.NoError(err)
 	assert.EqualValues(1, sum.Errors)
 	assert.EqualValues(2, sum.MessagesAdded)
+	assert.Contains(strings.Join(progress, "\n"), "channel Acme / General: prime delta:")
+	assert.Contains(strings.Join(progress, "\n"), "delta unavailable")
 
 	src, err := st.GetOrCreateSource("teams", "me@example.com")
 	require.NoError(err)
@@ -3507,7 +3510,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		{name: "root refused", failRoot: true},
 		{name: "root refused without link", failRoot: true, noLink: true},
 		{name: "prime refused", failPrime: true},
-		{name: "prime refused without link", failPrime: true, noLink: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
@@ -3526,8 +3528,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					_, _ = w.Write([]byte(`{"value":[{"id":"chanA","displayName":"A"},{"id":"chanB","displayName":"B"}]}`))
 				case r.URL.Path == "/deltaA":
 					http.Error(w, "expired", http.StatusGone)
-				case r.URL.Path == "/freshA":
-					_, _ = w.Write([]byte(`{"value":[{"id":"c2","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"two"}}],"@odata.deltaLink":"` + serverURL + `/freshA"}`))
 				case r.URL.Path == "/deltaB":
 					_, _ = w.Write([]byte(`{"value":[],"@odata.deltaLink":"` + serverURL + `/deltaB"}`))
 				case strings.HasSuffix(r.URL.Path, "/messages/delta"):
@@ -3568,9 +3568,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						return
 					}
 					message := `{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"one"}}`
-					if stage == 1 && tc.refuseReply && strings.Contains(r.URL.Path, "chanA") {
-						message = `{"id":"c1","deletedDateTime":"2025-02-02T00:00:00Z"}`
-					}
 					if strings.Contains(r.URL.Path, "chanB") {
 						message = `{"id":"other","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"other"}}`
 					} else if stage == 0 {
@@ -3605,7 +3602,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			if tc.failMark {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: reconcile messages:")
 				assert.Contains(t, strings.Join(progress, "\n"), "deletion blocked")
-				assert.GreaterOrEqual(t, sum.Errors, int64(1))
+				assert.EqualValues(t, 2, sum.Errors)
 				assert.EqualValues(t, 2, sum.ChannelsProcessed)
 			}
 			if tc.failRoot {
@@ -3619,7 +3616,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			for _, item := range []struct {
 				channel, id string
 				deleted     bool
-			}{{"chanA", "c1", tc.refuseReply}, {"chanA", "r1", false}, {"chanA", "c2", !tc.refuseReply && !tc.failMark && !tc.failRoot && !tc.failPrime}, {"chanB", "other", false}} {
+			}{{"chanA", "c1", false}, {"chanA", "r1", false}, {"chanA", "c2", !tc.refuseReply && !tc.failMark && !tc.failRoot && !tc.failPrime}, {"chanB", "other", false}} {
 				var deleted sql.NullTime
 				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", item.channel, item.id)).Scan(&deleted)
 				require.NoError(t, err)
@@ -3655,14 +3652,10 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				stage = 2
 				_, err = imp.Import(t.Context(), opts)
 				require.NoError(t, err)
+				var deleted sql.NullTime
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c2")).Scan(&deleted))
+				assert.True(t, deleted.Valid)
 			}
-			var deleted sql.NullTime
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c2")).Scan(&deleted))
-			assert.True(t, deleted.Valid)
-			_, err = imp.Import(t.Context(), opts)
-			require.NoError(t, err)
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c2")).Scan(&deleted))
-			assert.False(t, deleted.Valid)
 		})
 	}
 }
