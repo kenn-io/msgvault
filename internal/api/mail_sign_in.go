@@ -60,7 +60,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	status := mailSignInStatus{GoogleClient: cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
 	provider, email := r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))
-	if email != "" && (provider == "gmail" || provider == "microsoft") {
+	if email != "" && (provider == sourceTypeGmail || provider == "microsoft") {
 		app, _, lookupErr := s.mailAccountApp(provider, email)
 		if lookupErr != nil {
 			writeError(w, http.StatusInternalServerError, "account_lookup_failed", lookupErr.Error())
@@ -211,7 +211,7 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 		return "", email, nil
 	}
 	lister, ok := s.store.(interface {
-		ListSources(string) ([]*store.Source, error)
+		ListSources(filter string) ([]*store.Source, error)
 	})
 	if !ok {
 		return "", "", errors.New("mail sign-in is unavailable")
@@ -313,7 +313,9 @@ func mailSignInError(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "Sign-in timed out; start again."
 	}
-	if errors.Is(err, syscall.EADDRINUSE) {
+	// Windows returns WSAEADDRINUSE instead of syscall.EADDRINUSE.
+	const windowsAddressInUse = syscall.Errno(10048)
+	if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, windowsAddressInUse) {
 		return "Finish or close the other msgvault sign-in, then try again."
 	}
 	if errors.Is(err, oauth.ErrWebClientRedirect) {

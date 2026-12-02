@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -15,8 +16,11 @@ func registerMailAccountResultFlag(cmd *cobra.Command) {
 
 func printMailAccountResult(cmd *cobra.Command, sourceID int64) error {
 	selected, err := cmd.Flags().GetBool("result-json")
-	if err != nil || !selected {
-		return err
+	if err != nil {
+		return fmt.Errorf("read result-json flag: %w", err)
+	}
+	if !selected {
+		return nil
 	}
 	return json.MarshalEncode(jsontext.NewEncoder(os.Stdout), struct {
 		SourceID int64 `json:"source_id"`

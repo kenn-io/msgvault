@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,7 +42,7 @@ func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
 			if changed {
 				require.ErrorIs(t, err, config.ErrConfigConflict)
 				_, err = os.Stat(clientPath)
-				assert.True(t, errors.Is(err, os.ErrNotExist))
+				require.ErrorIs(t, err, os.ErrNotExist)
 				data, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Contains(t, string(data), "client_id = 'new'")
@@ -52,7 +54,9 @@ func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
 			assert.Equal(t, secret, string(data))
 			info, err := os.Stat(clientPath)
 			require.NoError(t, err)
-			assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+			if runtime.GOOS != "windows" {
+				assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+			}
 			saved, err := config.Load(path, "")
 			require.NoError(t, err)
 			assert.Equal(t, clientPath, saved.OAuth.ClientSecrets)
@@ -92,6 +96,7 @@ func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 }
 
 func TestMailSignInCancelReleasesListener(t *testing.T) {
+	assert.Contains(t, mailSignInError(syscall.Errno(10048)), "other msgvault sign-in")
 	srv, _ := newSettingsTestServer(t, "")
 	srv.store = newImportJobTestStore()
 	srv.cfg.Data.DataDir = t.TempDir()
@@ -114,7 +119,7 @@ func TestMailSignInCancelReleasesListener(t *testing.T) {
 	assert.Contains(t, event.Error, "other msgvault sign-in")
 	cancel()
 	require.Eventually(t, func() bool {
-		listener, err := net.Listen("tcp", "localhost:8089")
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
 		if err != nil {
 			return false
 		}
@@ -248,7 +253,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				assert.Equal(t, "error", event.Type)
 				assert.Contains(t, event.Error, "You signed in as other@example.com")
 				_, err := os.Stat(oauth.TokenFilePath(cfg.TokensDir(), "reader@example.com"))
-				assert.ErrorIs(t, err, os.ErrNotExist)
+				require.ErrorIs(t, err, os.ErrNotExist)
 				saved, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Empty(t, saved)

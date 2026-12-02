@@ -1,4 +1,4 @@
-import { createImportJob, getImportJob, getMailSignIn, runCLI } from '../api/generated/api/api';
+import { createImportJob, getImportJob, getMailSignIn, runCLI, startMailSignIn } from '../api/generated/api/api';
 import type { ImportJobResponse } from '../api/generated/models/importJobResponse';
 import type { MailSignInEvent } from '../api/generated/models/mailSignInEvent';
 import type { MailSignInRequest } from '../api/generated/models/mailSignInRequest';
@@ -16,12 +16,9 @@ export async function signInStatus(client: APIClient, provider: 'gmail' | 'micro
 
 /** Streams one browser sign-in: `onURL` gets each consent page, and aborting `signal` cancels it on the daemon. */
 export async function signIn(client: APIClient, body: MailSignInRequest, onURL: (url: string) => void, signal: AbortSignal): Promise<SignInResult> {
-  const response = await client.fetch('/api/v1/mail-sign-in', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
-  if (!response.ok || !response.body) {
-    const error = await response.json().catch(() => undefined) as { message?: string } | undefined;
-    throw new Error(error?.message || 'Could not start sign-in');
-  }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const { data, error } = await startMailSignIn(body, { ...client, signal });
+  if (!data) throw new Error(error?.message || 'Could not start sign-in');
+  const reader = data.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = '';
   for (;;) {
     const { done, value } = await reader.read();

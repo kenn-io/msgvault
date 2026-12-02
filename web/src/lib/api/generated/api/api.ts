@@ -2357,9 +2357,9 @@ export const getMailSignIn = (
  */
 export const startMailSignIn = (
   mailSignInRequest: MailSignInRequest,
-  options?: SecondParameter<typeof orvalFetch<MailSignInEvent>>,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
 ) => {
-  return orvalFetch<MailSignInEvent>(
+  return orvalStream<MailSignInEvent>(
     {
       url: `/api/v1/mail-sign-in`,
       method: "POST",

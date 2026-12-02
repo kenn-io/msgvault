@@ -65,14 +65,14 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		require.Contains(t, response.Body.String(), `"type":"complete"`)
 		var stdout strings.Builder
-		for _, line := range strings.Split(response.Body.String(), "\n") {
+		for line := range strings.SplitSeq(response.Body.String(), "\n") {
 			var event api.CLIRunEvent
 			if json.Unmarshal([]byte(line), &event) == nil && event.Type == "stdout" {
 				stdout.WriteString(event.Data)
 			}
 		}
 		var sourceID int64
-		for _, line := range strings.Split(stdout.String(), "\n") {
+		for line := range strings.SplitSeq(stdout.String(), "\n") {
 			var result struct {
 				SourceID int64 `json:"source_id"`
 			}

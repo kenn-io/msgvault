@@ -107,7 +107,7 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
 			return
 		}
-		if source.SourceType != "" && source.SourceType != "gmail" && source.SourceType != "imap" {
+		if source.SourceType != "" && source.SourceType != sourceTypeGmail && source.SourceType != "imap" {
 			writeError(w, http.StatusUnprocessableEntity, "account_not_syncable", "Import account must be a Gmail or IMAP source")
 			return
 		}

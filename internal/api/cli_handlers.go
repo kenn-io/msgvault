@@ -3302,7 +3302,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 func (s *Server) discoverProviderIdentityEvidence(
 	ctx context.Context, cliStore CLIStore, source *store.Source,
 ) ([]identityops.ExternalEvidence, error) {
-	if source.SourceType == "gmail" {
+	if source.SourceType == sourceTypeGmail {
 		if s.gmailProfileAddress == nil {
 			return nil, opserr.Invalid(errors.New(
 				"authenticated Gmail profile discovery is unavailable on this daemon",
