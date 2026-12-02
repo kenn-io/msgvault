@@ -169,8 +169,15 @@ func TestMessageContentMatchesContext(t *testing.T) {
 	assert.False(absent, "a message without a search document never matches")
 
 	t.Run("rebuilt search", func(t *testing.T) {
+		participant, err := st.EnsureParticipant("recipient@example.test", "Recipient", "example.test")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageRecipientsContext(ctx, id, "to", []int64{participant}, []string{""}))
 		require.NoError(st.IndexStoredMessageContext(ctx, id))
-		matches, err := st.TolerantMessageContentMatchesContext(ctx, id, body, store.FTSDoc{Body: body.String})
+		bodyOnly := store.FTSDoc{Body: body.String}
+		strict, err := st.MessageContentMatchesContext(ctx, id, body, bodyOnly)
+		require.NoError(err)
+		assert.False(strict)
+		matches, err := st.TolerantMessageContentMatchesContext(ctx, id, body, bodyOnly)
 		require.NoError(err)
 		assert.True(matches)
 	})

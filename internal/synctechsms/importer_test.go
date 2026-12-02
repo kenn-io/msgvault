@@ -318,6 +318,48 @@ func TestImporterCountsChangedMMS(t *testing.T) {
 	assert.Zero(t, summary.MMSImported)
 }
 
+func TestImporterCountsChangedMMSWhenAttachmentFails(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "messages.xml")
+	write := func(data string) {
+		writeFile(t, path, `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="`+data+`" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+	}
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
+	write("aGVsbG8=")
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	write("d29ybGQ=")
+	imp.opts.MaxAttachmentBytes = 1
+	failed, err := imp.ImportPath(t.Context(), dir)
+	require.ErrorContains(t, err, "exceeds maximum size")
+	assert.Equal(t, 1, failed.MMSImported)
+	imp.opts.MaxAttachmentBytes = 0
+	retry, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, retry.MMSImported)
+	var added int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(messages_added) FROM sync_runs`).Scan(&added))
+	assert.Equal(t, 2, added)
+
+	t.Run("failure before raw write", func(t *testing.T) {
+		testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the raw write")
+		write("dGhpcmQ=")
+		_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_raw BEFORE UPDATE ON message_raw BEGIN SELECT RAISE(ABORT, 'raw failed'); END`)
+		require.NoError(t, err)
+		failed, err := imp.ImportPath(t.Context(), dir)
+		require.ErrorContains(t, err, "raw failed")
+		assert.Zero(t, failed.MMSImported)
+		_, err = f.Store.DB().ExecContext(t.Context(), `DROP TRIGGER reject_raw`)
+		require.NoError(t, err)
+		retry, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Equal(t, 1, retry.MMSImported)
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(messages_added) FROM sync_runs`).Scan(&added))
+		assert.Equal(t, 3, added)
+	})
+}
+
 func TestImporterRepairsIncompleteOldRawFormat(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
