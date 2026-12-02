@@ -573,7 +573,7 @@ func TestMessagingRoutesKeepDeletionSignalAfterArchiveGC(t *testing.T) {
 	assertions.Equal("unresolved", deleted.Routes.Items[0].Status)
 	assertions.Contains(deleted.Routes.Items[0].Reasons, "source_messages_deleted")
 
-	plan, err := st.PlanGCContext(t.Context())
+	plan, err := st.PlanGCContext(t.Context(), store.GCFilter{})
 	requirements.NoError(err)
 	purged, err := st.ExecuteGCContext(t.Context(), plan)
 	requirements.NoError(err)

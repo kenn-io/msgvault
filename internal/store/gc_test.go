@@ -47,7 +47,7 @@ func TestGCDeletesOnlySourceDeletedMessagesAndVacuumsSQLite(t *testing.T) {
 	`, sourceDeleted, sourceDeleted)
 	require.NoError(err, "index source-deleted message")
 
-	plan, err := f.Store.PlanGCContext(t.Context())
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err, "PlanGCContext")
 	revisionBefore, err := f.Store.DerivedDataRevision()
 	require.NoError(err, "DerivedDataRevision before GC")
@@ -90,7 +90,7 @@ func TestExecuteGCRejectsPlanMismatchWithoutDeleting(t *testing.T) {
 	first := f.NewMessage().WithSourceMessageID("gc-planned").Create(t, f.Store)
 	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-planned"),
 		"mark planned message deleted")
-	plan, err := f.Store.PlanGCContext(t.Context())
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err, "PlanGCContext")
 
 	second := f.NewMessage().WithSourceMessageID("gc-added-after-plan").Create(t, f.Store)
@@ -113,7 +113,7 @@ func TestExecuteGCRejectsSameCountDifferentPopulation(t *testing.T) {
 	replacement := f.NewMessage().WithSourceMessageID("gc-replacement-swap").Create(t, f.Store)
 	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-planned-swap"),
 		"mark planned message deleted")
-	plan, err := f.Store.PlanGCContext(t.Context())
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err, "PlanGCContext")
 
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
@@ -151,7 +151,7 @@ func TestExecuteGCRecomputesAffectedConversationStats(t *testing.T) {
 		f.Source.ID, "gc-conversation-purged",
 	), "mark latest conversation message deleted")
 
-	plan, err := f.Store.PlanGCContext(t.Context())
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err, "PlanGCContext")
 	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
 	require.NoError(err, "ExecuteGCContext")
@@ -185,7 +185,7 @@ func TestExecuteGCClearsSurvivingRepliesToSourceDeletedMessages(t *testing.T) {
 		f.Source.ID, "gc-deleted-parent",
 	), "mark reply parent source-deleted")
 
-	plan, err := f.Store.PlanGCContext(t.Context())
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err, "PlanGCContext")
 	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
 	require.NoError(err, "ExecuteGCContext")
@@ -215,7 +215,7 @@ func TestQuestionDecisionDoesNotHideReusedMessageID(t *testing.T) {
 	sourceMessageID, err := f.Store.GetMessageSourceID(t.Context(), question)
 	require.NoError(err)
 	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, sourceMessageID))
-	plan, err := f.Store.PlanGCContext(t.Context())
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err)
 	assert.Equal(int64(1), plan.SourceDeleted)
 	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
@@ -232,6 +232,260 @@ func TestQuestionDecisionDoesNotHideReusedMessageID(t *testing.T) {
 	require.Len(result.Loops, 1, "a distinct question remains visible after the marked question was purged")
 	assert.Equal(replacement, result.Loops[0].Anchor.ID)
 	assert.Len(result.Loops[0].Questions, 1, "the replacement has no inherited decision")
+}
+
+func TestGCWithLabelFilterPurgesOnlyMatchingSourceDeletedMessages(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+
+	spamLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "SPAM", "SPAM", "system")
+	require.NoError(err, "ensure SPAM label")
+	unicodeLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "INDESIRABLES", "Indésirables", "user")
+	require.NoError(err, "ensure Unicode label")
+	trashLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "TRASH", "TRASH", "system")
+	require.NoError(err, "ensure TRASH label")
+	notSpamLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "NOT_SPAM", "Not SPAM", "user")
+	require.NoError(err, "ensure Not SPAM label")
+
+	attachLabel := func(msgID, labelID int64) {
+		t.Helper()
+		_, execErr := f.Store.DB().ExecContext(
+			t.Context(),
+			`INSERT INTO message_labels (message_id, label_id) VALUES (?, ?)`,
+			msgID, labelID,
+		)
+		require.NoError(execErr, "attach label %d to message %d", labelID, msgID)
+	}
+
+	spamDeleted := f.NewMessage().WithSourceMessageID("gc-spam-deleted").Create(t, f.Store)
+	unicodeDeleted := f.NewMessage().WithSourceMessageID("gc-unicode-deleted").Create(t, f.Store)
+	spamActive := f.NewMessage().WithSourceMessageID("gc-spam-active").Create(t, f.Store)
+	spamDedupOnly := f.NewMessage().WithSourceMessageID("gc-spam-dedup").Create(t, f.Store)
+	trashDeleted := f.NewMessage().WithSourceMessageID("gc-trash-deleted").Create(t, f.Store)
+	notSpamDeleted := f.NewMessage().WithSourceMessageID("gc-not-spam-deleted").Create(t, f.Store)
+	unlabeledDeleted := f.NewMessage().WithSourceMessageID("gc-unlabeled-deleted").Create(t, f.Store)
+
+	attachLabel(spamDeleted, spamLabelID)
+	attachLabel(unicodeDeleted, unicodeLabelID)
+	attachLabel(spamActive, spamLabelID)
+	attachLabel(spamDedupOnly, spamLabelID)
+	attachLabel(trashDeleted, trashLabelID)
+	attachLabel(notSpamDeleted, notSpamLabelID)
+
+	for _, sourceMsgID := range []string{
+		"gc-spam-deleted",
+		"gc-unicode-deleted",
+		"gc-trash-deleted",
+		"gc-not-spam-deleted",
+		"gc-unlabeled-deleted",
+	} {
+		require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, sourceMsgID), "mark %s deleted", sourceMsgID)
+	}
+	_, err = f.Store.DB().ExecContext(t.Context(), `
+		UPDATE messages
+		SET deleted_at = CURRENT_TIMESTAMP, delete_batch_id = 'gc-dedup-batch'
+		WHERE id = ?
+	`, spamDedupOnly)
+	require.NoError(err, "mark dedup-only row")
+
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{
+		Labels: []string{"spam", "INDÉSIRABLES", "SPAM"},
+	})
+	require.NoError(err, "PlanGCContext")
+	assert.Equal(store.GCPlan{
+		Labels:                []string{"INDÉSIRABLES", "spam"},
+		SourceDeleted:         2,
+		SourceDeletedRetained: 3,
+		DedupHiddenRetained:   1,
+		SourceDeletedIDs:      []int64{spamDeleted, unicodeDeleted},
+	}, plan)
+
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
+	require.NoError(err, "ExecuteGCContext")
+	assert.Equal(int64(2), deleted)
+	assert.ElementsMatch(
+		[]int64{spamActive, spamDedupOnly, trashDeleted, notSpamDeleted, unlabeledDeleted},
+		remainingGCMessageIDs(t, f.Store),
+		"only matching source-deleted messages should be purged",
+	)
+}
+
+func TestGCWithLabelFilterScopesSideEffectsToPurgedMessages(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+
+	spamLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "SPAM", "SPAM", "system")
+	require.NoError(err)
+	trashLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "TRASH", "TRASH", "system")
+	require.NoError(err)
+
+	spamConvID, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "spam-thread", "Spam Thread")
+	require.NoError(err)
+	trashConvID, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "trash-thread", "Trash Thread")
+	require.NoError(err)
+
+	baseTime := time.Date(2026, time.January, 5, 10, 0, 0, 0, time.UTC)
+	insertInConv := func(convID int64, sourceMsgID, snippet string, sentAt time.Time) int64 {
+		t.Helper()
+		id, insertErr := f.Store.UpsertMessage(&store.Message{
+			ConversationID:  convID,
+			SourceID:        f.Source.ID,
+			SourceMessageID: sourceMsgID,
+			MessageType:     store.MessageTypeEmail,
+			Snippet:         sql.NullString{String: snippet, Valid: true},
+			SentAt:          sql.NullTime{Time: sentAt, Valid: true},
+		})
+		require.NoError(insertErr, "insert %s", sourceMsgID)
+		return id
+	}
+	spamParent := insertInConv(spamConvID, "gc-spam-parent", "spam parent", baseTime)
+	spamReply := insertInConv(spamConvID, "gc-spam-reply", "spam reply", baseTime.Add(time.Minute))
+	trashParent := insertInConv(trashConvID, "gc-trash-parent", "trash parent", baseTime)
+	trashReply := insertInConv(trashConvID, "gc-trash-reply", "trash reply", baseTime.Add(time.Minute))
+
+	_, err = f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO message_labels (message_id, label_id) VALUES (?, ?), (?, ?)
+	`, spamParent, spamLabelID, trashParent, trashLabelID)
+	require.NoError(err)
+	require.NoError(f.Store.SetReplyTo(f.Source.ID, "gc-spam-reply", "gc-spam-parent"))
+	require.NoError(f.Store.SetReplyTo(f.Source.ID, "gc-trash-reply", "gc-trash-parent"))
+	require.NoError(f.Store.RecomputeConversationStats(f.Source.ID))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-spam-parent"))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-trash-parent"))
+
+	for _, id := range []int64{spamParent, trashParent} {
+		_, err = f.Store.DB().ExecContext(t.Context(), `
+			INSERT INTO messages_fts (
+				rowid, message_id, subject, body, from_addr, to_addr, cc_addr
+			) VALUES (?, ?, 'gc sentinel', '', '', '', '')
+		`, id, id)
+		require.NoError(err)
+	}
+
+	syncID, err := f.Store.StartSync(f.Source.ID, "incremental")
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO sync_run_items (sync_run_id, source_message_id, phase, status, error_kind, error_message)
+		VALUES
+			(?, 'gc-spam-parent', 'ingest', 'error', 'attachment_error', 'incomplete'),
+			(?, 'gc-trash-parent', 'ingest', 'error', 'attachment_error', 'incomplete')
+	`, syncID, syncID)
+	require.NoError(err)
+
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{Labels: []string{"SPAM"}})
+	require.NoError(err)
+	assert.Equal(int64(1), plan.SourceDeleted)
+	assert.Equal(int64(1), plan.SourceDeletedRetained)
+
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
+	require.NoError(err)
+	assert.Equal(int64(1), deleted)
+
+	var spamFTS, trashFTS int64
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ?`, spamParent).Scan(&spamFTS))
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ?`, trashParent).Scan(&trashFTS))
+	assert.Zero(spamFTS, "purged SPAM message FTS row must be removed")
+	assert.Equal(int64(1), trashFTS, "retained TRASH message FTS row must remain")
+
+	var spamReplyTo, trashReplyTo sql.NullInt64
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT reply_to_message_id FROM messages WHERE id = ?`, spamReply).Scan(&spamReplyTo))
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT reply_to_message_id FROM messages WHERE id = ?`, trashReply).Scan(&trashReplyTo))
+	assert.False(spamReplyTo.Valid, "reply pointer to purged SPAM parent must be cleared")
+	assert.True(trashReplyTo.Valid && trashReplyTo.Int64 == trashParent, "reply pointer to retained TRASH parent must remain")
+
+	var spamItemStatus, trashItemStatus string
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_run_items WHERE source_message_id = 'gc-spam-parent'`).Scan(&spamItemStatus))
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_run_items WHERE source_message_id = 'gc-trash-parent'`).Scan(&trashItemStatus))
+	assert.Equal("skipped", spamItemStatus, "attachment_error for purged SPAM message must be retired")
+	assert.Equal("error", trashItemStatus, "attachment_error for retained TRASH message must remain")
+
+	var spamConvCount, trashConvCount int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE id = ?`, spamConvID).Scan(&spamConvCount))
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE id = ?`, trashConvID).Scan(&trashConvCount))
+	assert.Equal(1, spamConvCount)
+	assert.Equal(2, trashConvCount)
+}
+
+func TestExecuteGCWithLabelFilterRejectsLabelChangeAfterPlan(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+
+	spamLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "SPAM", "SPAM", "system")
+	require.NoError(err)
+	first := f.NewMessage().WithSourceMessageID("gc-spam-first").Create(t, f.Store)
+	second := f.NewMessage().WithSourceMessageID("gc-spam-second").Create(t, f.Store)
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-spam-first"))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-spam-second"))
+	_, err = f.Store.DB().ExecContext(t.Context(), `INSERT INTO message_labels (message_id, label_id) VALUES (?, ?)`, first, spamLabelID)
+	require.NoError(err)
+
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{Labels: []string{"SPAM"}})
+	require.NoError(err)
+
+	// Swap which source-deleted message carries SPAM after planning.
+	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM message_labels WHERE message_id = ?`, first)
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `INSERT INTO message_labels (message_id, label_id) VALUES (?, ?)`, second, spamLabelID)
+	require.NoError(err)
+
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
+	require.ErrorContains(err, "GC plan changed")
+	assert.Zero(deleted)
+	assert.ElementsMatch([]int64{first, second}, remainingGCMessageIDs(t, f.Store))
+}
+
+func TestGCLabelFilterKeepsSurroundingSpaces(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+
+	plainLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Label_1", "Spam", "user")
+	require.NoError(err)
+	spacedLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Label_2", " Spam", "user")
+	require.NoError(err)
+	plainDeleted := f.NewMessage().WithSourceMessageID("gc-plain-spam").Create(t, f.Store)
+	spacedDeleted := f.NewMessage().WithSourceMessageID("gc-spaced-spam").Create(t, f.Store)
+	_, err = f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO message_labels (message_id, label_id) VALUES (?, ?), (?, ?)
+	`, plainDeleted, plainLabelID, spacedDeleted, spacedLabelID)
+	require.NoError(err)
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-plain-spam"))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-spaced-spam"))
+
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{Labels: []string{" Spam"}})
+	require.NoError(err)
+	assert.Equal([]string{" Spam"}, plan.Labels)
+	assert.Equal([]int64{spacedDeleted}, plan.SourceDeletedIDs)
+
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
+	require.NoError(err)
+	assert.Equal(int64(1), deleted)
+	assert.Equal([]int64{plainDeleted}, remainingGCMessageIDs(t, f.Store),
+		"a filter with surrounding spaces must not purge the label without them")
+}
+
+func TestGCRejectsEmptyLabelFilter(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+	deletedID := f.NewMessage().WithSourceMessageID("gc-must-survive").Create(t, f.Store)
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-must-survive"))
+
+	_, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{Labels: []string{"   "}})
+	require.ErrorContains(err, "must not be empty")
+
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), store.GCPlan{
+		Labels:           []string{""},
+		SourceDeleted:    1,
+		SourceDeletedIDs: []int64{deletedID},
+	})
+	require.ErrorContains(err, "must not be empty")
+	assert.Zero(deleted)
+	assert.Equal([]int64{deletedID}, remainingGCMessageIDs(t, f.Store),
+		"blank label filter must fail closed without deleting rows")
 }
 
 func newSQLiteGCFixture(t *testing.T) *storetest.Fixture {

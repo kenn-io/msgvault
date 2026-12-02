@@ -322,7 +322,7 @@ func TestConversationPolicyGCRemovingLastSignalDemotesOnRefresh(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Equal(conversationpolicy.Full, f.tier(t), "a source-deleted own message still counts until GC")
 
-	plan, err := f.s.PlanGCContext(t.Context())
+	plan, err := f.s.PlanGCContext(t.Context(), store.GCFilter{})
 	requirements.NoError(err)
 	deleted, err := f.s.ExecuteGCContext(t.Context(), plan)
 	requirements.NoError(err)
