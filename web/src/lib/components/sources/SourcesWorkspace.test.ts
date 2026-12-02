@@ -97,14 +97,11 @@ describe('SourcesWorkspace', () => {
     expect(within(screen.getByRole('region', { name: 'Runs' })).queryByText('250 items still unresolved after the latest run')).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText(formatDateTime('2026-07-18T10:00:00Z'))).toBeDefined();
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
-    const header = screen.getByText('250 items still unresolved after the latest run').closest('summary');
-    expect(header?.textContent).toContain('1–1 of 250');
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByRole('alert');
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('second');
-    expect(header?.textContent).toContain('101–101 of 250');
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('third');
     await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));

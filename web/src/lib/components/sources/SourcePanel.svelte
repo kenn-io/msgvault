@@ -175,9 +175,8 @@
         {:else if unresolved?.total != null}
           {@const count = unresolved.total}
           {#if count > 0}
-            <Disclosure variant="plain" class="item-errors">
+            <Disclosure variant="plain" class="item-errors unresolved-items">
               {#snippet summary()}{count.toLocaleString()} {count === 1 ? 'item' : 'items'} still unresolved after the latest run{/snippet}
-              {#snippet meta()}{#if offset > 0 || unresolved?.next_before_id}<span class="range">{offset + 1}–{offset + (unresolved?.items.length ?? 0)} of {count.toLocaleString()}</span>{/if}{/snippet}
               <ul>
                 {#each unresolved.items as item}<li>{item.error_message} <span class="muted">{item.source_message_id} · <time datetime={item.created_at} title={formatDateTime(item.created_at, 'long')}>{formatDateTime(item.created_at)}</time></span></li>{/each}
               </ul>
@@ -195,7 +194,7 @@
     cursor: pointer;
   }
 
-  .panel :global(.item-errors) {
+  .panel :global(.unresolved-items) {
     justify-self: stretch;
   }
 
@@ -203,17 +202,17 @@
     display: grid;
     gap: var(--space-1);
     margin: var(--space-2) 0 0;
+    padding-left: var(--space-4);
+    color: var(--text-danger);
+    font-size: var(--font-size-xs);
+  }
+
+  .panel :global(.unresolved-items ul) {
     padding: 0;
     list-style: none;
     color: var(--text-secondary);
     font-size: var(--type-small-size);
     line-height: var(--type-small-line);
-  }
-
-  .range {
-    font-size: var(--font-size-sm);
-    line-height: normal;
-    font-weight: 400;
   }
 
   .panel :global(.item-errors li .muted) {
