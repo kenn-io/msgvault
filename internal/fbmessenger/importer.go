@@ -319,6 +319,32 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	return summary, nil
 }
 
+// containsArchivedMessages keeps a narrower export from replacing a fuller raw copy.
+func containsArchivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, keyPrefix, prefix string, keys []string) (bool, error) {
+	incoming := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		incoming[key] = true
+	}
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
+	if err != nil {
+		return false, fmt.Errorf("read archived message keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return false, fmt.Errorf("read archived message key: %w", err)
+		}
+		if !strings.HasPrefix(key, keyPrefix) || (prefix == "" && strings.HasPrefix(strings.TrimPrefix(key, keyPrefix), "html_")) {
+			continue
+		}
+		if !incoming[key] {
+			return false, nil
+		}
+	}
+	return true, rows.Err()
+}
+
 // sectionLabelNames returns the section label name mapping.
 type sectionLabel struct {
 	section, id, name string
@@ -651,6 +677,15 @@ func writeThreadToStore(
 					return fmt.Errorf("check stored raw export: %w", err)
 				}
 				if occupied {
+					rawMessageID = 0
+				}
+			}
+			if rawMessageID != 0 && err == nil {
+				complete, err := containsArchivedMessages(ctx, st, sourceID, convID, threadKey+"__"+prefix, prefix, keys)
+				if err != nil {
+					return err
+				}
+				if !complete {
 					rawMessageID = 0
 				}
 			}
