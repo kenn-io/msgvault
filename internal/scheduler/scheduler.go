@@ -320,29 +320,15 @@ func (s *Scheduler) coalesceTickLocked(kind, name string, queuedAt map[string]ti
 	return true
 }
 
-func lastScheduledAccounts(accounts []config.AccountSchedule) map[string]int {
-	last := make(map[string]int)
-	for i, acc := range accounts {
-		if acc.Enabled && acc.Schedule != "" {
-			last[config.ScheduleKey(acc.SourceType, acc.Source)] = i
-		}
-	}
-	return last
-}
-
 // AddAccountsFromConfig adds all enabled accounts from the config.
 // Returns the number of accounts scheduled and any errors encountered.
 func (s *Scheduler) AddAccountsFromConfig(cfg *config.Config) (int, []error) {
 	var errors []error
 	scheduled := 0
 
-	last := lastScheduledAccounts(cfg.Accounts)
-	for i, acc := range cfg.Accounts {
+	for _, acc := range cfg.ScheduledAccounts() {
 		if acc.SourceType == "" || acc.Source == "" {
 			errors = append(errors, fmt.Errorf("%s: add source_type and source to the account in config.toml", acc.Email))
-			continue
-		}
-		if !acc.Enabled || acc.Schedule == "" || last[config.ScheduleKey(acc.SourceType, acc.Source)] != i {
 			continue
 		}
 		if err := s.AddAccount(config.ScheduleKey(acc.SourceType, acc.Source), acc.Schedule); err != nil {

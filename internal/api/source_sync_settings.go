@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -28,10 +27,6 @@ type MailSyncUpdate struct {
 	Enabled       *bool     `json:"enabled,omitempty"`
 	SkipSpamTrash *bool     `json:"skip_spam_trash,omitempty"`
 	SkipFolders   *[]string `json:"skip_folders,omitempty"`
-}
-
-type mailSyncStore interface {
-	GetSourceByIDContext(context.Context, int64) (*store.Source, error)
 }
 
 func isMailSyncSource(sourceType string) bool {
@@ -73,7 +68,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		writeError(w, 400, "invalid_source_id", "Source ID must be a positive integer")
 		return
 	}
-	st, ok := s.store.(mailSyncStore)
+	st, ok := s.store.(agentGrantSourceResolver)
 	if !ok {
 		writeError(w, 503, "store_unavailable", "Database not available")
 		return
@@ -136,25 +131,19 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	// A failed startup conversion leaves the bound schedules in memory until
 	// the next start retries the config rewrite.
 	conversionPending := false
-	{
-		s.cfgMu.RLock()
-		for _, live := range s.cfg.Accounts {
-			if live.SourceType != sourceType || live.Source != source.Identifier {
-				continue
-			}
-			for _, disk := range cfg.Accounts {
-				if disk.SourceType == "" && disk.Source == "" && disk.Email == live.Email {
-					account, conversionPending = live, true
-				}
+	s.cfgMu.RLock()
+	for _, live := range s.cfg.Accounts {
+		if live.SourceType != sourceType || live.Source != source.Identifier {
+			continue
+		}
+		for _, disk := range cfg.Accounts {
+			if disk.SourceType == "" && disk.Source == "" && disk.Email == live.Email {
+				account, conversionPending = live, true
 			}
 		}
-		s.cfgMu.RUnlock()
 	}
+	s.cfgMu.RUnlock()
 	if r.Method == http.MethodPut {
-		if ifMatch != snapshot.ETag {
-			writeError(w, 412, "settings_conflict", "Settings changed elsewhere")
-			return
-		}
 		if conversionPending {
 			writeError(w, 409, "schedule_conversion_pending", "Restart msgvault to finish updating schedules")
 			return

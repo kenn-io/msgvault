@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -67,7 +66,7 @@ func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, upd
 			} else {
 				folders[sourceIdentifier] = *update.SkipFolders
 			}
-			encoded, err := encodeTOMLValue(inlineFolderMap(folders))
+			encoded, err := encodeInlineTOML(reflect.ValueOf(folders))
 			if err != nil {
 				return nil, err
 			}
@@ -192,29 +191,8 @@ func disableEarlierMailSchedules(content []byte, accounts []AccountSchedule, sou
 	return content, nil
 }
 
-type inlineFolderMap map[string][]string
-
-func (m inlineFolderMap) MarshalTOML() ([]byte, error) {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		value, err := encodeTOMLValue(m[key])
-		if err != nil {
-			return nil, fmt.Errorf("encode folder list: %w", err)
-		}
-		parts = append(parts, strconv.Quote(key)+" = "+value)
-	}
-	return []byte("{ " + strings.Join(parts, ", ") + " }"), nil
-}
-
-// editInlineMailAccounts keeps the inline-array representation and every
-// unrelated value while updating just the selected table.
-func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, assignments []providerAssignment) ([]byte, error) {
-	lines := splitTOMLLines(string(content))
+// inlineAccountsAssignment locates the top-level accounts array.
+func inlineAccountsAssignment(lines []tomlLine) (int, int, error) {
 	structural := tomlStructuralLines(lines)
 	index := -1
 	var table []string
@@ -229,15 +207,26 @@ func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, a
 		key, ok := assignmentKey(line.body)
 		if ok && equalPath(appendPath(table, key), []string{"accounts"}) {
 			if index >= 0 {
-				return nil, fmt.Errorf("%w: duplicate accounts", ErrAmbiguousConfigTarget)
+				return 0, 0, fmt.Errorf("%w: duplicate accounts", ErrAmbiguousConfigTarget)
 			}
 			index = i
 		}
 	}
 	if index < 0 {
-		return nil, fmt.Errorf("%w: accounts assignment missing", ErrAmbiguousConfigTarget)
+		return 0, 0, fmt.Errorf("%w: accounts assignment missing", ErrAmbiguousConfigTarget)
 	}
 	end, _, _, err := assignmentSpan(lines, index)
+	if err != nil {
+		return 0, 0, err
+	}
+	return index, end, nil
+}
+
+// editInlineMailAccounts keeps the inline-array representation and every
+// unrelated value while updating just the selected table.
+func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, assignments []providerAssignment) ([]byte, error) {
+	lines := splitTOMLLines(string(content))
+	index, end, err := inlineAccountsAssignment(lines)
 	if err != nil {
 		return nil, err
 	}

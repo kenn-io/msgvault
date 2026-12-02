@@ -19,10 +19,6 @@ func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Confi
 	var accounts []config.AccountSchedule
 	changed := false
 	for i, account := range cfg.Accounts {
-		if account.SourceType != "" && account.Source != "" {
-			accounts = append(accounts, account)
-			continue
-		}
 		if account.SourceType != "" || account.Source != "" {
 			accounts = append(accounts, account)
 			continue

@@ -14,61 +14,45 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 	return editConfigWithMatch(path, etag, nil, true, func(content []byte) ([]byte, error) {
 		lines := splitTOMLLines(string(content))
 		if tomlPathAssignedAsValue(lines, []string{"accounts"}) {
-			structural := tomlStructuralLines(lines)
-			var table []string
-			for i, line := range lines {
-				if !structural[i] {
+			i, end, err := inlineAccountsAssignment(lines)
+			if err != nil {
+				return nil, err
+			}
+			raw := string(joinTOMLLines(lines[i : end+1]))
+			equal := indexOutsideTOMLEquals(raw)
+			start := strings.IndexByte(raw[equal+1:], '[') + equal + 1
+			spans, closeAt, err := inlineAccountSpans(raw, start)
+			if err != nil {
+				return nil, err
+			}
+			if len(spans) != len(bindings) {
+				return nil, fmt.Errorf("account count changed")
+			}
+			value := raw[start : closeAt+1]
+			for n := len(spans) - 1; n >= 0; n-- {
+				if bindings[n] == nil {
 					continue
 				}
-				if p, _, ok := parseTOMLTable(line.body); ok {
-					table = p
-					continue
+				var parsed struct {
+					Account map[string]any `toml:"account"`
 				}
-				key, ok := assignmentKey(line.body)
-				if !ok || !equalPath(appendPath(table, key), []string{"accounts"}) {
-					continue
-				}
-				end, _, _, err := assignmentSpan(lines, i)
-				if err != nil {
+				if _, err := toml.Decode("account = "+raw[spans[n][0]:spans[n][1]], &parsed); err != nil {
 					return nil, err
 				}
-				raw := string(joinTOMLLines(lines[i : end+1]))
-				equal := indexOutsideTOMLEquals(raw)
-				start := strings.IndexByte(raw[equal+1:], '[') + equal + 1
-				spans, closeAt, err := inlineAccountSpans(raw, start)
-				if err != nil {
-					return nil, err
-				}
-				if len(spans) != len(bindings) {
-					return nil, fmt.Errorf("account count changed")
-				}
-				value := raw[start : closeAt+1]
-				for n := len(spans) - 1; n >= 0; n-- {
-					if bindings[n] == nil {
-						continue
-					}
-					var parsed struct {
-						Account map[string]any `toml:"account"`
-					}
-					if _, err := toml.Decode("account = "+raw[spans[n][0]:spans[n][1]], &parsed); err != nil {
+				parts := make([]string, 0, len(bindings[n]))
+				for _, account := range bindings[n] {
+					parsed.Account["source_type"], parsed.Account["source"] = account.SourceType, account.Source
+					encoded, err := encodeInlineTOML(reflect.ValueOf(parsed.Account))
+					if err != nil {
 						return nil, err
 					}
-					parts := make([]string, 0, len(bindings[n]))
-					for _, account := range bindings[n] {
-						parsed.Account["source_type"], parsed.Account["source"] = account.SourceType, account.Source
-						encoded, err := encodeInlineTOML(reflect.ValueOf(parsed.Account))
-						if err != nil {
-							return nil, err
-						}
-						parts = append(parts, encoded)
-					}
-					lo, hi := spans[n][0]-start, spans[n][1]-start
-					value = value[:lo] + strings.Join(parts, ", ") + value[hi:]
+					parts = append(parts, encoded)
 				}
-				lines, err = replaceTOMLAssignment(lines, i, value)
-				return joinTOMLLines(lines), err
+				lo, hi := spans[n][0]-start, spans[n][1]-start
+				value = value[:lo] + strings.Join(parts, ", ") + value[hi:]
 			}
-			return nil, fmt.Errorf("accounts assignment missing")
+			lines, err = replaceTOMLAssignment(lines, i, value)
+			return joinTOMLLines(lines), err
 		}
 		structural := tomlStructuralLines(lines)
 		var starts []int

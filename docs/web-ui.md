@@ -586,7 +586,9 @@ Mail account panels let you change each account’s schedule and import rules. S
 
 A contacts panel shows its repair reason and **Open Settings › Contacts** for
 sign-in recovery. That editor keeps the selected OAuth app and gives you
-commands for both shells.
+commands for both shells. Mail sync instructions in the source panel give
+`msgvault sync --source-id N`, or `msgvault sync-full --source-id N` for a
+Gmail or IMAP source that has never synced successfully.
 
 **Sync now** is available only when the source reports that capability. When it
 is not, the **Sync now** column explains why in plain words: "Imported file —
