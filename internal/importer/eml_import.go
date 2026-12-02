@@ -205,11 +205,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	failedByKey := make(map[string][]string, len(saved.FailedFiles))
 	for path := range saved.FailedFiles {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			return nil, fmt.Errorf("resolve failed directory message path: %w", err)
-		}
-		key := directoryFileKey(layout.sourceType, absPath)
+		key := directoryFileKey(layout.sourceType, path)
 		failedByKey[key] = append(failedByKey[key], path)
 	}
 	rederive.Heal(ctx, slog.Default(), st, source)
@@ -266,6 +262,24 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			Status: status, ErrorKind: kind, ErrorMessage: message,
 		})
 	}
+	var carried []store.SyncRunItem
+	for key, paths := range failedByKey {
+		if len(pending[key]) > 0 {
+			continue
+		}
+		for _, path := range paths {
+			failure := path + ": original error unavailable"
+			item := store.SyncRunItem{SourceMessageID: path, ErrorMessage: failure}
+			pending[key] = append(pending[key], item)
+			carried = append(carried, item)
+		}
+	}
+	for _, item := range carried {
+		if err := recordItem(item.SourceMessageID, "fetch", store.SyncRunItemStatusError, "fetch_error", item.ErrorMessage); err != nil {
+			failSync(err.Error())
+			return nil, fmt.Errorf("record saved directory failure: %w", err)
+		}
+	}
 
 	clearFailed := func(key string) {
 		for _, path := range failedByKey[key] {
@@ -273,9 +287,9 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		}
 		delete(failedByKey, key)
 	}
-	rememberFailure := func(filename, absFilename, phase, kind, failure string) error {
-		key := directoryFileKey(layout.sourceType, absFilename)
-		path := absFilename
+	rememberFailure := func(filename, phase, kind, failure string) error {
+		key := directoryFileKey(layout.sourceType, filename)
+		path := filename
 		if len(pending[key]) > 0 {
 			path = pending[key][0].SourceMessageID
 		}
@@ -313,17 +327,12 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			if err := ctx.Err(); err != nil {
 				break
 			}
-			absFilename, err := filepath.Abs(filename)
-			if err != nil {
-				failSync(err.Error())
-				return nil, fmt.Errorf("resolve directory message path: %w", err)
-			}
 			checkpoint.MessagesProcessed++
 			summary.MessagesProcessed++
 			raw, err := layout.read(filename, opts.MaxMessageBytes)
 			if err != nil {
-				failure := fmt.Sprintf("%s: %v", absFilename, err)
-				if recordErr := rememberFailure(filename, absFilename, "fetch", "fetch_error", failure); recordErr != nil {
+				failure := fmt.Sprintf("%s: %v", filename, err)
+				if recordErr := rememberFailure(filename, "fetch", "fetch_error", failure); recordErr != nil {
 					failSync(recordErr.Error())
 					return nil, fmt.Errorf("record directory read failure: %w", recordErr)
 				}
@@ -381,8 +390,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					ctx, st, source.ID, opts.Identifier, opts.AttachmentsDir,
 					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
 				); err != nil {
-					failure := fmt.Sprintf("%s: %v", absFilename, err)
-					if recordErr := rememberFailure(filename, absFilename, "ingest", "ingest_error", failure); recordErr != nil {
+					failure := fmt.Sprintf("%s: %v", filename, err)
+					if recordErr := rememberFailure(filename, "ingest", "ingest_error", failure); recordErr != nil {
 						failSync(recordErr.Error())
 						return nil, fmt.Errorf("record directory ingest failure: %w", recordErr)
 					}
@@ -403,7 +412,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 				}
 			}
 
-			key := directoryFileKey(layout.sourceType, absFilename)
+			key := directoryFileKey(layout.sourceType, filename)
 			for _, item := range pending[key] {
 				if err := recordItem(item.SourceMessageID, "fetch", store.SyncRunItemStatusResolved, "acquired", "acquired"); err != nil {
 					failSync(err.Error())
