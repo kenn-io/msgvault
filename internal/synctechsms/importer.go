@@ -376,8 +376,9 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		return false, err
 	}
 	match, err = i.store.TolerantMessageContentMatchesContext(ctx, id, expected.Snippet, store.FTSDoc{Subject: expected.Subject.String, Body: expected.Snippet.String})
-	if err != nil || !match {
-		// Search is best effort, so retry its write when comparison fails.
+	// Search is best effort, so retry its write when comparison fails.
+	match = match && err == nil
+	if !match {
 		return false, nil
 	}
 	if connected != nil {
@@ -393,7 +394,8 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			var got struct {
 				Seconds *int `json:"call_connected_seconds"`
 			}
-			if json.Unmarshal([]byte(metadata.String), &got) != nil || got.Seconds == nil || *got.Seconds != *connected {
+			valid := json.Unmarshal([]byte(metadata.String), &got) == nil
+			if !valid || got.Seconds == nil || *got.Seconds != *connected {
 				return false, nil
 			}
 		}
