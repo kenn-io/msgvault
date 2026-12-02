@@ -21,7 +21,7 @@
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
   let status = $state<MailSignInStatus>();
-  let lookupError = $state('');
+  let lookupError = $state(''), statusFor = $state('');
   let settingsRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
@@ -43,7 +43,7 @@
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
-    : !!status && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
+    : !!status && (kind.id !== 'microsoft' || statusFor === email.trim()) && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
     // While adding, the button keeps its last label, disabled, so it changes once: to Done when the sync runs, or back on failure.
@@ -54,10 +54,12 @@
   $effect(() => {
     if (kind.id === 'imap') return;
     void settingsRevision;
+    const address = kind.id === 'microsoft' ? email.trim() : '';
+    const query = /^[^\s@]+@[^\s@]+$/.test(address) ? address : '';
     const controller = new AbortController();
     lookupError = '';
-    signInStatus(client, controller.signal)
-      .then(value => { if (!controller.signal.aborted) status = value; }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
+    signInStatus(client, query, controller.signal)
+      .then(value => { if (!controller.signal.aborted) { status = value; statusFor = address; } }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
     return () => controller.abort();
   });
   onDestroy(() => attempt.abort());

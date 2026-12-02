@@ -170,6 +170,7 @@ import type {
   GetImportJobPathParameters,
   GetKataIssueContextParams,
   GetKataIssueContextPathParameters,
+  GetMailSignInParams,
   GetMessageInlinePartParams,
   GetMessageInlinePartPathParameters,
   GetMessagePathParameters,
@@ -2343,10 +2344,11 @@ export const snoozeLoop = (
  * @summary Get mail sign-in settings
  */
 export const getMailSignIn = (
+  params?: GetMailSignInParams,
   options?: SecondParameter<typeof orvalFetch<MailSignInStatus>>,
 ) => {
   return orvalFetch<MailSignInStatus>(
-    { url: `/api/v1/mail-sign-in`, method: "GET" },
+    { url: `/api/v1/mail-sign-in`, method: "GET", params },
     options,
   );
 };

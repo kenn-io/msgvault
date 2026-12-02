@@ -16057,11 +16057,12 @@ func (c *Client) SnoozeLoopWithResponse(ctx context.Context, options *SnoozeLoop
 }
 
 // GetMailSignIn Get mail sign-in settings
-func (c *Client) GetMailSignInWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error) {
+func (c *Client) GetMailSignInWithResponse(ctx context.Context, options *GetMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mail-sign-in",
 		Method:     "GET",
+		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
@@ -16097,11 +16098,11 @@ func (c *Client) GetMailSignInWithResponse(ctx context.Context, reqEditors ...ru
 			}
 		}
 		return out, nil
-	case 401:
-		out.JSON401 = new(GetMailSignInErrorResponse)
+	case 400:
+		out.JSON400 = new(GetMailSignInErrorResponse)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON401); err != nil {
+			if err := json.Unmarshal(bodyBytes, out.JSON400); err != nil {
 				return out, &runtime.ResponseDecodeError{
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
@@ -16113,8 +16114,24 @@ func (c *Client) GetMailSignInWithResponse(ctx context.Context, reqEditors ...ru
 			}
 		}
 		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
+	case 401:
+		out.JSON401 = new(GetMailSignInErrorResponseJSON)
+		bodyBytes := resp.Content
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, out.JSON401); err != nil {
+				return out, &runtime.ResponseDecodeError{
+					StatusCode:    resp.StatusCode,
+					ContentType:   resp.Headers.Get("Content-Type"),
+					ContentLength: len(bodyBytes),
+					TargetType:    "GetMailSignInErrorResponseJSON",
+					Body:          bodyBytes,
+					Err:           err,
+				}
+			}
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	case 500:
-		out.JSON500 = new(GetMailSignInErrorResponseJSON)
+		out.JSON500 = new(GetMailSignInErrorResponseJSON500)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSON500); err != nil {
@@ -16122,7 +16139,7 @@ func (c *Client) GetMailSignInWithResponse(ctx context.Context, reqEditors ...ru
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "GetMailSignInErrorResponseJSON",
+					TargetType:    "GetMailSignInErrorResponseJSON500",
 					Body:          bodyBytes,
 					Err:           err,
 				}

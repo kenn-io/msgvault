@@ -47,8 +47,9 @@ var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 
 func (s *Server) registerMailSignInRoutes(api huma.API) {
 	get := rawAPIV1Operation("getMailSignIn", http.MethodGet, "/mail-sign-in", "Get mail sign-in settings")
+	get.Parameters = []*huma.Param{queryStringParam("email", "Microsoft mailbox address", false)}
 	get.Responses = jsonResponsesFor[mailSignInStatus](api)
-	addErrorResponses(api, get.Responses, http.StatusUnauthorized, http.StatusInternalServerError)
+	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError)
 	registerRawHumaRoute(api, get, s.handleGetMailSignIn)
 	registerAPIV1RawHumaNDJSONRouteWithRequest[mailSignInRequest, mailSignInEvent](api, "startMailSignIn", http.MethodPost, "/mail-sign-in", "Sign in to mail", s.handleStartMailSignIn)
 }
@@ -58,7 +59,15 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	status := mailSignInStatus{GoogleServiceAccount: cfg.OAuth.ServiceAccountKeyFor("") != "", GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
+	app := cfg.Microsoft
+	if email := strings.TrimSpace(r.URL.Query().Get("email")); email != "" {
+		app, _, _, err = s.microsoftMailSignInApp(cfg, email)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "account_lookup_failed", err.Error())
+			return
+		}
+	}
+	status := mailSignInStatus{GoogleServiceAccount: cfg.OAuth.ServiceAccountKeyFor("") != "", GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: app.ClientID != "", MicrosoftRedirectURI: app.EffectiveRedirectURI()}
 	writeJSON(w, http.StatusOK, status)
 }
 func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +94,10 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	app, tokenDir := cfg.Microsoft, cfg.TokensDir()
 	if req.Provider == "microsoft" {
-		app, tokenDir, err = s.microsoftMailSignInApp(cfg, &req)
+		app, tokenDir, req.Email, err = s.microsoftMailSignInApp(cfg, req.Email)
+		if tokenDir != cfg.TokensDir() && req.ClientID != "" && strings.EqualFold(req.ClientID, app.ClientID) {
+			req.ClientID = ""
+		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "account_lookup_failed", err.Error())
 			return
@@ -185,38 +197,35 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	_ = writeEvent(mailSignInEvent{Type: cliStreamEventTypeComplete, Readonly: readonly})
 }
 
-func (s *Server) microsoftMailSignInApp(cfg *config.Config, req *mailSignInRequest) (config.MicrosoftConfig, string, error) {
+func (s *Server) microsoftMailSignInApp(cfg *config.Config, email string) (config.MicrosoftConfig, string, string, error) {
 	st, ok := s.store.(interface {
 		ListSources(sourceType string) ([]*store.Source, error)
 	})
 	if !ok {
-		return config.MicrosoftConfig{}, "", errors.New("mail sign-in is unavailable")
+		return config.MicrosoftConfig{}, "", "", errors.New("mail sign-in is unavailable")
 	}
 	sources, err := st.ListSources("imap")
 	if err != nil {
-		return config.MicrosoftConfig{}, "", err
+		return config.MicrosoftConfig{}, "", "", err
 	}
-	account, unknown, err := microsoftmail.SelectAccount(microsoftmail.Accounts(sources), req.Email, false)
+	account, unknown, err := microsoftmail.SelectAccount(microsoftmail.Accounts(sources), email, false)
 	if err != nil {
-		return config.MicrosoftConfig{}, "", err
+		return config.MicrosoftConfig{}, "", "", err
 	}
 	if unknown {
-		return config.MicrosoftConfig{}, "", errors.New("cannot determine the IMAP authentication method")
+		return config.MicrosoftConfig{}, "", "", errors.New("cannot determine the IMAP authentication method")
 	}
 	name := ""
 	if account != nil {
 		name = account.OAuthApp
 		parsed, parseErr := imapclient.ParseIdentifier(account.Identifier)
 		if parseErr != nil {
-			return config.MicrosoftConfig{}, "", parseErr
+			return config.MicrosoftConfig{}, "", "", parseErr
 		}
-		req.Email = parsed.Username
+		email = parsed.Username
 	}
 	app, dir, err := microsoftmail.App(cfg, name)
-	if err == nil && name != "" && strings.EqualFold(req.ClientID, app.ClientID) {
-		req.ClientID = ""
-	}
-	return app, dir, err
+	return app, dir, email, err
 }
 
 func writeMailAccountError(w http.ResponseWriter, err error) {

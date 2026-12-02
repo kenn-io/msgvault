@@ -83,6 +83,31 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
 }, 15_000);
 
+it('uses the saved Microsoft app for the entered mailbox', async () => {
+  const original = window.location;
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...original, hostname: 'archive.example.com' } });
+  try {
+  const fake = daemon();
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    const url = new URL(request.url);
+    if (url.pathname === '/api/v1/mail-sign-in' && request.method === 'GET') {
+      const saved = url.searchParams.get('email') === 'reader@example.com';
+      return Response.json({ google_client: false, microsoft_client: saved, microsoft_redirect_uri: saved ? 'http://localhost:9099/callback' : 'http://localhost:8089/callback/microsoft' });
+    }
+    return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode('{"type":"url","url":"https://example.com/authorize"}\n')); } }));
+  });
+  open('microsoft', { ...fake, client });
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await waitFor(() => expect(screen.queryByLabelText('Application (client) ID')).toBeNull());
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Microsoft' }) as HTMLButtonElement).disabled).toBe(false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
+  expect(await screen.findByRole('button', { name: 'Copy ssh -L 9099:localhost:9099 user@server' })).toBeDefined();
+  } finally {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+  }
+});
+
 it('shows a new link for Microsoft\'s second consent', async () => {
   const fake = daemon();
   open('microsoft', fake);
@@ -147,19 +172,6 @@ it('aborts sign-in and refreshes saved client status on Start over', async () =>
   expect(fake.posts('/cli/run')).toHaveLength(0);
 });
 
-it('adds an IMAP mailbox with STARTTLS', async () => {
-  const fake = daemon();
-  open('imap', fake);
-  await fillIMAP();
-  await fireEvent.click(screen.getByRole('combobox', { name: /Security: SSL\/TLS/ }));
-  await fireEvent.click(screen.getByRole('option', { name: 'STARTTLS' }));
-  expect(screen.getByPlaceholderText('143')).toBeDefined();
-  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  await screen.findByText('First sync finished · 3 added');
-  const run = fake.posts('/cli/run')[0].body!;
-  expect(run.args).toEqual(expect.arrayContaining(['--host=imap.example.com', '--username=reader@example.com', '--starttls']));
-});
-
 it('handles a registration error for imap', async () => {
   const fake = daemon();
   let registrations = 0;
@@ -203,30 +215,16 @@ it('retries registration after the mailbox was saved but setup failed', async ()
 });
 
 it.each(['failed', 'status error'])('retries the first sync after %s', async failure => {
-  const fake = daemon({ jobs: failure === 'failed' ? [{ status: 'failed', error: 'Mailbox unavailable' }, { status: 'done', processed: 0, added: 0 }] : [{ status: 'running' }, { status: 'done' }] });
-  let statusReads = 0;
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    if (failure === 'status error' && new URL(request.url).pathname === '/api/v1/imports/job' && statusReads++ === 0) return Response.json({ message: 'Temporary error' }, { status: 503 });
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
-  await fillIMAP();
-  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  await screen.findByText(failure === 'failed' ? 'Mailbox unavailable' : 'Temporary error', undefined, { timeout: 4000 });
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry sync' }));
-  await screen.findByText('First sync finished · 0 added', undefined, { timeout: 4000 });
-  expect(fake.posts('/cli/run')).toHaveLength(1);
-  expect(fake.posts('/imports').map(call => call.body)).toEqual(failure === 'failed' ? [{ account: 'reader@example.com', source_id: 42 }, { account: 'reader@example.com', source_id: 42 }] : [{ account: 'reader@example.com', source_id: 42 }]);
-}, 10_000);
-
-it('starts only one retry while the import response is pending', async () => {
-  const fake = daemon({ jobs: [{ status: 'failed', error: 'Sync failed' }] });
-  let attempts = 0;
+  const fake = daemon({ jobs: failure === 'failed' ? [{ status: 'failed', error: 'Mailbox unavailable' }] : [{ status: 'running' }, { status: 'done' }] });
+  let statusReads = 0, attempts = 0;
+  let retryBody: unknown;
   let finish!: (response: Response) => void;
   const client = createAPIClient(async input => {
     const request = input as Request;
-    if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/imports' && ++attempts > 1) {
+    const path = new URL(request.url).pathname;
+    if (failure === 'status error' && path === '/api/v1/imports/job' && statusReads++ === 0) return Response.json({ message: 'Temporary error' }, { status: 503 });
+    if (failure === 'failed' && request.method === 'POST' && path === '/api/v1/imports' && ++attempts > 1) {
+      retryBody = await request.json();
       return new Promise<Response>(resolve => { finish = resolve; });
     }
     return fake.client.fetch(input);
@@ -234,49 +232,57 @@ it('starts only one retry while the import response is pending', async () => {
   render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  const retry = await screen.findByRole('button', { name: 'Retry sync' });
+  await screen.findByText(failure === 'failed' ? 'Mailbox unavailable' : 'Temporary error', undefined, { timeout: 4000 });
+  const retry = screen.getByRole('button', { name: 'Retry sync' });
   await fireEvent.click(retry);
-  await fireEvent.click(retry);
-  expect(attempts).toBe(2);
-  finish(Response.json({ account: 'reader@example.com', job_id: 'job', status: 'done', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null }));
-  await screen.findByText('First sync finished · 0 added');
-});
+  if (failure === 'failed') {
+    await fireEvent.click(retry);
+    expect(attempts).toBe(2);
+    expect(retryBody).toEqual({ account: 'reader@example.com', source_id: 42 });
+    finish(Response.json({ account: 'reader@example.com', job_id: 'job', status: 'done', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null }));
+  }
+  await screen.findByText('First sync finished · 0 added', undefined, { timeout: 4000 });
+  expect(fake.posts('/cli/run')).toHaveLength(1);
+  expect(fake.posts('/imports')).toHaveLength(1);
+}, 10_000);
 
-it('refreshes Sources when closed during the first sync', async () => {
+it.each(['registration', 'first sync'])('refreshes Sources when closed during %s', async stage => {
   const fake = daemon({ jobs: [{ status: 'running', processed: 1, added: 1 }] });
-  let closed = 0, done = 0;
-  open('imap', fake, { onclose: () => closed++, ondone: () => done++ });
-  await fillIMAP();
-  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  await screen.findByText('You can close this; Sources keeps showing its progress');
-  await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  expect({ closed, done }).toEqual({ closed: 0, done: 1 });
-});
-
-it('refreshes Sources when registration finishes after closing', async () => {
-  const fake = daemon();
   let finish!: (response: Response) => void;
-  const client = createAPIClient(async input => new URL((input as Request).url).pathname.endsWith('/cli/run')
+  const client = createAPIClient(async input => stage === 'registration' && new URL((input as Request).url).pathname.endsWith('/cli/run')
     ? new Promise<Response>(resolve => { finish = resolve; })
     : fake.client.fetch(input));
-  let refreshed = 0;
-  const view = render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {}, onadded: () => refreshed++ });
+  let closed = 0, done = 0, refreshed = 0;
+  const view = render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {}, onclose: () => closed++, ondone: () => done++, onadded: () => refreshed++ });
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  await waitFor(() => expect(finish).toBeDefined());
-  view.unmount();
-  finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n'));
-  await waitFor(() => expect(refreshed).toBe(1));
+  if (stage === 'registration') {
+    await waitFor(() => expect(finish).toBeDefined());
+    view.unmount();
+    finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n'));
+    await waitFor(() => expect(refreshed).toBe(1));
+  } else {
+    await screen.findByText('You can close this; Sources keeps showing its progress');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect({ closed, done }).toEqual({ closed: 0, done: 1 });
+  }
 });
 
 it('shows the entered username and keeps the primary action steady while adding IMAP', async () => {
   const fake = daemon({ jobs: [{ status: 'running', processed: 1, added: 1 }] });
   let finish!: (response: Response) => void;
-  const client = createAPIClient(async input => new URL((input as Request).url).pathname.endsWith('/cli/run')
-    ? new Promise<Response>(resolve => { finish = resolve; })
-    : fake.client.fetch(input));
+  let args: unknown;
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (!new URL(request.url).pathname.endsWith('/cli/run')) return fake.client.fetch(input);
+    args = (await request.json() as { args: unknown }).args;
+    return new Promise<Response>(resolve => { finish = resolve; });
+  });
   render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
   await fillIMAP();
+  await fireEvent.click(screen.getByRole('combobox', { name: /Security: SSL\/TLS/ }));
+  await fireEvent.click(screen.getByRole('option', { name: 'STARTTLS' }));
+  expect(screen.getByPlaceholderText('143')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   await screen.findByText('Adding reader@example.com…');
   expect((screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement).disabled).toBe(true);
@@ -285,6 +291,7 @@ it('shows the entered username and keeps the primary action steady while adding 
   await screen.findByText('First sync running · 1 processed · 1 added');
   expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByText(/imaps:/)).toBeNull();
+  expect(args).toEqual(expect.arrayContaining(['--host=imap.example.com', '--username=reader@example.com', '--starttls']));
   expect(fake.posts('/imports')[0].body).toEqual({ account: 'imaps://reader%40example.com@imap.example.com:993', source_id: 42 });
 });
 

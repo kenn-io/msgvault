@@ -95,6 +95,11 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sources, err := jobStore.GetSourcesByIdentifierOrDisplayName(req.Account)
+	if err != nil {
+		s.logger.Error("failed to resolve historical import account", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
+		return
+	}
 	if req.SourceID != 0 {
 		filtered := sources[:0]
 		for _, source := range sources {
@@ -103,11 +108,6 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		sources = filtered
-	}
-	if err != nil {
-		s.logger.Error("failed to resolve historical import account", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
-		return
 	}
 	source, err := resolveExactImportSource(sources, req.Account)
 	switch {

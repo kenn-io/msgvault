@@ -389,6 +389,7 @@ export * from "./getIdentityMatchCandidatePathParameters";
 export * from "./getImportJobPathParameters";
 export * from "./getKataIssueContextParams";
 export * from "./getKataIssueContextPathParameters";
+export * from "./getMailSignInParams";
 export * from "./getMeetingRecordParams";
 export * from "./getMessageInlinePartParams";
 export * from "./getMessageInlinePartPathParameters";

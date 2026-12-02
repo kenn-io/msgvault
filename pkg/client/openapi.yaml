@@ -25170,6 +25170,12 @@ paths:
   /api/v1/mail-sign-in:
     get:
       operationId: getMailSignIn
+      parameters:
+        - description: Microsoft mailbox address
+          in: query
+          name: email
+          schema:
+            type: string
       responses:
         "200":
           content:
@@ -25177,6 +25183,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/MailSignInStatus"
           description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
         "401":
           content:
             application/json:
