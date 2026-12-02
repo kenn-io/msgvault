@@ -1551,9 +1551,6 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 			"connection", name, "hint", hint)
 		return nil
 	}
-	if err := validateCardDAVSchedule(name, cardDAVConfig, service); err != nil {
-		return err
-	}
 	if err := sched.AddJob(scheduler.Job{
 		Name: jobName, Schedule: cardDAVConfig.Schedule,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
