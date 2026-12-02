@@ -56,6 +56,7 @@ type invocation struct {
 	logResult *logging.Result
 	sends     *posthog.SendGroup
 
+	liveMailClients    bool
 	syncFailures       *telemetry.SyncFailures
 	imapFolderAccounts *sync.Once
 }
@@ -79,8 +80,25 @@ func withInvocation(ctx context.Context, inv *invocation) context.Context {
 
 func invocationBoundJobRun(inv *invocation, run func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
-		return run(withInvocation(ctx, inv))
+		current, err := liveMailInvocation(inv)
+		if err != nil {
+			return err
+		}
+		return run(withInvocation(ctx, current))
 	}
+}
+
+func liveMailInvocation(inv *invocation) (*invocation, error) {
+	if inv == nil || !inv.liveMailClients || inv.cfg == nil {
+		return inv, nil
+	}
+	cfg, err := inv.cfg.ReloadMailClients()
+	if err != nil {
+		return nil, err
+	}
+	current := *inv
+	current.cfg = cfg
+	return &current, nil
 }
 
 func invocationFromContext(ctx context.Context) *invocation {

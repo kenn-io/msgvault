@@ -217,6 +217,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
+	state.liveMailClients = true
 	cfg := state.cfg
 	logger := state.logger
 	// Resolve the interface before reserving a listener. Credential creation
@@ -496,9 +497,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// by the background startVectorInit) discovers them on its next run, so
 	// the sync path no longer threads the vector features.
 	syncFunc := func(ctx context.Context, email string) error {
-		ctx = withInvocation(ctx, state)
+		current, err := liveMailInvocation(state)
+		if err != nil {
+			return err
+		}
+		ctx = withInvocation(ctx, current)
 		return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
-			return runScheduledSync(ctx, email, s, getOAuthMgr, state)
+			return runScheduledSync(ctx, email, s, getOAuthMgr, current)
 		})
 	}
 
@@ -1169,8 +1174,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 		DocbankAttachments:            docbankAttachments,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
+		current, err := liveMailInvocation(state)
+		if err != nil {
+			return "", err
+		}
 		client, serviceAccount, err := newDaemonGmailClient(
-			ctx, source.Identifier, source, getOAuthMgr, state, oauth.Scopes,
+			ctx, source.Identifier, source, getOAuthMgr, current, oauth.Scopes,
 		)
 		if err != nil {
 			return "", err
@@ -2105,16 +2114,23 @@ type storeAPIAdapter struct {
 	lookupEnv              personenrichment.CredentialLookup
 }
 
-// publishedConfig applies a live vector activation without adopting other
-// saved edits that remain pending until their runtime is activated.
+// publishedConfig applies live mail clients and vector activation without adopting
+// other saved edits that remain pending until their runtime is activated.
 func (a *storeAPIAdapter) publishedConfig(ctx context.Context) *config.Config {
-	vectorCfg, ok := api.PublishedVectorConfig(ctx)
-	if !ok || a.config == nil {
-		return a.config
+	cfg, err := a.config.ReloadMailClients()
+	if err != nil {
+		if a.logger != nil {
+			a.logger.Error("reload mail clients", "error", err)
+		}
+		cfg = a.config
 	}
-	cfg := *a.config
-	cfg.Vector = vectorCfg
-	return &cfg
+	vectorCfg, ok := api.PublishedVectorConfig(ctx)
+	if !ok || cfg == nil {
+		return cfg
+	}
+	current := *cfg
+	current.Vector = vectorCfg
+	return &current
 }
 
 func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context {
@@ -2123,6 +2139,7 @@ func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context
 	}
 	state := newInvocation()
 	state.cfg = a.publishedConfig(ctx)
+	state.liveMailClients = true
 	state.options = a.options
 	if a.logger != nil {
 		state.logger = a.logger

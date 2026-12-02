@@ -240,6 +240,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				return
 			}
 			assert.Equal(t, "complete", event.Type, event.Error)
+			assert.False(t, srv.settingsPendingRestart.Load())
 			assert.Equal(t, tc.readonly, event.Readonly)
 			if tc.named {
 				assert.Equal(t, "Reader@example.com", event.Email)

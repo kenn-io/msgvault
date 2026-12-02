@@ -183,10 +183,6 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		_ = writeEvent(mailSignInEvent{Type: "error", Error: mailSignInError(err)})
 		return
 	}
-	restart := commit != nil
-	if restart {
-		s.settingsPendingRestart.Store(true)
-	}
 	_ = writeEvent(mailSignInEvent{Type: "complete", Readonly: readonly, Email: req.Email})
 }
 
