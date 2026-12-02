@@ -24,22 +24,15 @@ func ts(minutes int) string {
 	return strconv.FormatInt(tsBase.Add(time.Duration(minutes)*time.Minute).Unix(), 10) + ".000100"
 }
 
-// tsFresh renders a Slack ts a few seconds in the future — a message created
-// "now", strictly after any backfill pin or sweep watermark taken earlier in
-// the test (real replies are always created at post time, never back-dated).
-//
-// A sweep searches user-tz days only through its own start instant, and
-// fake users are UTC. Stamped just before UTC midnight, a fresh message
-// would land on a day no sweep started now would search, so the helper
-// first waits for that midnight to pass.
-func tsFresh(offsetSeconds int) string {
-	ahead := time.Duration(2+offsetSeconds) * time.Second
-	at := time.Now().Add(ahead)
-	if midnight := at.UTC().Truncate(24 * time.Hour); time.Now().Before(midnight) {
-		time.Sleep(time.Until(midnight))
-		at = time.Now().Add(ahead)
-	}
-	return strconv.FormatInt(at.Unix(), 10) + ".000100"
+// tsFresh renders a Slack ts for a message created "now": strictly after any
+// backfill pin or sweep watermark taken earlier in the test, and before the
+// start of any sweep that runs later (real replies are created at post time,
+// never back-dated or in the future). The stamp keeps microsecond precision
+// so it needs no lead over the clock. A lead would let the stamp cross UTC
+// midnight while a sweep starting before it searches only the earlier day.
+// Larger seq values order later; each step is one microsecond.
+func tsFresh(seq int) string {
+	return tsFormat(time.Now().Add(time.Duration(1+seq) * time.Microsecond))
 }
 
 // testWorkspace builds a fake workspace exercising every persist path:
