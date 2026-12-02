@@ -75,6 +75,7 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	backend.supported = append(backend.supported, recordAttributeMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, operationRunMCPCapabilities(hasRoute)...)
 	backend.supported = append(backend.supported, documentMCPCapabilities(hasRoute)...)
+	backend.supported = append(backend.supported, cardDAVMCPCapabilities(hasRoute, capabilities)...)
 	return backend
 }
 
