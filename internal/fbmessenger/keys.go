@@ -195,15 +195,24 @@ func matchReactionGroups(ctx context.Context, st *store.Store, sourceID int64, t
 				newLeft = append(newLeft, i)
 			}
 		}
-		// A same-size replay can finish rows interrupted before reactions were saved.
+		// A same-size replay can finish rows interrupted before reactions were saved,
+		// or reuse the existing order for rows with identical reactions.
 		if len(old) == len(indexes) && len(oldLeft) > 1 {
-			incomplete := true
+			interchangeable := true
+			first := old[oldLeft[0]].reactions
 			for _, k := range oldLeft {
-				if len(old[k].reactions) != 0 {
-					incomplete = false
+				if !slices.Equal(first, old[k].reactions) {
+					interchangeable = false
 				}
 			}
-			if incomplete {
+			if len(first) != 0 {
+				for _, j := range newLeft {
+					if !slices.Equal(first, signatures[j]) {
+						interchangeable = false
+					}
+				}
+			}
+			if interchangeable {
 				for _, j := range newLeft {
 					for _, k := range oldLeft {
 						if !used[k] && old[k].key == keys[indexes[j]] {
