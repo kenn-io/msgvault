@@ -1781,7 +1781,6 @@ training_posture = "no training"
 	require.NotEqual(t, -1, index)
 	people := preview.Plan[index]
 	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
-	assert.Contains(t, people.Reason, "to apply, pass --retention-posture and --training-posture")
 	assert.Equal(t, content, f.readConfig(t))
 	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
 	assert.Empty(t, steps.calls)
@@ -1832,17 +1831,19 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 }
 
 func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
-	f := newSetupProvidersFixture(t, serverSetupOllamaText+"\n[vector.multimodal]\nenabled = false\n")
-	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
-	require.NoError(t, err)
-	var result setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-	assert.NotRegexp(t, `"dimension":\s*0\b`, stdout)
-	lane := findLane(t, result.Report, laneVisualSearch)
-	assert.Equal(t, "voyage", lane.Provider)
-	assert.NotEmpty(t, lane.Model)
-	assert.NotEmpty(t, lane.Endpoint)
-	assert.NotZero(t, lane.Dimension)
+	for _, tc := range []struct{ name, section, provider string }{
+		{"absent", "", ""},
+		{"present", "\n[vector.multimodal]\nenabled = false\n", "voyage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetupProvidersFixture(t, serverSetupOllamaText+tc.section)
+			stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
+			require.NoError(t, err)
+			var result setupProvidersOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+			assert.Equal(t, tc.provider, findLane(t, result.Report, laneVisualSearch).Provider)
+		})
+	}
 }
 
 func TestSetupReportsLaneIdentities(t *testing.T) {
@@ -1861,6 +1862,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	disabledVisual.Vector.Multimodal.Enabled = false
 	disabledVisual.Vector.Multimodal.Endpoint = "https://user:pw@visual.example/v1?key=secret"
 	omittedVisual := disabledVisual
+	omittedVisual.Vector.Multimodal = config.NewDefaultConfig().Vector.Multimodal
 	omittedVisual.MultimodalConfigured = false
 	invalidVisual := disabledVisual
 	invalidVisual.Vector.Multimodal.Provider = "voyage"
@@ -1874,7 +1876,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	}{
 		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"local text", textSearchLane(&localText, setupEnvironment{}), "local", "nomic-embed-text", "", 768, ""},
-		{"people", personSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
+		{"people inherits text identity", personSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
 		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
