@@ -11,11 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/packstore"
+
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -390,6 +394,12 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
+		catalog := store.NewPackCatalog(i.store)
+		blobs, err := attachmentstore.New(catalog, i.opts.AttachmentsDir)
+		if err != nil {
+			return false, err
+		}
+		defer blobs.Close()
 		for index, part := range mms.Parts {
 			if len(part.Data) == 0 {
 				continue
@@ -408,6 +418,22 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			}
 			if !found {
 				return false, nil
+			}
+			reader, _, err := blobs.Open(ctx, hex.EncodeToString(hash[:]))
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, packstore.ErrPhysicalMissing) {
+				location, lookupErr := catalog.Resolve(ctx, packstore.Hash(hex.EncodeToString(hash[:])))
+				if lookupErr != nil {
+					return false, lookupErr
+				}
+				if location.Pack == nil {
+					return false, nil
+				}
+			}
+			if err != nil {
+				return false, err
+			}
+			if err := reader.Close(); err != nil {
+				return false, err
 			}
 		}
 	}
