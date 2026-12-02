@@ -174,7 +174,6 @@ func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
 	dir := t.TempDir()
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
 	member := filepath.Join(dir, "mail.mbox")
-	require.NoError(t, os.WriteFile(member, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
 	first := filepath.Join(dir, "first.zip")
 	second := filepath.Join(dir, "second.zip")
 	opts := MboxImportOptions{Identifier: "owner@example.com", Export: first}
