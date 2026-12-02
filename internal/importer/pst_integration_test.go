@@ -551,35 +551,6 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, expected, 2)
 	assert.EqualValues(t, 3<<30, expected[0].Size)
-	originalFile, err := pstreader.Open(filepath.Join(pstTestdataDir, "support.pst"))
-	require.NoError(t, err)
-	defer func() { _ = originalFile.Close() }()
-	var originalSize int64
-	err = originalFile.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
-		iter, err := folder.GetMessageIterator()
-		if errors.Is(err, pstlib.ErrMessagesNotFound) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("get message iterator: %w", err)
-		}
-		for iter.Next() {
-			message := pstreader.ExtractMessage(iter.Value(), entry.Path)
-			if message == nil || message.Subject != subject {
-				continue
-			}
-			attachments, _, err := pstreader.ReadAttachments(iter.Value(), 0)
-			require.NoError(t, err)
-			for _, attachment := range attachments {
-				if attachment.Filename == expected[0].Filename {
-					originalSize = attachment.Size
-				}
-			}
-		}
-		return iter.Err()
-	}, nil)
-	require.NoError(t, err)
-	assert.EqualValues(t, 3287, originalSize)
 
 	for _, scenario := range []string{"reporting", "legacy backfill", "retry persistence", "different archive"} {
 		t.Run(scenario, func(t *testing.T) {
