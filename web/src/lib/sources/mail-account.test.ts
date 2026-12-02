@@ -42,7 +42,7 @@ describe('mail account setup', () => {
       urls.push(url);
       if (urls.length === 2) release();
     }, new AbortController().signal);
-    await expect(result).resolves.toBeUndefined();
+    await expect(result).resolves.toBe(false);
     expect(urls).toEqual(['https://example.com/first', 'https://example.com/second']);
   });
 

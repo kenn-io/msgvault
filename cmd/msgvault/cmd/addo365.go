@@ -213,8 +213,7 @@ func matchesO365Account(account daemonclient.CLIAccount, email string, graph boo
 	if account.Type != sourceTypeIMAP {
 		return false, false
 	}
-	parsed, err := imapclient.ParseIdentifier(account.Identifier)
-	if err != nil || !parsed.TLS || parsed.Port != 993 || !strings.EqualFold(parsed.Username, email) || (!strings.EqualFold(parsed.Host, "outlook.office365.com") && !strings.EqualFold(parsed.Host, "outlook.office.com")) {
+	if !microsoft.MatchesIMAPMailbox(account.Identifier, email) {
 		return false, false
 	}
 	return account.AuthMethod == string(imapclient.AuthXOAuth2), account.AuthMethod != string(imapclient.AuthXOAuth2) && account.AuthMethod != string(imapclient.AuthPassword)
@@ -224,8 +223,7 @@ func isO365PasswordConflict(account daemonclient.CLIAccount, email string) bool 
 	if account.Type != sourceTypeIMAP || account.AuthMethod != string(imapclient.AuthPassword) {
 		return false
 	}
-	cfg, err := imapclient.ParseIdentifier(account.Identifier)
-	return err == nil && cfg.TLS && cfg.Port == 993 && strings.EqualFold(cfg.Username, email) && (strings.EqualFold(cfg.Host, "outlook.office365.com") || strings.EqualFold(cfg.Host, "outlook.office.com"))
+	return microsoft.MatchesIMAPMailbox(account.Identifier, email)
 }
 
 func newAddO365LocalCmd() *cobra.Command {

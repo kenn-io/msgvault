@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -105,6 +106,40 @@ func TestMailSignInRejectsAlreadyAddedGmail(t *testing.T) {
 	}
 }
 
+type mailSignInTestStore struct {
+	*importJobTestStore
+
+	sources []*store.Source
+}
+
+func (s *mailSignInTestStore) ListSourcesContext(context.Context, string) ([]*store.Source, error) {
+	return s.sources, nil
+}
+
+func TestMailSignInRejectsAlreadyAddedMicrosoft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source *store.Source
+	}{
+		{"organization", &store.Source{SourceType: "imap", Identifier: "imaps://Reader%40example.com@outlook.office365.com:993", SyncConfig: sql.NullString{String: `{"auth_method":"xoauth2"}`, Valid: true}}},
+		{"personal", &store.Source{SourceType: "imap", Identifier: "imaps://Reader%40example.com@outlook.office.com:993"}},
+		{"graph", &store.Source{SourceType: "msmail", Identifier: "Reader@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, "")
+			srv.store = &mailSignInTestStore{importJobTestStore: newImportJobTestStore(), sources: []*store.Source{tc.source}}
+			for _, req := range []struct{ method, path, body string }{
+				{http.MethodGet, "/api/v1/mail-sign-in?provider=microsoft&email=reader%40example.com", ""},
+				{http.MethodPost, "/api/v1/mail-sign-in", `{"provider":"microsoft","email":"reader@example.com"}`},
+			} {
+				response := performSettingsRequest(t, srv, req.method, req.path, []byte(req.body), "", "")
+				assert.Equal(t, http.StatusConflict, response.Code)
+				assert.Contains(t, response.Body.String(), "already_added")
+			}
+		})
+	}
+}
+
 func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")
 	srv.store = newImportJobTestStore()
@@ -131,12 +166,13 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func TestMailSignInProviderCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, actualEmail                              string
-		mismatch, changed, calendar, tokenFail, cancel bool
+		name, actualEmail                                        string
+		mismatch, changed, calendar, tokenFail, cancel, readonly bool
 	}{
 		{name: "new client", actualEmail: "reader@example.com"},
 		{name: "cancel releases listener", actualEmail: "reader@example.com", cancel: true},
 		{name: "existing calendar grant", actualEmail: "reader@example.com", calendar: true},
+		{name: "existing readonly grant", actualEmail: "reader@example.com", readonly: true},
 		{name: "token write fails", actualEmail: "reader@example.com", tokenFail: true},
 		{name: "wrong account", actualEmail: "other@example.com", mismatch: true},
 		{name: "config edited mid sign-in", actualEmail: "reader@example.com", changed: true},
@@ -145,6 +181,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			scopes := strings.Join(oauth.Scopes, " ")
 			if tc.calendar {
 				scopes += " " + oauth.ScopeCalendarReadonly
+			}
+			if tc.readonly {
+				scopes = oauth.ScopeGmailReadonly
 			}
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -178,6 +217,10 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			}
 			if tc.changed {
 				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
+				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
+			}
+			if tc.readonly {
+				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"client","scopes":["https://www.googleapis.com/auth/gmail.readonly"]}`)
 				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
 			}
 			if tc.calendar {
@@ -241,6 +284,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.Equal(t, http.StatusOK, callbackResp.StatusCode)
 			event = mailSignInEvent{}
 			require.NoError(t, decoder.Decode(&event))
+			if tc.readonly {
+				assert.True(t, event.Readonly)
+			}
 			if tc.changed {
 				assert.Equal(t, "error", event.Type)
 				assert.NotEmpty(t, event.Error)

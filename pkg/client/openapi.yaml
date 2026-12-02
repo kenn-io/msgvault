@@ -7595,6 +7595,8 @@ components:
       properties:
         error:
           type: string
+        readonly:
+          type: boolean
         type:
           type: string
         url:

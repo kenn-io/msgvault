@@ -70,6 +70,40 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
 }, 15_000);
 
+it('shows when Gmail uses administrator-approved Workspace access', async () => {
+  const fake = daemon();
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (request.method === 'GET' && new URL(request.url).pathname === '/api/v1/mail-sign-in') {
+      return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await screen.findByText('Uses administrator-approved Google Workspace access.');
+  expect(screen.queryByText('Google client file')).toBeNull();
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await screen.findByText('First sync finished · 3 added');
+  expect(fake.posts('/mail-sign-in')).toHaveLength(0);
+  expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
+});
+
+it('registers the read-only Gmail grant without another sign-in', async () => {
+  const fake = daemon({ googleClient: true });
+  open('gmail', fake);
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  fake.send({ type: 'complete', readonly: true });
+  await screen.findByText('First sync finished · 3 added');
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--readonly', '--', 'reader@example.com']));
+});
+
 it('shows a new link for Microsoft\'s second consent', async () => {
   const fake = daemon();
   open('microsoft', fake);
@@ -171,13 +205,36 @@ it.each(['imap', 'gmail'])('handles a registration error for %s', async provider
   if (provider === 'imap') {
     expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
   } else {
-    const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
-    await waitFor(() => expect(button.disabled).toBe(false));
-    await fireEvent.click(button);
-    await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(2));
-    fake.send({ type: 'complete' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText('First sync finished · 3 added');
+    expect(fake.posts('/mail-sign-in')).toHaveLength(1);
   }
+});
+
+it('retries registration after the mailbox was saved but setup failed', async () => {
+  const fake = daemon({ googleClient: true });
+  let registrations = 0, refreshed = 0;
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (new URL(request.url).pathname === '/api/v1/cli/run' && registrations++ === 0) return new Response('{"type":"error","error":"account saved, but could not finish setup"}\n');
+    if (request.method === 'GET' && new URL(request.url).searchParams.get('email') && registrations) return Response.json({ message: 'already added' }, { status: 409 });
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {}, onpartial: () => refreshed++ });
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  fake.send({ type: 'complete', readonly: true });
+  await screen.findByText('account saved, but could not finish setup');
+  expect(refreshed).toBe(1);
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText('First sync finished · 3 added');
+  expect(registrations).toBe(2);
+  expect(fake.posts('/mail-sign-in')).toHaveLength(1);
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--readonly', '--', 'reader@example.com']));
+  expect(fake.posts('/imports')[0].body).toEqual({ source_id: 42 });
 });
 
 it.each(['failed', 'status error'])('retries the first sync after %s', async failure => {
@@ -255,6 +312,7 @@ it.each([
     await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
     await screen.findByText(/Using msgvault from another computer/);
     expect(screen.getByRole('button', { name: `Copy ${command}` })).toBeDefined();
+    if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
   } finally {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
   }

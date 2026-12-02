@@ -9,10 +9,11 @@
   import InlineNotice from '../common/InlineNotice.svelte';
   import CommandLine from './CommandLine.svelte';
 
-  let { kind, client, ondone, onadded = () => {}, primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
+  let { kind, client, ondone, onadded = () => {}, onpartial = () => {}, primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
     kind: CommandSourceKind; client: APIClient; ondone: () => void;
     /** The account is registered, so closing should refresh Sources to show its first sync. */
     onadded?: (sourceID: number) => void;
+    onpartial?: () => void;
     primaryLabel?: string; primaryDisabled?: boolean; onprimary?: () => void;
   } = $props();
 
@@ -24,6 +25,7 @@
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
   let sourceID = 0;
+  let authorized = $state<{ email: string; readonly: boolean }>();
   // One controller per attempt: Start over, Back, and closing abort the sign-in stream and stop polling.
   let attempt = new AbortController();
   let fileInput = $state<HTMLInputElement>();
@@ -35,13 +37,14 @@
     const port = url.port || (url.protocol === 'https:' ? '443' : '80');
     return `${url.hostname === 'localhost' ? '' : `${url.hostname}:`}${port}:${url.hostname}:${port}`;
   });
+  const retryRegistration = $derived(kind.id !== 'imap' && authorized?.email === email.trim());
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
-    : !!status && statusEmail === email.trim() && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
+    : !!status && (retryRegistration || statusEmail === email.trim()) && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
-    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
+    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
@@ -66,25 +69,31 @@
   async function begin(): Promise<void> {
     const { signal } = attempt;
     error = '';
+    let registering = false;
     try {
-      if (kind.id !== 'imap' && !(kind.id === 'gmail' && status?.google_service_account)) {
+      let readonly = retryRegistration ? authorized!.readonly : false;
+      if (kind.id !== 'imap' && !retryRegistration && !(kind.id === 'gmail' && status?.google_service_account)) {
         urls = [];
         stage = 'waiting';
-        await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
+        readonly = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
       }
+      if (kind.id !== 'imap') authorized = { email: email.trim(), readonly };
       stage = 'adding';
+      registering = true;
       account = kind.id === 'imap' ? username.trim() : email.trim();
       const args = kind.id === 'imap'
         ? ['add-imap', `--host=${host.trim()}`, `--username=${username.trim()}`, ...(port ? [`--port=${port}`] : []), ...(security === 'starttls' ? ['--starttls'] : [])]
-        : kind.id === 'gmail' ? ['add-account', '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
+        : kind.id === 'gmail' ? ['add-account', ...(readonly ? ['--readonly'] : []), '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
       sourceID = await registerAccount(client, args, kind.id === 'imap' ? password : undefined);
+      registering = false;
       password = '';
       await sync(signal);
     } catch (e) {
+      if (registering) onpartial();
       if (signal.aborted) return;
       error = message(e, 'Could not add the account');
-      if (kind.id !== 'imap') { statusEmail = ''; lookupRevision++; }
+      if (kind.id !== 'imap' && !retryRegistration) { statusEmail = ''; lookupRevision++; }
       stage = 'form';
     }
   }
@@ -151,6 +160,9 @@
     {/if}
   {:else if stage === 'waiting'}
     <p class="waiting"><Spinner size={12} label="Waiting for sign-in" />{urls.length > 1 ? 'Microsoft needs one more approval for mail access' : `Finish signing in to ${provider} in your browser`}</p>
+    {#if kind.id === 'microsoft' && status && new URL(status.microsoft_redirect_uri).protocol === 'https:'}
+      <p>Msgvault uses a self-signed certificate for its local return address. If your browser warns about that address, choose Advanced and continue.</p>
+    {/if}
     {#if !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)}
       <div class="forward">
         <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>

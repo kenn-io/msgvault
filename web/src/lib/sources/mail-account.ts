@@ -13,7 +13,7 @@ export async function signInStatus(client: APIClient, provider: 'gmail' | 'micro
 }
 
 /** Streams one browser sign-in: `onURL` gets each consent page, and aborting `signal` cancels it on the daemon. */
-export async function signIn(client: APIClient, body: MailSignInRequest, onURL: (url: string) => void, signal: AbortSignal): Promise<void> {
+export async function signIn(client: APIClient, body: MailSignInRequest, onURL: (url: string) => void, signal: AbortSignal): Promise<boolean> {
   const { data, error } = await startMailSignIn(body, { ...client, signal });
   if (!data) throw new Error(error?.message || 'Could not start sign-in');
   const reader = data.pipeThrough(new TextDecoderStream()).getReader();
@@ -28,7 +28,7 @@ export async function signIn(client: APIClient, body: MailSignInRequest, onURL: 
       const event = JSON.parse(line) as MailSignInEvent;
       if (event.type === 'url' && event.url) onURL(event.url);
       if (event.type === 'error') throw new Error(event.error || 'Sign-in failed');
-      if (event.type === 'complete') return;
+      if (event.type === 'complete') return event.readonly === true;
     }
     if (done) throw new Error('Sign-in ended before it finished');
   }

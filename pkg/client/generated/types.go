@@ -7496,6 +7496,7 @@ func (m MCPRouteDescriptor) Validate() error {
 
 type MailSignInEvent struct {
 	ErrorData *string `json:"error,omitzero"`
+	Readonly  *bool   `json:"readonly,omitempty"`
 	Type      string  `json:"type" validate:"required"`
 	URL       *string `json:"url,omitzero"`
 }

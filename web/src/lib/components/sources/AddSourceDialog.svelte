@@ -17,13 +17,15 @@
     /** Done, or closed once an account was added: the caller reloads its sources to show the first sync. */
     ondone?: () => void;
     onadded?: (sourceID: number) => void;
+    onpartial?: () => void;
     onOpenSettings: (category: string) => void;
   }
 
-  let { client, kind = $bindable(), inline = false, onchoose, onback, onclose = () => undefined, ondone = onclose, onadded = () => {}, onOpenSettings }: Props = $props();
+  let { client, kind = $bindable(), inline = false, onchoose, onback, onclose = () => undefined, ondone = onclose, onadded = () => {}, onpartial = () => {}, onOpenSettings }: Props = $props();
   let primaryLabel = $state(''), primaryDisabled = $state(true), onprimary = $state<() => void>(() => {});
   let added = $state(false);
   const close = () => (added ? ondone() : onclose());
+  const registrationFailed = () => { added = true; onpartial(); };
   const accountAdded = (sourceID: number) => { added = true; onadded(sourceID); };
   const items = ADD_SOURCE_KINDS.map(source => ({ id: source.id, label: source.name, detail: `${source.description}${'settings' in source ? ' · opens Settings' : ''}` }));
   const title = $derived(!kind ? 'Add source' : kind.id === 'gmail' ? 'Add Gmail' : kind.id === 'microsoft' ? 'Add Microsoft account' : 'Add IMAP mailbox');
@@ -48,7 +50,7 @@
 {:else}
   <Dialog {title} onclose={close} onback={kind ? onback ?? (() => (kind = undefined)) : undefined} backLabel="Back to Add source"
     primaryLabel={kind ? primaryLabel || undefined : undefined} {primaryDisabled} cancellable={false} {onprimary}>
-    {#if kind}{#key kind.id}<AddSourceSteps {kind} {client} ondone={close} onadded={accountAdded} bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
+    {#if kind}{#key kind.id}<AddSourceSteps {kind} {client} ondone={close} onadded={accountAdded} onpartial={registrationFailed} bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
     {:else}{@render choices()}{/if}
   </Dialog>
 {/if}
