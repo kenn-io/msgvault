@@ -530,6 +530,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if err := bindAccountSchedules(ctx, s, cfg); err != nil {
+		logger.Warn("could not save source-bound schedules; using them in memory", "error", err)
+	}
+
 	// Add all scheduled accounts
 	count, errs := sched.AddAccountsFromConfig(cfg)
 	if len(errs) > 0 {
@@ -1377,7 +1381,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 		// Print schedule info
 		for _, status := range sched.Status() {
-			fmt.Printf("  %s: next sync at %s\n", status.Email, status.NextRun.Local().Format("2006-01-02 15:04:05"))
+			fmt.Printf("  %s: next sync at %s\n", cfg.ScheduleLabel(status.Email), status.NextRun.Local().Format("2006-01-02 15:04:05"))
 		}
 		fmt.Println()
 
@@ -4544,24 +4548,8 @@ func (a *schedulerAdapter) StartJob(name string, manual bool) (scheduler.JobDisp
 	return a.jobScheduler(name).StartJob(name, manual)
 }
 
-// runScheduledSync performs a sync for a scheduled account. It resolves
-// ALL syncable source rows for the identifier (gmail, imap, teams, discord) and
-// dispatches each in turn. When no source row matches, it falls back to
-// the Gmail token-first workflow (tokens uploaded via API before the
-// source row exists) so that legacy deployments keep working.
-//
-// Under scan-and-fill there is no enqueue step — newly-ingested messages
-// get embed_gen = NULL by column default, so subsequent embed runs
-// discover and pick them up by scanning; the sync path therefore needs
-// no vector-feature wiring.
-//
-// Per-source errors are collected with errors.Join; the cache rebuild
-// runs once after all sources regardless of per-source errors.
-//
-// The identifier passed in is whatever the scheduler holds — for Gmail
-// this is the email address, for IMAP it's the full
-// `imaps://user@host:port` URL recorded by `add-imap`, for Teams it is
-// the UPN/email recorded by `add-o365`.
+// runScheduledSync dispatches one source identified by its scheduler key.
+// A Gmail source without a row can still start from its stored token.
 func runScheduledSync(ctx context.Context, identifier string, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), state *invocation) error {
 	if state == nil {
 		state = invocationFromContext(ctx)
@@ -4576,7 +4564,21 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 	// The source lookup is a short local read. It ignores cancellation, as it
 	// did before, so a yielded run still reaches the importer, which reports
 	// the yield.
-	srcs, retiredMatch, srcErr := findScheduledSyncSources(context.WithoutCancel(ctx), s, identifier)
+	sourceType, sourceIdentifier, ok := strings.Cut(identifier, ":")
+	if !ok || sourceType == "" || sourceIdentifier == "" {
+		return fmt.Errorf("invalid scheduled source key %q", identifier)
+	}
+	src, srcErr := scheduledSource(context.WithoutCancel(ctx), s, sourceType, sourceIdentifier)
+	var srcs []*store.Source
+	retiredMatch := false
+	if src != nil {
+		if src.MergedIntoSourceID != 0 {
+			retiredMatch = true
+		} else {
+			srcs = append(srcs, src)
+		}
+	}
+	identifier = sourceIdentifier
 	if srcErr != nil {
 		return fmt.Errorf("look up sources for %s: %w", identifier, srcErr)
 	}
@@ -4585,7 +4587,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 	// (preserves behaviour for tokens uploaded via API before the source
 	// row exists).
 	if len(srcs) == 0 {
-		if retiredMatch {
+		if retiredMatch || sourceType != sourceTypeGmail {
 			logger.Info("skipping scheduled sync for retired source", "identifier", identifier)
 			return scheduler.ErrDeferUntilNextTrigger
 		}
@@ -4664,7 +4666,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 		}
 	}
 
-	// Rebuild cache once after all sources, regardless of per-source errors.
+	// Rebuild cache after the source runs, regardless of sync errors.
 	if err := rebuildCacheAfterScheduledSourceRun(context.WithoutCancel(ctx), identifier); err != nil {
 		errs = append(errs, err)
 	}
@@ -4710,17 +4712,7 @@ func logScheduledDiscordIssues(identifier string, summary *discord.ImportSummary
 	}
 }
 
-// findScheduledSyncSources resolves ALL syncable source rows for a
-// scheduler identifier. Returns at most one row per syncable type
-// (gmail, imap, msmail, teams, discord), in that stable order. A legacy empty
-// source type shares the Gmail slot, where a typed Gmail source takes priority. Non-syncable types
-// (mbox, apple-mail, etc.) are skipped.
-//
-// Returns an empty slice (not nil) when no active syncable source matches.
-// retiredMatch distinguishes a merged source from an identifier with no
-// registered row, which alone is eligible for the Gmail token-first fallback.
-//
-// Matches against both sources.identifier and sources.display_name.
+// findScheduledSyncSources resolves old account labels during startup migration.
 func findScheduledSyncSources(ctx context.Context, s *store.Store, identifier string) ([]*store.Source, bool, error) {
 	rows, err := s.GetSourcesByIdentifierOrDisplayNameContext(ctx, identifier)
 	if err != nil {
@@ -4770,12 +4762,34 @@ func findScheduledSyncSources(ctx context.Context, s *store.Store, identifier st
 	return result, retiredMatch, nil
 }
 
+// scheduledSource resolves exactly one source, including legacy Gmail rows.
+func scheduledSource(ctx context.Context, s *store.Store, sourceType, identifier string) (*store.Source, error) {
+	source, err := s.GetSourceByTypeAndIdentifier(ctx, sourceType, identifier)
+	if sourceType == sourceTypeGmail && (errors.Is(err, store.ErrSourceNotFound) || err == nil && source.MergedIntoSourceID != 0) {
+		legacy, legacyErr := s.GetSourceByTypeAndIdentifier(ctx, "", identifier)
+		if legacyErr == nil && (source == nil || legacy.MergedIntoSourceID == 0) {
+			return legacy, nil
+		}
+		if legacyErr != nil && !errors.Is(legacyErr, store.ErrSourceNotFound) {
+			return nil, legacyErr
+		}
+	}
+	if errors.Is(err, store.ErrSourceNotFound) {
+		return nil, nil
+	}
+	return source, err
+}
+
 // scheduledSyncPreemptible disables scheduler-job preemption when an account
 // dispatch includes archive repair or a full IMAP pass, whose paging cannot resume
 // after the syncer stops. An unavailable source lookup also takes the safe
 // path and lets the current pass finish.
 func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier string, logger *slog.Logger) bool {
-	sources, _, err := findScheduledSyncSources(ctx, s, identifier)
+	sourceType, sourceIdentifier, ok := strings.Cut(identifier, ":")
+	if !ok {
+		return false
+	}
+	source, err := scheduledSource(ctx, s, sourceType, sourceIdentifier)
 	if err != nil {
 		logger.Warn("could not determine scheduled sync preemption safety; allowing current pass to finish",
 			"identifier", identifier,
@@ -4783,7 +4797,10 @@ func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier st
 		)
 		return false
 	}
-	for _, source := range sources {
+	if source == nil {
+		return true
+	}
+	for _, source := range []*store.Source{source} {
 		if source.SourceType == sourceTypeIMAP {
 			return false
 		}

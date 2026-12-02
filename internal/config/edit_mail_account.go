@@ -15,11 +15,12 @@ type MailAccountSync struct {
 	Enabled       bool
 	SkipSpamTrash *bool
 	SkipFolders   *[]string
+	KeepSchedule  bool
 }
 
 // EditMailAccountSync preserves unrelated config and checks the supplied ETag.
-// selector is the existing account selector or the source identifier for a new entry.
-func EditMailAccountSync(path, ifMatch, selector, sourceIdentifier string, update MailAccountSync) (ConfigFile, error) {
+// sourceType and sourceIdentifier identify the account to update.
+func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, update MailAccountSync) (ConfigFile, error) {
 	return editConfigWithMatch(path, ifMatch, nil, true, func(content []byte) ([]byte, error) {
 		var existing struct {
 			Accounts []AccountSchedule `toml:"accounts"`
@@ -29,22 +30,31 @@ func EditMailAccountSync(path, ifMatch, selector, sourceIdentifier string, updat
 		}
 		hasAccount := false
 		for _, account := range existing.Accounts {
-			if account.Email == selector {
+			if account.SourceType == sourceType && account.Source == sourceIdentifier {
 				hasAccount = true
 				break
 			}
 		}
 		result := content
 		var err error
-		if hasAccount || update.Enabled || update.Schedule != "" || (update.SkipSpamTrash != nil && *update.SkipSpamTrash) {
-			assignments := []providerAssignment{{"email", selector}, {"schedule", update.Schedule}, {"enabled", update.Enabled}}
+		if hasAccount && (!update.KeepSchedule || update.SkipSpamTrash != nil) ||
+			!hasAccount && ((!update.KeepSchedule && (update.Enabled || update.Schedule != "")) || (update.SkipSpamTrash != nil && *update.SkipSpamTrash)) {
+			assignments := []providerAssignment{{"source_type", sourceType}, {"source", sourceIdentifier}}
+			if !hasAccount {
+				assignments = append(assignments, providerAssignment{"email", sourceIdentifier})
+			}
+			if !update.KeepSchedule {
+				assignments = append(assignments, providerAssignment{"schedule", update.Schedule}, providerAssignment{"enabled", update.Enabled})
+			}
 			if update.SkipSpamTrash != nil {
 				assignments = append(assignments, providerAssignment{"gmail_skip_spam_trash", *update.SkipSpamTrash})
 			}
 			if tomlPathAssignedAsValue(splitTOMLLines(string(content)), []string{"accounts"}) {
-				result, err = editInlineMailAccounts(content, selector, assignments)
+				result, err = editInlineMailAccounts(content, sourceType, sourceIdentifier, assignments)
 			} else {
-				result, err = replaceArrayTableEntry(content, []string{"accounts"}, "email", selector, assignments)
+				result, err = replaceArrayTableEntryWhere(content, []string{"accounts"}, assignments, func(entry map[string]any) bool {
+					return entry["source_type"] == sourceType && entry["source"] == sourceIdentifier
+				}, "email", false)
 			}
 		}
 		if err != nil || update.SkipFolders == nil {
@@ -118,7 +128,7 @@ func (m inlineFolderMap) MarshalTOML() ([]byte, error) {
 
 // editInlineMailAccounts keeps the inline-array representation and every
 // unrelated value while updating just the selected table.
-func editInlineMailAccounts(content []byte, selector string, assignments []providerAssignment) ([]byte, error) {
+func editInlineMailAccounts(content []byte, sourceType, sourceIdentifier string, assignments []providerAssignment) ([]byte, error) {
 	lines := splitTOMLLines(string(content))
 	structural := tomlStructuralLines(lines)
 	index := -1
@@ -162,10 +172,7 @@ func editInlineMailAccounts(content []byte, selector string, assignments []provi
 		if _, err := toml.Decode("account = "+raw[span[0]:span[1]], &parsed); err != nil {
 			return nil, err
 		}
-		if parsed.Account["email"] == selector {
-			if selected != nil {
-				return nil, fmt.Errorf("%w: duplicate account selector", ErrAmbiguousConfigTarget)
-			}
+		if parsed.Account["source_type"] == sourceType && parsed.Account["source"] == sourceIdentifier {
 			selected, selectedStart, selectedEnd = parsed.Account, span[0], span[1]
 		}
 	}

@@ -7593,14 +7593,10 @@ func (m MailSyncSettings) Validate() error {
 }
 
 type MailSyncUpdate struct {
-	Enabled       bool     `json:"enabled"`
-	Schedule      string   `json:"schedule" validate:"required"`
+	Enabled       *bool    `json:"enabled,omitempty"`
+	Schedule      *string  `json:"schedule,omitzero"`
 	SkipFolders   []string `json:"skip_folders,omitempty"`
 	SkipSpamTrash *bool    `json:"skip_spam_trash,omitempty"`
-}
-
-func (m MailSyncUpdate) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 
 type Manifest struct {

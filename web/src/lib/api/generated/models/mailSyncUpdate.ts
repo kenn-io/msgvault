@@ -3,8 +3,8 @@
  */
 
 export interface MailSyncUpdate {
-  enabled: boolean;
-  schedule: string;
+  enabled?: boolean;
+  schedule?: string;
   skip_folders?: string[];
   skip_spam_trash?: boolean;
 }

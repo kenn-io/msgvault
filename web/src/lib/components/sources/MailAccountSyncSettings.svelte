@@ -46,9 +46,10 @@
     controller?.abort();
     const current = controller = new AbortController();
     saving = true; error = ''; conflict = false;
-    const body: MailSyncUpdate = { schedule, enabled };
-    if (gmail) body.skip_spam_trash = skipSpamTrash;
-    if (imap) body.skip_folders = folders.split('\n').map(value => value.trim()).filter(Boolean);
+    const body: MailSyncUpdate = {};
+    if (enabled !== original?.enabled || schedule !== original?.schedule) { body.schedule = schedule; body.enabled = enabled; }
+    if (gmail && skipSpamTrash !== original?.skip_spam_trash) body.skip_spam_trash = skipSpamTrash;
+    if (imap && folders !== (original?.skip_folders ?? []).join('\n')) body.skip_folders = folders.split('\n').map(value => value.trim()).filter(Boolean);
     try {
       const result = await putSourceSyncSettings({ sourceId: sourceID }, body, { ...client, signal: current.signal, headers: { 'If-Match': etag } });
       if (current.signal.aborted) return;

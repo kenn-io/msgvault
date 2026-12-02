@@ -1,0 +1,115 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestBindAccountSchedules(t *testing.T) {
+	for _, input := range []string{
+		"[[accounts]]\nemail = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n\n[sync]\n# keep\n",
+		"accounts = [{ email = \"shared@example.test\", schedule = \"0 2 * * *\", enabled = true }] # keep\n",
+	} {
+		t.Run(input[:8], func(t *testing.T) {
+			st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+			_, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+			require.NoError(t, err)
+			_, err = st.GetOrCreateSourceContext(t.Context(), "teams", "shared@example.test")
+			require.NoError(t, err)
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+			cfg, err := config.Load(path, "")
+			require.NoError(t, err)
+			require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+			require.Len(t, cfg.Accounts, 2)
+			assert.Equal(t, []string{"gmail", "teams"}, []string{cfg.Accounts[0].SourceType, cfg.Accounts[1].SourceType})
+			backup, err := os.ReadFile(path + ".pre-source-bound")
+			require.NoError(t, err)
+			assert.Equal(t, input, string(backup))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "# keep")
+			saved, err := config.Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, cfg.Accounts, saved.Accounts)
+			require.NoError(t, bindAccountSchedules(t.Context(), st, saved))
+			again, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, data, again)
+			sched := scheduler.New(nil)
+			count, errs := sched.AddAccountsFromConfig(saved)
+			assert.Empty(t, errs)
+			assert.Equal(t, 2, count)
+			assert.True(t, sched.IsScheduled(config.ScheduleKey("gmail", "shared@example.test")))
+			assert.True(t, sched.IsScheduled(config.ScheduleKey("teams", "shared@example.test")))
+		})
+	}
+}
+
+func TestBindRetiredScheduleByDisplayName(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	retired, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "old@example.test")
+	require.NoError(t, err)
+	current, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "new@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), retired.ID, "Old mail"))
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: retired.ID, IntoSourceID: current.ID})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"Old mail\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+	require.Len(t, cfg.Accounts, 1)
+	assert.Equal(t, "gmail", cfg.Accounts[0].SourceType)
+	assert.Equal(t, retired.Identifier, cfg.Accounts[0].Source)
+	source, err := scheduledSource(t.Context(), st, "gmail", retired.Identifier)
+	require.NoError(t, err)
+	require.NotNil(t, source)
+	assert.Equal(t, current.ID, source.MergedIntoSourceID)
+}
+
+func TestScheduledSourceUsesActiveLegacyGmail(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	typed, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+	require.NoError(t, err)
+	destination, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "new@example.test")
+	require.NoError(t, err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: typed.ID, IntoSourceID: destination.ID})
+	require.NoError(t, err)
+	legacy, err := st.GetOrCreateSourceContext(t.Context(), "", typed.Identifier)
+	require.NoError(t, err)
+	source, err := scheduledSource(t.Context(), st, "gmail", typed.Identifier)
+	require.NoError(t, err)
+	require.NotNil(t, source)
+	assert.Equal(t, legacy.ID, source.ID)
+}
+
+func TestBindAccountSchedulesKeepsRunningWhenConfigIsUnwritable(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	_, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(dir, 0500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	require.Error(t, bindAccountSchedules(t.Context(), st, cfg))
+	require.Len(t, cfg.Accounts, 1)
+	assert.Equal(t, "gmail", cfg.Accounts[0].SourceType)
+	assert.Equal(t, "reader@example.test", cfg.Accounts[0].Source)
+	sched := scheduler.New(nil)
+	count, errs := sched.AddAccountsFromConfig(cfg)
+	assert.Empty(t, errs)
+	assert.Equal(t, 1, count)
+}

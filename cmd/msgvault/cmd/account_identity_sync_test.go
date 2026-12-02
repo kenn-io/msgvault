@@ -175,8 +175,8 @@ func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 	assert.Equal(canonicalEmail, scheduledGmailAccountIdentifier(selector, source))
 	assert.Equal(selector, scheduledGmailAccountIdentifier(selector, nil),
 		"missing sources retain the token-first selector")
-	require.NoError(runScheduledSync(ctx, selector, st, nil, invocationFromContext(ctx)))
-	assert.Equal([]string{selector}, rebuiltSelectors, "cache rebuild logging keeps the supplied selector")
+	require.NoError(runScheduledSync(ctx, config.ScheduleKey("gmail", canonicalEmail), st, nil, invocationFromContext(ctx)))
+	assert.Equal([]string{canonicalEmail}, rebuiltSelectors, "cache rebuild uses the source identifier")
 	resolved, err := st.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeGmail, canonicalEmail)
 	require.NoError(err)
 	assert.Equal(source.ID, resolved.ID)
@@ -354,7 +354,7 @@ func TestScheduledSyncRunsLegacyEmptyTypeSourceOnce(t *testing.T) {
 	oldRebuild := rebuildCacheAfterScheduledSourceRun
 	rebuildCacheAfterScheduledSourceRun = func(context.Context, string) error { return nil }
 	t.Cleanup(func() { rebuildCacheAfterScheduledSourceRun = oldRebuild })
-	require.NoError(t, runScheduledSync(ctx, "Legacy mail", st, nil, invocationFromContext(ctx)))
+	require.NoError(t, runScheduledSync(ctx, config.ScheduleKey("gmail", legacy.Identifier), st, nil, invocationFromContext(ctx)))
 	assert.Equal(t, 1, profileCalls)
 	legacy, err = st.GetSourceByIDContext(ctx, legacy.ID)
 	require.NoError(t, err)
@@ -367,7 +367,7 @@ func TestScheduledSyncRunsLegacyEmptyTypeSourceOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.UpdateSourceSyncCursor(typed.ID, "99"))
 	historyID = "101"
-	require.NoError(t, runScheduledSync(ctx, legacy.Identifier, st, nil, invocationFromContext(ctx)))
+	require.NoError(t, runScheduledSync(ctx, config.ScheduleKey("gmail", legacy.Identifier), st, nil, invocationFromContext(ctx)))
 	assert.Equal(t, 2, profileCalls)
 	typed, err = st.GetSourceByIDContext(ctx, typed.ID)
 	require.NoError(t, err)

@@ -87,7 +87,7 @@ func TestRunScheduledIMAPSync_SavedFolderExclusions(t *testing.T) {
 	snapshot, err := config.ReadConfigFile(path)
 	require.NoError(err)
 	folders := []string{"Trash", "Junk"}
-	written, err := config.EditMailAccountSync(path, snapshot.ETag, src.Identifier, src.Identifier, config.MailAccountSync{SkipFolders: &folders})
+	written, err := config.EditMailAccountSync(path, snapshot.ETag, "imap", src.Identifier, config.MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
 	require.NoError(err)
 	saved, err := config.LoadConfigFile(written, "")
 	require.NoError(err)

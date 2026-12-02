@@ -7717,9 +7717,6 @@ components:
           type: array
         skip_spam_trash:
           type: boolean
-      required:
-        - schedule
-        - enabled
       type: object
     Manifest:
       additionalProperties: false

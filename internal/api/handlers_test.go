@@ -110,12 +110,12 @@ func newTestServerWithMockStore(t *testing.T) (*Server, *mockStore) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{APIPort: 8080},
 		Accounts: []config.AccountSchedule{
-			{Email: "test@gmail.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "test@gmail.com", SourceType: "gmail", Source: "test@gmail.com", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
 
 	sched := newMockScheduler()
-	sched.scheduled["test@gmail.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@gmail.com")] = true
 
 	srv := NewServer(cfg, store, sched, testLogger())
 	return srv, store
@@ -3978,9 +3978,9 @@ func TestHandleSourceStatusExposesServerAuthorizedSyncCapability(t *testing.T) {
 	assertions := assert.New(t)
 	st := testutil.NewTestStore(t)
 	sched := newMockScheduler()
-	sched.scheduled["ready@example.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "ready@example.com")] = true
 	sched.statuses = []AccountStatus{{
-		Email: "ready@example.com", Schedule: "0 */6 * * *",
+		Email: config.ScheduleKey("gmail", "ready@example.com"), Schedule: "0 */6 * * *",
 		NextRun: time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC), LastError: "previous timeout",
 	}}
 	_, err := st.GetOrCreateSource("gmail", "ready@example.com")
@@ -4010,9 +4010,9 @@ func TestHandleSourceStatusDisablesSyncWhileSchedulerReportsAccountRunning(t *te
 	assertions := assert.New(t)
 	st := testutil.NewTestStore(t)
 	sched := newMockScheduler()
-	sched.scheduled["running@example.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "running@example.com")] = true
 	sched.statuses = []AccountStatus{{
-		Email: "running@example.com", Running: true, Schedule: "0 */6 * * *",
+		Email: config.ScheduleKey("gmail", "running@example.com"), Running: true, Schedule: "0 */6 * * *",
 	}}
 	_, err := st.GetOrCreateSource("gmail", "running@example.com")
 	requirements.NoError(err)
@@ -4483,9 +4483,9 @@ func TestAccountScheduledSourceTypesSupportStatusAndTrigger(t *testing.T) {
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
 			sched := newMockScheduler()
-			sched.scheduled[tc.identifier] = true
+			sched.scheduled[config.ScheduleKey(tc.sourceType, tc.identifier)] = true
 			sched.statuses = []AccountStatus{{
-				Email:    tc.identifier,
+				Email:    config.ScheduleKey(tc.sourceType, tc.identifier),
 				Schedule: "0 */6 * * *",
 			}}
 			var triggeredIdentifier string
@@ -4529,7 +4529,7 @@ func TestAccountScheduledSourceTypesSupportStatusAndTrigger(t *testing.T) {
 			)
 
 			require.Equal(http.StatusAccepted, triggerResp.Code, triggerResp.Body.String())
-			assert.Equal(tc.identifier, triggeredIdentifier, "triggered account identifier")
+			assert.Equal(config.ScheduleKey(tc.sourceType, tc.identifier), triggeredIdentifier, "triggered account identifier")
 			assert.Empty(sched.startedJobs, "must not start a generic scheduler job")
 		})
 	}
@@ -4846,16 +4846,16 @@ func TestHandleTriggerSyncManualAttributionAcrossAuthModes(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{APIPort: 8080, APIKey: testSessionAPIKey},
 		Accounts: []config.AccountSchedule{
-			{Email: "test@example.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "test@example.com", SourceType: "gmail", Source: "test@example.com", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
 
 	sched := newMockScheduler()
-	sched.scheduled["test@example.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@example.com")] = true
 	sched.scheduledJobs = map[string]bool{"granola:test@example.com": true}
 	var reserved bool
 	sched.triggerFn = func(email string, manual bool) error {
-		assert.Equal("test@example.com", email)
+		assert.Equal(config.ScheduleKey("gmail", "test@example.com"), email)
 		reserved = manual
 		return nil
 	}
@@ -4916,7 +4916,7 @@ func TestHandleTriggerSyncConflict(t *testing.T) {
 	}
 
 	sched := newMockScheduler()
-	sched.scheduled["test@gmail.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@gmail.com")] = true
 	sched.triggerFn = func(email string, _ bool) error {
 		return errors.New("sync already running for test@gmail.com")
 	}
@@ -5320,7 +5320,7 @@ func TestHandleAddAccount(t *testing.T) {
 
 	// Verify scheduler was notified
 	require.Len(sched.addedAccts, 1, "scheduler.AddAccount not called, addedAccts = %v", sched.addedAccts)
-	assert.Equal("new@gmail.com", sched.addedAccts[0], "scheduler.AddAccount account")
+	assert.Equal(config.ScheduleKey("gmail", "new@gmail.com"), sched.addedAccts[0], "scheduler.AddAccount account")
 }
 
 func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
@@ -5349,10 +5349,10 @@ func TestHandleAddAccountDuplicate(t *testing.T) {
 		HomeDir: t.TempDir(),
 		Server:  config.ServerConfig{APIPort: 8080},
 		Accounts: []config.AccountSchedule{
-			{Email: "existing@gmail.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "existing@gmail.com", SourceType: "gmail", Source: "existing@gmail.com", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@gmail.com\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@gmail.com\"\nsource_type = \"gmail\"\nsource = \"existing@gmail.com\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0o600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
@@ -5376,9 +5376,9 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 	cfg := &config.Config{
 		Server:   config.ServerConfig{APIPort: 8080},
 		HomeDir:  tmpDir,
-		Accounts: []config.AccountSchedule{{Email: "filtered@example.com", GmailSkipSpamTrash: true}},
+		Accounts: []config.AccountSchedule{{Email: "filtered@example.com", SourceType: "gmail", Source: "filtered@example.com", GmailSkipSpamTrash: true}},
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"filtered@example.com\"\ngmail_skip_spam_trash = true\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"filtered@example.com\"\nsource_type = \"gmail\"\nsource = \"filtered@example.com\"\ngmail_skip_spam_trash = true\n"), 0o600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
@@ -5389,14 +5389,14 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
-	assert.Equal(t, []string{"filtered@example.com"}, sched.addedAccts)
+	assert.Equal(t, []string{config.ScheduleKey("gmail", "filtered@example.com")}, sched.addedAccts)
 	var saved struct {
 		Accounts []config.AccountSchedule `toml:"accounts"`
 	}
 	_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
 	require.NoError(t, err)
 	assert.Equal(t, []config.AccountSchedule{
-		{Email: "filtered@example.com", Schedule: "0 3 * * *", Enabled: true, GmailSkipSpamTrash: true},
+		{Email: "filtered@example.com", SourceType: "gmail", Source: "filtered@example.com", Schedule: "0 3 * * *", Enabled: true, GmailSkipSpamTrash: true},
 	}, saved.Accounts)
 }
 
@@ -9337,8 +9337,8 @@ func TestHandleSourceStatusDisablesSyncForQueuedJobs(t *testing.T) {
 			_, err := st.GetOrCreateSource(sourceType, identifier)
 			require.NoError(err)
 			if sourceType == "gmail" {
-				sched.scheduled[identifier] = true
-				sched.statuses = []AccountStatus{{Email: identifier, Queued: true, QueuedAt: queuedAt}}
+				sched.scheduled[config.ScheduleKey("gmail", identifier)] = true
+				sched.statuses = []AccountStatus{{Email: config.ScheduleKey("gmail", identifier), Queued: true, QueuedAt: queuedAt}}
 			} else {
 				sched.jobStatuses = []JobStatus{{Name: "granola:" + identifier, Queued: true, QueuedAt: queuedAt}}
 			}
@@ -9364,7 +9364,7 @@ func TestOperationGateStillGatesAccountSyncTrigger(t *testing.T) { //nolint:para
 	require := require.New(t)
 	gate := NewSerialOperationGate()
 	sched := newMockScheduler()
-	sched.scheduled["test@gmail.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@gmail.com")] = true
 	srv := NewServerWithOptions(ServerOptions{
 		Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Scheduler:     sched,

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/config"
@@ -25,15 +24,14 @@ type MailSyncSettings struct {
 }
 
 type MailSyncUpdate struct {
-	Schedule      string    `json:"schedule"`
-	Enabled       bool      `json:"enabled"`
+	Schedule      *string   `json:"schedule,omitempty"`
+	Enabled       *bool     `json:"enabled,omitempty"`
 	SkipSpamTrash *bool     `json:"skip_spam_trash,omitempty"`
 	SkipFolders   *[]string `json:"skip_folders,omitempty"`
 }
 
 type mailSyncStore interface {
 	GetSourceByIDContext(context.Context, int64) (*store.Source, error)
-	GetSourcesByIdentifierOrDisplayNameContext(context.Context, string) ([]*store.Source, error)
 }
 
 func isMailSyncSource(sourceType string) bool {
@@ -43,38 +41,6 @@ func isMailSyncSource(sourceType string) bool {
 	default:
 		return false
 	}
-}
-
-func sameMailSyncAccount(left, right *store.Source) bool {
-	if left.ID == right.ID {
-		return true
-	}
-	gmail := func(sourceType string) bool { return sourceType == "" || sourceType == sourceTypeGmail }
-	return gmail(left.SourceType) && gmail(right.SourceType) && strings.EqualFold(left.Identifier, right.Identifier)
-}
-
-func resolveScheduledAccounts(ctx context.Context, st mailSyncStore, selector string) ([]*store.Source, error) {
-	matches, err := st.GetSourcesByIdentifierOrDisplayNameContext(ctx, selector)
-	if err != nil {
-		return nil, err
-	}
-	var accounts []*store.Source
-	for _, match := range matches {
-		if match.MergedIntoSourceID != 0 || !(isMailSyncSource(match.SourceType) || match.SourceType == "teams" || (match.SourceType == "discord" && match.Identifier == selector)) {
-			continue
-		}
-		duplicate := false
-		for _, account := range accounts {
-			if sameMailSyncAccount(account, match) {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			accounts = append(accounts, match)
-		}
-	}
-	return accounts, nil
 }
 
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
@@ -136,7 +102,11 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			writeError(w, 400, "invalid_field", "Field does not apply to this account")
 			return
 		}
-		if request.Enabled && scheduler.ValidateCronExpr(request.Schedule) != nil {
+		if (request.Schedule == nil) != (request.Enabled == nil) {
+			writeError(w, 400, "invalid_field", "Schedule and enabled must be supplied together")
+			return
+		}
+		if request.Enabled != nil && *request.Enabled && scheduler.ValidateCronExpr(*request.Schedule) != nil {
 			writeError(w, 422, "validation_failed", "Enter a valid schedule")
 			return
 		}
@@ -146,63 +116,50 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, "settings_read_failed", "Could not read settings")
 		return
 	}
-	selector := source.Identifier
+	sourceType := source.SourceType
+	if sourceType == "" {
+		sourceType = sourceTypeGmail
+	}
 	var account config.AccountSchedule
-	found := false
 	for _, entry := range cfg.Accounts {
-		matches, err := resolveScheduledAccounts(r.Context(), st, entry.Email)
-		if err != nil {
-			writeError(w, 500, "internal_error", "Failed to resolve account")
-			return
+		if entry.SourceType == sourceType && entry.Source == source.Identifier {
+			account = entry
 		}
-		contains := false
-		for _, match := range matches {
-			contains = contains || sameMailSyncAccount(match, source)
+	}
+	// A failed startup conversion leaves the bound schedules in memory until
+	// the next start retries the config rewrite.
+	conversionPending := false
+	{
+		s.cfgMu.RLock()
+		for _, live := range s.cfg.Accounts {
+			if live.SourceType != sourceType || live.Source != source.Identifier {
+				continue
+			}
+			for _, disk := range cfg.Accounts {
+				if disk.SourceType == "" && disk.Source == "" && disk.Email == live.Email {
+					account, conversionPending = live, true
+				}
+			}
 		}
-		if !contains {
-			continue
-		}
-		if len(matches) != 1 || found {
-			writeError(w, 409, "ambiguous_account", "Account selector matches multiple sources")
-			return
-		}
-		found, account, selector = true, entry, entry.Email
+		s.cfgMu.RUnlock()
 	}
 	if r.Method == http.MethodPut {
 		if ifMatch != snapshot.ETag {
 			writeError(w, 412, "settings_conflict", "Settings changed elsewhere")
 			return
 		}
-		if !request.Enabled {
-			request.Schedule = account.Schedule
+		if conversionPending {
+			writeError(w, 409, "schedule_conversion_pending", "Restart msgvault to finish updating schedules")
+			return
 		}
-		if !found && (request.Enabled || request.Schedule != "" || (request.SkipSpamTrash != nil && *request.SkipSpamTrash)) {
-			candidates := []string{source.Identifier}
-			if source.DisplayName.Valid && source.DisplayName.String != "" {
-				candidates = append(candidates, source.DisplayName.String)
-			}
-			if source.Alias != "" {
-				candidates = append(candidates, source.Alias)
-			}
-			unique := false
-			for _, candidate := range candidates {
-				matches, err := resolveScheduledAccounts(r.Context(), st, candidate)
-				if err != nil {
-					writeError(w, 500, "internal_error", "Failed to resolve account")
-					return
-				}
-				selected := len(matches) == 1 && sameMailSyncAccount(matches[0], source)
-				if selected {
-					selector, unique = candidate, true
-					break
-				}
-			}
-			if !unique {
-				writeError(w, 409, "ambiguous_account", "Account selector matches multiple sources")
-				return
+		schedule, enabled := account.Schedule, account.Enabled
+		if request.Schedule != nil {
+			enabled = *request.Enabled
+			if enabled {
+				schedule = *request.Schedule
 			}
 		}
-		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, selector, source.Identifier, config.MailAccountSync{Schedule: request.Schedule, Enabled: request.Enabled, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
+		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, sourceType, source.Identifier, config.MailAccountSync{Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
 		if err != nil {
 			if errors.Is(err, config.ErrConfigChanged) {
 				s.settingsPendingRestart.Store(true)
@@ -214,7 +171,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			s.settingsPendingRestart.Store(true)
 		}
 		snapshot = written
-		account.Schedule, account.Enabled = request.Schedule, request.Enabled
+		account.Schedule, account.Enabled = schedule, enabled
 		if request.SkipSpamTrash != nil {
 			account.GmailSkipSpamTrash = *request.SkipSpamTrash
 		}
@@ -238,7 +195,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	}
 	if s.scheduler != nil {
 		for _, status := range s.scheduler.Status() {
-			if status.Email == selector && !status.NextRun.IsZero() {
+			if status.Email == config.ScheduleKey(sourceType, source.Identifier) && !status.NextRun.IsZero() {
 				response.NextSyncAt = nullableTimePtr(status.NextRun)
 				break
 			}

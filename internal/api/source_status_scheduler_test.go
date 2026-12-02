@@ -56,9 +56,9 @@ func TestHandleSourceStatusReportsQueuedAccountSync(t *testing.T) {
 	_, err := st.GetOrCreateSource("gmail", "queued@example.com")
 	require.NoError(err)
 	sched := newMockScheduler()
-	sched.scheduled["queued@example.com"] = true
+	sched.scheduled[config.ScheduleKey("gmail", "queued@example.com")] = true
 	sched.statuses = []AccountStatus{{
-		Email: "queued@example.com", Running: true, Queued: true, Schedule: "*/5 * * * *",
+		Email: config.ScheduleKey("gmail", "queued@example.com"), Running: true, Queued: true, Schedule: "*/5 * * * *",
 	}}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, sched, testLogger())
 

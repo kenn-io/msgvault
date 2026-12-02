@@ -10,6 +10,10 @@ import (
 // replaceArrayTableEntry edits one identified array-table entry without
 // rewriting unrelated entries or comments.
 func replaceArrayTableEntry(content []byte, path []string, idKey, id string, assignments []providerAssignment) ([]byte, error) {
+	return replaceArrayTableEntryWhere(content, path, assignments, func(entry map[string]any) bool { return entry[idKey] == id }, idKey, true)
+}
+
+func replaceArrayTableEntryWhere(content []byte, path []string, assignments []providerAssignment, matches func(map[string]any) bool, idKey string, rejectDuplicates bool) ([]byte, error) {
 	lines := splitTOMLLines(string(content))
 	structural := tomlStructuralLines(lines)
 	eol := preferredEOL(lines)
@@ -45,8 +49,8 @@ func replaceArrayTableEntry(content []byte, path []string, idKey, id string, ass
 		if !ok || value == "" {
 			return nil, fmt.Errorf("%w: account table requires %s", ErrAmbiguousConfigTarget, idKey)
 		}
-		if value == id {
-			if start >= 0 {
+		if matches(decoded.Entry) {
+			if start >= 0 && rejectDuplicates {
 				return nil, fmt.Errorf("%w: duplicate account selector", ErrAmbiguousConfigTarget)
 			}
 			start, end = index, blockEnd
