@@ -335,6 +335,9 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_first_message`)
 		require.NoError(t, err)
 		require.NoError(t, st.Close())
+		movedZip := filepath.Join(tmp, "moved.zip")
+		require.NoError(t, os.Rename(zipPath, movedZip))
+		args[4] = movedZip
 		rootCmd.SetArgs(args)
 		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
