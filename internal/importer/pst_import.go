@@ -309,6 +309,7 @@ func importPstWithBatchSize(
 	}
 	type folderResolution struct{ key, path string }
 	var folderResolutions []folderResolution
+	var readSubfolders []string
 	failedFolders := make(map[string]bool)
 
 	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
@@ -349,7 +350,7 @@ func importPstWithBatchSize(
 	}, func(entry pstreader.FolderEntry, err error) {
 		folderID := "pst-folder-" + archiveID + "-" + entry.Path
 		if err == nil {
-			resolve(folderID)
+			readSubfolders = append(readSubfolders, folderID)
 			return
 		}
 		failedFolders[entry.Path] = true
@@ -757,6 +758,11 @@ func importPstWithBatchSize(
 	}
 
 	if ctx.Err() == nil && ledgerErr == nil {
+		for _, key := range readSubfolders {
+			if resolve(key) != nil {
+				break
+			}
+		}
 		for _, folder := range folderResolutions {
 			failed := false
 			for path := range failedFolders {
