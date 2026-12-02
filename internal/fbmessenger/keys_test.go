@@ -150,6 +150,26 @@ func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
+func TestImportDYI_InterruptedFirstMessageReactionRetry(t *testing.T) {
+	for _, secondReaction := range []string{``, `,"reactions":[{"reaction":"love","actor":"Bob"}]`} {
+		t.Run(fmt.Sprintf("second reaction %t", secondReaction != ""), func(t *testing.T) {
+			st, root := testutil.NewTestStore(t), t.TempDir()
+			first := jsonMessage(0, "Alice", "same", `,"reactions":[{"reaction":"like","actor":"Bob"}]`)
+			second := jsonMessage(0, "Alice", "same", secondReaction)
+			writeJSON(t, root, "alice_T", first)
+			importFixture(t, st, root)
+			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM reactions`)
+			require.NoError(t, err)
+			writeJSON(t, root, "alice_T", first, second)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			var reaction string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions WHERE message_id = (SELECT MIN(id) FROM messages)`).Scan(&reaction))
+			assert.Equal(t, "like", reaction)
+			assert.Equal(t, 2, countMessages(t, st, ""))
+		})
+	}
+}
+
 func TestImportDYI_SameMillisecondDropKeepsReaction(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	first := jsonMessage(0, "Alice", "first", `,"reactions":[{"reaction":"like","actor":"Bob"}]`)
