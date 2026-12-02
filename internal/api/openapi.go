@@ -1553,6 +1553,9 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		"CardDAVContactSummaryResponse": {
 			"state": {"CardDAVContactSummaryResponseStatePresent", "CardDAVContactSummaryResponseStateDeleted", "CardDAVContactSummaryResponseStateUnavailable"},
 		},
+		"CardDAVMicrosoftAuthorizationStatus": {
+			"status": {"CardDAVMicrosoftAuthorizationStatusStatusPending", "CardDAVMicrosoftAuthorizationStatusStatusAuthorized", "CardDAVMicrosoftAuthorizationStatusStatusFailed"},
+		},
 		"CardDAVPublicationResponse": {
 			"pending_operation": {"CardDAVPublicationResponsePendingOperationCreate", "CardDAVPublicationResponsePendingOperationUpdate", "CardDAVPublicationResponsePendingOperationDelete"},
 			"state":             {"CardDAVPublicationResponseStateUnpublished", "CardDAVPublicationResponseStatePublished", "CardDAVPublicationResponseStatePending", "CardDAVPublicationResponseStateConflict"},

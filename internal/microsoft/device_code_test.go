@@ -32,10 +32,10 @@ type fakeDeviceCodeServer struct {
 	grantedScopes []string
 }
 
-func newFakeDeviceCodeServer(t *testing.T, clientID, idToken string) *fakeDeviceCodeServer {
+func newFakeDeviceCodeServer(t *testing.T, idToken string) *fakeDeviceCodeServer {
 	t.Helper()
 	f := &fakeDeviceCodeServer{
-		clientID: clientID,
+		clientID: "test-client",
 		idToken:  idToken,
 		codes:    map[string]string{},
 		polls:    map[string]int{},
@@ -112,7 +112,7 @@ func TestManager_Authorize_DeviceCode(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
-	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
+	srv := newFakeDeviceCodeServer(t, idToken)
 
 	m := NewManager("test-client", "my-tenant", "", t.TempDir(), slog.Default())
 	m.authorityURL = srv.URL
@@ -139,7 +139,7 @@ func TestManager_Authorize_DeviceCodeCorrectsPersonalScope(t *testing.T) {
 	// A custom domain is guessed as organizational, but the consumer tenant
 	// in the ID token shows a personal account. The user signs in again.
 	idToken := makeIDToken(t, map[string]any{"email": "user@custom-domain.com", "tid": MicrosoftConsumerTenantID})
-	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
+	srv := newFakeDeviceCodeServer(t, idToken)
 
 	m := NewManager("test-client", "common", "", t.TempDir(), slog.Default())
 	m.authorityURL = srv.URL
@@ -162,7 +162,7 @@ func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
-	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
+	srv := newFakeDeviceCodeServer(t, idToken)
 
 	m := NewGraphManager("test-client", "common", "", t.TempDir(), slog.Default())
 	m.authorityURL = srv.URL
@@ -182,7 +182,7 @@ func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 
 func TestGraphManager_DeviceCodePresenter(t *testing.T) {
 	idToken := makeIDToken(t, map[string]any{"email": "user@example.com", "tid": "org-tid"})
-	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
+	srv := newFakeDeviceCodeServer(t, idToken)
 	m := NewGraphContactsManager("test-client", "common", "", t.TempDir(), slog.Default())
 	m.authorityURL = srv.URL
 	m.verifyIDTokenFn = testVerifyFn

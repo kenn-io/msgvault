@@ -2098,6 +2098,10 @@ components:
             - authorized
             - failed
           type: string
+          x-enum-names:
+            - CardDAVMicrosoftAuthorizationStatusStatusPending
+            - CardDAVMicrosoftAuthorizationStatusStatusAuthorized
+            - CardDAVMicrosoftAuthorizationStatusStatusFailed
       required:
         - status
       type: object

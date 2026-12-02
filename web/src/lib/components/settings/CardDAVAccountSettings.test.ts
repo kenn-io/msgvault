@@ -67,9 +67,12 @@ describe('CardDAVAccountSettings', () => {
   });
 
   it('shows the Microsoft code and cancels sign-in', async () => {
+    let deleted = false;
     const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
+      if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      if (request.method === 'DELETE') deleted = true;
       return Response.json({ status: 'ok' });
     });
     render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
@@ -77,7 +80,7 @@ describe('CardDAVAccountSettings', () => {
     expect(await screen.findByText('ABCD')).toBeDefined();
     expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://microsoft.com/devicelogin');
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
-    await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(deleted).toBe(true));
     await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());
   });
 

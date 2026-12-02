@@ -368,15 +368,15 @@ func (c CardDAVContactSummaryResponseState) Validate() error {
 type CardDAVMicrosoftAuthorizationStatusStatus string
 
 const (
-	Authorized CardDAVMicrosoftAuthorizationStatusStatus = "authorized"
-	Failed     CardDAVMicrosoftAuthorizationStatusStatus = "failed"
-	Pending    CardDAVMicrosoftAuthorizationStatusStatus = "pending"
+	CardDAVMicrosoftAuthorizationStatusStatusAuthorized CardDAVMicrosoftAuthorizationStatusStatus = "authorized"
+	CardDAVMicrosoftAuthorizationStatusStatusFailed     CardDAVMicrosoftAuthorizationStatusStatus = "failed"
+	CardDAVMicrosoftAuthorizationStatusStatusPending    CardDAVMicrosoftAuthorizationStatusStatus = "pending"
 )
 
 // Validate checks if the CardDAVMicrosoftAuthorizationStatusStatus value is valid
 func (c CardDAVMicrosoftAuthorizationStatusStatus) Validate() error {
 	switch c {
-	case Authorized, Failed, Pending:
+	case CardDAVMicrosoftAuthorizationStatusStatusAuthorized, CardDAVMicrosoftAuthorizationStatusStatusFailed, CardDAVMicrosoftAuthorizationStatusStatusPending:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVMicrosoftAuthorizationStatusStatus value, got: %v", c))
@@ -502,7 +502,7 @@ type CardDAVRunResponseState string
 
 const (
 	CardDAVRunResponseStateCancelled CardDAVRunResponseState = "cancelled"
-	CardDAVRunResponseStateFailed    CardDAVRunResponseState = "failed"
+	Failed                           CardDAVRunResponseState = "failed"
 	Partial                          CardDAVRunResponseState = "partial"
 	Running                          CardDAVRunResponseState = "running"
 	Succeeded                        CardDAVRunResponseState = "succeeded"
@@ -511,7 +511,7 @@ const (
 // Validate checks if the CardDAVRunResponseState value is valid
 func (c CardDAVRunResponseState) Validate() error {
 	switch c {
-	case CardDAVRunResponseStateCancelled, CardDAVRunResponseStateFailed, Partial, Running, Succeeded:
+	case CardDAVRunResponseStateCancelled, Failed, Partial, Running, Succeeded:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVRunResponseState value, got: %v", c))
@@ -3304,15 +3304,15 @@ func (s SetPersonFactPinPathKind) Validate() error {
 type ListPersonRelationshipReviewsQueryStatus string
 
 const (
-	Accepted                                        ListPersonRelationshipReviewsQueryStatus = "accepted"
-	ListPersonRelationshipReviewsQueryStatusPending ListPersonRelationshipReviewsQueryStatus = "pending"
-	Rejected                                        ListPersonRelationshipReviewsQueryStatus = "rejected"
+	Accepted ListPersonRelationshipReviewsQueryStatus = "accepted"
+	Pending  ListPersonRelationshipReviewsQueryStatus = "pending"
+	Rejected ListPersonRelationshipReviewsQueryStatus = "rejected"
 )
 
 // Validate checks if the ListPersonRelationshipReviewsQueryStatus value is valid
 func (l ListPersonRelationshipReviewsQueryStatus) Validate() error {
 	switch l {
-	case Accepted, ListPersonRelationshipReviewsQueryStatusPending, Rejected:
+	case Accepted, Pending, Rejected:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListPersonRelationshipReviewsQueryStatus value, got: %v", l))
