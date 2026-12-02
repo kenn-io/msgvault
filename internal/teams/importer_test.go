@@ -3605,6 +3605,8 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			if tc.failMark {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: reconcile messages:")
 				assert.Contains(t, strings.Join(progress, "\n"), "deletion blocked")
+				assert.GreaterOrEqual(t, sum.Errors, int64(1))
+				assert.EqualValues(t, 2, sum.ChannelsProcessed)
 			}
 			if tc.failRoot {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read messages:")
@@ -3613,10 +3615,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			if tc.failPrime {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: prime delta:")
 				assert.Contains(t, strings.Join(progress, "\n"), "prime refused")
-			}
-			if tc.failMark {
-				assert.GreaterOrEqual(t, sum.Errors, int64(1))
-				assert.EqualValues(t, 2, sum.ChannelsProcessed)
 			}
 			for _, item := range []struct {
 				channel, id string
