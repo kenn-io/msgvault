@@ -467,7 +467,8 @@ import (
 // 5.52.0 admits Telegram account, chat listing, and sync commands through the generic CLI runner.
 // 5.53.0 reports Beeper re-anchor-required sources as unscheduled and rejects sync triggers with 409 Conflict.
 // 5.54.0 adds temporary event states, quotes, and exact-source sentence citations to person briefs.
-const APISchemaVersion = "5.54.0"
+// 5.55.0 lists the people sweep CLI contract in MCP capabilities.
+const APISchemaVersion = "5.55.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
