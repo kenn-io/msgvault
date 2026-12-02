@@ -94,8 +94,6 @@ def reads(binary, home, url, log, started, page_limit):
             time.sleep(0.1)
     if not explore.get("rows"):
         raise RuntimeError("Messages view is empty")
-    results["explore"]["requested_rows"] = page_limit
-    results["explore"]["returned_rows"] = len(explore["rows"])
     results["first_read_seconds"] = time.monotonic() - started
     messages, results["list"] = request(url, "/api/v1/messages?page=1&page_size=1")
     if not messages.get("messages"):
@@ -160,19 +158,8 @@ def run(binary, seed, scratch, name):
     (home / "config.toml").write_text('[server]\napi_port = 0\nbind_addr = "127.0.0.1"\n\n[vector]\nenabled = false\n')
     log_path = scratch / f"{name}.log"
     with log_path.open("wb") as log:
-        schema_complete = [None]
         started = time.monotonic()
-        daemon = subprocess.Popen([binary, "--home", str(home), "serve"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, "TMPDIR": str(scratch)})
-
-        def capture_log():
-            for line in daemon.stdout:
-                if b'daemon startup step complete' in line and b'step=init_archive_schema' in line:
-                    schema_complete[0] = time.monotonic() - started
-                log.write(line)
-                log.flush()
-
-        log_thread = threading.Thread(target=capture_log)
-        log_thread.start()
+        daemon = subprocess.Popen([binary, "--home", str(home), "serve"], stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "TMPDIR": str(scratch)})
         try:
             deadline = time.monotonic() + 1800
             url = None
@@ -191,9 +178,7 @@ def run(binary, seed, scratch, name):
                 time.sleep(0.1)
             if health is None:
                 raise RuntimeError(f"health timed out: {name}")
-            if schema_complete[0] is None:
-                raise RuntimeError(f"schema initialization completion missing: {name}")
-            result = {"health_seconds": time.monotonic() - started, "health_pending": health_response["upgrade"] == "pending", "schema_init_seconds": schema_complete[0]}
+            result = {"health_seconds": time.monotonic() - started, "health_pending": health_response["upgrade"] == "pending"}
             expect_pending = name.startswith("branch-")
             if health_response["upgrade"] != ("pending" if expect_pending else None):
                 raise RuntimeError(f"unexpected upgrade state at health: {name}")
@@ -214,7 +199,7 @@ def run(binary, seed, scratch, name):
             try:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     pending_write = pool.submit(probe_write, url, True) if expect_pending else None
-                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started, 50)
+                    result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started, 500)
                     if pending_write:
                         result["pending_write_status"] = pending_write.result()
                 check_freshness(result["first_reads"], expect_pending)
@@ -234,7 +219,6 @@ def run(binary, seed, scratch, name):
             return result
         finally:
             stop(daemon)
-            log_thread.join()
             subprocess.run(["find", str(home), "-depth", "-delete"], check=True)
 
 
@@ -254,10 +238,7 @@ def main():
         subprocess.run([args.release, "fake-vault", "--output", str(args.seed), "--messages", "1000000", "--attachment-bytes", "50MB", "--seed", "1"], check=True)
     validate_seed(args.seed)
     for number in range(1, args.pairs + 1):
-        variants = (("base", args.base), ("branch", args.branch))
-        if number % 2 == 0:
-            variants = tuple(reversed(variants))
-        for name, binary in variants:
+        for name, binary in (("base", args.base), ("branch", args.branch)):
             result = run(binary, args.seed, args.scratch, f"{name}-{number}")
             print(json.dumps({"run": number, "variant": name, **result}), flush=True)
 
