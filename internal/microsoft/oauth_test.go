@@ -517,10 +517,10 @@ func TestAuthorize_NoScopeCorrection(t *testing.T) {
 func TestAuthorizePreservesTokenWhenClientSaveFails(t *testing.T) {
 	m := NewManager("client", "", "http://localhost:0/callback", t.TempDir(), nil)
 	m.verifyIDTokenFn = testVerifyFn
-	email := "reader@outlook.com"
+	email := "reader@example.com"
 	require.NoError(t, m.saveToken(email, &oauth2.Token{AccessToken: "old", RefreshToken: "old-refresh"}, nil, ""))
 	m.browserFlowFn = func(context.Context, string, []string) (*oauth2.Token, string, error) {
-		idToken := makeIDToken(t, map[string]any{"email": email, "tid": MicrosoftConsumerTenantID})
+		idToken := makeIDToken(t, map[string]any{"email": email, "tid": "org-tenant-123"})
 		return (&oauth2.Token{AccessToken: "new", RefreshToken: "new-refresh"}).WithExtra(map[string]any{"id_token": idToken}), "test-nonce", nil
 	}
 	conflict := errors.New("settings changed")
