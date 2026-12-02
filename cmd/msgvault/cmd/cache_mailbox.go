@@ -18,5 +18,5 @@ func (s *cacheSourceSnapshot) mailboxStateExportSQL(through int64) string {
 	if s.csvSnapshot {
 		projection = "SELECT * FROM sqlite_db.mailbox_state"
 	}
-	return fmt.Sprintf("SELECT CAST(message_id AS BIGINT) AS message_id,inbox_state,read_state FROM (%s) state WHERE message_id<=%d", projection, through)
+	return fmt.Sprintf("SELECT CAST(message_id AS BIGINT) AS message_id,inbox_state,read_state FROM (%s) state WHERE message_id<=%d UNION ALL SELECT 0, 'unknown', 'unknown'", projection, through)
 }
