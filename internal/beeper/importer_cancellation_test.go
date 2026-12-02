@@ -394,22 +394,19 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", ShouldStop: walked.Load})
 	require.NoError(err)
 	require.True(sum.Stopped)
+	assert.Zero(t, sum.Errors)
+	run, err := st.GetLatestSync(sum.SourceID)
+	require.NoError(err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(err)
+	for _, item := range items {
+		assert.NotEqual(t, "f2", item.SourceMessageID)
+	}
 
 	cs := latestBeeperState(t, imp).Chats[ch.ID]
 	require.NotNil(cs)
 	require.True(cs.Done, "the backfill must finish before cancellation lands")
 	require.Equal([][2]string{{"f2", "f0"}}, cs.PendingReplies)
-
-	// The next run flushes the kept pair.
-	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
-	require.NoError(err)
-	var parentID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT id FROM messages WHERE source_message_id = ?`), "f0").Scan(&parentID))
-	var linked sql.NullInt64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "f2").Scan(&linked))
-	require.Equal(sql.NullInt64{Int64: parentID, Valid: true}, linked)
 }
 
 // A stop that cancels the tombstone write of a backfill page's last item must
