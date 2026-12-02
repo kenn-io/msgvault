@@ -78,17 +78,18 @@ duplicate messages receive every mailbox label where they appear.`,
 				RelayedSenders:     cfg.RelayedSenders,
 				Logger:             logger,
 			})
+			out := cmd.OutOrStdout()
+			if summary != nil {
+				_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
+				_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
+					summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.Errors)
+				printDirectoryFailures(out, summary.Failures)
+				if summary.WasResumed {
+					_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
+				}
+			}
 			if importErr != nil {
 				return errors.Join(importErr, rebuildCacheAfterWrite(ctx, dbPath, state))
-			}
-
-			out := cmd.OutOrStdout()
-			_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
-			_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
-				summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.Errors)
-			printDirectoryFailures(out, summary.Failures)
-			if summary.WasResumed {
-				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
 			}
 
 			if err := runEMLPostImportMigrations(

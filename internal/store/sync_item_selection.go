@@ -10,11 +10,11 @@ package store
 // sourceMessageID, sourceID, "incremental") and reads its boundary in the
 // caller's transaction. Restrict the identity before selecting the latest item;
 // do not compute all of a source's latest outcomes for each image.
-func latestSyncItemIDsQuery(forMessage bool) string {
+func latestSyncItemIDsQuery(forMessage bool, runFilter string) string {
 	selection := "SELECT MAX(i.id)"
 	identity := ""
 	lowerBound := "?"
-	latest := " GROUP BY i.source_message_id, CASE WHEN i.source_message_id = '(unknown)' THEN i.id END"
+	latest := " GROUP BY i.source_message_id, CASE WHEN i.source_message_id = '(unknown)' THEN i.id END, CASE WHEN r.sync_type IN ('import-eml', 'import-maildir') THEN r.sync_type ELSE '' END"
 	if forMessage {
 		// Keep the unit lookup's early-stop plan instead of grouping the source.
 		selection = "SELECT i.id"
@@ -25,6 +25,6 @@ func latestSyncItemIDsQuery(forMessage bool) string {
 	return selection + `
 		FROM sync_run_items i
 		JOIN sync_runs r ON r.id = i.sync_run_id
-		WHERE r.source_id = ?` + identity + ` AND i.phase IN ('fetch', 'ingest')
+		WHERE r.source_id = ?` + identity + runFilter + ` AND i.phase IN ('fetch', 'ingest')
 		AND r.id >= ` + lowerBound + latest
 }

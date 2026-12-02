@@ -36,7 +36,7 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.MessagesAdded)
 	assert.ElementsMatch(t, []string{large + ": message exceeds 200-byte limit", bad + ": ingest failed"}, result.Failures)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), result.SourceID)
+	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), result.SourceID, "maildir")
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	phases := map[string]string{}
@@ -65,7 +65,7 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	recovered, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), recovered.MessagesAdded)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), failed.SourceID)
+	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), failed.SourceID, "eml")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, second, items[0].SourceMessageID)
@@ -73,7 +73,7 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	recovered, err = ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), recovered.MessagesSkipped)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), failed.SourceID)
+	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), failed.SourceID, "eml")
 	require.NoError(t, err)
 	assert.Empty(t, items)
 	var before, after int
@@ -96,13 +96,21 @@ func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
 	for _, path := range []string{old, deleted} {
 		require.NoError(t, os.WriteFile(path, []byte("Subject: test\r\n\r\nbody"), 0600))
 	}
-	opts := MaildirImportOptions{SourceType: "imap", Identifier: "user@example.com", MaxMessageBytes: 1}
+	opts := MaildirImportOptions{SourceType: "gmail", Identifier: "user@example.com", MaxMessageBytes: 1}
 	first, err := ImportMaildir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	require.Len(t, first.Failures, 2)
+	providerItems, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, providerItems)
 	run, err := st.StartSync(first.SourceID, "incremental")
 	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: old, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "acquired", ErrorMessage: "acquired"}))
 	require.NoError(t, st.CompleteSync(run, "done"))
+	total, visible, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Len(t, visible, 2)
 	renamed := filepath.Join(root, "cur", "one:2,S")
 	require.NoError(t, os.Rename(old, renamed))
 	require.NoError(t, os.Remove(deleted))
@@ -116,7 +124,7 @@ func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), third.Errors)
 	assert.Equal(t, []string{deleted + ": message exceeds 1-byte limit"}, third.Failures)
-	items, err := st.ListAllUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, deleted, items[0].SourceMessageID)
@@ -125,7 +133,7 @@ func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, fourth.Errors)
 	assert.Empty(t, fourth.Failures)
-	items, err = st.ListAllUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	assert.Empty(t, items)
 }

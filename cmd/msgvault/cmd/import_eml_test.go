@@ -110,9 +110,26 @@ func TestImportMaildirCommandShowsFailures(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--identifier", "user@example.com", root})
 	err := cmd.Execute()
-	assert.ErrorContains(t, err, "import completed with 1 errors")
+	require.ErrorContains(t, err, "import completed with 1 errors")
 	assert.Contains(t, output.String(), "Messages: 0 added, 0 updated, 0 skipped, 1 error(s)")
 	assert.Contains(t, output.String(), "Not imported:\n  "+message+": message exceeds 1-byte limit\n")
+}
+
+func TestImportEMLCommandShowsInterruptedSummary(t *testing.T) {
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	testCfg := lifecycleTestConfig(t.TempDir())
+	cmd := newImportRawDirectoryCommand("eml", func(context.Context, *store.Store, string, importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+		return &importer.EMLImportSummary{Errors: 1, Failures: []string{"/mail/message.eml: read failed"}}, context.Canceled
+	})
+	cmd.SetContext(withStoreResolverConfig(t, testCfg))
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--identifier", "user@example.com", t.TempDir()})
+	err := cmd.Execute()
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, output.String(), "Messages: 0 added, 0 updated, 0 skipped, 1 error(s)")
+	assert.Contains(t, output.String(), "Not imported:\n  /mail/message.eml: read failed\n")
 }
 
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {
