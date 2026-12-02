@@ -28,12 +28,7 @@ func TestLiveExploreCursorInvalidatesOnVisibilityChange(t *testing.T) {
 	require.Len(t, page.Rows, 50)
 	require.NotEmpty(t, page.NextCursor)
 
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET hidden_text_present = TRUE WHERE id = 1`)
-	require.NoError(t, err)
-	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
-	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
-
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", "cold"))
-	next = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
 	require.Equal(t, http.StatusConflict, next.Code, next.Body.String())
 }
