@@ -115,16 +115,17 @@
   const restartController = new AbortController();
   onDestroy(() => restartController.abort());
 
-  async function checkRestart() {
+  async function checkRestart(accepted: boolean) {
     try {
       const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(10_000)]);
       const settings = await generatedGetSettings({ ...client, signal });
-      if (!settings.data) return false;
+      if (!settings.data) return settings.response.status === 503 ? 'unavailable' : 'waiting';
+      if (!accepted) return 'waiting';
       await loadSettings(true, settings, signal);
       onStatusChange();
-      return true;
+      return 'ready';
     } catch {
-      return false;
+      return 'waiting';
     }
   }
 
@@ -133,21 +134,26 @@
     restarting = true;
     restartError = '';
     const signal = restartController.signal;
+    let accepted = false;
     try {
-      const result = await generatedRestartDaemon({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+      const result = await generatedRestartDaemon({ ...client, signal });
       if (!result.response.ok) {
         restartError = apiErrorMessage(result.error, "Couldn't restart msgvault.");
         restarting = false;
         return;
       }
-    } catch { /* Without a response, msgvault may still restart, so keep checking. */ }
+      accepted = true;
+    } catch { /* The old daemon may still be validating the request. */ }
     while (!signal.aborted) {
       await new Promise<void>((resolve) => {
         const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
         const timer = setTimeout(done, 1000);
         signal.addEventListener('abort', done, { once: true });
       });
-      if (!signal.aborted && await checkRestart()) break;
+      if (signal.aborted) break;
+      const status = await checkRestart(accepted);
+      if (status === 'ready') break;
+      if (status === 'unavailable') accepted = true;
     }
     restarting = false;
   }
