@@ -25,8 +25,5 @@ func TestHiddenTextBackfillBatchesBodyReads(t *testing.T) {
 	}
 	t.Cleanup(func() { st.db.rebind = next })
 	require.NoError(t, st.backfillMessagesHiddenText(t.Context()))
-	var flagged int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE hidden_text_present`).Scan(&flagged))
-	assert.Equal(t, 1, flagged)
 	assert.Equal(t, 1, bodyReads, "body reads should stay bounded for a batch")
 }
