@@ -649,7 +649,9 @@ func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *ms
 		return err
 	}
 	s.cursors[refusedPrefix+msg.ID] = strconv.Itoa(n)
-	s.refusedThisRun[msg.ID] = s.refusedThisRun[msg.ID]
+	if _, counted := s.refusedThisRun[msg.ID]; !counted {
+		s.refusedThisRun[msg.ID] = false
+	}
 	return nil
 }
 

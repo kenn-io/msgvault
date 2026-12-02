@@ -1325,7 +1325,7 @@ func TestChangeAfterLookupReachesCap(t *testing.T) {
 
 func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusLocked} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)
 			f.put("bad", "inbox")
