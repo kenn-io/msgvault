@@ -25,7 +25,8 @@
   let settingsRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
-  let sourceID = 0;
+  // The daemon's source identifier (for IMAP, a URL) starts the sync; `account` keeps what the user entered.
+  let sourceID = 0, identifier = '';
   let authorized = $state<{ email: string; readonly: boolean }>();
   // One controller per attempt: Start over, Back, and closing abort the sign-in stream and stop polling.
   let attempt = new AbortController();
@@ -45,7 +46,8 @@
     : !!status && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
-    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
+    // While adding, the button keeps its last label, disabled, so it changes once: to Done when the sync runs, or back on failure.
+    if (stage !== 'adding') primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
@@ -84,7 +86,7 @@
         : kind.id === 'gmail' ? ['add-account', ...(readonly ? ['--readonly'] : []), '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
       const registered = await registerAccount(client, args, kind.id === 'imap' ? password : undefined);
       sourceID = registered.sourceID;
-      account = registered.identifier;
+      identifier = registered.identifier;
       registering = false;
       password = '';
       await sync(signal);
@@ -102,7 +104,7 @@
     error = ''; stage = 'adding';
     try {
       if (!job || job.status === 'failed') {
-        try { job = await startImport(client, account, sourceID); } finally { onadded(sourceID); }
+        try { job = await startImport(client, identifier, sourceID); } finally { onadded(sourceID); }
       } else if (job.status !== 'pending' && job.status !== 'running') job = await importStatus(client, job.job_id, signal);
       stage = 'syncing';
       while (job.status === 'pending' || job.status === 'running') {

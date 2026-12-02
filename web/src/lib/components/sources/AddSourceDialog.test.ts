@@ -269,6 +269,25 @@ it('refreshes Sources when registration finishes after closing', async () => {
   await waitFor(() => expect(refreshed).toBe(1));
 });
 
+it('shows the entered username and keeps the primary action steady while adding IMAP', async () => {
+  const fake = daemon({ jobs: [{ status: 'running', processed: 1, added: 1 }] });
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(async input => new URL((input as Request).url).pathname.endsWith('/cli/run')
+    ? new Promise<Response>(resolve => { finish = resolve; })
+    : fake.client.fetch(input));
+  render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
+  await fillIMAP();
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  await screen.findByText('Adding reader@example.com…');
+  expect((screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+  finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n'));
+  await screen.findByText('First sync running · 1 processed · 1 added');
+  expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByText(/imaps:/)).toBeNull();
+  expect(fake.posts('/imports')[0].body).toEqual({ account: 'imaps://reader%40example.com@imap.example.com:993', source_id: 42 });
+});
+
 it.each([
   ['gmail', 'https://localhost:8443/callback', 'ssh -L 8089:localhost:8089 user@server'],
   ['microsoft', 'https://localhost/callback', 'ssh -L 443:localhost:443 user@server'],
