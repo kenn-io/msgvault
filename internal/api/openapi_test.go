@@ -498,9 +498,6 @@ func TestOpenAPIImportJobContract(t *testing.T) {
 	assertions.Equal("job_id", statusPath.Get.Parameters[0].Name)
 	assertions.Equal("path", statusPath.Get.Parameters[0].In)
 	assertions.True(statusPath.Get.Parameters[0].Required)
-}
-
-func TestOpenAPIImportJobSelector(t *testing.T) {
 	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
 		schema := doc.Components.Schemas.Map()["ImportJobRequest"]
 		require.NotNil(t, schema)

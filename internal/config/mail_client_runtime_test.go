@@ -14,6 +14,10 @@ import (
 func TestReloadMailClients(t *testing.T) {
 	for _, malformed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "saved clients", true: "malformed config"}[malformed], func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
 			home := t.TempDir()
 			path := filepath.Join(t.TempDir(), "custom.toml")
 			initial := "[oauth]\nclient_secrets = 'startup.json'\n[microsoft]\nclient_id = 'startup-client'\ntenant_id = 'startup-tenant'\n"
@@ -31,6 +35,8 @@ func TestReloadMailClients(t *testing.T) {
 			app, err := current.Microsoft.App("")
 			require.NoError(t, err)
 			if malformed {
+				assert.Same(t, cfg, current)
+				assert.Contains(t, logs.String(), "failed to reload mail clients")
 				assert.Equal(t, cfg.OAuth.ClientSecrets, credentials.ClientSecrets)
 				assert.Equal(t, "startup-client", app.ClientID)
 			} else {
@@ -41,18 +47,4 @@ func TestReloadMailClients(t *testing.T) {
 			assert.Equal(t, home, current.HomeDir)
 		})
 	}
-}
-
-func TestReloadMailClientsReportsInvalidSettings(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("[oauth]\n"), 0600))
-	cfg, err := Load(path, "")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte("[oauth\n"), 0600))
-	assert.Same(t, cfg, cfg.ReloadMailClients())
-	assert.Contains(t, logs.String(), "failed to reload mail clients")
 }

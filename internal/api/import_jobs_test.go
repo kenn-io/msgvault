@@ -414,7 +414,7 @@ func TestImportJobReturnsBusyInsteadOfBuildingASecondQueue(t *testing.T) { //nol
 func TestImportJobSelectsSourceID(t *testing.T) {
 	t.Parallel()
 	st := newImportJobTestStore()
-	st.sources[43] = &store.Source{ID: 43, SourceType: "imap", Identifier: "imaps://archive@example.com@imap.example.com", DisplayName: sql.NullString{String: "archive@example.com", Valid: true}}
+	st.sources[43] = &store.Source{ID: 43, SourceType: "imap", Identifier: "imaps://archive%40example.com@imap.example.com:993", DisplayName: sql.NullString{String: "archive@example.com", Valid: true}}
 	srv := NewServer(&config.Config{}, st, nil, testLogger())
 	t.Cleanup(func() {
 		st.releaseMu.Do(func() { close(st.release) })
