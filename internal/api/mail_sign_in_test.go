@@ -34,42 +34,19 @@ func (s *microsoftMailSignInStore) ListSources(string) ([]*store.Source, error) 
 	return s.sources, nil
 }
 
-func TestMicrosoftMailSignInUsesSavedApp(t *testing.T) {
-	settings := "[microsoft.apps.work]\nclient_id = '00000000-0000-0000-0000-000000000002'\ntenant_id = 'work-tenant'\nredirect_uri = 'http://localhost:9099/callback'\n"
-	srv, _ := newSettingsTestServer(t, settings)
-	srv.store = &microsoftMailSignInStore{mockStore: &mockStore{}, sources: []*store.Source{{
-		SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office365.com:993", OAuthApp: sql.NullString{String: "work", Valid: true},
-		SyncConfig: sql.NullString{String: `{"host":"outlook.office365.com","port":993,"tls":true,"username":"reader@example.com","auth_method":"xoauth2"}`, Valid: true},
-	}}}
-	statusResponse := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?email=reader%40example.com", nil, "", "")
-	require.Equal(t, http.StatusOK, statusResponse.Code)
-	var status mailSignInStatus
-	require.NoError(t, json.Unmarshal(statusResponse.Body.Bytes(), &status))
-	assert.True(t, status.MicrosoftClient)
-	assert.Equal(t, "http://localhost:9099/callback", status.MicrosoftRedirectURI)
-	for _, tc := range []struct{ name, client string }{
-		{"saved app", ""},
-		{"entered matching client", `,"client_id":"00000000-0000-0000-0000-000000000002"`},
+func TestMicrosoftMailSignInRefusesExistingAccount(t *testing.T) {
+	for _, source := range []*store.Source{
+		{SourceType: "imap", Identifier: "imaps://Reader%40example.com@outlook.office365.com:993", OAuthApp: sql.NullString{String: "work", Valid: true}},
+		{SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office.com:993"},
+		{SourceType: "msmail", Identifier: "Reader@example.com"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(srv.Router())
-			t.Cleanup(server.Close)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", strings.NewReader(`{"provider":"microsoft","email":"reader@example.com"`+tc.client+`}`))
-			require.NoError(t, err)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { assert.NoError(t, resp.Body.Close()) }()
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			var event mailSignInEvent
-			require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
-			require.Equal(t, "url", event.Type, event.Error)
-			authURL, err := url.Parse(event.URL)
-			require.NoError(t, err)
-			assert.Equal(t, "00000000-0000-0000-0000-000000000002", authURL.Query().Get("client_id"))
-			assert.Contains(t, authURL.Path, "/work-tenant/")
+		t.Run(source.Identifier, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, "")
+			srv.store = &microsoftMailSignInStore{mockStore: &mockStore{}, sources: []*store.Source{source}}
+			response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"microsoft","email":"reader@example.com","client_id":"00000000-0000-0000-0000-000000000001"}`), "", "")
+			require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "already_added")
+			assert.Contains(t, response.Body.String(), "msgvault add-o365")
 		})
 	}
 }

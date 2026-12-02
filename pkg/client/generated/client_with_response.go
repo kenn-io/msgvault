@@ -16057,12 +16057,11 @@ func (c *Client) SnoozeLoopWithResponse(ctx context.Context, options *SnoozeLoop
 }
 
 // GetMailSignIn Get mail sign-in settings
-func (c *Client) GetMailSignInWithResponse(ctx context.Context, options *GetMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error) {
+func (c *Client) GetMailSignInWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mail-sign-in",
 		Method:     "GET",
-		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)

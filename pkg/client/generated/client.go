@@ -660,8 +660,8 @@ type ClientInterface interface {
 	SnoozeLoopWithResponse(ctx context.Context, options *SnoozeLoopRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SnoozeLoopResp, error)
 
 	// GetMailSignIn Get mail sign-in settings
-	GetMailSignIn(ctx context.Context, options *GetMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResponse, error)
-	GetMailSignInWithResponse(ctx context.Context, options *GetMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error)
+	GetMailSignIn(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResponse, error)
+	GetMailSignInWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error)
 
 	// StartMailSignIn Sign in to mail
 	StartMailSignIn(ctx context.Context, options *StartMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartMailSignInResponse, error)
@@ -10949,12 +10949,11 @@ func (c *Client) SnoozeLoop(ctx context.Context, options *SnoozeLoopRequestOptio
 }
 
 // GetMailSignIn Get mail sign-in settings
-func (c *Client) GetMailSignIn(ctx context.Context, options *GetMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResponse, error) {
+func (c *Client) GetMailSignIn(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mail-sign-in",
 		Method:     "GET",
-		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)

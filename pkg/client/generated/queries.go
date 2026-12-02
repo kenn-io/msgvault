@@ -602,11 +602,6 @@ type SnoozeLoopQuery struct {
 	QuestionMessageIds []int64 `json:"question_message_ids,omitempty"`
 }
 
-type GetMailSignInQuery struct {
-	// Email Microsoft mailbox address
-	Email *string `json:"email,omitempty"`
-}
-
 type SearchMediaQuery struct {
 	// Q Words to find in recordings and attachments
 	Q string `json:"q" validate:"required"`

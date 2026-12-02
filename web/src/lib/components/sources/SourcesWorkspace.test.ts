@@ -646,7 +646,7 @@ describe('SourcesWorkspace', () => {
     expect(requests[1]!.method).toBe('POST');
 
     await vi.advanceTimersByTimeAsync(500);
-    expect(screen.getByText('Starting sync…')).toBeDefined();
+    expect(screen.getByText('Awaiting accepted sync run…')).toBeDefined();
     await vi.advanceTimersByTimeAsync(1_000);
     await waitFor(() => expect(screen.getByText('5 processed')).toBeDefined());
     expect(screen.getByText('Running')).toBeDefined();
@@ -723,7 +723,7 @@ describe('SourcesWorkspace', () => {
     await waitFor(() => expect(statusReads).toBe(2));
 
     expect(screen.getByText('Succeeded')).toBeDefined();
-    await waitFor(() => expect(screen.queryByText('Starting sync…')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Awaiting accepted sync run…')).toBeNull());
     expect(screen.queryByText(NOT_OBSERVED)).toBeNull();
     rendered.unmount();
   });

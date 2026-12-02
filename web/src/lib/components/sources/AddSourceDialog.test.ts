@@ -73,24 +73,6 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
 }, 15_000);
 
-it('uses the saved Microsoft app for the entered mailbox', async () => {
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    const url = new URL(request.url);
-    if (url.pathname === '/api/v1/mail-sign-in' && request.method === 'GET') {
-      const saved = url.searchParams.get('email') === 'reader@example.com';
-      return Response.json({ google_client: false, microsoft_client: saved, microsoft_redirect_uri: saved ? 'http://localhost:9099/callback' : 'http://localhost:8089/callback/microsoft' });
-    }
-    return new Response(new ReadableStream({ start(controller) { controller.enqueue(encoder.encode('{"type":"url","url":"https://example.com/authorize"}\n')); } }));
-  });
-  render(AddSourceDialog, { kind: kind('microsoft'), client, onOpenSettings: () => {} });
-  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await waitFor(() => expect(screen.queryByLabelText('Application (client) ID')).toBeNull());
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Microsoft' }) as HTMLButtonElement).disabled).toBe(false));
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
-  expect(await screen.findByRole('button', { name: 'Copy ssh -L "9099:localhost:9099" user@server' })).toBeDefined();
-});
-
 it('shows a new link for Microsoft\'s second consent', async () => {
   const fake = daemon();
   open('microsoft', fake);
@@ -104,8 +86,10 @@ it('shows a new link for Microsoft\'s second consent', async () => {
   fake.send({ type: 'url', url: 'https://example.com/first' });
   expect((await screen.findByRole('link', { name: 'Open sign-in page' })).getAttribute('href')).toBe('https://example.com/first');
   expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+  const status = screen.getByText('Finish signing in to Microsoft in your browser');
+  expect(status.getAttribute('role')).toBe('status');
   fake.send({ type: 'url', url: 'https://example.com/second' });
-  await screen.findByText('Microsoft needs one more approval for mail access');
+  await waitFor(() => expect(status.textContent).toContain('Open sign-in page again'));
   expect(screen.getByRole('link', { name: 'Open sign-in page' }).getAttribute('href')).toBe('https://example.com/second');
   fake.send({ type: 'complete' });
   await screen.findByText('First sync finished · 3 added');

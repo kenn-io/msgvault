@@ -2,14 +2,15 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/microsoft"
-	"go.kenn.io/msgvault/internal/microsoftmail"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/teams"
 )
@@ -74,7 +75,18 @@ func microsoftTenantID(flagTenant string, cfg *config.Config) string {
 }
 
 func microsoftMailApp(cfg *config.Config, name string) (config.MicrosoftConfig, string, error) {
-	return microsoftmail.App(cfg, name)
+	if cfg == nil {
+		return config.MicrosoftConfig{}, "", errors.New("configuration is unavailable")
+	}
+	app, err := cfg.Microsoft.App(name)
+	if err != nil {
+		return app, "", err
+	}
+	dir := cfg.TokensDir()
+	if name != "" {
+		dir = filepath.Join(dir, "microsoft-apps", fmt.Sprintf("%x", sha256.Sum256([]byte(app.ClientID))))
+	}
+	return app, dir, nil
 }
 
 func newMicrosoftIMAPManager(cfg *config.Config, logger *slog.Logger, src *store.Source) (*microsoft.Manager, error) {

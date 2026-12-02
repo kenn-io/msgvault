@@ -21,7 +21,7 @@
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
   let status = $state<MailSignInStatus>();
-  let lookupError = $state(''), statusFor = $state('');
+  let lookupError = $state('');
   let settingsRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
@@ -43,7 +43,7 @@
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
-    : !!status && (kind.id !== 'microsoft' || statusFor === email.trim()) && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
+    : !!status && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
     // While adding, the button keeps its last label, disabled, so it changes once: to Done when the sync runs, or back on failure.
@@ -54,12 +54,10 @@
   $effect(() => {
     if (kind.id === 'imap') return;
     void settingsRevision;
-    const address = kind.id === 'microsoft' ? email.trim() : '';
-    const query = /^[^\s@]+@[^\s@]+$/.test(address) ? address : '';
     const controller = new AbortController();
     lookupError = '';
-    signInStatus(client, query, controller.signal)
-      .then(value => { if (!controller.signal.aborted) { status = value; statusFor = address; } }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
+    signInStatus(client, controller.signal)
+      .then(value => { if (!controller.signal.aborted) { status = value; } }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
     return () => controller.abort();
   });
   onDestroy(() => attempt.abort());
@@ -187,7 +185,7 @@
       <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" autofocus /></label>
     {/if}
   {:else if stage === 'waiting'}
-    <p class="waiting"><Spinner size={12} label="Waiting for sign-in" />{urls.length > 1 ? 'Microsoft needs one more approval for mail access' : `Finish signing in to ${provider} in your browser`}</p>
+    <p class="waiting"><Spinner size={12} label="Waiting for sign-in" /><span role="status">{urls.length > 1 ? 'Microsoft needs one more approval. Open sign-in page again.' : `Finish signing in to ${provider} in your browser`}</span></p>
     {#if kind.id === 'microsoft' && status && new URL(status.microsoft_redirect_uri).protocol === 'https:'}
       <p>Msgvault uses a self-signed certificate for its local return address. If your browser warns about that address, choose Advanced and continue.</p>
     {/if}
