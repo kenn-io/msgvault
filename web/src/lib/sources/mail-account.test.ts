@@ -33,7 +33,7 @@ describe('mail account setup', () => {
         controller.enqueue(encoder.encode('{"type":"url","url":"https://example.com/first"}\n{"type":"u'));
         controller.enqueue(encoder.encode('rl","url":"https://example.com/second"}\n'));
         await released;
-        controller.enqueue(encoder.encode('{"type":"complete","readonly":true}\n'));
+        controller.enqueue(encoder.encode('{"type":"complete"}\n'));
         controller.close();
       },
     })));
@@ -42,7 +42,7 @@ describe('mail account setup', () => {
       urls.push(url);
       if (urls.length === 2) release();
     }, new AbortController().signal);
-    await expect(result).resolves.toEqual({ readonly: true });
+    await expect(result).resolves.toBeUndefined();
     expect(urls).toEqual(['https://example.com/first', 'https://example.com/second']);
   });
 

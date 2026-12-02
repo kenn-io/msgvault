@@ -73,13 +73,13 @@ func TestGraphManager_Authorize_PersistsGraphToken(t *testing.T) {
 		return tok, "test-nonce", nil
 	}
 
-	require.NoError(m.Authorize(t.Context(), "user@company.example"))
+	require.NoError(m.Authorize(t.Context(), "user@company.com"))
 
 	// Graph scopes requested (no IMAP scope correction logic).
 	assert.Contains(gotScopes, "https://graph.microsoft.com/Chat.Read", "requested Graph scope")
 	assert.NotContains(gotScopes, ScopeIMAPOrg, "must not request IMAP scope")
 
-	tf, err := m.loadTokenFile("user@company.example")
+	tf, err := m.loadTokenFile("user@company.com")
 	require.NoError(err)
 	assert.Equal("graph-access", tf.AccessToken, "AccessToken")
 	assert.Equal("org-tid", tf.TenantID, "TenantID persisted")
@@ -255,13 +255,13 @@ func TestGraphManager_TokenSource_StaleGraphScopesReturnsError(t *testing.T) {
 		"openid",
 		scopeEmail,
 	}
-	require.NoError(m.saveToken("user@company.example", token, oldScopes, "org-tid"))
+	require.NoError(m.saveToken("user@company.com", token, oldScopes, "org-tid"))
 
-	_, err := m.TokenSource(t.Context(), "user@company.example")
+	_, err := m.TokenSource(t.Context(), "user@company.com")
 	require.Error(err, "expected stale Graph scope error")
 	require.ErrorContains(err, "missing Microsoft Graph scopes")
 	require.ErrorContains(err, "User.ReadBasic.All")
-	require.ErrorContains(err, "msgvault add-teams user@company.example")
+	require.ErrorContains(err, "msgvault add-teams user@company.com")
 }
 
 // TestGraphManager_TokenSource_MissingRosterScopesReturnsError covers tokens
@@ -286,14 +286,14 @@ func TestGraphManager_TokenSource_MissingRosterScopesReturnsError(t *testing.T) 
 		"openid",
 		scopeEmail,
 	}
-	require.NoError(m.saveToken("user@company.example", token, previouslyShippedScopes, "org-tid"))
+	require.NoError(m.saveToken("user@company.com", token, previouslyShippedScopes, "org-tid"))
 
-	_, err := m.TokenSource(t.Context(), "user@company.example")
+	_, err := m.TokenSource(t.Context(), "user@company.com")
 	require.Error(err, "expected missing Graph scope error")
 	require.ErrorContains(err, "missing Microsoft Graph scopes")
 	require.ErrorContains(err, "TeamMember.Read.All")
 	require.ErrorContains(err, "ChannelMember.Read.All")
-	require.ErrorContains(err, "msgvault add-teams user@company.example")
+	require.ErrorContains(err, "msgvault add-teams user@company.com")
 }
 
 func TestGraphManager_TokenSource_MissingToken(t *testing.T) {
@@ -307,9 +307,9 @@ func TestGraphManager_TokenSource_Concurrent(t *testing.T) {
 	dir := t.TempDir()
 	m := NewGraphManager("test-client", "common", "", dir, slog.Default())
 	token := &oauth2.Token{AccessToken: "graph-access", RefreshToken: "graph-refresh", TokenType: "Bearer"}
-	require.NoError(t, m.saveToken("user@company.example", token, GraphScopes(), "org-tid"))
+	require.NoError(t, m.saveToken("user@company.com", token, GraphScopes(), "org-tid"))
 
-	fn, err := m.TokenSource(t.Context(), "user@company.example")
+	fn, err := m.TokenSource(t.Context(), "user@company.com")
 	require.NoError(t, err)
 
 	var wg sync.WaitGroup
@@ -340,16 +340,16 @@ func TestGraphManager_SeparateTokenAndScopes(t *testing.T) {
 		wantHint    string
 	}{
 		{
-			name: "mail", manager: NewGraphMailManager, file: "msmail_user@company.example.json",
+			name: "mail", manager: NewGraphMailManager, file: "msmail_user@company.com.json",
 			other: NewGraphManager, otherScopes: GraphScopes(), otherWorks: true,
 			wrongScopes: []string{"https://graph.microsoft.com/User.Read", scopeOfflineAccess, "openid", scopeEmail},
-			wantScope:   "https://graph.microsoft.com/Mail.Read", wantHint: "msgvault add-o365 user@company.example --graph",
+			wantScope:   "https://graph.microsoft.com/Mail.Read", wantHint: "msgvault add-o365 user@company.com --graph",
 		},
 		{
-			name: "contacts", manager: NewGraphContactsManager, file: "mscontacts_user@company.example.json",
+			name: "contacts", manager: NewGraphContactsManager, file: "mscontacts_user@company.com.json",
 			other: NewGraphMailManager, otherScopes: GraphMailScopes(),
 			wrongScopes: GraphMailScopes(),
-			wantScope:   "https://graph.microsoft.com/Contacts.ReadWrite", wantHint: "msgvault carddav authorize-microsoft user@company.example",
+			wantScope:   "https://graph.microsoft.com/Contacts.ReadWrite", wantHint: "msgvault carddav authorize-microsoft user@company.com",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,18 +358,18 @@ func TestGraphManager_SeparateTokenAndScopes(t *testing.T) {
 			dir := t.TempDir()
 			otherMgr := tc.other("test-client", "common", "", dir, slog.Default())
 			mgr := tc.manager("test-client", "common", "", dir, slog.Default())
-			assert.Equal(filepath.Join(dir, tc.file), mgr.TokenPath("user@company.example"))
+			assert.Equal(filepath.Join(dir, tc.file), mgr.TokenPath("user@company.com"))
 
 			token := &oauth2.Token{AccessToken: "graph-access", RefreshToken: "graph-refresh", TokenType: "Bearer"}
-			require.NoError(otherMgr.saveToken("user@company.example", token, tc.otherScopes, "org-tid"))
+			require.NoError(otherMgr.saveToken("user@company.com", token, tc.otherScopes, "org-tid"))
 			if tc.otherWorks {
-				_, err := otherMgr.TokenSource(t.Context(), "user@company.example")
+				_, err := otherMgr.TokenSource(t.Context(), "user@company.com")
 				require.NoError(err)
 			}
-			assert.False(mgr.HasToken("user@company.example"))
+			assert.False(mgr.HasToken("user@company.com"))
 
-			require.NoError(mgr.saveToken("user@company.example", token, tc.wrongScopes, "org-tid"))
-			_, err := mgr.TokenSource(t.Context(), "user@company.example")
+			require.NoError(mgr.saveToken("user@company.com", token, tc.wrongScopes, "org-tid"))
+			_, err := mgr.TokenSource(t.Context(), "user@company.com")
 			require.ErrorContains(err, tc.wantScope)
 			require.ErrorContains(err, tc.wantHint)
 		})
@@ -384,24 +384,24 @@ func TestGraphMailWriteManager_Scopes(t *testing.T) {
 	dir := t.TempDir()
 	readMgr := NewGraphMailManager("test-client", "common", "", dir, slog.Default())
 	writeMgr := NewGraphMailWriteManager("test-client", "common", "", dir, slog.Default())
-	assert.Equal(readMgr.TokenPath("user@company.example"), writeMgr.TokenPath("user@company.example"))
+	assert.Equal(readMgr.TokenPath("user@company.com"), writeMgr.TokenPath("user@company.com"))
 
 	token := &oauth2.Token{AccessToken: "graph-access", RefreshToken: "graph-refresh", TokenType: "Bearer"}
-	require.NoError(readMgr.saveToken("user@company.example", token, GraphMailScopes(), "org-tid"))
-	ok, err := writeMgr.HasScopes("user@company.example")
+	require.NoError(readMgr.saveToken("user@company.com", token, GraphMailScopes(), "org-tid"))
+	ok, err := writeMgr.HasScopes("user@company.com")
 	require.NoError(err)
 	assert.False(ok)
-	_, err = writeMgr.TokenSource(t.Context(), "user@company.example")
+	_, err = writeMgr.TokenSource(t.Context(), "user@company.com")
 	require.ErrorContains(err, "Mail.ReadWrite")
 	require.ErrorContains(err, "--mail-write")
 
-	require.NoError(writeMgr.saveToken("user@company.example", token, GraphMailWriteScopes(), "org-tid"))
-	ok, err = writeMgr.HasScopes("user@company.example")
+	require.NoError(writeMgr.saveToken("user@company.com", token, GraphMailWriteScopes(), "org-tid"))
+	ok, err = writeMgr.HasScopes("user@company.com")
 	require.NoError(err)
 	assert.True(ok)
-	_, err = writeMgr.TokenSource(t.Context(), "user@company.example")
+	_, err = writeMgr.TokenSource(t.Context(), "user@company.com")
 	require.NoError(err)
-	_, err = readMgr.TokenSource(t.Context(), "user@company.example")
+	_, err = readMgr.TokenSource(t.Context(), "user@company.com")
 	require.NoError(err)
 }
 

@@ -68,8 +68,8 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		CREATE TABLE bench_participants AS
 		SELECT
 			i::BIGINT AS id,
-			'user' || i || '@' || d.domain || '.example' AS email_address,
-			d.domain || '.example' AS domain,
+			'user' || i || '@' || d.domain || '.com' AS email_address,
+			d.domain || '.com' AS domain,
 			'User ' || i AS display_name,
 			'' AS phone_number
 		FROM generate_series(1, 500) t(i)
@@ -326,7 +326,7 @@ func BenchmarkSearchFast(b *testing.B) {
 	})
 
 	b.Run("from_filter", func(b *testing.B) {
-		q := search.Parse("from:user5@acme.example budget")
+		q := search.Parse("from:user5@acme.com budget")
 		b.ResetTimer()
 		for b.Loop() {
 			_, err := engine.SearchFast(ctx, q,
@@ -348,7 +348,7 @@ func BenchmarkSearchFast(b *testing.B) {
 	b.Run("with_sender_filter", func(b *testing.B) {
 		q := search.Parse("report")
 		filter := MessageFilter{
-			Sender: "user1@acme.example",
+			Sender: "user1@acme.com",
 		}
 		b.ResetTimer()
 		for b.Loop() {
@@ -471,7 +471,7 @@ func BenchmarkListMessages(b *testing.B) {
 	})
 
 	b.Run("sender_filter", func(b *testing.B) {
-		filter := MessageFilter{Sender: "user1@acme.example"}
+		filter := MessageFilter{Sender: "user1@acme.com"}
 		b.ResetTimer()
 		for b.Loop() {
 			_, err := engine.ListMessages(ctx, filter)
@@ -480,7 +480,7 @@ func BenchmarkListMessages(b *testing.B) {
 	})
 
 	b.Run("domain_filter", func(b *testing.B) {
-		filter := MessageFilter{Domain: "acme.example"}
+		filter := MessageFilter{Domain: "acme.com"}
 		b.ResetTimer()
 		for b.Loop() {
 			_, err := engine.ListMessages(ctx, filter)
@@ -504,7 +504,7 @@ func BenchmarkSubAggregate(b *testing.B) {
 	opts := AggregateOptions{SortField: SortByCount}
 
 	b.Run("sender_to_labels", func(b *testing.B) {
-		filter := MessageFilter{Sender: "user1@acme.example"}
+		filter := MessageFilter{Sender: "user1@acme.com"}
 		b.ResetTimer()
 		for b.Loop() {
 			_, err := engine.SubAggregate(ctx, filter,
@@ -514,7 +514,7 @@ func BenchmarkSubAggregate(b *testing.B) {
 	})
 
 	b.Run("domain_to_senders", func(b *testing.B) {
-		filter := MessageFilter{Domain: "acme.example"}
+		filter := MessageFilter{Domain: "acme.com"}
 		b.ResetTimer()
 		for b.Loop() {
 			_, err := engine.SubAggregate(ctx, filter,

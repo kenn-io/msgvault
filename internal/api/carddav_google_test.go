@@ -194,7 +194,6 @@ func TestGoogleCardDAVTokenStoreFailureKeepsScheduleAndStatus(t *testing.T) {
 	// The same holds when the client secrets command is the part that fails.
 	cfg.OAuth.Tokens = config.OAuthTokenCommands{}
 	cfg.OAuth.ClientSecrets, cfg.OAuth.ClientSecretsCommand = "", testutil.SecretCommand(t, "fail")
-	required.NoError(cfg.Save())
 	status, err = controller.Status(t.Context(), "")
 	required.NoError(err)
 	assertions.Equal("credential_unavailable", status.RepairReason)
@@ -261,7 +260,6 @@ func TestGoogleCardDAVAuthorizeClassifiesTokenInspectionFailure(t *testing.T) {
 	// A failing client secrets command is the same storage outage.
 	cfg.OAuth.Tokens = config.OAuthTokenCommands{}
 	cfg.OAuth.ClientSecrets, cfg.OAuth.ClientSecretsCommand = "", testutil.SecretCommand(t, "fail")
-	required.NoError(cfg.Save())
 	request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", "https://archive.example")
@@ -274,7 +272,6 @@ func TestGoogleCardDAVAuthorizeClassifiesTokenInspectionFailure(t *testing.T) {
 	commands.ReadCommand = testutil.SecretCommand(t, "read-once")
 	cfg.OAuth.Tokens = commands
 	cfg.OAuth.ClientSecrets, cfg.OAuth.ClientSecretsCommand = clientSecrets, nil
-	required.NoError(cfg.Save())
 	token := fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","client_id":"synthetic-client","scopes":[%q]}`, oauth.ScopeCardDAV)
 	required.NoError(oauth.NewTokenStore(cfg.TokensDir(), commands).Write(t.Context(), "person@example.com", []byte(token)))
 	request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))

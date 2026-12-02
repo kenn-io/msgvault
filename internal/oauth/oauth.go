@@ -685,13 +685,10 @@ func (m *Manager) verifyToken(ctx context.Context, email string, token *oauth2.T
 
 	grantedScopes := grantedScopesFromToken(token, m.config.Scopes)
 	if missing := missingScopes(m.config.Scopes, grantedScopes); len(missing) > 0 {
-		return nil, fmt.Errorf("%w: %s", ErrMissingScopes, strings.Join(missing, ", "))
+		return nil, fmt.Errorf("authorized token missing required OAuth scopes: %s", strings.Join(missing, ", "))
 	}
 	return grantedScopes, nil
 }
-
-var ErrMissingScopes = errors.New("authorized token missing required OAuth scopes")
-var ErrWebClientRedirect = errors.New("invalid web client redirect")
 
 const (
 	callbackPath            = "/callback"
@@ -741,7 +738,7 @@ func (m *Manager) browserFlow(
 
 	callbackAddress, redirectURL := m.terminalCallback()
 	if m.webRedirectURIs != nil && !slices.Contains(m.webRedirectURIs, redirectURL) {
-		return nil, fmt.Errorf("%w: register %s in this Web application OAuth client, or use a Desktop application client", ErrWebClientRedirect, redirectURL)
+		return nil, fmt.Errorf("to authorize from the terminal, register %s in this Web application OAuth client, or use a Desktop application client", redirectURL)
 	}
 
 	listener := m.callbackListener

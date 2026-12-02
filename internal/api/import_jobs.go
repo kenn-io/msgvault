@@ -365,9 +365,9 @@ func resolveExactImportSource(sources []*store.Source, account string) (*store.S
 		selectorFound = true
 		sourceType := source.SourceType
 		if sourceType == "" {
-			sourceType = sourceTypeGmail
+			sourceType = "gmail"
 		}
-		if sourceType != sourceTypeGmail && sourceType != "imap" {
+		if sourceType != "gmail" && sourceType != "imap" {
 			continue
 		}
 		if match != nil {

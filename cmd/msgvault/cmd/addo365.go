@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
@@ -131,6 +132,37 @@ func selectO365AccountForCommand(cmd *cobra.Command, accounts []daemonclient.CLI
 	return nil, false, fmt.Errorf("source %d does not match Microsoft mail account %s", id, email)
 }
 
+func preferExactO365Accounts(accounts []daemonclient.CLIAccount, email string, graph bool) []daemonclient.CLIAccount {
+	var exact bool
+	for _, account := range accounts {
+		match, _ := matchesO365Account(account, email, graph)
+		if account.MergedIntoSourceID == 0 && match && o365AccountMailbox(account, graph) == email {
+			exact = true
+			break
+		}
+	}
+	if !exact {
+		return accounts
+	}
+	filtered := make([]daemonclient.CLIAccount, 0, len(accounts))
+	for _, account := range accounts {
+		match, _ := matchesO365Account(account, email, graph)
+		if match && o365AccountMailbox(account, graph) != email {
+			continue
+		}
+		filtered = append(filtered, account)
+	}
+	return filtered
+}
+
+func o365AccountMailbox(account daemonclient.CLIAccount, graph bool) string {
+	if graph {
+		return account.Identifier
+	}
+	cfg, _ := imapclient.ParseIdentifier(account.Identifier)
+	return cfg.Username
+}
+
 func o365IMAPRegistration(host, email string, source *store.Source, sources []*store.Source) (string, string, error) {
 	cfg := &imapclient.Config{Host: host, Port: 993, TLS: true, Username: email, AuthMethod: imapclient.AuthXOAuth2}
 	identifier := cfg.Identifier()
@@ -147,13 +179,53 @@ func o365IMAPRegistration(host, email string, source *store.Source, sources []*s
 }
 
 func selectO365Account(accounts []daemonclient.CLIAccount, email string, graph bool) (*daemonclient.CLIAccount, bool, error) {
-	return microsoft.SelectMailAccount(accounts, email, graph)
+	var selected *daemonclient.CLIAccount
+	unknown := false
+	retired := false
+	for _, account := range preferExactO365Accounts(accounts, email, graph) {
+		if account.MergedIntoSourceID != 0 {
+			match, undetermined := matchesO365Account(account, email, graph)
+			retired = retired || match || undetermined || (!graph && isO365PasswordConflict(account, email))
+			continue
+		}
+		if !graph && isO365PasswordConflict(account, email) {
+			return nil, false, fmt.Errorf("an Outlook IMAP account for %s already uses password authentication; remove or change that account before adding Microsoft OAuth", email)
+		}
+		match, undetermined := matchesO365Account(account, email, graph)
+		if match {
+			if selected != nil {
+				return nil, false, fmt.Errorf("multiple Microsoft mail sources match %s; find its ID with list-accounts --json and choose it with --source-id", email)
+			}
+			selected = &account
+		}
+		unknown = unknown || undetermined
+	}
+	if selected == nil && retired {
+		return nil, false, fmt.Errorf("microsoft mail source for %s: %w", email, store.ErrSourceRetired)
+	}
+	return selected, unknown, nil
 }
+
 func matchesO365Account(account daemonclient.CLIAccount, email string, graph bool) (bool, bool) {
-	return microsoft.MatchesMailAccount(account, email, graph)
+	if graph {
+		return account.Type == sourceTypeMSMail && strings.EqualFold(account.Identifier, email), false
+	}
+	if account.Type != sourceTypeIMAP {
+		return false, false
+	}
+	parsed, err := imapclient.ParseIdentifier(account.Identifier)
+	if err != nil || !parsed.TLS || parsed.Port != 993 || !strings.EqualFold(parsed.Username, email) || (!strings.EqualFold(parsed.Host, "outlook.office365.com") && !strings.EqualFold(parsed.Host, "outlook.office.com")) {
+		return false, false
+	}
+	return account.AuthMethod == string(imapclient.AuthXOAuth2), account.AuthMethod != string(imapclient.AuthXOAuth2) && account.AuthMethod != string(imapclient.AuthPassword)
 }
+
 func isO365PasswordConflict(account daemonclient.CLIAccount, email string) bool {
-	return microsoft.IsMailPasswordConflict(account, email)
+	if account.Type != sourceTypeIMAP || account.AuthMethod != string(imapclient.AuthPassword) {
+		return false
+	}
+	cfg, err := imapclient.ParseIdentifier(account.Identifier)
+	return err == nil && cfg.TLS && cfg.Port == 993 && strings.EqualFold(cfg.Username, email) && (strings.EqualFold(cfg.Host, "outlook.office365.com") || strings.EqualFold(cfg.Host, "outlook.office.com"))
 }
 
 func newAddO365LocalCmd() *cobra.Command {

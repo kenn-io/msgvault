@@ -132,7 +132,7 @@ func TestConfigAuthMethod_DefaultsToPassword(t *testing.T) {
 }
 
 func TestConfigAuthMethod_XOAuth2(t *testing.T) {
-	cfg, err := ConfigFromJSON(`{"host":"outlook.office365.com","port":993,"tls":true,"username":"user@company.example","auth_method":"xoauth2"}`)
+	cfg, err := ConfigFromJSON(`{"host":"outlook.office365.com","port":993,"tls":true,"username":"user@company.com","auth_method":"xoauth2"}`)
 	require.NoError(t, err)
 	assert.Equal(t, AuthXOAuth2, cfg.AuthMethod, "AuthMethod")
 	assert.Equal(t, AuthXOAuth2, cfg.EffectiveAuthMethod(), "EffectiveAuthMethod()")

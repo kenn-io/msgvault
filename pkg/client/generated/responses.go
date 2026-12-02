@@ -1969,6 +1969,8 @@ type GetMailSignInErrorResponse = ErrorResponse
 
 type GetMailSignInErrorResponseJSON = ErrorResponse
 
+type GetMailSignInErrorResponseJSON500 = ErrorResponse
+
 type GetMailSignInErrorResponseJSONDefault = ErrorResponse
 
 type StartMailSignInResponse = []byte
@@ -6042,7 +6044,8 @@ type GetMailSignInResp struct {
 	StatusCode   int
 	JSON200      *GetMailSignInResponse
 	JSON401      *GetMailSignInErrorResponse
-	JSON500      *GetMailSignInErrorResponseJSON
+	JSON409      *GetMailSignInErrorResponseJSON
+	JSON500      *GetMailSignInErrorResponseJSON500
 	JSONDefault  *GetMailSignInErrorResponseJSONDefault
 }
 

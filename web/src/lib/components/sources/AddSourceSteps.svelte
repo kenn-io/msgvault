@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Button, Disclosure, NumberInput, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
+  import { Button, NumberInput, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
@@ -23,7 +23,6 @@
   let statusEmail = $state(''), lookupError = $state(''), lookupRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
-  let signedIn = $state<{ requested: string; email: string; readonly: boolean }>();
   let sourceID = 0;
   // One controller per attempt: Start over, Back, and closing abort the sign-in stream and stop polling.
   let attempt = new AbortController();
@@ -36,14 +35,13 @@
     const port = url.port || (url.protocol === 'https:' ? '443' : '80');
     return `${url.hostname === 'localhost' ? '' : `${url.hostname}:`}${port}:${url.hostname}:${port}`;
   });
-  const canRetryRegistration = $derived(kind.id !== 'imap' && signedIn?.requested === email.trim());
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
     : !!status && statusEmail === email.trim() && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
-    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (canRetryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
+    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
@@ -55,6 +53,7 @@
     const controller = new AbortController();
     // The last answer stays on screen so the client field doesn't flicker per keystroke; Sign in waits for this address's answer.
     lookupError = '';
+    statusEmail = '';
     signInStatus(client, kind.id === 'gmail' ? 'gmail' : 'microsoft', lookup, controller.signal)
       .then(value => { if (!controller.signal.aborted) { status = value; statusEmail = lookup; } }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
     return () => controller.abort();
@@ -68,31 +67,25 @@
     const { signal } = attempt;
     error = '';
     try {
-      let readonly = canRetryRegistration ? signedIn!.readonly : false;
-      let signedInEmail = canRetryRegistration ? signedIn!.email : email.trim();
-      if (kind.id !== 'imap' && !canRetryRegistration && !(kind.id === 'gmail' && status?.google_service_account)) {
+      if (kind.id !== 'imap' && !(kind.id === 'gmail' && status?.google_service_account)) {
         urls = [];
         account = email.trim();
         stage = 'waiting';
-        const result = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
-        readonly = result.readonly;
-        signedInEmail = result.email || signedInEmail;
-        signedIn = { requested: email.trim(), email: signedInEmail, readonly };
-        // A supplied client is saved now; a later attempt uses it instead of sending it again.
+        await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
       }
       stage = 'adding';
-      account = kind.id === 'imap' ? username.trim() : signedInEmail;
+      account = kind.id === 'imap' ? username.trim() : email.trim();
       const args = kind.id === 'imap'
         ? ['add-imap', `--host=${host.trim()}`, `--username=${username.trim()}`, ...(port ? [`--port=${port}`] : []), ...(security === 'starttls' ? ['--starttls'] : [])]
-        : kind.id === 'gmail' ? ['add-account', ...(readonly ? ['--readonly'] : []), '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
+        : kind.id === 'gmail' ? ['add-account', '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
       sourceID = await registerAccount(client, args, kind.id === 'imap' ? password : undefined);
       password = '';
       await sync(signal);
     } catch (e) {
       if (signal.aborted) return;
       error = message(e, 'Could not add the account');
-      if (kind.id !== 'imap' && !canRetryRegistration) { statusEmail = ''; lookupRevision++; }
+      if (kind.id !== 'imap') { statusEmail = ''; lookupRevision++; }
       stage = 'form';
     }
   }
@@ -152,24 +145,13 @@
               </div>
             {/if}
           {/if}
-          <Disclosure variant="plain" title="How do I get a client file?">
-            <ol>
-              <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">Create a Cloud project</a>.</li>
-              <li><a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">Enable the Gmail API</a>.</li>
-              <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noreferrer">Set Audience to External</a> and add this address under Test users.</li>
-              <li>In <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">Clients</a>, create a Desktop app client and download its JSON.</li>
-            </ol>
-            <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
-          </Disclosure>
+          <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
         </div>
       {:else if status && !savedClient}<label>Application (client) ID<TextInput block bind:value={clientID} /></label>{/if}
       <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" autofocus /></label>
     {/if}
   {:else if stage === 'waiting'}
     <p class="waiting"><Spinner size={12} label="Waiting for sign-in" />{urls.length > 1 ? 'Microsoft needs one more approval for mail access' : `Finish signing in to ${provider} in your browser`}</p>
-    {#if kind.id === 'microsoft' && status && new URL(status.microsoft_redirect_uri).protocol === 'https:'}
-      <p>Microsoft’s local return address uses a self-signed certificate generated by msgvault. If your browser warns, choose “Advanced → Accept the risk and continue.”</p>
-    {/if}
     {#if !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)}
       <div class="forward">
         <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
@@ -186,24 +168,8 @@
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
   {/if}
   {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
-  {#if stage === 'form'}
-    {#if kind.id === 'microsoft'}
-      <Disclosure variant="plain" title="How do I get a client ID?">
-        <ol>
-          <li>In <a href="https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">App registrations</a>, select New registration.</li>
-          <li>Choose accounts in any organizational directory and personal Microsoft accounts.</li>
-          <li>Add a Mobile and desktop redirect URI: <CommandLine command={status?.microsoft_redirect_uri || 'http://localhost:8089/callback/microsoft'} /></li>
-          <li>Add the delegated permission IMAP.AccessAsUser.All.</li>
-          <li>Turn on Allow public client flows, then copy the Application (client) ID from Overview.</li>
-        </ol>
-        <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
-      </Disclosure>
-    {:else if kind.id === 'imap'}
-      <Disclosure variant="plain" title="Which password?">
-        <p>Gmail, iCloud, Yahoo, and other providers with two-step sign-in need an app password from the provider's security settings.</p>
-        <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
-      </Disclosure>
-    {/if}
+  {#if stage === 'form' && kind.id !== 'gmail'}
+    <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
   {/if}
 </div>
 
@@ -221,9 +187,8 @@
   .forward { display: grid; gap: var(--space-tight); min-width: 0; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
-  p, ol { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
+  p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   p[role='alert'] { color: var(--status-error-ink); }
-  ol { display: grid; gap: var(--space-group); padding-left: var(--space-pane); margin-block: var(--space-group); }
   a { justify-self: start; color: var(--link-ink); font-size: var(--type-meta-size); line-height: var(--type-meta-line); text-decoration: none; }
   a:hover { text-decoration: underline; }
   @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }

@@ -26,7 +26,7 @@ func TestFindGmailSource(t *testing.T) {
 	tmpDir := t.TempDir()
 	s := testutil.NewSQLiteTestStoreAt(t, tmpDir+"/msgvault.db")
 
-	const email = "user@company.example"
+	const email = "user@company.com"
 
 	// No sources at all — should suggest add-account.
 	src, err := findGmailSource(s, email)
@@ -70,7 +70,7 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 			dbPath := filepath.Join(tmpDir, "msgvault.db")
 
 			s := testutil.NewSQLiteTestStoreAt(t, dbPath)
-			source, err := s.GetOrCreateSource("gmail", "user@acme.example")
+			source, err := s.GetOrCreateSource("gmail", "user@acme.com")
 			require.NoError(err, "create source")
 			require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{String: "acme", Valid: true}), "set oauth_app")
 			_ = s.Close()
@@ -83,7 +83,7 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 				"token_type":    "Bearer",
 				"client_id":     tc.clientID,
 			})
-			require.NoError(os.WriteFile(filepath.Join(tokensDir, "user@acme.example.json"), tokenData, 0600), "write token")
+			require.NoError(os.WriteFile(filepath.Join(tokensDir, "user@acme.com.json"), tokenData, 0600), "write token")
 
 			secretsPath := filepath.Join(tmpDir, "secret.json")
 			require.NoError(os.WriteFile(secretsPath, []byte(fakeClientSecrets), 0600), "write secrets")
@@ -102,7 +102,7 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 			}
 			logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-			ctx := gmailProfileContext(t, "user@acme.example")
+			ctx := gmailProfileContext(t, "user@acme.com")
 			ctx = testInvocationContext(ctx, cfg, invocationOptions{})
 
 			testCmd := &cobra.Command{
@@ -114,7 +114,7 @@ func TestAddAccount_InheritedBindingValidatesToken(t *testing.T) {
 			root := newTestRootCmd()
 			root.AddCommand(testCmd)
 			// No --oauth-app flag: binding inherited from DB
-			root.SetArgs([]string{"add-account", "user@acme.example"})
+			root.SetArgs([]string{"add-account", "user@acme.com"})
 
 			err = root.ExecuteContext(ctx)
 			if tc.wantError {
@@ -388,7 +388,7 @@ func TestAddAccount_NewRegistrationRejectsMismatchedToken(t *testing.T) {
 	})
 	require.NoError(err, "marshal token")
 	require.NoError(os.WriteFile(
-		filepath.Join(tokensDir, "new@acme.example.json"),
+		filepath.Join(tokensDir, "new@acme.com.json"),
 		tokenData, 0600,
 	), "write token")
 
@@ -434,7 +434,7 @@ func TestAddAccount_NewRegistrationRejectsMismatchedToken(t *testing.T) {
 	root.SetContext(testCtx)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
-		"add-account", "new@acme.example", "--oauth-app", "acme",
+		"add-account", "new@acme.com", "--oauth-app", "acme",
 	})
 
 	// Should fail: token exists but from wrong client, auth cancelled
@@ -589,7 +589,7 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
 
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	source, err := s.GetOrCreateSource("gmail", "user@acme.example")
+	source, err := s.GetOrCreateSource("gmail", "user@acme.com")
 	require.NoError(err, "create source")
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "old-app", Valid: true,
@@ -641,7 +641,7 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	root.SetContext(testCtx)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
-		"add-account", "user@acme.example",
+		"add-account", "user@acme.com",
 		"--force", "--oauth-app", "new-app",
 	})
 
@@ -653,7 +653,7 @@ func TestAddAccount_ForceRebindPreservesBindingOnFailure(t *testing.T) {
 	require.NoError(err, "reopen store")
 	defer func() { _ = s2.Close() }()
 
-	src, err := findGmailSource(s2, "user@acme.example")
+	src, err := findGmailSource(s2, "user@acme.com")
 	require.NoError(err, "find source")
 	require.NotNil(src, "source not found")
 	assert.True(t, src.OAuthApp.Valid && src.OAuthApp.String == "old-app",
@@ -672,7 +672,7 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 
 	// Set up DB with a source bound to "acme"
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	source, err := s.GetOrCreateSource("gmail", "user@acme.example")
+	source, err := s.GetOrCreateSource("gmail", "user@acme.com")
 	require.NoError(err, "create source")
 	require.NoError(s.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{
 		String: "acme", Valid: true,
@@ -716,7 +716,7 @@ func TestAddAccount_HeadlessExplicitEmptyOAuthApp(t *testing.T) {
 	root.SetContext(testCtx)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
-		"add-account", "user@acme.example",
+		"add-account", "user@acme.com",
 		"--headless", "--oauth-app", "",
 	})
 
@@ -1144,7 +1144,7 @@ func TestAddAccount_HeadlessServiceAccountReturnsActionableError(t *testing.T) {
 	root.SetContext(testCtx)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
-		"add-account", "user@company.example",
+		"add-account", "user@company.com",
 		"--headless", "--oauth-app", "workspace",
 	})
 
@@ -1201,7 +1201,7 @@ func TestAddAccount_ForceServiceAccountReturnsActionableError(t *testing.T) {
 	root.SetContext(testCtx)
 	root.AddCommand(testCmd)
 	root.SetArgs([]string{
-		"add-account", "user@company.example",
+		"add-account", "user@company.com",
 		"--force", "--oauth-app", "workspace",
 	})
 

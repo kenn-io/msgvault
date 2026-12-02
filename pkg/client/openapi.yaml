@@ -7593,12 +7593,8 @@ components:
       type: object
     MailSignInEvent:
       properties:
-        email:
-          type: string
         error:
           type: string
-        readonly:
-          type: boolean
         type:
           type: string
         url:
@@ -25188,6 +25184,12 @@ paths:
                 $ref: "#/components/schemas/MailSignInStatus"
           description: OK
         "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
           content:
             application/json:
               schema:
