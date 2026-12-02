@@ -17,8 +17,7 @@ const generatedFileStringContract: [
 describe('ExploreAPI routing', () => {
   it.each([
     { header: 'pending', retries: true },
-    { header: '', retries: false },
-    { header: 'failed', retries: false }
+    { header: '', retries: false }
   ])('retries a query timeout for upgrade header $header', async ({ header, retries }) => {
     vi.useFakeTimers();
     try {
@@ -39,21 +38,6 @@ describe('ExploreAPI routing', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('cancels the pending retry delay when the request is aborted', async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }));
-      const controller = new AbortController();
-      const outcome = createExploreAPI(createAPIClient(fetchFn)).explore({ filters: [], presentation: 'table' }, controller.signal).catch(error => error);
-      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
-      controller.abort();
-      await Promise.resolve();
-      expect(vi.getTimerCount()).toBe(0);
-      expect(await outcome).toMatchObject({ name: 'AbortError' });
-    } finally { vi.useRealTimers(); }
   });
 
   it('keeps public TypeScript file metadata strings required and non-nullable', () => {

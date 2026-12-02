@@ -2039,6 +2039,33 @@ describe('EverythingWorkspace', () => {
   });
 
 
+  it('rejects a cursor page whose committed cache revision changed', async () => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const body = await request.clone().json();
+      return Response.json(
+        body.cursor
+          ? exploreResponse({ rows: [entry(2)], total_count: 2, cache_revision: 'cache-2' })
+          : exploreResponse({ rows: [entry(1)], total_count: 2, next_cursor: 'page-2' })
+      );
+    });
+    const state = new ExploreState(window);
+    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
+    const grid = await screen.findByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    await screen.findByText('Synthetic subject 1');
+
+    grid.focus();
+    await fireEvent.keyDown(grid, { key: 'End' });
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/results changed/i);
+    expect(screen.queryByText('Synthetic subject 2')).toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    rendered.unmount();
+    state.destroy();
+  });
+
+
   it('stops End cursor draining after a network error without automatic retry', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const fetchFn = vi.fn<typeof fetch>(async (input) => {

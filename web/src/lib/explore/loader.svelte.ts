@@ -43,6 +43,7 @@ export interface ExploreLoaderCallbacks {
 
 const REPEATED_CURSOR_NOTICE = 'Pagination stopped because the server repeated a cursor without progress.';
 const NO_PROGRESS_NOTICE = 'Pagination stopped because the next page made no row progress.';
+const REVISION_CHANGED_NOTICE = 'Results changed while loading another page. Reload this view.';
 export const END_PAUSE_NOTICE =
   'End paused loading to keep the table responsive; press End again to continue or refine the filters.';
 const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
@@ -320,8 +321,7 @@ export class ExploreLoader {
         return { status: 'failed' };
       }
       if (!samePageAuthority(loaded.result, first)) {
-        this.retry();
-        return { status: 'stale' };
+        return this.failPaging(REVISION_CHANGED_NOTICE);
       }
       this.seenCursors.add(cursor);
       const followingCursor = loaded.result.nextCursor;
@@ -351,8 +351,7 @@ export class ExploreLoader {
       if (generation !== this.requestGeneration) return { status: 'stale' };
       if (cause instanceof DOMException && cause.name === 'AbortError') return { status: 'aborted' };
       if (cause instanceof ExploreAPIError && cause.status === 409 && cause.code === 'archive_revision_changed') {
-        this.retry();
-        return { status: 'stale' };
+        return this.failPaging(REVISION_CHANGED_NOTICE);
       }
       this.failPage(cause instanceof Error ? cause.message : 'Could not load more Messages results.');
       return { status: 'failed' };

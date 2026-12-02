@@ -451,7 +451,13 @@ describe('ExploreLoader', () => {
     const rows = () => grouped ? loader.groupRows : loader.rows;
     await vi.waitFor(() => expect(rows()).toHaveLength(1));
 
-    expect((await loader.loadMore()).status).toBe('stale');
+    expect((await loader.loadMore()).status).toBe('failed');
+    expect(rows().map(row => row.key)).toEqual([grouped ? '1' : 'message:1']);
+    expect(loader.pageError).toContain('Reload this view.');
+    expect(loader.error).toBe('');
+    expect(loader.nextCursor).toBeUndefined();
+
+    loader.retry();
     flushSync();
     await vi.waitFor(() => expect(rows().map(row => row.key)).toEqual([grouped ? '2' : 'message:2']));
     expect(cursors).toEqual([undefined, 'old-cursor', undefined]);
@@ -459,16 +465,14 @@ describe('ExploreLoader', () => {
     expect(loader.pageError).toBe('');
   });
 
-  it('restarts when a successful page has a different authority', async () => {
+  it('keeps a terminal authority-change failure inline while dropping the cursor', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let initialLoads = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input as Request;
       if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
       const body = await request.clone().json() as { cursor?: string };
       if (!body.cursor) {
-        initialLoads += 1;
-        return Response.json(exploreResponse({ rows: [entry(initialLoads)], total_count: 2, next_cursor: 'cursor-1', cache_revision: initialLoads === 1 ? 'cache-1' : 'cache-2' }));
+        return Response.json(exploreResponse({ rows: [entry(1)], total_count: 2, next_cursor: 'cursor-1' }));
       }
       return Response.json(exploreResponse({
         rows: [entry(2)], total_count: 2, cache_revision: 'cache-2'
@@ -480,11 +484,11 @@ describe('ExploreLoader', () => {
 
     const outcome = await loader.loadMore();
 
-    expect(outcome.status).toBe('stale');
-    flushSync();
-    await vi.waitFor(() => expect(loader.rows.map(row => row.key)).toEqual(['message:2']));
-    expect(loader.pageError).toBe('');
+    expect(outcome.status).toBe('failed');
+    expect(loader.rows).toHaveLength(1);
+    expect(loader.pageError).toContain('Reload this view.');
     expect(loader.error).toBe('');
+    expect(loader.nextCursor).toBeUndefined();
 
     cleanup();
     state.destroy();

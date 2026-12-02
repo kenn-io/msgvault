@@ -777,11 +777,10 @@ func TestHealthEndpoint(t *testing.T) {
 func TestArchiveUpgradeHeader(t *testing.T) {
 	srv := NewServer(&config.Config{}, nil, newMockScheduler(), testLogger())
 	for _, tc := range []struct {
-		pending, failed bool
-		want            string
-	}{{true, false, "pending"}, {true, true, "failed"}, {false, false, ""}} {
+		pending bool
+		want    string
+	}{{true, "pending"}, {false, ""}} {
 		srv.archiveUpgradePendingFunc = func() bool { return tc.pending }
-		srv.archiveUpgradeFailedFunc = func() bool { return tc.failed }
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
 		assert.Equal(t, tc.want, w.Header().Get("X-Msgvault-Archive-Upgrade"))

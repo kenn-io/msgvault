@@ -1029,7 +1029,7 @@ func TestArchiveUpgradeObserver(t *testing.T) {
 	for _, tc := range []struct {
 		name, header string
 		want         int
-	}{{"pending", "pending", 1}, {"failed", "failed", 1}, {"absent", "", 0}, {"other", "other", 0}} {
+	}{{"pending", "pending", 1}, {"absent", "", 0}, {"other", "other", 0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var observed, notified int
 			ctx := WithArchiveUpgradeObserver(t.Context(), func() { observed++ })

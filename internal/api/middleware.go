@@ -60,7 +60,7 @@ func defaultCORSAllowedHeaders() []string {
 // the primary resource concurrency token; X-New-Person-ETag carries the second
 // token created by a person split.
 const (
-	corsExposedHeaders  = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", X-Msgvault-Archive-Upgrade"
+	corsExposedHeaders  = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName
 	etagHeaderName      = "ETag"
 	ifMatchHeaderName   = "If-Match"
 	headerParamLocation = "header"
