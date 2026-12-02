@@ -67,11 +67,17 @@ func runImportDiscordPackage(cmd *cobra.Command, directory string, noDefaultIden
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Skipped %s: %d\n", label, summary.SkipReasons[reason])
 	}
+	for _, channelErr := range summary.ChannelErrors {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Failed channel %s\n", channelErr)
+	}
 	migrationErr := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, noDefaultIdentity, state)
 	var cacheErr error
 	if summary.SourceID != 0 {
 		// Cache already committed snapshots even after cancellation or partial failure.
 		cacheErr = rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
+	}
+	if len(summary.ChannelErrors) > 0 {
+		importErr = errors.Join(importErr, fmt.Errorf("import completed with %d errors", len(summary.ChannelErrors)))
 	}
 	return errors.Join(importErr, migrationErr, cacheErr)
 }
