@@ -140,5 +140,71 @@ func TestEditMailAccountSync(t *testing.T) {
 		assert.Equal(t, []string{"Old"}, loaded.Sync.IMAPSkipFolders["other"])
 		assert.Contains(t, string(written.Content), "# keep")
 	})
+	t.Run("source identity", func(t *testing.T) {
+		for _, sourceType := range []string{"gmail", "imap"} {
+			t.Run(sourceType, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.toml")
+				input := "[[accounts]]\nemail = \"Reader\"\nsource_type = \"" + sourceType + "\"\nsource = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\nsource_type = \"teams\"\nsource = \"reader@example.test\"\nschedule = \"0 4 * * *\"\nenabled = true\n"
+				require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+				snapshot, err := ReadConfigFile(path)
+				require.NoError(t, err)
+				update := MailAccountSync{Schedule: "0 2 * * *", Enabled: false}
+				if sourceType == "imap" {
+					folders := []string{"Junk"}
+					update.SkipFolders = &folders
+				}
+				written, err := EditMailAccountSync(path, snapshot.ETag, sourceType, "reader@example.test", update)
+				require.NoError(t, err)
+				loaded, err := LoadConfigFile(written, "")
+				require.NoError(t, err)
+				require.Len(t, loaded.Accounts, 2)
+				assert.Equal(t, "Reader", loaded.Accounts[0].Email)
+				assert.False(t, loaded.Accounts[0].Enabled)
+				assert.True(t, loaded.Accounts[1].Enabled)
+				assert.Equal(t, "0 4 * * *", loaded.Accounts[1].Schedule)
+				if sourceType == "imap" {
+					assert.Equal(t, []string{"Junk"}, loaded.Sync.IMAPSkipFolders["reader@example.test"])
+				}
+			})
+		}
+	})
+	t.Run("new Gmail schedule", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte("# keep\n"), 0600))
+		snapshot, err := ReadConfigFile(path)
+		require.NoError(t, err)
+		skip := true
+		written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{Schedule: "0 3 * * *", Enabled: true, SkipSpamTrash: &skip})
+		require.NoError(t, err)
+		loaded, err := LoadConfigFile(written, "")
+		require.NoError(t, err)
+		require.Len(t, loaded.Accounts, 1)
+		assert.Equal(t, "reader@example.test", loaded.Accounts[0].Email)
+		assert.Equal(t, "gmail", loaded.Accounts[0].SourceType)
+		assert.Equal(t, "reader@example.test", loaded.Accounts[0].Source)
+		assert.Equal(t, "0 3 * * *", loaded.Accounts[0].Schedule)
+		assert.True(t, loaded.Accounts[0].GmailSkipSpamTrash)
+	})
+	t.Run("duplicate schedules", func(t *testing.T) {
+		for _, initial := range []string{
+			"[[accounts]]\nemail = \"Reader\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n",
+			"accounts = [{ email = \"Reader\", source_type = \"gmail\", source = \"reader@example.test\", schedule = \"0 2 * * *\", enabled = true }, { email = \"Reader\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = true }]\n",
+		} {
+			t.Run(initial[:8], func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(initial), 0600))
+				snapshot, err := ReadConfigFile(path)
+				require.NoError(t, err)
+				written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{Schedule: "0 2 * * *", Enabled: false})
+				require.NoError(t, err)
+				loaded, err := LoadConfigFile(written, "")
+				require.NoError(t, err)
+				require.Len(t, loaded.Accounts, 2)
+				assert.False(t, loaded.Accounts[0].Enabled)
+				assert.False(t, loaded.Accounts[1].Enabled)
+				assert.True(t, loaded.Accounts[1].GmailSkipSpamTrash)
+			})
+		}
+	})
 
 }
