@@ -748,3 +748,56 @@ func TestParseOPML(t *testing.T) {
 	_, err = ParseOPML(strings.NewReader(`<opml><body><outline text="empty"/></body></opml>`))
 	require.ErrorIs(t, err, ErrNoFeedsInOPML)
 }
+
+func TestSyncArchivesLinkOnlyItems(t *testing.T) {
+	const link = "https://example.org/post"
+	feed := `<?xml version="1.0"?><rss version="2.0"><channel><title>Example Notes</title><link>https://example.org/</link><description>Notes</description><item><link>` + link + `</link><pubDate>Fri, 06 Nov 2026 09:30:00 -0500</pubDate></item></channel></rss>`
+	st := testutil.NewTestStore(t)
+	server := newFeedServer(t, map[string]string{"/feed": feed})
+	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+	require.NoError(t, err)
+	syncer := newTestSyncer(st, time.Now())
+	summary, err := syncer.Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	require.Len(t, summary.Feeds, 1)
+	assert.Equal(t, 1, summary.Feeds[0].Added)
+	assert.Zero(t, summary.Feeds[0].Skipped)
+	latest, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), latest.MessagesAdded)
+	assert.Zero(t, latest.ErrorsCount)
+	items := archivedItems(t, st)
+	require.Len(t, items, 1)
+	item := items[link]
+	assert.Equal(t, link, item.Subject)
+	assert.Equal(t, link, item.Body)
+	assert.True(t, item.SentAt.Equal(time.Date(2026, time.November, 6, 14, 30, 0, 0, time.UTC)))
+	if st.FTS5Available() {
+		ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), search.Parse(link), 10)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{item.ID}, ids)
+	}
+	for _, options := range []SyncOptions{{}, {Full: true}} {
+		summary, err = syncer.Sync(t.Context(), options)
+		require.NoError(t, err)
+		assert.Zero(t, summary.Added())
+	}
+	assert.Len(t, archivedItems(t, st), 1)
+}
+
+func TestSyncSkipsItemsWithUnusableLinks(t *testing.T) {
+	for name, link := range map[string]string{"ftp": "ftp://example.org/post", "too long": "https://example.org/" + strings.Repeat("a", 4096)} {
+		t.Run(name, func(t *testing.T) {
+			feed := `<?xml version="1.0"?><rss version="2.0"><channel><title>Example Notes</title><link>https://example.org/</link><description>Notes</description><item><link>` + link + `</link></item></channel></rss>`
+			st := testutil.NewTestStore(t)
+			server := newFeedServer(t, map[string]string{"/feed": feed})
+			_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+			require.NoError(t, err)
+			summary, err := newTestSyncer(st, time.Now()).Sync(t.Context(), SyncOptions{})
+			require.NoError(t, err)
+			require.Len(t, summary.Feeds, 1)
+			assert.Equal(t, 1, summary.Feeds[0].Skipped)
+			assert.Empty(t, archivedItems(t, st))
+		})
+	}
+}
