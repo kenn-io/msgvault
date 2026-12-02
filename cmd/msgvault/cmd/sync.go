@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -365,6 +366,7 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:        %d\n", summary.Errors)
 	}
+	printSetAside(summary)
 
 	elapsed := time.Since(startTime)
 	logger.Info("incremental sync completed",
@@ -374,6 +376,12 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 	)
 
 	return nil
+}
+
+func printSetAside(summary *gmail.SyncSummary) {
+	for _, id := range slices.Sorted(maps.Keys(summary.SetAside)) {
+		fmt.Printf("  %s: %s\n", id, summary.SetAside[id])
+	}
 }
 
 func init() {

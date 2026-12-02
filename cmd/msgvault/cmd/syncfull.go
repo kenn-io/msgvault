@@ -757,6 +757,7 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:        %d\n", summary.Errors)
 	}
+	printSetAside(summary)
 	if summary.WasResumed {
 		fmt.Printf("  (Resumed from checkpoint)\n")
 	}

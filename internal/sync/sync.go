@@ -107,8 +107,8 @@ type Syncer struct {
 	acquisitionSyncID        int64
 	pendingAcquisitions      map[string]struct{}
 	pendingAttachmentRepairs map[string]materializationWork
-	acquisitionSourceID      int64
 	setAsideIDs              map[string]struct{}
+	setAsideSummary          map[string]string
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -1388,7 +1388,12 @@ func (s *Syncer) runWithSyncExecution(
 	if src != nil {
 		rederive.Heal(ctx, s.logger, s.store, src)
 	}
-	return run(execution)
+	s.setAsideSummary = make(map[string]string)
+	summary, err = run(execution)
+	if summary != nil {
+		summary.SetAside = s.setAsideSummary
+	}
+	return summary, err
 }
 
 // RecoverExpiredHistory rebuilds the archive from a complete Gmail listing,

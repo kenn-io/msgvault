@@ -156,7 +156,6 @@ func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64
 		return nil, fmt.Errorf("list unresolved acquisition errors: %w", err)
 	}
 
-	s.acquisitionSourceID = sourceID
 	aside, err := s.store.ListSetAsideSyncItemIDs(ctx, sourceID)
 	if err != nil {
 		return nil, err
@@ -231,6 +230,7 @@ func (s *Syncer) settleAcquisition(messageID string) error {
 		}
 		delete(s.pendingAcquisitions, messageID)
 		delete(s.pendingAttachmentRepairs, messageID)
+		delete(s.setAsideSummary, messageID)
 	}
 	return nil
 }
@@ -282,19 +282,25 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 		return nil
 	}
 	if phase == syncItemPhaseFetch && kind == syncItemKindFetchError && gmail.IsRefusal(acquisitionErr) {
-		count, err := s.store.RecentFetchRefusals(ctx, s.acquisitionSourceID, sourceMessageID, acquisitionErr.Error(), gmailFetchAttemptLimit-1)
+		count, err := s.store.RecentFetchRefusals(ctx, syncID, sourceMessageID, acquisitionErr.Error(), gmailFetchAttemptLimit-1)
 		if err != nil {
 			return fmt.Errorf("%w: count fetch refusals: %w", errAcquisitionFailureRecord, err)
 		}
 		kind = syncItemKindFetchRefused
 		if count >= gmailFetchAttemptLimit-1 {
 			kind = syncItemKindSetAside
+			if s.setAsideIDs == nil {
+				s.setAsideIDs = make(map[string]struct{})
+			}
 			s.setAsideIDs[sourceMessageID] = struct{}{}
 			acquisitionErr = fmt.Errorf("set aside after %d refusals: %w", gmailFetchAttemptLimit, acquisitionErr)
 		}
 	}
 	if err := s.writeSyncItem(syncID, sourceMessageID, phase, store.SyncRunItemStatusError, kind, acquisitionErr); err != nil {
 		return fmt.Errorf("%w for Gmail message %q (%s): %w", errAcquisitionFailureRecord, sourceMessageID, phase, err)
+	}
+	if kind == syncItemKindSetAside && s.setAsideSummary != nil {
+		s.setAsideSummary[sourceMessageID] = acquisitionErr.Error()
 	}
 	return nil
 }

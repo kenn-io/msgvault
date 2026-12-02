@@ -29,6 +29,7 @@ type SyncSummary struct {
 	MessagesSkipped  int64
 	BytesDownloaded  int64
 	Errors           int64
+	SetAside         map[string]string
 	FinalHistoryID   uint64
 	WasResumed       bool
 	ResumedFromToken string
