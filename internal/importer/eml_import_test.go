@@ -438,6 +438,12 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				assert.False(t, recovered.WasResumed)
 				assert.False(t, recovered.HardErrors)
 				assert.Equal(t, int64(1), recovered.MessagesAdded)
+				var before, after int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sync_run_items").Scan(&before))
+				_, err = importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sync_run_items").Scan(&after))
+				assert.Equal(t, before, after)
 			})
 		}
 	}

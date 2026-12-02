@@ -58,6 +58,7 @@ func TestFlags(t *testing.T) {
 	}{
 		{"new/one", []string{"UNREAD"}},
 		{"cur/one:2,S", nil},
+		{"cur/one:2,F:2,S", nil},
 		{"cur/one:2,DFPRST", []string{"DRAFT", "STARRED", "PASSED", "REPLIED", "TRASH"}},
 		{"cur/one:2,FX", []string{"UNREAD", "STARRED"}},
 	} {

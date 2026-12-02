@@ -91,13 +91,14 @@ func TestImportDirectoryCommandShowsFailures(t *testing.T) {
 	for i := range 12 {
 		failures = append(failures, fmt.Sprintf("/mail/%d: failed", i))
 	}
+	controlFailure := "/mail/one\x1b[2J\nfile: failed"
 	for _, tc := range []struct {
 		name      string
 		failures  []string
 		importErr error
 		wantErr   string
 	}{
-		{"hard errors", failures, nil, "import completed with 12 errors"},
+		{"hard errors", append(append([]string(nil), failures...), controlFailure), nil, "import completed with 13 errors"},
 		{"canceled", failures, context.Canceled, "context canceled"},
 		{"empty", nil, nil, ""},
 	} {
@@ -125,18 +126,17 @@ func TestImportDirectoryCommandShowsFailures(t *testing.T) {
 			} else {
 				assert.Contains(t, output.String(), "Not imported:")
 				for _, failure := range tc.failures {
-					assert.Contains(t, output.String(), failure)
+					if failure == controlFailure {
+						assert.Contains(t, output.String(), "/mail/one file: failed")
+						assert.NotContains(t, output.String(), "\x1b")
+						assert.NotContains(t, output.String(), "\nfile")
+					} else {
+						assert.Contains(t, output.String(), failure)
+					}
 				}
 			}
 		})
 	}
-}
-
-func TestImportDirectoryFailureOutputEscapesControls(t *testing.T) {
-	var output bytes.Buffer
-	printDirectoryFailures(&output, []string{"/mail/one\x1b[2J\nfile: failed"})
-	assert.NotContains(t, output.String(), "\x1b")
-	assert.NotContains(t, output.String(), "\nfile")
 }
 
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {
