@@ -42,7 +42,7 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 			if i == 5 {
 				assert.Equal(t, "set_aside", items[0].ErrorKind)
 			} else {
-				assert.Equal(t, "fetch_error", items[0].ErrorKind)
+				assert.Equal(t, "fetch_refused", items[0].ErrorKind)
 			}
 		} else {
 			assert.Zero(t, summary.Errors)
@@ -50,6 +50,12 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 		env.SetHistory(1001)
 	}
 	assert.Len(t, env.Mock.GetMessageCalls, 5)
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "set_aside", items[0].ErrorKind)
 }
 
 func TestGmailRefusalTemporaryFailuresKeepRetrying(t *testing.T) {
@@ -60,6 +66,8 @@ func TestGmailRefusalTemporaryFailuresKeepRetrying(t *testing.T) {
 		{"unauthorized", &gmail.StatusError{StatusCode: 401}},
 		{"scope", fmt.Errorf("insufficient authentication scopes: %w", &gmail.StatusError{StatusCode: 403})},
 		{"server", &gmail.StatusError{StatusCode: 503}},
+		{"throttled", &gmail.StatusError{StatusCode: 429}},
+		{"quota", fmt.Errorf("%w: %s", &gmail.StatusError{StatusCode: 403}, `{"error":{"errors":[{"reason":"dailyLimitExceeded"}]}}`)},
 		{"network", errors.New("network failure")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,7 +119,7 @@ func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {
 	env.SetOptions(t, func(opts *Options) { opts.GmailSkipSpamTrash = true })
 	env.Mock.AddMessage("healthy", testMIME(), []string{"INBOX"})
 	for i := uint64(1002); i < 1005; i++ {
-		env.SetHistory(i, historyAdded("refused"), historyLabelAdded("refused", "INBOX"), historyLabelRemoved("refused", "SPAM"), historyAdded("healthy"))
+		env.SetHistory(i, historyLabelAdded("refused", "INBOX"), historyAdded("healthy"))
 		summary := runIncrementalSync(t, env)
 		assert.Zero(t, summary.Errors)
 		if i == 1002 {
@@ -141,18 +149,6 @@ func TestSetAsideHistoryRecoveryResolvesAbsent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "present", items[0].SourceMessageID)
-}
-
-func TestGmailRefusalChangingErrorsKeepRetrying(t *testing.T) {
-	env := newTestEnv(t)
-	env.CreateSourceWithHistory(t, "1000")
-	env.SetHistory(1001, historyAdded("message"))
-	for i := range 8 {
-		env.Mock.GetMessageError["message"] = fmt.Errorf("refusal %d: %w", i, &gmail.StatusError{StatusCode: 403})
-		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
-		env.SetHistory(1001)
-	}
-	assert.Len(t, env.Mock.GetMessageCalls, 8)
 }
 
 func TestBatchFetchErrorsDoNotSetAside(t *testing.T) {
@@ -206,18 +202,34 @@ func TestGmailRefusalReasonIgnoresJSONEncoding(t *testing.T) {
 	assert.Len(t, env.Mock.GetMessageCalls, 10)
 }
 
-func TestSetAsideDoesNotAppearInLaterRunErrors(t *testing.T) {
+func TestSetAsideLabelEventDuringFifthRefusal(t *testing.T) {
 	env := newTestEnv(t)
-	seedSetAside(t, env, "refused")
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["message"] = &gmail.StatusError{StatusCode: 403}
+	env.SetHistory(1001, historyAdded("message"))
+	for range 4 {
+		runIncrementalSync(t, env)
+		env.SetHistory(1001)
+	}
+	env.SetHistory(1002, historyLabelAdded("message", "STARRED"))
 	summary := runIncrementalSync(t, env)
-	assert.Zero(t, summary.Errors)
+	assert.Equal(t, int64(1), summary.Errors)
+	assert.Len(t, env.Mock.GetMessageCalls, 5)
+}
+
+func TestGmailRefusalAfterScopeErrors(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["message"] = fmt.Errorf("insufficient authentication scopes: %w", &gmail.StatusError{StatusCode: 403})
+	env.SetHistory(1001, historyAdded("message"))
+	for range 4 {
+		runIncrementalSync(t, env)
+		env.SetHistory(1001)
+	}
+	env.Mock.GetMessageError["message"] = &gmail.StatusError{StatusCode: 403}
+	summary := runIncrementalSync(t, env)
 	items, err := env.Store.ListSyncRunItems(summary.SyncRunID, "error", 10)
 	require.NoError(t, err)
-	assert.Empty(t, items)
-	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
-	require.NoError(t, err)
-	unresolved, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
-	require.NoError(t, err)
-	require.Len(t, unresolved, 1)
-	assert.Equal(t, "set_aside", unresolved[0].ErrorKind)
+	require.Len(t, items, 1)
+	assert.Equal(t, "fetch_refused", items[0].ErrorKind)
 }

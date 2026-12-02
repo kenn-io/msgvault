@@ -644,6 +644,33 @@ func classifyDraftWrite(err error) error {
 	return &DraftWriteError{State: DraftStateRejected, Code: "provider_rejected", Err: err}
 }
 
+// IsRefusal reports a message-specific client error that is unlikely to clear on retry.
+func IsRefusal(err error) bool {
+	status, ok := errors.AsType[*StatusError](err)
+	if !ok || status.StatusCode < 400 || status.StatusCode >= 500 || status.StatusCode == http.StatusUnauthorized || status.StatusCode == http.StatusTooManyRequests || IsInsufficientScopeError(err.Error()) {
+		return false
+	}
+	message := err.Error()
+	if start := strings.IndexByte(message, '{'); start >= 0 {
+		var body struct {
+			Error struct {
+				Errors []struct {
+					Reason string `json:"reason"`
+				} `json:"errors"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(message[start:]), &body) == nil {
+			for _, item := range body.Error.Errors {
+				switch strings.ToLower(item.Reason) {
+				case "dailylimitexceeded", "ratelimitexceeded", "userratelimitexceeded", "quotaexceeded":
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // IsInsufficientScopeError reports the provider messages Gmail uses when an
 // OAuth grant does not contain the required scope.
 func IsInsufficientScopeError(message string) bool {

@@ -221,7 +221,7 @@ func TestAttachmentPersistenceOfflineReplay(t *testing.T) {
 				runID, err := e.Store.StartSync(source.ID, "incremental")
 				require.NoError(err)
 				service.setAcquisitionReplay(runID, []string{"offline-attachment"})
-				require.NoError(service.recordAcquisitionFailure(runID, "offline-attachment", syncItemPhaseIngest, syncItemKindIngestError, errAttachmentMaterialization))
+				require.NoError(service.recordAcquisitionFailure(t.Context(), runID, "offline-attachment", syncItemPhaseIngest, syncItemKindIngestError, errAttachmentMaterialization))
 				_, err = service.replayAcquisitionFailures(t.Context(), runID, source.ID,
 					[]string{"offline-attachment"}, nil, &store.Checkpoint{}, &gmail.SyncSummary{})
 				require.NoError(err)

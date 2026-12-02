@@ -60,7 +60,7 @@ func (e *committedMessageError) Unwrap() error { return e.err }
 // ingestErr for logging or propagation. A post-commit identity survives even a
 // rejected debt write, but that write must succeed before acquired can be true.
 // Provider exceptions, stop conditions and message counters belong to callers.
-func (s *Syncer) recordIngestOutcome(syncID int64, sourceMessageID string, ingestErr error, checkpoint *store.Checkpoint) (committedID int64, acquired bool, recordErr error) {
+func (s *Syncer) recordIngestOutcome(ctx context.Context, syncID int64, sourceMessageID string, ingestErr error, checkpoint *store.Checkpoint) (committedID int64, acquired bool, recordErr error) {
 	if ingestErr == nil {
 		return 0, true, nil
 	}
@@ -68,7 +68,7 @@ func (s *Syncer) recordIngestOutcome(syncID int64, sourceMessageID string, inges
 	if acquired {
 		committedID = committed.messageID
 	}
-	if err := s.recordAcquisitionFailure(syncID, sourceMessageID, syncItemPhaseIngest, syncItemKindIngestError, ingestErr); err != nil {
+	if err := s.recordAcquisitionFailure(ctx, syncID, sourceMessageID, syncItemPhaseIngest, syncItemKindIngestError, ingestErr); err != nil {
 		return committedID, false, err
 	}
 	checkpoint.ErrorsCount++
@@ -168,7 +168,7 @@ func (s *Syncer) replayLocalMaterialization(ctx context.Context, syncID, sourceI
 			if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) {
 				return nil, err
 			}
-			if recErr := s.recordAcquisitionFailure(syncID, id, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
+			if recErr := s.recordAcquisitionFailure(ctx, syncID, id, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
 				return nil, recErr
 			}
 			checkpoint.ErrorsCount++
