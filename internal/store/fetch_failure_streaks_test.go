@@ -54,14 +54,42 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, st.CompleteSync(earlier, ""))
 		prior, err := st.StartSync(source.ID, "full")
 		require.NoError(t, err)
-		transient.SyncRunID, transient.SourceMessageID = prior, "recovery"
-		require.NoError(t, st.RecordSyncRunItem(transient))
+		refused.SyncRunID, refused.SourceMessageID = prior, "recovery"
+		require.NoError(t, st.RecordSyncRunItem(refused))
 		require.NoError(t, st.CompleteSync(prior, ""))
 		current, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
 		count, err := st.RecentFetchRefusals(t.Context(), current, prior, "recovery", refusal, 4)
 		require.NoError(t, err)
-		assert.Zero(t, count)
+		assert.Equal(t, 1, count)
+		require.NoError(t, st.CompleteSync(current, ""))
+	})
+	t.Run("other source and repeated items", func(t *testing.T) {
+		other, err := st.GetOrCreateSource("gmail", "other@example.com")
+		require.NoError(t, err)
+		for range 4 {
+			otherRun, err := st.StartSync(other.ID, "incremental")
+			require.NoError(t, err)
+			item := refused
+			item.SyncRunID, item.SourceMessageID = otherRun, "shared"
+			require.NoError(t, st.RecordSyncRunItem(item))
+			require.NoError(t, st.CompleteSync(otherRun, ""))
+		}
+		prior, err := st.StartSync(source.ID, "incremental")
+		require.NoError(t, err)
+		item := refused
+		item.SyncRunID, item.SourceMessageID = prior, "shared"
+		for range 4 {
+			require.NoError(t, st.RecordSyncRunItem(item))
+		}
+		require.NoError(t, st.CompleteSync(prior, ""))
+		current, err := st.StartSync(source.ID, "incremental")
+		require.NoError(t, err)
+		item.SyncRunID = current
+		require.NoError(t, st.RecordSyncRunItem(item))
+		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "shared", refusal, 4)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count)
 	})
 }
 

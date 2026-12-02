@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gmail"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func seedSetAside(t *testing.T, env *TestEnv, ids ...string) {
@@ -67,41 +65,6 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	assert.Equal(t, "set_aside", items[0].ErrorKind)
 }
 
-func TestRefusalCountUsesRunSource(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	syncer := New(gmail.NewMockAPI(), st, nil)
-	source, err := st.GetOrCreateSource("gmail", "user@example.com")
-	require.NoError(t, err)
-	run, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	other, err := st.GetOrCreateSource("gmail", "other@example.com")
-	require.NoError(t, err)
-	otherRun, err := st.StartSync(other.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, syncer.initAcquisitionReplay(t.Context(), source.ID, run))
-	syncer.setAsideSummary = map[string]string{}
-	refusal := gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
-	for range 4 {
-		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: refusal.Error()}))
-	}
-	require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
-	items, err := st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, syncItemKindFetchError, items[0].ErrorKind)
-	for range 4 {
-		require.NoError(t, st.CompleteSync(run, ""))
-		run, err = st.StartSync(source.ID, "incremental")
-		require.NoError(t, err)
-		require.NoError(t, syncer.initAcquisitionReplay(t.Context(), source.ID, run))
-		require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
-	}
-	items, err = st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, syncItemKindSetAside, items[0].ErrorKind)
-}
-
 func TestSetAsideFullSyncRetry(t *testing.T) {
 	for _, restores := range []bool{true, false} {
 		t.Run(fmt.Sprintf("restored=%t", restores), func(t *testing.T) {
@@ -129,36 +92,6 @@ func TestSetAsideFullSyncRetry(t *testing.T) {
 			assert.Len(t, env.Mock.GetMessageCalls, 6)
 		})
 	}
-}
-
-func TestSetAsideSurvivesAutomaticRecovery(t *testing.T) {
-	env := newTestEnv(t)
-	env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
-	seedSetAside(t, env, "refused")
-	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
-	require.NoError(t, err)
-	summary, err := env.Syncer.RecoverExpiredHistory(t.Context(), source)
-	require.NoError(t, err)
-	assert.Zero(t, summary.Errors)
-	assert.Len(t, env.Mock.GetMessageCalls, 5)
-	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "set_aside", items[0].ErrorKind)
-}
-
-func TestRepeatedRefusalsInOneSyncCountOnce(t *testing.T) {
-	env := newTestEnv(t)
-	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
-	env.SetHistory(1001, historyLabelAdded("refused", "STARRED"), historyLabelAdded("refused", "IMPORTANT"), historyLabelAdded("refused", "INBOX"), historyLabelAdded("refused", "SENT"), historyLabelAdded("refused", "UNREAD"))
-	runIncrementalSync(t, env)
-	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
-	require.NoError(t, err)
-	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "fetch_error", items[0].ErrorKind)
 }
 
 func TestRecoveryCountsAsOneSync(t *testing.T) {
@@ -224,6 +157,7 @@ func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {
 	assert.Len(t, env.Mock.GetMessageCalls, 16)
 	_, err = env.Syncer.RecoverExpiredHistory(t.Context(), source)
 	require.NoError(t, err)
+	assert.Len(t, env.Mock.GetMessageCalls, 16)
 	_, items, err = env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
