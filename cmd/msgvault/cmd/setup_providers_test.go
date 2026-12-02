@@ -1789,9 +1789,8 @@ training_posture = "no training"
 	assert.Equal(t, content, f.readConfig(t))
 	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
 	assert.Empty(t, steps.calls)
-	for _, flags := range [][]string{nil, {"--retention-posture", "30 days"}, {"--training-posture", "allowed"}} {
-		args := append(flags, "--yes")
-		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, args...)...)
+	for _, flags := range [][]string{{"--yes"}, {"--retention-posture", "30 days", "--yes"}, {"--training-posture", "allowed", "--yes"}} {
+		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flags...)...)
 		require.ErrorContains(t, err, "--retention-posture")
 	}
 	stdout, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
