@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -8,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func seedSetAside(t *testing.T, env *TestEnv, ids ...string) {
@@ -44,6 +47,9 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 			require.Len(t, items, 1)
 			if i == 5 {
 				assert.Equal(t, "set_aside", items[0].ErrorKind)
+				encoded, err := json.Marshal(summary)
+				require.NoError(t, err)
+				assert.Contains(t, string(encoded), "refused")
 			} else {
 				assert.Equal(t, "fetch_refused", items[0].ErrorKind)
 			}
@@ -101,6 +107,21 @@ func TestGmailAccountRestrictionRecovers(t *testing.T) {
 	assert.Len(t, env.Mock.GetMessageCalls, 6)
 }
 
+func TestGmailTransientFailureBreaksRefusalStreak(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.SetHistory(1001, historyAdded("message"))
+	for i := range 9 {
+		env.Mock.GetMessageError["message"] = fmt.Errorf("bad message: %w", &gmail.StatusError{StatusCode: 400})
+		if i == 4 {
+			env.Mock.GetMessageError["message"] = errors.New("network failure")
+		}
+		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
+		env.SetHistory(1001)
+	}
+	assert.Len(t, env.Mock.GetMessageCalls, 9)
+}
+
 func TestSetAsideAddedHistory(t *testing.T) {
 	env := newTestEnv(t)
 	seedSetAside(t, env, "refused")
@@ -112,6 +133,23 @@ func TestSetAsideAddedHistory(t *testing.T) {
 func TestAcquisitionFailureDescriptions(t *testing.T) {
 	assert.Equal(t, "message set aside", AcquisitionFailureDescription("set_aside"))
 	assert.Equal(t, "message download failed", AcquisitionFailureDescription("fetch_refused"))
+}
+
+func TestRefusalCountUsesRunSource(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	syncer := New(gmail.NewMockAPI(), st, nil)
+	source, err := st.GetOrCreateSource("gmail", "user@example.com")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "incremental")
+	require.NoError(t, err)
+	refusal := fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	for range 5 {
+		require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
+	}
+	items, err := st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, syncItemKindSetAside, items[0].ErrorKind)
 }
 
 func TestSetAsideFullSyncRetry(t *testing.T) {

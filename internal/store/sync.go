@@ -1182,9 +1182,9 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 }
 
 // RecentFetchRefusals counts consecutive refusal outcomes for a message.
-func (s *Store) RecentFetchRefusals(ctx context.Context, sourceID int64, messageID, message string, limit int) (int, error) {
+func (s *Store) RecentFetchRefusals(ctx context.Context, syncID int64, messageID, message string, limit int) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.status, i.error_kind, i.error_message FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
- WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase IN ('fetch', 'ingest') ORDER BY i.id DESC LIMIT ?`, sourceID, messageID, limit)
+ WHERE r.source_id = (SELECT source_id FROM sync_runs WHERE id = ?) AND i.source_message_id = ? AND i.phase IN ('fetch', 'ingest') ORDER BY i.id DESC LIMIT ?`, syncID, messageID, limit)
 	if err != nil {
 		return 0, fmt.Errorf("list recent fetch refusals: %w", err)
 	}
