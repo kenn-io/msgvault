@@ -56,6 +56,13 @@ func itemMessage(
 		documentURL = feedURL
 	}
 	link := resolveURL(documentURL, item.Link)
+	if item.Link == "" {
+		for _, candidate := range item.Links {
+			if link = resolveURL(documentURL, candidate); link != "" {
+				break
+			}
+		}
+	}
 	sentAt := firstSeen
 	switch {
 	case item.PublishedParsed != nil:
