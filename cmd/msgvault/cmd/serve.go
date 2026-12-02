@@ -3250,6 +3250,10 @@ func (a *storeAPIAdapter) PendingAccountAttributionSourcesContext(ctx context.Co
 	return a.store.PendingAccountAttributionSourcesContext(ctx)
 }
 
+func (a *storeAPIAdapter) ConversationPolicyRevision(ctx context.Context) (int64, error) {
+	return a.store.ConversationPolicyRevision(ctx)
+}
+
 // AccountIdentityRevisionContext lets the API tell a catalog read from before
 // an identity change from a current one.
 func (a *storeAPIAdapter) AccountIdentityRevisionContext(ctx context.Context) (int64, error) {
