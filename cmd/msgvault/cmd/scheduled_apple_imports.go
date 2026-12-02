@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -53,8 +55,14 @@ func runScheduledWhatsAppApple(ctx context.Context, s *store.Store, src config.W
 	return nil
 }
 
+type imessageCursor struct {
+	FullReadDay string `json:"full_read_day"`
+	ROWID       int64  `json:"rowid"`
+}
+
 func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessageConfig) (retErr error) {
 	state := invocationFromContext(ctx)
+	today := time.Now().Format(time.DateOnly)
 	defer func() {
 		retErr = errors.Join(retErr, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), api.IMessageJobName))
 	}()
@@ -76,6 +84,12 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	if sources, err := s.ListSourcesContext(ctx, sourceTypeAppleMessages); err == nil {
 		existing = store.SelectImessageSource(sources)
 	}
+	if existing != nil && existing.SyncCursor.Valid {
+		var cursor imessageCursor
+		if json.Unmarshal([]byte(existing.SyncCursor.String), &cursor) == nil && cursor.FullReadDay == today && cursor.ROWID >= 0 {
+			opts = append(opts, imessage.WithAfterROWID(cursor.ROWID))
+		}
+	}
 	client, err := imessage.NewClient(ctx, path, opts...)
 	if err != nil {
 		err = fmt.Errorf("open iMessage database: %w", err)
@@ -90,7 +104,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
-	summary, err := importImessageRecorded(ctx, s, client, src.ID)
+	summary, err := importImessageRecorded(ctx, s, client, src.ID, today)
 	if attachmentImportOnly(err) {
 		state.logger.Warn("imessage attachment import warning", "error", err)
 	} else if err != nil {

@@ -27,6 +27,7 @@ const defaultPageSize = 500
 // directly into the msgvault store.
 type Client struct {
 	db                *sql.DB
+	afterROWID        int64
 	afterDate         time.Time // only import messages after this date
 	beforeDate        time.Time // only import messages before this date
 	limit             int       // max total messages to import (0 = unlimited)
@@ -44,6 +45,11 @@ type Client struct {
 
 // ClientOption configures a Client.
 type ClientOption func(*Client)
+
+// WithAfterROWID starts importing after the given message row.
+func WithAfterROWID(n int64) ClientOption {
+	return func(c *Client) { c.afterROWID = n }
+}
 
 // WithAfterDate filters to messages on or after this date.
 func WithAfterDate(t time.Time) ClientOption {
@@ -192,7 +198,7 @@ func (c *Client) Import(
 
 // ImportWithProgress reports cumulative progress after each page.
 func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (summary *ImportSummary, err error) {
-	summary = &ImportSummary{}
+	summary = &ImportSummary{LastROWID: c.afterROWID}
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -244,7 +250,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	emailCache := map[string]int64{} // email -> participantID
 	convCache := map[string]int64{}  // chatGUID -> conversationID
 	imported := 0
-	lastROWID := int64(0)
+	lastROWID := c.afterROWID
 	// Recompute counts even when cancellation stops the scan after messages were saved.
 	finalize := func(err error) error {
 		if statsErr := s.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
@@ -301,6 +307,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			}
 
 			lastROWID = msg.ROWID
+			summary.LastROWID = lastROWID
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
 				imessageLabelID, smsLabelID,
