@@ -99,10 +99,6 @@ func (s *TokenStore) Write(ctx context.Context, email string, data []byte) error
 	return s.replace(ctx, email, data, nil)
 }
 func (s *TokenStore) replace(ctx context.Context, email string, data []byte, expected *tokenSnapshot) error {
-	return s.replaceWith(ctx, email, data, expected, nil)
-}
-
-func (s *TokenStore) replaceWith(ctx context.Context, email string, data []byte, expected *tokenSnapshot, commit func(func() error) error) error {
 	return s.withLock(ctx, email, func() error {
 		if expected != nil {
 			current, err := s.Read(ctx, email)
@@ -114,22 +110,16 @@ func (s *TokenStore) replaceWith(ctx context.Context, email string, data []byte,
 				return ErrTokenChanged
 			}
 		}
-		write := func() error {
-			if s.commands.Enabled() {
-				if _, err := runSecretCommand(ctx, s.commands.WriteCommand, s.environment(email), data); err != nil {
-					return fmt.Errorf("write token: %w", err)
-				}
-				return nil
-			}
-			if err := fileutil.SecureReplaceFile(s.path(email), data, 0600); err != nil {
-				return fmt.Errorf("write token file: %w", err)
+		if s.commands.Enabled() {
+			if _, err := runSecretCommand(ctx, s.commands.WriteCommand, s.environment(email), data); err != nil {
+				return fmt.Errorf("write token: %w", err)
 			}
 			return nil
 		}
-		if commit != nil {
-			return commit(write)
+		if err := fileutil.SecureReplaceFile(s.path(email), data, 0600); err != nil {
+			return fmt.Errorf("write token file: %w", err)
 		}
-		return write()
+		return nil
 	})
 }
 

@@ -111,7 +111,6 @@ func (e *TokenMismatchError) Error() string {
 }
 
 type Manager struct {
-	tokenCommit    func(func() error) error
 	authURLHandler func(context.Context, string) error
 	clientID       string
 	tenantID       string
@@ -129,13 +128,6 @@ type Manager struct {
 	browserFlowFn func(ctx context.Context, email string, scopes []string) (*oauth2.Token, string, error)
 	// verifyIDTokenFn overrides verifyIDToken for testing (bypasses OIDC validation).
 	verifyIDTokenFn func(ctx context.Context, rawIDToken string) (*idTokenClaims, error)
-}
-
-// WithTokenCommit coordinates authorization's token write with its caller's settings change.
-func (m *Manager) WithTokenCommit(commit func(func() error) error) *Manager {
-	selected := *m
-	selected.tokenCommit = commit
-	return &selected
 }
 
 // WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
@@ -241,11 +233,7 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	if claims != nil {
 		tenantID = claims.TenantID
 	}
-	write := func() error { return m.saveToken(email, token, scopes, tenantID) }
-	if m.tokenCommit != nil {
-		return m.tokenCommit(write)
-	}
-	return write()
+	return m.saveToken(email, token, scopes, tenantID)
 }
 
 // signInHint explains a mismatch that came from the sign-in name, since that

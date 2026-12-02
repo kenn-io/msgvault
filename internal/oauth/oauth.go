@@ -273,7 +273,6 @@ func (e *TokenMismatchError) Error() string {
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
 	authURLHandler        func(context.Context, string) error
-	tokenCommit           func(func() error) error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
 	config                *oauth2.Config
@@ -294,13 +293,6 @@ type Manager struct {
 	// a real HTTP server and browser. When nil, the real browserFlow
 	// is used.
 	browserFlowFn func(ctx context.Context, email string, launchBrowser bool) (*oauth2.Token, error)
-}
-
-// WithTokenCommit coordinates authorization's token write with its caller's settings change.
-func (m *Manager) WithTokenCommit(commit func(func() error) error) *Manager {
-	selected := *m
-	selected.tokenCommit = commit
-	return &selected
 }
 
 // WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
@@ -1155,7 +1147,7 @@ func (m *Manager) saveTokenComparedContext(
 	if expected != nil {
 		snapshot = &tokenSnapshot{data: expected.snapshot, exists: expected.snapshotExists}
 	}
-	if err := m.tokenStore.replaceWith(ctx, email, data, snapshot, m.tokenCommit); err != nil {
+	if err := m.tokenStore.replace(ctx, email, data, snapshot); err != nil {
 		return err
 	}
 	tf.snapshot = data

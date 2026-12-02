@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	imapclient "go.kenn.io/msgvault/internal/imap"
@@ -163,15 +162,9 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	writeEvent := newCLINDJSONEventWriter[mailSignInEvent](w)
 	present := func(ctx context.Context, url string) error { return writeEvent(mailSignInEvent{Type: "url", URL: url}) }
-	var commit func(func() error) error
-	if req.ClientJSON != "" || req.ClientID != "" {
-		commit = func(write func() error) error {
-			return s.commitMailClient(ctx, req, cfg, snapshot, write)
-		}
-	}
 	readonly := false
 	if req.Provider == "gmail" {
-		err = manager.WithAuthURLHandler(present).WithTokenCommit(commit).AuthorizePreservingGrantedScopes(ctx, req.Email)
+		err = manager.WithAuthURLHandler(present).AuthorizePreservingGrantedScopes(ctx, req.Email)
 		if err == nil {
 			var info oauth.TokenInfo
 			info, err = manager.InspectToken(ctx, req.Email)
@@ -184,7 +177,12 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		if id == "" {
 			id = msApp.ClientID
 		}
-		err = microsoft.NewManager(id, msApp.EffectiveTenantID(), msApp.EffectiveRedirectURI(), tokenDir, s.logger).WithAuthURLHandler(present).WithTokenCommit(commit).Authorize(ctx, req.Email)
+		err = microsoft.NewManager(id, msApp.EffectiveTenantID(), msApp.EffectiveRedirectURI(), tokenDir, s.logger).WithAuthURLHandler(present).Authorize(ctx, req.Email)
+	}
+	if err == nil && (req.ClientJSON != "" || req.ClientID != "") {
+		s.cfgMu.Lock()
+		_, err = s.saveMailClient(req, cfg, snapshot.ETag)
+		s.cfgMu.Unlock()
 	}
 	if err != nil {
 		_ = writeEvent(mailSignInEvent{Type: "error", Error: mailSignInError(err)})
@@ -272,27 +270,6 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 		return account.OAuthApp, parsed.Username, nil
 	}
 	return "", email, nil
-}
-
-func (s *Server) commitMailClient(ctx context.Context, req mailSignInRequest, cfg *config.Config, before config.ConfigFile, write func() error) error {
-	// Account registration saves the whole config; keep it outside this transaction.
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	published, err := s.saveMailClient(req, cfg, before.ETag)
-	if err != nil {
-		return err
-	}
-	if err = write(); err == nil || errors.Is(err, atomicfile.ErrPublished) {
-		return err
-	}
-	_, rollbackErr := config.RestoreConfigFile(cfg.ConfigFilePath(), published, before)
-	if rollbackErr == nil && req.Provider == sourceTypeGmail && req.ClientJSON != "" {
-		rollbackErr = os.Remove(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
-	}
-	return errors.Join(err, rollbackErr)
 }
 
 func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag string) (published config.ConfigFile, err error) {

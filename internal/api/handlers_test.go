@@ -5278,45 +5278,6 @@ func TestHandleUploadTokenInvalidEmail(t *testing.T) {
 	}
 }
 
-func TestHandleAddAccountDuringMailSignInRollback(t *testing.T) {
-	srv, path := newSettingsTestServer(t, "")
-	snapshot, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	entered, release := make(chan struct{}), make(chan struct{})
-	writeErr := errors.New("token write failed")
-	result := make(chan error, 1)
-	go func() {
-		result <- srv.commitMailClient(t.Context(), mailSignInRequest{Provider: "microsoft", ClientID: "00000000-0000-0000-0000-000000000001"}, cfg, snapshot, func() error {
-			close(entered)
-			<-release
-			return writeErr
-		})
-	}()
-	<-entered
-	account := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		account <- performSettingsRequest(t, srv, http.MethodPost, "/api/v1/accounts", []byte(`{"email":"reader@example.com"}`), "", "")
-	}()
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-account:
-	case <-time.After(time.Second):
-	}
-	close(release)
-	err = <-result
-	if response == nil {
-		response = <-account
-	}
-	require.ErrorIs(t, err, writeErr)
-	require.NotErrorIs(t, err, config.ErrConfigConflict)
-	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
-	saved, err := config.Load(path, "")
-	require.NoError(t, err)
-	assert.Empty(t, saved.Microsoft.ClientID)
-	require.Len(t, saved.Accounts, 1)
-	assert.Equal(t, "reader@example.com", saved.Accounts[0].Email)
-}
-
 func TestHandleAddAccountPreservesSavedMailClients(t *testing.T) {
 	srv, path := newSettingsTestServer(t, "")
 	snapshot, cfg, err := srv.readPersistedSettings()

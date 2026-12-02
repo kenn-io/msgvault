@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -64,32 +63,6 @@ func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
 	}
 }
 
-func TestMailSignInRestoresSettingsWhenTokenWriteFails(t *testing.T) {
-	for _, provider := range []string{"gmail", "microsoft"} {
-		t.Run(provider, func(t *testing.T) {
-			srv, path := newSettingsTestServer(t, "[web]\ntheme = 'dark'\n")
-			snapshot, cfg, err := srv.readPersistedSettings()
-			require.NoError(t, err)
-			req := mailSignInRequest{Provider: provider}
-			if provider == "gmail" {
-				req.ClientJSON = `{"installed":{"client_id":"client"}}`
-			} else {
-				req.ClientID = "00000000-0000-0000-0000-000000000001"
-			}
-			writeErr := errors.New("token write failed")
-			err = srv.commitMailClient(t.Context(), req, cfg, snapshot, func() error { return writeErr })
-			require.ErrorIs(t, err, writeErr)
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, string(snapshot.Content), string(data))
-			if provider == "gmail" {
-				_, err = os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
-				assert.ErrorIs(t, err, os.ErrNotExist)
-			}
-		})
-	}
-}
-
 func TestMailSignInRejectsOtherProviderClient(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "")
 	for _, body := range []string{
@@ -99,21 +72,6 @@ func TestMailSignInRejectsOtherProviderClient(t *testing.T) {
 		resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(body), "", "")
 		assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
 	}
-}
-
-func TestMailSignInMicrosoftFailureKeepsGoogleClient(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	snapshot, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	path := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-	require.NoError(t, os.WriteFile(path, []byte("existing"), 0600))
-	writeErr := errors.New("token write failed")
-	err = srv.commitMailClient(t.Context(), mailSignInRequest{Provider: "microsoft", ClientID: "00000000-0000-0000-0000-000000000001", ClientJSON: "unexpected"}, cfg, snapshot, func() error { return writeErr })
-	require.ErrorIs(t, err, writeErr)
-	contents, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, "existing", string(contents))
 }
 
 func TestMailSignInFailedEditKeepsReferencedClient(t *testing.T) {
@@ -329,7 +287,12 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				assert.Equal(t, "Settings changed while you signed in; start again.", event.Error)
 				got, err := oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Read(t.Context(), "reader@example.com")
 				require.NoError(t, err)
-				assert.Equal(t, old, got)
+				var token map[string]any
+				require.NoError(t, json.Unmarshal(got, &token))
+				assert.Equal(t, "client", token["client_id"])
+				saved, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, "[web]\ntheme = 'dark'\n", string(saved))
 				return
 			}
 			if tc.mismatch {
