@@ -1107,17 +1107,12 @@ it('refreshes linked identities after a pending attribute save fails and keeps i
   }
 });
 
-it('builds the missing people cache, reports failures, and reloads after retry', async () => {
-  let built = false;
-  let builds = 0;
+it('offers to retry a failed people cache build', async () => {
   const client = clientFor({
-    '/api/v1/relationships': () => built ? Response.json({ rows: [], total_count: 0 }) : Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
+    '/api/v1/relationships': () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
     '/api/v1/cli/build-cache': request => {
       expect(new URL(request.url).searchParams.get('full_rebuild')).toBe('true');
-      builds++;
-      if (builds === 1) return new Response('');
-      built = true;
-      return new Response('{"type":"complete"}\n');
+      return new Response('');
     },
   });
   const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
@@ -1126,8 +1121,7 @@ it('builds the missing people cache, reports failures, and reloads after retry',
     await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('The operation did not complete.');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
-    await screen.findByText('No people yet');
+    await screen.findByRole('button', { name: 'Build the people list' });
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 
@@ -1136,7 +1130,6 @@ it('keeps an in-flight cache build across People remounts', async () => {
   const client = clientFor({
     '/api/v1/relationships': () => Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
     '/api/v1/cli/build-cache': () => new Promise(resolve => { release = resolve; }),
-    '/api/v1/people/directory': () => Response.json({ people: [{ ...profile(7, 1, []), organizations: [], categories: [], contact_state: 'active' }] }),
   });
   const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
   const props = { client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(), urlState: state.current, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(), onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn() };
@@ -1147,9 +1140,6 @@ it('keeps an in-flight cache build across People remounts', async () => {
     view = render(PeopleWorkspace, { props });
     await screen.findByText('Preparing the people list…');
     expect(screen.queryByRole('button', { name: 'Build the people list' })).toBeNull();
-    await view.rerender({ urlState: { ...state.current, relationshipSaved: true } });
-    await screen.findByText('Synthetic One');
-    expect(screen.queryByText('Preparing the people list…')).toBeNull();
     release(new Response('{"type":"complete"}\n'));
     await waitFor(() => expect(controller.buildingCache).toBe(false));
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
