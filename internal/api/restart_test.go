@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -69,115 +67,4 @@ func TestSettingsUnavailableAfterRestartAccepted(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, response.Code)
 	response = performSessionRequest(t, srv, http.MethodGet, "/api/v1/settings", nil, headers, false)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
-}
-
-func TestShutdownReportsActiveHTTPHandler(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
-	httpServer := httptest.NewUnstartedServer(srv.trackHandlers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-release
-	})))
-	httpServer.Start()
-	defer httpServer.Close()
-	srv.server = httpServer.Config
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpServer.URL, nil)
-	require.NoError(t, err)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	<-started
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	httpServer.Config.RegisterOnShutdown(cancel)
-	err = srv.Shutdown(expiredOnCancelContext{ctx})
-	close(release)
-	<-done
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-type expiredOnCancelContext struct{ context.Context }
-
-func (c expiredOnCancelContext) Err() error {
-	if c.Context.Err() != nil {
-		return context.DeadlineExceeded
-	}
-	return nil
-}
-
-func TestShutdownWaitsForImportsPastHTTPDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
-		release := make(chan struct{})
-		srv.importWG.Go(func() { <-release })
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		done := make(chan error, 1)
-		go func() { done <- srv.ShutdownWithDrain(ctx, t.Context()) }()
-		synctest.Wait()
-		select {
-		case err := <-done:
-			close(release)
-			require.FailNow(t, "shutdown returned before import finished", "%v", err)
-		default:
-		}
-		close(release)
-		require.NoError(t, <-done)
-	})
-}
-
-func TestShutdownReportsImportDrainDeadline(t *testing.T) {
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
-	release := make(chan struct{})
-	srv.importWG.Go(func() { <-release })
-	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	err := srv.ShutdownWithDrain(ctx, ctx)
-	close(release)
-	srv.importWG.Wait()
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestShutdownWaitsForHandlerAfterClosingConnection(t *testing.T) {
-	started := make(chan struct{})
-	exited := make(chan struct{})
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
-	httpServer := httptest.NewUnstartedServer(srv.trackHandlers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-r.Context().Done()
-		close(exited)
-	})))
-	httpServer.Start()
-	defer httpServer.Close()
-	srv.server = httpServer.Config
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpServer.URL, nil)
-	require.NoError(t, err)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			_ = resp.Body.Close()
-		}
-	}()
-	<-started
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	httpServer.Config.RegisterOnShutdown(cancel)
-	drainCtx, drainCancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer drainCancel()
-	err = srv.ShutdownWithDrain(expiredOnCancelContext{ctx}, drainCtx)
-	require.NoError(t, err)
-	select {
-	case <-exited:
-	default:
-		assert.Fail(t, "handler still running")
-	}
-	<-done
 }

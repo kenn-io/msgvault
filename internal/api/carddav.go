@@ -152,15 +152,6 @@ func (c *CardDAVController) reconcileCurrentSchedule(ctx context.Context) error 
 // that cannot be read leaves CardDAV unavailable for repair rather than
 // failing daemon startup; the cause is logged so the operator can see why.
 func NewCardDAVController(cfg *config.Config, st *store.Store, logger *slog.Logger) (*CardDAVController, error) {
-	return newCardDAVController(cfg, st, logger, true)
-}
-
-// NewCardDAVValidationController loads connections without migrating credentials.
-func NewCardDAVValidationController(cfg *config.Config, st *store.Store, logger *slog.Logger) (*CardDAVController, error) {
-	return newCardDAVController(cfg, st, logger, false)
-}
-
-func newCardDAVController(cfg *config.Config, st *store.Store, logger *slog.Logger, migrate bool) (*CardDAVController, error) {
 	if logger == nil {
 		return nil, errors.New("CardDAV controller requires a logger")
 	}
@@ -174,7 +165,7 @@ func newCardDAVController(cfg *config.Config, st *store.Store, logger *slog.Logg
 	if cfg != nil {
 		c.saveConfig = c.saveCardDAVConfig
 	}
-	if err := c.loadStartupService(logger, migrate); err != nil {
+	if err := c.loadStartupService(logger); err != nil {
 		return nil, err
 	}
 	for _, name := range c.connectionNames() {
@@ -185,14 +176,14 @@ func newCardDAVController(cfg *config.Config, st *store.Store, logger *slog.Logg
 		if err != nil {
 			return nil, err
 		}
-		if err := child.loadStartupService(logger, migrate); err != nil {
+		if err := child.loadStartupService(logger); err != nil {
 			return nil, err
 		}
 	}
 	return c, nil
 }
 
-func (c *CardDAVController) loadStartupService(logger *slog.Logger, migrate bool) error {
+func (c *CardDAVController) loadStartupService(logger *slog.Logger) error {
 	configured := c.cardDAVConfigSnapshot()
 	if c.cfg == nil || c.store == nil || strings.TrimSpace(configured.BaseURL) == "" {
 		return nil
@@ -227,10 +218,8 @@ func (c *CardDAVController) loadStartupService(logger *slog.Logger, migrate bool
 			Password: legacyPassword, BaseURL: account.BaseURL, Username: account.Username,
 			ConnectionGeneration: account.ConnectionGeneration,
 		}
-		if migrate {
-			if err := c.saveCredential(tokenDir, credential); err != nil {
-				return err
-			}
+		if err := c.saveCredential(tokenDir, credential); err != nil {
+			return err
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		return nil

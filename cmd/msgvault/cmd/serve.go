@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -41,7 +40,6 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
-	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -158,7 +156,7 @@ var (
 )
 
 type serveRuntimeAPIServer interface {
-	ShutdownWithDrain(ctx, drainCtx context.Context) error
+	Shutdown(ctx context.Context) error
 }
 
 type serveRuntimeScheduler interface {
@@ -1160,53 +1158,15 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			if err := prepareServeConfig(fresh); err != nil {
-				return err
-			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
 			}
-			if fresh.People.Sweep.Enabled {
-				if err := scheduler.ValidateCronExpr(fresh.People.Sweep.Schedule); err != nil {
+			if fresh.Activity.Schedule != "" {
+				if err := scheduler.ValidateCronExpr(fresh.Activity.Schedule); err != nil {
 					return err
 				}
 			}
-			if fresh.People.Enrichment.Enabled {
-				if _, err := personEnrichmentSuppressionHasher(fresh.People.Enrichment, personEnrichmentEnvironmentLookup(fresh)); err != nil {
-					return err
-				}
-			}
-			if err := validateRestartJobs(cmd.Context(), fresh, s, dbPath, logger); err != nil {
-				return err
-			}
-			if err := fresh.ValidateRemoteClientKeys(); err != nil {
-				return err
-			}
-			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
-				return err
-			}
-			runningHost, err := resolveServeBind(bindAddr)
-			if err != nil {
-				return err
-			}
-			freshHost, err := resolveServeBind(cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr))
-			if err != nil {
-				return err
-			}
-			if freshHost != runningHost {
-				return errors.New("server.bind_addr changed; msgvault is still running. Restore the listener in config.toml before restarting")
-			}
-			if fresh.Server.APIPort != 0 && fresh.Server.APIPort != boundPort {
-				return errors.New("server.api_port changed; msgvault is still running. Restore the listener in config.toml before restarting")
-			}
-			if _, err := os.Executable(); err != nil {
-				return err
-			}
-			restart := &restartError{}
-			if fresh.Server.APIPort == 0 {
-				restart.port = boundPort
-			}
-			state.restart.Store(restart)
+			state.restart.Store(&restartError{port: boundPort})
 			return nil
 		},
 		Scheduler:                     schedAdapter,
@@ -1461,54 +1421,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func validateRestartJobs(ctx context.Context, cfg *config.Config, current *store.Store, currentDSN string, logger *slog.Logger) error {
-	cardDAVScheduled := cfg.CardDAV.Enabled && cfg.CardDAV.Schedule != ""
-	for _, connection := range cfg.CardDAVConnections {
-		cardDAVScheduled = cardDAVScheduled || (connection.Enabled && connection.Schedule != "")
-	}
-	if !cardDAVScheduled && !cfg.People.Enrichment.Enabled {
-		return nil
-	}
-	archive := current
-	if cfg.DatabaseDSN() != currentDSN {
-		var err error
-		archive, err = store.OpenReadOnlyContext(ctx, cfg.DatabaseDSN())
-		if err != nil {
-			return fmt.Errorf("open replacement archive: %w", err)
-		}
-		defer func() {
-			if err := archive.Close(); err != nil {
-				logger.Warn("close replacement archive", "error", err)
-			}
-		}()
-	}
-	controller, err := api.NewCardDAVValidationController(cfg, archive, logger)
-	if err != nil {
-		return fmt.Errorf("configure CardDAV: %w", err)
-	}
-	controller.SetConnectionScheduleReconciler(validateCardDAVSchedule)
-	if err := controller.ReconcileSchedule(ctx); err != nil {
-		return err
-	}
-	if cfg.People.Enrichment.Enabled {
-		if err := scheduler.ValidateCronExpr(cfg.People.Enrichment.Schedule); err != nil {
-			return err
-		}
-		catalog, err := archive.BuildPersonFactCatalogContext(ctx, true)
-		if err != nil {
-			return fmt.Errorf("build person enrichment target catalog: %w", err)
-		}
-		for _, provider := range cfg.People.Enrichment.Providers {
-			if provider.Enabled {
-				if _, err := provider.Profile(catalog); err != nil {
-					return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
-				}
-			}
-		}
-	}
-	return nil
-}
-
 func snapshotIMAPDraftPolicy(cfg *config.Config) []config.IMAPDraftSource {
 	if cfg == nil {
 		return nil
@@ -1565,15 +1477,6 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 		}),
 	}); err != nil {
 		return fmt.Errorf("schedule CardDAV connection %s: %w", name, err)
-	}
-	return nil
-}
-
-func validateCardDAVSchedule(name string, c config.CardDAVConfig, service api.CardDAVOperations) error {
-	if c.Enabled && c.Schedule != "" && service != nil {
-		if err := scheduler.ValidateCronExpr(c.Schedule); err != nil {
-			return fmt.Errorf("schedule CardDAV connection %s: %w", name, err)
-		}
 	}
 	return nil
 }
@@ -1700,7 +1603,7 @@ func shutdownServeRuntime(
 	defer shutdownCancel()
 	var shutdownErr error
 	if apiServer != nil {
-		shutdownErr = apiServer.ShutdownWithDrain(shutdownCtx, ctx)
+		shutdownErr = apiServer.Shutdown(shutdownCtx)
 	}
 
 	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
@@ -4388,18 +4291,6 @@ type personEnrichmentRuntimeCredentials struct {
 	Provider    personenrichment.ProviderCredentialLookup
 }
 
-func personEnrichmentSuppressionHasher(cfg personenrichment.Config, lookup personenrichment.CredentialLookup) (*personenrichment.SuppressionHasher, error) {
-	key, ok := lookup(cfg.SuppressionKeyEnv)
-	if !ok || key == "" {
-		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", cfg.SuppressionKeyEnv)
-	}
-	hasher, err := personenrichment.NewSuppressionHasher([]byte(key))
-	if err != nil {
-		return nil, fmt.Errorf("load person enrichment suppression key: %w", err)
-	}
-	return hasher, nil
-}
-
 func registerPersonEnrichmentJob(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
@@ -4425,9 +4316,14 @@ func registerPersonEnrichmentJob(
 	if credentials.Suppression == nil || credentials.Provider == nil {
 		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
 	}
-	hasher, err := personEnrichmentSuppressionHasher(enrichmentConfig, credentials.Suppression)
+	suppressionKey, ok := credentials.Suppression(enrichmentConfig.SuppressionKeyEnv)
+	if !ok || suppressionKey == "" {
+		return fmt.Errorf("person enrichment suppression key environment %q is not set",
+			enrichmentConfig.SuppressionKeyEnv)
+	}
+	hasher, err := personenrichment.NewSuppressionHasher([]byte(suppressionKey))
 	if err != nil {
-		return err
+		return fmt.Errorf("load person enrichment suppression key: %w", err)
 	}
 	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
 	if err != nil {
