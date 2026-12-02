@@ -34,7 +34,7 @@ func TestBughuntMboxReplacedDuringResume(t *testing.T) {
 			require.NoError(t, err)
 			id, err := st.StartSync(src.ID, "import-mbox")
 			require.NoError(t, err)
-			require.NoError(t, saveMboxCheckpoint(st, id, path, int64(len(a)), 1, &store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1}))
+			require.NoError(t, saveMboxCheckpoint(st, id, path, "", &store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1}))
 			require.NoError(t, st.Close())
 			require.NoError(t, os.WriteFile(path, []byte(tc.replacement), 0o600))
 			reopened, err := store.Open(db)
