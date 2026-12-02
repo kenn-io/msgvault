@@ -1217,10 +1217,6 @@ func (s *Store) unresolvedSyncBoundary(ctx context.Context, sourceID int64) (int
 
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
 func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []SyncRunItem, error) {
-	lowerBound, err := s.unresolvedSyncBoundary(ctx, sourceID)
-	if err != nil {
-		return 0, nil, err
-	}
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`)
@@ -1232,9 +1228,11 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
 		AND phase NOT IN ('fetch', 'ingest') AND status = 'error'
-	), counted AS (SELECT *, COUNT(*) OVER () AS total FROM unresolved)
-	SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at, total
-	FROM counted WHERE (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?`, sourceID, lowerBound, sourceID, beforeID, beforeID, limit+1)
+	), page AS (SELECT * FROM unresolved WHERE (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?)
+	SELECT COALESCE(page.id, 0), COALESCE(page.sync_run_id, 0), COALESCE(page.source_message_id, ''),
+	       COALESCE(page.phase, ''), COALESCE(page.status, ''), COALESCE(page.error_kind, ''),
+	       COALESCE(page.error_message, ''), page.created_at, totals.total
+	FROM (SELECT COUNT(*) AS total FROM unresolved) totals LEFT JOIN page ON TRUE ORDER BY page.id DESC`, sourceID, 0, sourceID, beforeID, beforeID, limit+1)
 	if err != nil {
 		return 0, nil, fmt.Errorf("list unresolved sync items: %w", err)
 	}
@@ -1246,6 +1244,9 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		var createdAt sql.NullTime
 		if err := rows.Scan(&item.ID, &item.SyncRunID, &item.SourceMessageID, &item.Phase, &item.Status, &item.ErrorKind, &item.ErrorMessage, &createdAt, &total); err != nil {
 			return 0, nil, fmt.Errorf("scan sync item: %w", err)
+		}
+		if item.ID == 0 {
+			continue
 		}
 		item.CreatedAt, err = requireNullTime(createdAt, "created_at")
 		if err != nil {
