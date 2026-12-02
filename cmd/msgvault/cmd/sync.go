@@ -235,9 +235,7 @@ func runSyncIncrementalLocal(cmd *cobra.Command, args []string) error {
 			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
 			continue
 		}
-		if err := writeMSMailSyncSummary(ctx, os.Stdout, s, src.Identifier, sum); err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-		}
+		writeMSMailSyncSummary(os.Stdout, src.Identifier, sum)
 	}
 
 	// Sync Gmail sources via incremental sync.

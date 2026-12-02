@@ -5,17 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"fmt"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/discord"
 	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/slack"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/teams"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestProviderSyncSummariesReportPolicySkips(t *testing.T) {
@@ -213,17 +209,8 @@ func TestBeeperSummariesReportOverCapBytesSeparately(t *testing.T) {
 	}
 }
 
-func TestMSMailSyncSummaryUnresolved(t *testing.T) {
-	f := storetest.New(t)
-	run, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "msmail")
-	require.NoError(t, err)
-	for i := range 105 {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "error", ErrorKind: "msmail_refused", ErrorMessage: "Graph refused"}))
-	}
+func TestMSMailSyncSummaryRefused(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, writeMSMailSyncSummary(t.Context(), &out, f.Store, "me@example.com", &msmail.Summary{SourceID: f.Source.ID}))
-	assert.Contains(t, out.String(), "Unresolved items: 105")
-	for i := range 105 {
-		assert.Contains(t, out.String(), fmt.Sprintf("item-%d: Graph refused", i))
-	}
+	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{Refused: []string{"message-1: Graph refused"}})
+	assert.Contains(t, out.String(), "message-1: Graph refused")
 }

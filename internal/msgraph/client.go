@@ -51,8 +51,7 @@ func (e *ThrottledError) Error() string {
 // classifies, for example a 400 validation failure.
 type StatusError struct {
 	StatusCode int
-	Code       string
-	Message    string
+	Reason     string
 }
 
 func (e *StatusError) Error() string {
@@ -261,7 +260,16 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			}
 			continue
 		default:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode, Code: graphError.Error.Code, Message: graphError.Error.Message})
+			reason := strings.TrimSpace(string(body))
+			if graphError.Error.Code != "" && graphError.Error.Message != "" {
+				reason = graphError.Error.Code + ": " + graphError.Error.Message
+			} else if len(reason) > 200 {
+				reason = reason[:200]
+			}
+			if reason == "" {
+				reason = http.StatusText(resp.StatusCode)
+			}
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode, Reason: reason})
 		}
 	}
 	return nil, fmt.Errorf("graph %s %s: exhausted %d retries: %w", method, reqURL, maxRetries, lastErr)

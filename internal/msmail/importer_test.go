@@ -1058,6 +1058,9 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 	f.put("good", "archive")
 	for i := 1; i <= 5; i++ {
 		if i == 4 {
+			f.put("bad", "inbox")
+		}
+		if i == 5 {
 			f.expired["inbox"] = true
 		}
 		sum, err := f.sync(t, st)
@@ -1072,8 +1075,11 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		assert.Contains(t, items[0].ErrorMessage, "Graph 400 ErrorInvalidMessage: Cannot download message")
 		if i <= 3 {
 			assert.Positive(t, sum.Errors)
+			require.Len(t, sum.Refused, 1)
+			assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
 		} else {
 			assert.Zero(t, sum.Errors)
+			assert.Empty(t, sum.Refused)
 		}
 	}
 	assert.Equal(t, 3, f.valueCalls["bad"])
@@ -1095,7 +1101,10 @@ func TestImportRefusedMessageRecovery(t *testing.T) {
 			} else {
 				f.badValue["bad"] = true
 			}
-			for range 3 {
+			for i := 0; i < 3; i++ {
+				if scenario == "changed" && i == 2 {
+					break
+				}
 				sum, err := f.sync(t, st)
 				require.NoError(t, err)
 				if scenario == "locked" {
@@ -1124,8 +1133,38 @@ func TestImportRefusedMessageRecovery(t *testing.T) {
 			if scenario == "changed" || scenario == "locked" {
 				assert.Equal(t, "Inbox", state(t, st)["bad"])
 			}
+			if scenario == "changed" {
+				f.badValue["bad"] = true
+				f.put("bad", "inbox")
+				sum, err = f.sync(t, st)
+				require.NoError(t, err)
+				require.Len(t, sum.Refused, 1)
+				assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+			}
 		})
 	}
+}
+
+func TestSetAsideMoveThenFolderWalk(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	for range 3 {
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+	}
+	f.put("bad", "archive")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.remove("bad")
+	f.expired["archive"] = true
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+	assert.Equal(t, 3, f.valueCalls["bad"])
 }
 
 func TestSetAsideSkipsUnchangedLookups(t *testing.T) {

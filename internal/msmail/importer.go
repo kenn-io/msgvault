@@ -73,6 +73,7 @@ type Summary struct {
 	Moved    int
 	Deleted  int
 	Errors   int
+	Refused  []string
 	Duration time.Duration
 }
 
@@ -353,9 +354,6 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	}
 	var todo []DeltaMessage
 	for _, m := range live {
-		if seen == nil && s.refusalCount(m.ID) >= refusalLimit {
-			s.cursors[refusedPrefix+m.ID] = "0"
-		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
 			if err := s.st.ClearMessageDeletedFromSourceContext(ctx, s.sourceID, m.ID); err != nil {
@@ -695,7 +693,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			var status *msgraph.StatusError
 			if errors.As(r.err, &status) && status.StatusCode == http.StatusBadRequest {
 				n := s.refusalCount(r.msg.ID) + 1
-				message := fmt.Sprintf("Received %s: Graph %d %s: %s (attempt %d of %d)", r.msg.ReceivedDateTime.Format(time.RFC3339), status.StatusCode, status.Code, status.Message, n, refusalLimit)
+				message := fmt.Sprintf("Received %s: Graph %d %s (attempt %d of %d)", r.msg.ReceivedDateTime.Format(time.RFC3339), status.StatusCode, status.Reason, n, refusalLimit)
 				if n >= refusalLimit {
 					message += "; set aside"
 				}
@@ -703,6 +701,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 					cancel()
 				} else {
 					s.cursors[refusedPrefix+r.msg.ID] = strconv.Itoa(n)
+					s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", r.msg.ID, message))
 				}
 			}
 			continue

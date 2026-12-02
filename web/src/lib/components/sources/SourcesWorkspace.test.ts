@@ -70,7 +70,7 @@ describe('SourcesWorkspace', () => {
     let shrink = false;
     let emptyNext = false;
     const requested: string[] = [];
-    const latest = run('completed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_error', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
+    const latest = run('completed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_failed', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
     const fetchFn = api([source({ latest_sync: latest })], url => {
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');

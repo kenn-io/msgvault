@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -362,15 +363,24 @@ func TestSendHeldByRateLimitIsMarkedNotSent(t *testing.T) {
 }
 
 func TestStatusErrorIncludesGraphReason(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`))
-	}))
-	defer srv.Close()
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
-	_, err := c.GetRaw(t.Context(), "/message")
-	var status *StatusError
-	require.ErrorAs(t, err, &status)
-	assert.Equal(t, "ErrorInvalidMessage", status.Code)
-	assert.Equal(t, "Cannot download message", status.Message)
+	for _, tc := range []struct{ body, reason string }{
+		{`{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`, "ErrorInvalidMessage: Cannot download message"},
+		{" plain refusal ", "plain refusal"},
+		{"{broken", "{broken"},
+		{"", "Bad Request"},
+		{strings.Repeat("x", 201), strings.Repeat("x", 200)},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
+			_, err := c.GetRaw(t.Context(), "/message")
+			var status *StatusError
+			require.ErrorAs(t, err, &status)
+			assert.Equal(t, tc.reason, status.Reason)
+		})
+	}
 }
