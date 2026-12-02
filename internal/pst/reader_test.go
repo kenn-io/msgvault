@@ -161,6 +161,7 @@ func TestReadAttachments_SupportPST(t *testing.T) {
 			for i, att := range atts {
 				assert.Equal(t, att.Filename, omitted[i].Filename)
 				assert.Equal(t, att.Size, omitted[i].Size)
+				assert.Equal(t, i+1, omitted[i].Index)
 			}
 		}
 		return nil
