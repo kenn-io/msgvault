@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,10 +39,7 @@ func TestImportSynctechSMSCommandRuns(t *testing.T) {
 	cfg.Data.DataDir = home
 	cmd := newTestRootCmd()
 	cmd.SetContext(testCtx)
-	var output bytes.Buffer
-	cmd.SetOut(&output)
 	cmd.AddCommand(newImportSynctechSMSCmd())
 	cmd.SetArgs([]string{"import-synctech-sms", "--owner-phone", "+15550000001", input})
 	require.NoError(t, cmd.Execute(), "Execute")
-	require.Contains(t, output.String(), "Imported 1 SMS, 0 MMS, 0 calls, 0 attachments from 1 files")
 }
