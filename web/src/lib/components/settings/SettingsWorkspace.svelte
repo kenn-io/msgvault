@@ -5,6 +5,7 @@
     enableLocalEmbeddings,
     getEmbeddingStatus as generatedGetEmbeddingStatus,
     getSettings as generatedGetSettings,
+    getSettingsPeopleInference as generatedGetSettingsPeopleInference,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
     restartDaemon as generatedRestartDaemon,
@@ -117,15 +118,13 @@
   onDestroy(() => restartController.abort());
 
   async function restartDaemon() {
-    const restartWaitMs = 35 * 60_000;
     restarting = true;
-    restartError = '';
-    restartTimedOut = false;
+    restartError = ''; restartTimedOut = false;
     const signal = restartController.signal;
     try {
       const result = await generatedRestartDaemon({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
       if (!result.response.ok) throw new Error(apiErrorMessage(result.error, "Couldn't restart msgvault."));
-      const deadline = Date.now() + restartWaitMs;
+      const deadline = Date.now() + 35 * 60_000;
       while (!signal.aborted && Date.now() < deadline) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1000);
@@ -135,6 +134,8 @@
         try {
           const settings = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
           if (!settings.data || settings.data.pending_restart) continue;
+          const people = await generatedGetSettingsPeopleInference({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+          if (!people.data || people.data.pending_restart) continue;
           await loadSettings(true);
           onStatusChange();
           return;

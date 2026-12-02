@@ -228,6 +228,30 @@ it('reconnects after restarting and clears the pending notice', async () => {
   expect((field as HTMLInputElement).value).toBe('15m');
 });
 
+it('keeps polling while people inference still needs a restart', async () => {
+  let inferencePending = true;
+  const { client, operationsController } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
+    if (path.endsWith('/settings/people-inference')) {
+      return Response.json({ profiles: [], configured_enabled: true, running_enabled: false, pending_restart: inferencePending }, { headers: { ETag: '"p1"' } });
+    }
+  });
+  const onStatusChange = vi.fn();
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.getByText('Restarting…')).toBeDefined();
+  expect(onStatusChange).not.toHaveBeenCalled();
+  inferencePending = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.queryByText('Restarting…')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(onStatusChange).toHaveBeenCalledOnce();
+});
+
 it('keeps polling beyond two minutes while the old server reports pending changes', async () => {
   const doc = settingsDoc({ pending_restart: true });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
@@ -245,7 +269,7 @@ it('keeps polling beyond two minutes while the old server reports pending change
   doc.pending_restart = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(screen.queryByText('Restarting…')).toBeNull();
-  expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(2);
+  expect(seen.filter(request => request.path.includes('/settings/people-inference'))).toHaveLength(3);
 });
 
 it('offers recovery when msgvault does not come back', async () => {
