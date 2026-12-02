@@ -1125,10 +1125,13 @@ func TestRefusedRemovalBeforeLimitRetriesLookup(t *testing.T) {
 	require.NoError(t, err)
 	f.remove("bad")
 	f.lookupStatus["bad"] = http.StatusLocked
-	_, err = f.sync(t, st)
-	require.Error(t, err)
-	delete(f.lookupStatus, "bad")
+	f.put("good", "archive")
 	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, "Archive", state(t, st)["good"])
+	assert.Len(t, sum.Unresolved, 1)
+	delete(f.lookupStatus, "bad")
+	sum, err = f.sync(t, st)
 	require.NoError(t, err)
 	assert.Empty(t, sum.Unresolved)
 }
@@ -1383,11 +1386,6 @@ func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
 			f.put("bad", "archive")
 			f.put("good", "archive")
 			sum, err := f.sync(t, st)
-			if status == http.StatusLocked {
-				require.Error(t, err)
-				delete(f.lookupStatus, "bad")
-				sum, err = f.sync(t, st)
-			}
 			require.NoError(t, err)
 			assert.Equal(t, "Archive", state(t, st)["good"])
 			require.Len(t, sum.Unresolved, 1)
@@ -1413,10 +1411,13 @@ func TestRefusedRemovalLookupRecovery(t *testing.T) {
 			}
 			f.remove("bad")
 			f.lookupStatus = map[string]int{"bad": http.StatusLocked}
-			_, err := f.sync(t, st)
-			require.Error(t, err)
-			delete(f.lookupStatus, "bad")
+			f.put("good", "archive")
 			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			assert.Equal(t, "Archive", state(t, st)["good"])
+			assert.Len(t, sum.Unresolved, 1)
+			delete(f.lookupStatus, "bad")
+			sum, err = f.sync(t, st)
 			require.NoError(t, err)
 			assert.Empty(t, sum.Unresolved)
 			if archived {

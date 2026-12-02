@@ -41,6 +41,7 @@ const categoryDeltaPrefix = "categories-v1:"
 const retryPrefix = "retry:"
 
 const refusedPrefix = "refused:"
+const relocatePrefix = "relocate:"
 
 const refusalLimit = 3
 
@@ -142,7 +143,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	for id := range cursors {
-		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) {
+		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) || strings.HasPrefix(id, relocatePrefix) {
 			continue
 		}
 		if err = s.retireFolder(ctx, id); err != nil {
@@ -471,6 +472,16 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 	// leaves it in the checkpoint for the next sync.
 	for _, id := range ids {
 		key := retryPrefix + id
+		if folder, pending := s.cursors[relocatePrefix+id]; pending {
+			known, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, []string{id})
+			if err != nil {
+				return err
+			}
+			if err := s.relocate(ctx, folder, map[string]int64{id: known[id]}); err != nil {
+				return err
+			}
+			continue
+		}
 		if s.refusalCount(id) >= refusalLimit {
 			continue
 		}
@@ -578,6 +589,9 @@ func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]
 			continue
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			var status *msgraph.StatusError
 			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest {
 				if _, ok := s.cursors[retryPrefix+id]; !ok {
@@ -589,6 +603,13 @@ func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]
 					}
 					s.sum.Errors++
 				}
+				delete(s.cursors, relocatePrefix+id)
+				continue
+			}
+			if _, refused := s.cursors[refusedPrefix+id]; refused {
+				s.cursors[relocatePrefix+id] = folderID
+				s.log.Warn("message lookup failed, retrying on the next sync", "id", id, "error", err)
+				s.sum.Errors++
 				continue
 			}
 			return fmt.Errorf("look up removed message: %w", err)
@@ -597,6 +618,7 @@ func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]
 			s.cursors[retryPrefix+id] = parent
 		}
 		if msgID == 0 {
+			delete(s.cursors, relocatePrefix+id)
 			continue
 		}
 		// A folder this run did not list is picked up on the next sync.
@@ -605,6 +627,7 @@ func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]
 				return err
 			}
 		}
+		delete(s.cursors, relocatePrefix+id)
 	}
 	if len(gone) > 0 {
 		if err := s.st.MarkMessagesDeletedBatch(ctx, s.sourceID, gone); err != nil {
@@ -690,6 +713,7 @@ func (s *syncer) settle(ctx context.Context, id, kind string) error {
 	delete(s.unresolved, id)
 	delete(s.cursors, retryPrefix+id)
 	delete(s.cursors, refusedPrefix+id)
+	delete(s.cursors, relocatePrefix+id)
 	return nil
 }
 
