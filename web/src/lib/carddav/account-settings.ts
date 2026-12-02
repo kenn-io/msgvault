@@ -29,8 +29,9 @@ export async function authorizeMicrosoftContacts(client: APIClient, email: strin
   const { state, verification_uri, user_code, expires_at } = start.data;
   try {
     showCode(verification_uri, user_code);
-    while (!signal.aborted && Date.now() < Date.parse(expires_at)) {
-      await new Promise<void>((resolve, reject) => {
+    while (!signal.aborted) {
+      const finalCheck = Date.now() >= Date.parse(expires_at);
+      if (!finalCheck) await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 2000);
         const abort = () => { clearTimeout(timer); reject(new Error('Microsoft sign-in cancelled.')); };
         signal.addEventListener('abort', abort, { once: true });
@@ -40,6 +41,7 @@ export async function authorizeMicrosoftContacts(client: APIClient, email: strin
       if (!result.data) throw new Error('Microsoft sign-in expired. Connect again.');
       if (result.data.status === 'authorized') return;
       if (result.data.status === 'failed') throw new Error(result.data.message || 'Microsoft sign-in failed.');
+      if (finalCheck) break;
     }
     throw new Error(signal.aborted ? 'Microsoft sign-in cancelled.' : 'Microsoft sign-in expired. Connect again.');
   } finally {

@@ -196,6 +196,57 @@ func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
 		}
 		synctest.Sleep(2 * time.Second)
 		require.NotEmpty(t, states)
+		assert.Equal(t, http.StatusOK, request(http.MethodGet, states[0]).Code)
+		synctest.Sleep(time.Minute)
 		assert.Equal(t, http.StatusNotFound, request(http.MethodGet, states[0]).Code)
 	})
+}
+
+func TestMicrosoftCardDAVAuthorizationCompletesNearExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status string
+	}{
+		{name: "authorized", status: "authorized"},
+		{name: "failed", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, status: "failed"},
+		{name: "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := config.NewDefaultConfig()
+				cfg.Microsoft.ClientID = "synthetic-client"
+				finish := make(chan error)
+				controller := &CardDAVController{cfg: cfg}
+				controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
+					present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
+					return <-finish
+				}
+				srv := &Server{cardDAV: controller, importContext: t.Context(), logger: testLogger()}
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
+				rec := httptest.NewRecorder()
+				srv.handleMicrosoftCardDAVAuthorize(rec, req)
+				require.Equal(t, http.StatusOK, rec.Code)
+				var response CardDAVMicrosoftAuthorizeResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+				synctest.Sleep(59 * time.Second)
+				if tc.status != "" {
+					finish <- tc.err
+					synctest.Wait()
+				}
+				synctest.Sleep(2 * time.Second)
+				req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+				req.SetPathValue("state", response.State)
+				rec = httptest.NewRecorder()
+				srv.handleMicrosoftCardDAVAuthorization(rec, req)
+				if tc.status == "" {
+					assert.Equal(t, http.StatusNotFound, rec.Code)
+					finish <- context.DeadlineExceeded
+					return
+				}
+				require.Equal(t, http.StatusOK, rec.Code)
+				assert.Contains(t, rec.Body.String(), `"status":"`+tc.status+`"`)
+			})
+		})
+	}
 }

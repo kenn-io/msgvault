@@ -27,3 +27,24 @@ it.each(['succeeds', 'failed', 'stalled'])('keeps a successful Microsoft sign-in
     vi.useRealTimers();
   }
 });
+
+it.each(['authorized', 'failed', 'pending'])('checks the final Microsoft sign-in status at expiry: %s', async (status) => {
+  vi.useFakeTimers();
+  try {
+    const expiresAt = new Date(Date.now() + 2000).toISOString();
+    let checks = 0;
+    const client = createAPIClient(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: expiresAt });
+      if (request.method === 'GET') return Response.json(++checks === 1 ? { status: 'pending' } : { status, message: 'Sign-in failed.' });
+      return Response.json({ status: 'ok' });
+    });
+    const result = authorizeMicrosoftContacts(client, 'bob@example.com', new AbortController().signal, vi.fn());
+    const outcome = result.then(() => 'authorized', (error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await outcome).toBe(status === 'authorized' ? 'authorized' : status === 'failed' ? 'Sign-in failed.' : 'Microsoft sign-in expired. Connect again.');
+    expect(checks).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
