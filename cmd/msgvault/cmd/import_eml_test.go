@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -72,8 +73,7 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 
 	cmd := newImportEMLCommand()
 	cmd.SetContext(testCtx)
-	var output bytes.Buffer
-	cmd.SetOut(&output)
+	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{
 		"--identifier", "archive@example.com",
@@ -87,19 +87,27 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 }
 
 func TestImportDirectoryCommandShowsFailures(t *testing.T) {
+	var failures []string
+	for i := range 12 {
+		failures = append(failures, fmt.Sprintf("/mail/%d: failed", i))
+	}
 	for _, tc := range []struct {
 		name      string
+		failures  []string
 		importErr error
 		wantErr   string
 	}{
-		{"hard errors", nil, "import completed with 1 errors"},
-		{"canceled", context.Canceled, "context canceled"},
+		{"hard errors", failures, nil, "import completed with 12 errors"},
+		{"canceled", failures, context.Canceled, "context canceled"},
+		{"empty", nil, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 			testCfg := lifecycleTestConfig(t.TempDir())
-			cmd := newImportRawDirectoryCommand("eml", func(context.Context, *store.Store, string, importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
-				return &importer.EMLImportSummary{Errors: 1, HardErrors: true, Failures: []string{"/mail/message.eml: read failed"}}, tc.importErr
+			cmd := newImportRawDirectoryCommand("eml", func(_ context.Context, st *store.Store, _ string, _ importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+				source, err := st.GetOrCreateSource("eml", "user@example.com")
+				require.NoError(t, err)
+				return &importer.EMLImportSummary{SourceID: source.ID, Errors: int64(len(tc.failures)), HardErrors: len(tc.failures) > 0, Failures: tc.failures}, tc.importErr
 			})
 			cmd.SetContext(withStoreResolverConfig(t, testCfg))
 			var output bytes.Buffer
@@ -107,8 +115,19 @@ func TestImportDirectoryCommandShowsFailures(t *testing.T) {
 			cmd.SetErr(io.Discard)
 			cmd.SetArgs([]string{"--identifier", "user@example.com", t.TempDir()})
 			err := cmd.Execute()
-			require.ErrorContains(t, err, tc.wantErr)
-			assert.Contains(t, output.String(), "/mail/message.eml: read failed")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			if len(tc.failures) == 0 {
+				assert.NotContains(t, output.String(), "Not imported:")
+			} else {
+				assert.Contains(t, output.String(), "Not imported:")
+				for _, failure := range tc.failures {
+					assert.Contains(t, output.String(), failure)
+				}
+			}
 		})
 	}
 }

@@ -14,7 +14,7 @@ func latestSyncItemIDsQuery(forMessage bool, runFilter string) string {
 	selection := "SELECT MAX(i.id)"
 	identity := ""
 	lowerBound := "?"
-	latest := " GROUP BY i.source_message_id, CASE WHEN i.source_message_id = '(unknown)' THEN i.id END, CASE WHEN r.sync_type IN ('import-eml', 'import-maildir') THEN r.sync_type ELSE '' END"
+	latest := " GROUP BY i.source_message_id, CASE WHEN i.source_message_id = '(unknown)' THEN i.id END"
 	if forMessage {
 		// Keep the unit lookup's early-stop plan instead of grouping the source.
 		selection = "SELECT i.id"

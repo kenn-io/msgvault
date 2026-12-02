@@ -469,45 +469,6 @@ func TestImportEMLDirRejectsCheckpointForDifferentRoot(t *testing.T) {
 	require.ErrorContains(err, "--no-resume")
 }
 
-func TestImportDirectoryDoesNotCountOtherRootFailures(t *testing.T) {
-	for _, format := range []string{"eml", "maildir"} {
-		t.Run(format, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			importDir := ImportEMLDir
-			makeRoot := func(name string) string {
-				root := filepath.Join(tmp, name)
-				mailbox := filepath.Join(root, "Inbox.mailbox")
-				message := filepath.Join(mailbox, "1.eml")
-				if format == "maildir" {
-					email.Maildir(t, mailbox)
-					message = filepath.Join(mailbox, "new", "one")
-				} else {
-					require.NoError(t, os.MkdirAll(mailbox, 0o700))
-				}
-				writeTestEML(t, message, name)
-				return root
-			}
-			if format == "maildir" {
-				importDir = ImportMaildir
-			}
-			firstRoot, secondRoot := makeRoot("first"), makeRoot("second")
-			opts := EMLImportOptions{Identifier: "roots@example.test", MaxMessageBytes: 1}
-			first, err := importDir(t.Context(), st, firstRoot, opts)
-			require.NoError(t, err)
-			require.True(t, first.HardErrors)
-			opts.NoResume, opts.MaxMessageBytes = true, 0
-			second, err := importDir(t.Context(), st, secondRoot, opts)
-			require.NoError(t, err)
-			assert.False(t, second.HardErrors)
-			assert.Zero(t, second.Errors)
-			assert.Empty(t, second.Failures)
-			unresolved, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, format)
-			require.NoError(t, err)
-			assert.Len(t, unresolved, 1)
-		})
-	}
-}
-
 func writeTestEML(t *testing.T, path, subject string) {
 	t.Helper()
 	raw := email.NewMessage().

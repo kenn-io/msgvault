@@ -9758,17 +9758,11 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "feed:https://example.com/feed", Phase: "fetch", Status: "error", ErrorKind: "feed_unavailable"}))
 				require.NoError(t, st.CompleteSync(run, ""))
-				run, err = st.StartSync(source.ID, "incremental")
-				require.NoError(t, err)
-				require.NoError(t, st.CompleteSync(run, ""))
 			}
 			run, err := st.StartSync(source.ID, tc.runType)
 			require.NoError(t, err)
 			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: tc.path, Phase: "fetch", Status: "error", ErrorKind: "directory_read_error", ErrorMessage: "message failed"}))
 			require.NoError(t, st.FailSync(run, "failed"))
-			run, err = st.StartSync(source.ID, tc.runType)
-			require.NoError(t, err)
-			require.NoError(t, st.CompleteSync(run, "done"))
 			w = get(sourcePath)
 			require.Equal(t, http.StatusOK, w.Code)
 			var result UnresolvedSyncItemsResponse

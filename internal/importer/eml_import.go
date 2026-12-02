@@ -220,7 +220,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.Errors = 0
 		summary.Failures = nil
 		for key, items := range pending {
-			if opts.NoResume && len(failedByKey[key]) == 0 {
+			if len(failedByKey[key]) == 0 {
 				continue
 			}
 			for _, item := range items {
@@ -230,7 +230,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		}
 		summary.HardErrors = summary.Errors > 0
 		slices.Sort(summary.Failures)
-		summary.Failures = slices.Compact(summary.Failures)
 	}
 	defer func() {
 		if retErr != nil {
@@ -254,10 +253,6 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
 	}
 	for _, item := range unresolved {
-		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
-		}
 		key := directoryFileKey(layout.sourceType, item.SourceMessageID)
 		pending[key] = append(pending[key], item)
 	}

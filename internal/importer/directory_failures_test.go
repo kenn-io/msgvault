@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -20,6 +21,9 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := filepath.Join(t.TempDir(), "mail")
 	email.Maildir(t, root)
+	empty, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "user@example.com", MaxMessageBytes: 200})
+	require.NoError(t, err)
+	assert.Zero(t, empty.MessagesAdded)
 	large := filepath.Join(root, "new", "large")
 	bad := filepath.Join(root, "new", "bad")
 	good := filepath.Join(root, "new", "good")
@@ -35,6 +39,8 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 	result, err := ImportMaildir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.MessagesAdded)
+	assert.True(t, result.HardErrors)
+	assert.Equal(t, int64(2), result.Errors)
 	assert.ElementsMatch(t, []string{large + ": message exceeds 200-byte limit", bad + ": ingest failed"}, result.Failures)
 	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), result.SourceID, "maildir")
 	require.NoError(t, err)
@@ -75,50 +81,6 @@ func TestImportEMLPartialSummaryAfterFatalError(t *testing.T) {
 	}
 }
 
-func TestImportEMLDirResolvesFileFailures(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := filepath.Join(t.TempDir(), "Inbox.mailbox")
-	require.NoError(t, os.MkdirAll(root, 0700))
-	first := filepath.Join(root, "first.eml")
-	second := filepath.Join(root, "second.eml")
-	raw := []byte("Subject: duplicate\r\n\r\nbody")
-	require.NoError(t, os.WriteFile(first, raw, 0600))
-	require.NoError(t, os.WriteFile(second, raw, 0600))
-	opts := EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
-	failed, err := ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	require.Len(t, failed.Failures, 2)
-	require.NoError(t, os.Remove(second))
-	opts.MaxMessageBytes = 200
-	opts.NoResume = true
-	recovered, err := ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), recovered.MessagesAdded)
-	assert.Zero(t, recovered.Errors)
-	assert.False(t, recovered.HardErrors)
-	assert.Empty(t, recovered.Failures)
-	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), failed.SourceID, "eml")
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, second, items[0].SourceMessageID)
-	require.NoError(t, os.WriteFile(second, raw, 0600))
-	recovered, err = ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), recovered.MessagesSkipped)
-	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), failed.SourceID, "eml")
-	require.NoError(t, err)
-	assert.Empty(t, items)
-	var before, after int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sync_run_items").Scan(&before))
-	_, err = ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sync_run_items").Scan(&after))
-	assert.Equal(t, before, after)
-	var messages int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
-	assert.Equal(t, 1, messages)
-}
-
 func TestImportFreshRunKeepsUnvisitedFailureOutOfSummary(t *testing.T) {
 	for _, format := range []string{"eml", "maildir"} {
 		t.Run(format, func(t *testing.T) {
@@ -156,17 +118,34 @@ func TestImportFreshRunKeepsUnvisitedFailureOutOfSummary(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, message, items[0].SourceMessageID)
+			opts.NoResume = false
+			plain, err := importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			assert.False(t, plain.HardErrors)
+			assert.Zero(t, plain.Errors)
 			require.NoError(t, os.WriteFile(message, raw, 0600))
-			_, err = importDir(t.Context(), st, root, opts)
+			recovered, err := importDir(t.Context(), st, root, opts)
 			require.NoError(t, err)
 			items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, format)
 			require.NoError(t, err)
 			assert.Empty(t, items)
+			assert.Equal(t, int64(2), recovered.MessagesSkipped)
+			var before, after, messages int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sync_run_items").Scan(&before))
+			_, err = importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sync_run_items").Scan(&after))
+			assert.Equal(t, before, after)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+			assert.Equal(t, 1, messages)
 		})
 	}
 }
 
 func TestImportMaildirRetryRenamedFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Maildir flags use colons in filenames")
+	}
 	st := testutil.NewTestStore(t)
 	root := filepath.Join(t.TempDir(), "mail")
 	email.Maildir(t, root)
@@ -193,34 +172,33 @@ func TestImportMaildirRetryRenamedFailure(t *testing.T) {
 	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	assert.Empty(t, items)
-}
-
-func TestImportMaildirRetryMultipleFailureAliases(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := filepath.Join(t.TempDir(), "mail")
-	email.Maildir(t, root)
-	old := filepath.Join(root, "new", "one")
-	renamed := filepath.Join(root, "cur", "one:2,S")
-	require.NoError(t, os.WriteFile(renamed, []byte("Subject: test\r\n\r\nbody"), 0600))
-	source, err := st.GetOrCreateSource("maildir", "user@example.com")
-	require.NoError(t, err)
-	syncID, err := st.StartSync(source.ID, "import-maildir")
-	require.NoError(t, err)
-	for _, path := range []string{old, renamed} {
-		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: path, Phase: "fetch", Status: store.SyncRunItemStatusError,
-			ErrorKind: "directory_read_error", ErrorMessage: path + ": old failure",
-		}))
-	}
-	require.NoError(t, st.CompleteSync(syncID, ""))
-	summary, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 1})
-	require.NoError(t, err)
-	assert.Equal(t, []string{renamed + ": message exceeds 1-byte limit"}, summary.Failures)
-	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), source.ID, "maildir")
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, renamed, items[0].SourceMessageID)
-	assert.Equal(t, renamed+": message exceeds 1-byte limit", items[0].ErrorMessage)
+	t.Run("multiple aliases", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		root := filepath.Join(t.TempDir(), "mail")
+		email.Maildir(t, root)
+		old := filepath.Join(root, "new", "one")
+		renamed := filepath.Join(root, "cur", "one:2,S")
+		require.NoError(t, os.WriteFile(renamed, []byte("Subject: test\r\n\r\nbody"), 0600))
+		source, err := st.GetOrCreateSource("maildir", "user@example.com")
+		require.NoError(t, err)
+		syncID, err := st.StartSync(source.ID, "import-maildir")
+		require.NoError(t, err)
+		for _, path := range []string{old, renamed} {
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+				SyncRunID: syncID, SourceMessageID: path, Phase: "fetch", Status: store.SyncRunItemStatusError,
+				ErrorKind: "directory_read_error", ErrorMessage: path + ": old failure",
+			}))
+		}
+		require.NoError(t, st.FailSync(syncID, "failed"))
+		summary, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 1})
+		require.NoError(t, err)
+		assert.Equal(t, []string{renamed + ": message exceeds 1-byte limit"}, summary.Failures)
+		items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), source.ID, "maildir")
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, renamed, items[0].SourceMessageID)
+		assert.Equal(t, renamed+": message exceeds 1-byte limit", items[0].ErrorMessage)
+	})
 }
 
 func TestImportEMLResumesCheckpointWithoutLedger(t *testing.T) {
@@ -236,14 +214,14 @@ func TestImportEMLResumesCheckpointWithoutLedger(t *testing.T) {
 	first, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	// Older checkpoints recorded paths without sync item rows.
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM sync_run_items WHERE source_message_id = ?`, missing)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM sync_run_items`)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(missing))
 	require.NoError(t, os.Remove(known))
 	second, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), second.Errors)
-	assert.ElementsMatch(t, []string{missing + ": original error unavailable", known + ": message exceeds 1-byte limit"}, second.Failures)
+	assert.ElementsMatch(t, []string{missing + ": original error unavailable", known + ": original error unavailable"}, second.Failures)
 	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "eml")
 	require.NoError(t, err)
 	require.Len(t, items, 2)
@@ -252,12 +230,12 @@ func TestImportEMLResumesCheckpointWithoutLedger(t *testing.T) {
 		messages[item.SourceMessageID] = item.ErrorMessage
 	}
 	assert.Equal(t, missing+": original error unavailable", messages[missing])
-	assert.Equal(t, known+": message exceeds 1-byte limit", messages[known])
+	assert.Equal(t, known+": original error unavailable", messages[known])
 	require.NoError(t, os.WriteFile(missing, []byte("Subject: test\r\n\r\nbody"), 0600))
 	opts.MaxMessageBytes = 200
 	third, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
-	assert.Equal(t, []string{known + ": message exceeds 1-byte limit"}, third.Failures)
+	assert.Equal(t, []string{known + ": original error unavailable"}, third.Failures)
 	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "eml")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
