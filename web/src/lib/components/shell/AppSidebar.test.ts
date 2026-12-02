@@ -76,24 +76,18 @@ describe('AppSidebar', () => {
         { id: 'r', name: 'CardDAV sync', state: 'running', detail: '', target: { kind: 'status', authority: 'getCardDAVStatus' } },
       ],
       health: 'failed',
+      archiveUpgradePending: true,
       loaded: true,
       refresh: vi.fn(),
     } as unknown as JobsStore;
     renderSidebar({ jobs: store, onOpenJob });
     await fireEvent.click(screen.getByRole('button', { name: /Sync status: Needs attention/ }));
     expect(store.refresh).toHaveBeenCalled();
+    expect(screen.getByText(/Saved results may be out of date/)).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /Work Gmail/ }).textContent).toContain('Gmail sign-in expired');
     expect(screen.getByRole('menuitem', { name: /CardDAV sync/ }).textContent).toContain('Running');
     await fireEvent.click(screen.getByRole('menuitem', { name: /Work Gmail/ }));
     expect(onOpenJob).toHaveBeenCalledWith({ kind: 'source' });
-  });
-
-  it('shows the pending archive upgrade warning', async () => {
-    const failedJob = { id: 'f', name: 'Work Gmail', state: 'failed', detail: 'Gmail sign-in expired', target: { kind: 'source' } };
-    renderSidebar({ jobs: { ...jobs, items: [failedJob], health: 'failed', archiveUpgradePending: true } });
-    await fireEvent.click(screen.getByRole('button', { name: /Sync status: Needs attention/ }));
-    expect(screen.getByText(/Saved results may be out of date/)).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /Work Gmail/ }).textContent).toContain('Gmail sign-in expired');
   });
 
   it('keeps focus on the toggle when the parent switches the sidebar to the rail', async () => {
