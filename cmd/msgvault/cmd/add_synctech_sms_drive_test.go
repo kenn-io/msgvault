@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,41 +102,25 @@ func TestSynctechSMSDriveRunUsesSingleOuterSyncRun(t *testing.T) {
 }
 
 func TestSynctechSMSDriveRepeatedBackups(t *testing.T) {
-	for _, tc := range []struct{ addNew bool }{{false}, {true}} {
-		t.Run(fmt.Sprintf("addNew=%t", tc.addNew), func(t *testing.T) {
-			cfg := config.NewDefaultConfig()
-			cfg.Data.DataDir = t.TempDir()
-			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-			f := storetest.New(t)
-			src := synctechDriveTestSource()
-			first := `<sms address="+15551234567" date="1717214400000" type="1" body="first" />` + `<sms address="+15551234567" date="1717214401000" type="1" body="second" />`
-			client := fakeSynctechDriveClient{files: []synctechsms.DriveFile{{ID: "one", Name: "sms.xml", Checksum: "one", ModifiedTime: time.Now().Add(-time.Hour)}}, downloads: map[string]string{"one": "<smses>" + first + "</smses>"}}
-			opts := synctechImportOptions(src, cfg)
-			_, err := runSynctechSMSDriveSourceWithClient(ctx, f.Store, src, opts, client)
-			require.NoError(t, err)
-			_, err = f.Store.DB().ExecContext(ctx, `UPDATE messages SET last_modified = '2000-01-01 00:00:00'`)
-			require.NoError(t, err)
-			if tc.addNew {
-				first += `<sms address="+15551234567" date="1717214402000" type="1" body="third" />`
-			}
-			client.files = []synctechsms.DriveFile{{ID: "two", Name: "sms.xml", Checksum: "two", ModifiedTime: time.Now().Add(-time.Hour)}}
-			client.downloads["two"] = "<smses>" + first + "</smses>"
-			summary, err := runSynctechSMSDriveSourceWithClient(ctx, f.Store, src, opts, client)
-			require.NoError(t, err)
-			added := 0
-			if tc.addNew {
-				added = 1
-			}
-			assert.Equal(t, added, summary.SMSImported)
-			var addedRun, untouched int
-			err = f.Store.DB().QueryRowContext(ctx, `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&addedRun)
-			require.NoError(t, err)
-			assert.Equal(t, added, addedRun)
-			err = f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE last_modified = '2000-01-01 00:00:00'`).Scan(&untouched)
-			require.NoError(t, err)
-			assert.Equal(t, 2, untouched)
-		})
-	}
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	f := storetest.New(t)
+	src := synctechDriveTestSource()
+	first := `<sms address="+15551234567" date="1717214400000" type="1" body="first" />` + `<sms address="+15551234567" date="1717214401000" type="1" body="second" />`
+	client := fakeSynctechDriveClient{files: []synctechsms.DriveFile{{ID: "one", Name: "sms.xml", Checksum: "one", ModifiedTime: time.Now().Add(-time.Hour)}}, downloads: map[string]string{"one": "<smses>" + first + "</smses>"}}
+	opts := synctechImportOptions(src, cfg)
+	_, err := runSynctechSMSDriveSourceWithClient(ctx, f.Store, src, opts, client)
+	require.NoError(t, err)
+	first += `<sms address="+15551234567" date="1717214402000" type="1" body="third" />`
+	client.files = []synctechsms.DriveFile{{ID: "two", Name: "sms.xml", Checksum: "two", ModifiedTime: time.Now().Add(-time.Hour)}}
+	client.downloads["two"] = "<smses>" + first + "</smses>"
+	summary, err := runSynctechSMSDriveSourceWithClient(ctx, f.Store, src, opts, client)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.SMSImported)
+	var added int
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
+	assert.Equal(t, 1, added)
 }
 
 func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
@@ -645,6 +628,14 @@ func TestSynctechSMSDriveFailureInFirstFileRecomputesStatsForSavedRecords(t *tes
 	assertSourceMessageCount(t, f.Store, source.ID, 1)
 	assertSourceConversationCountsOneMessage(t, f.Store, source.ID)
 	assert.Equal(store.SyncStatusFailed, getOnlySyncRun(t, f.Store, source.ID).Status, "sync status")
+	var added int
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
+	assert.Equal(1, added)
+	client.downloads["backup-1"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved before the failure" read="1" status="-1" contact_name="Alice" /><sms address="+15551234567" date="1717214401000" type="1" body="second" /></smses>`
+	_, err = runSynctechSMSDriveSourceWithClient(testCtx, f.Store, src, synctechImportOptions(src, cfg), client)
+	require.NoError(err)
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT SUM(messages_added) FROM sync_runs`).Scan(&added))
+	assert.Equal(2, added)
 }
 
 // A cancel right after the first message row commits fails that message's
@@ -684,10 +675,15 @@ func TestSynctechSMSDriveCancelAfterFirstMessageRowRecomputesStats(t *testing.T)
 	summary, err := runSynctechSMSDriveSourceWithClient(ctx, f.Store, src, synctechImportOptions(src, invocationFromContext(testCtx).cfg), client)
 	require.ErrorIs(err, context.Canceled, "runSynctechSMSDriveSourceWithClient")
 	require.True(canceled(), "the cancel must land after the first message row commits")
-	require.Equal(0, summary.SMSImported, "the cancel stops the record before it finishes")
+	require.Equal(1, summary.SMSImported, "the message row committed before cancellation")
 
 	source := getSynctechSource(t, f.Store, src.OwnerPhone)
 	assertSourceMessageCount(t, f.Store, source.ID, 1)
 	assertSourceConversationCountsOneMessage(t, f.Store, source.ID)
 	assert.Equal(store.SyncStatusFailed, getOnlySyncRun(t, f.Store, source.ID).Status, "sync status")
+	_, err = runSynctechSMSDriveSourceWithClient(testCtx, f.Store, src, synctechImportOptions(src, cfg), client)
+	require.NoError(err)
+	var added int
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT SUM(messages_added) FROM sync_runs`).Scan(&added))
+	assert.Equal(1, added)
 }

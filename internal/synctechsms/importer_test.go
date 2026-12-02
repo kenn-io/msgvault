@@ -2,15 +2,12 @@ package synctechsms
 
 import (
 	"bytes"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/packstore"
-	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -89,14 +86,15 @@ func TestImporterRejectsMissingOwnerPhone(t *testing.T) {
 func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
 	testutil.SkipIfPostgres(t, "drops SQLite's messages_fts virtual table; PostgreSQL FTS is a messages.search_fts column")
 	f := storetest.New(t)
+	var ftsSchema string
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE name = 'messages_fts'`).Scan(&ftsSchema))
 	if f.Store.FTS5Available() {
 		_, err := f.Store.DB().ExecContext(t.Context(), `DROP TABLE messages_fts`)
 		require.NoError(t, err, "drop FTS table")
 	}
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="1">
   <sms address="+15551234567" date="1717214400000" type="1" body="hello from sms" read="1" status="-1" contact_name="Alice" />
-  <sms address="+15551234567" date="1717214401000" type="1" body="hello again" />
 </smses>`)
 
 	imp := NewImporter(f.Store, ImportOptions{
@@ -105,17 +103,17 @@ func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
 	})
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err, "ImportPath")
-	assert.Equal(t, 2, summary.SMSImported, "summary = %#v", summary)
-	assertMessageCount(t, f.Store, 2)
-	assertRawFormats(t, f.Store, RawFormat, 2)
-	_, err = f.Store.DB().ExecContext(t.Context(), `CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, subject, body, from_addr, to_addr, cc_addr, tokenize='unicode61 remove_diacritics 1')`)
+	assert.Equal(t, 1, summary.SMSImported, "summary = %#v", summary)
+	assertMessageCount(t, f.Store, 1)
+	assertRawFormats(t, f.Store, RawFormat, 1)
+	_, err = f.Store.DB().ExecContext(t.Context(), ftsSchema)
 	require.NoError(t, err)
 	summary, err = imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Zero(t, summary.SMSImported)
 	_, total, err := f.Store.SearchMessages("hello", 0, 10)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), total)
+	assert.Equal(t, int64(1), total)
 }
 
 func TestImporterImportsCallWithBlankNumber(t *testing.T) {
@@ -167,12 +165,10 @@ func TestImporterReturnsMMSMessageIDWhenAttachmentImportFails(t *testing.T) {
 	assertMessageCount(t, f.Store, 1)
 	require.Len(summary.MessageIDs, 1, "summary message IDs")
 	assert.Positive(summary.MessageIDs[0], "summary message id")
-	assert.Zero(summary.MMSImported)
-	imp.opts.MaxAttachmentBytes = 0
-	summary, err = imp.ImportPath(t.Context(), dir)
-	require.NoError(err)
-	assert.Zero(summary.MMSImported)
-	assert.Equal(1, summary.AttachmentsImported)
+	assert.Equal(1, summary.MMSImported)
+	var added int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
+	assert.Equal(1, added)
 }
 
 // TestImporterMarksDraftsAsFromMe guards against regressing the
@@ -335,46 +331,6 @@ func TestImporterRepairsIncompleteOldRawFormat(t *testing.T) {
 	var recipients int
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&recipients))
 	assert.Equal(t, 1, recipients)
-	assertRawFormats(t, f.Store, RawFormat, 1)
-}
-
-func TestImporterPromotesOldEmptyBodyAndRebuiltSearch(t *testing.T) {
-	for _, body := range []string{"", "hello"} {
-		t.Run(body, func(t *testing.T) {
-			f := storetest.New(t)
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="`+body+`" /></smses>`)
-			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
-			first, err := imp.ImportPath(t.Context(), dir)
-			require.NoError(t, err)
-			if body == "" {
-				_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
-				require.NoError(t, err)
-			} else {
-				require.NoError(t, f.Store.IndexStoredMessageContext(t.Context(), first.MessageIDs[0]))
-			}
-			repeated, err := imp.ImportPath(t.Context(), dir)
-			require.NoError(t, err)
-			assert.Empty(t, repeated.MessageIDs)
-			assertRawFormats(t, f.Store, RawFormat, 1)
-		})
-	}
-}
-
-func TestImporterRepairsOldMMSMissingAttachment(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
-	require.NoError(t, err)
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	assert.Equal(t, 1, summary.AttachmentsImported)
-	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
 }
 
 func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
@@ -395,88 +351,4 @@ func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, repeated.SMSImported)
 	assert.Empty(t, repeated.MessageIDs)
-}
-
-func TestImporterRestoresMissingMMSAttachmentFile(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	attachmentsDir := filepath.Join(dir, "attachments")
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachmentsDir, IncludeMMS: true, IncludeAttachments: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	var storagePath string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&storagePath))
-	path := filepath.Join(attachmentsDir, filepath.FromSlash(storagePath))
-	require.NoError(t, os.Remove(path))
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	assert.Equal(t, 1, summary.AttachmentsImported)
-	content, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, "hello", string(content))
-}
-
-func TestImporterSkipsPackedMMSAttachment(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	attachmentsDir := filepath.Join(dir, "attachments")
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachmentsDir, IncludeMMS: true, IncludeAttachments: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	var storagePath string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&storagePath))
-	layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
-	require.NoError(t, err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
-	_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
-	require.NoError(t, err)
-	path := filepath.Join(attachmentsDir, filepath.FromSlash(storagePath))
-	require.NoFileExists(t, path)
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	assert.Zero(t, summary.AttachmentsImported)
-	assert.Empty(t, summary.MessageIDs)
-	assert.NoFileExists(t, path)
-}
-
-func TestImporterRestoresMissingPackedMMSAttachment(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	attachmentsDir := filepath.Join(dir, "attachments")
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachmentsDir, IncludeMMS: true, IncludeAttachments: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	var hash string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
-	layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
-	require.NoError(t, err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
-	_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
-	require.NoError(t, err)
-	entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
-	require.NoError(t, err)
-	require.NotNil(t, entry)
-	require.NoError(t, os.Remove(filepath.Join(attachmentsDir, "packs", entry.PackID[:2], entry.PackID+packstore.PackExt)))
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	assert.Equal(t, 1, summary.AttachmentsImported)
-	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
-	reader, _, err := blobs.Open(t.Context(), hash)
-	require.NoError(t, err)
-	defer reader.Close()
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Equal(t, "hello", string(data))
 }

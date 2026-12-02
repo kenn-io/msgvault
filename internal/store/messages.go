@@ -627,18 +627,27 @@ func (s *Store) StoredMessagesContext(
 // search document are what PersistMessage would write for bodyText, a NULL
 // HTML body and doc. The search check is skipped when FTS is unavailable,
 // matching PersistMessage.
-func (s *Store) MessageContentMatchesContext(ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc) (bool, error) {
+func (s *Store) MessageContentMatchesContext(
+	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
+) (bool, error) {
 	return s.messageContentMatches(ctx, messageID, bodyText, doc, false)
 }
 
 // TolerantMessageContentMatchesContext accepts omitted empty bodies and rebuilt search documents.
-func (s *Store) TolerantMessageContentMatchesContext(ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc) (bool, error) {
+func (s *Store) TolerantMessageContentMatchesContext(
+	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
+) (bool, error) {
 	return s.messageContentMatches(ctx, messageID, bodyText, doc, true)
 }
 
-func (s *Store) messageContentMatches(ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc, tolerant bool) (bool, error) {
+func (s *Store) messageContentMatches(
+	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc, tolerant bool,
+) (bool, error) {
 	var storedText, storedHTML sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, messageID).Scan(&storedText, &storedHTML)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`,
+		messageID,
+	).Scan(&storedText, &storedHTML)
 	if errors.Is(err, sql.ErrNoRows) {
 		if !tolerant || bodyText.String != "" {
 			return false, nil
@@ -655,12 +664,12 @@ func (s *Store) messageContentMatches(ctx context.Context, messageID int64, body
 	}
 	q := boundQuerier{ctx: ctx, q: s.db}
 	doc.MessageID = messageID
-	match, err := s.dialect.FTSMatches(q, doc)
+	matches, err := s.dialect.FTSMatches(q, doc)
 	if err != nil {
 		return false, fmt.Errorf("compare search document: %w", err)
 	}
-	if match || !tolerant {
-		return match, nil
+	if matches || !tolerant {
+		return matches, nil
 	}
 	derived, err := s.loadDerivedEmailText(q, messageID)
 	if err != nil {

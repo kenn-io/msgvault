@@ -254,7 +254,8 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 	completed := false
 	defer func() {
 		if !completed && retErr != nil {
-			if failErr := st.FailSync(syncID, retErr.Error()); failErr != nil {
+			total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
+			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: total, MessagesAdded: total}); failErr != nil {
 				logger.Error("failed to mark synctech-sms Drive sync failed",
 					"source", src.Name,
 					"sync_id", syncID,
