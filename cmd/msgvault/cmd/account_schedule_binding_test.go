@@ -246,7 +246,7 @@ func TestScheduledSourceUsesActiveLegacyGmail(t *testing.T) {
 	assert.Equal(t, legacy.ID, source.ID)
 }
 
-func TestBindAccountSchedulesKeepsRunningWhenConfigIsUnwritable(t *testing.T) {
+func TestBindAccountSchedulesRetainsBindingsWhenConfigIsUnwritable(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	_, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
 	require.NoError(t, err)
@@ -260,8 +260,4 @@ func TestBindAccountSchedulesKeepsRunningWhenConfigIsUnwritable(t *testing.T) {
 	require.Len(t, cfg.Accounts, 1)
 	assert.Equal(t, "gmail", cfg.Accounts[0].SourceType)
 	assert.Equal(t, "reader@example.test", cfg.Accounts[0].Source)
-	sched := scheduler.New(nil)
-	count, errs := sched.AddAccountsFromConfig(cfg)
-	assert.Empty(t, errs)
-	assert.Equal(t, 1, count)
 }

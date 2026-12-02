@@ -292,6 +292,9 @@ func TestRunServeStartsReadOnlyWithoutOAuthConfig(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg = lifecycleTestConfig(dataDir)
 	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Accounts = []config.AccountSchedule{{Email: "reader@example.test", Schedule: "0 2 * * *", Enabled: true}}
+	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte("[[accounts]]\nemail = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
+	require.NoError(t, os.Mkdir(cfg.ConfigFilePath()+".pre-source-bound", 0700))
 	t.Cleanup(func() { cfg = oldCfg })
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -304,6 +307,9 @@ func TestRunServeStartsReadOnlyWithoutOAuthConfig(t *testing.T) {
 	}()
 
 	waitForServeHealth(t, cfg.Server.APIPort, errCh)
+	require.Len(t, cfg.Accounts, 1)
+	assert.Equal(t, "gmail", cfg.Accounts[0].SourceType)
+	assert.Equal(t, "reader@example.test", cfg.Accounts[0].Source)
 	cancel()
 
 	select {

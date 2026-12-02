@@ -87,51 +87,48 @@ func TestRemoveAccountClearsPendingFollowup(t *testing.T) {
 }
 
 func TestAddAccountsFromConfig(t *testing.T) {
-	assert := assert.New(t)
-	s := New(func(ctx context.Context, email string) error {
-		return nil
-	})
-
-	cfg := &config.Config{
-		Accounts: []config.AccountSchedule{
+	for _, tc := range []struct {
+		name          string
+		accounts      []config.AccountSchedule
+		count, errors int
+		want, absent  map[string]string
+	}{
+		{"enabled and disabled", []config.AccountSchedule{
 			{Email: "user1@example.com", SourceType: "gmail", Source: "user1@example.com", Schedule: "0 1 * * *", Enabled: true},
 			{Email: "user2@example.com", SourceType: "gmail", Source: "user2@example.com", Schedule: "0 2 * * *", Enabled: true},
-			{Email: "disabled@example.com", SourceType: "gmail", Source: "disabled@example.com", Schedule: "0 3 * * *", Enabled: false},
-			{Email: "noschedule@example.com", SourceType: "gmail", Source: "noschedule@example.com", Schedule: "", Enabled: true},
-		},
-	}
-
-	scheduled, errs := s.AddAccountsFromConfig(cfg)
-
-	assert.Empty(errs, "AddAccountsFromConfig() errors")
-	assert.Equal(2, scheduled, "AddAccountsFromConfig() scheduled")
-
-	// Check only enabled accounts with schedules were added
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	assert.Contains(s.jobs, "gmail:user1@example.com", "user1@example.com should be scheduled")
-	assert.Contains(s.jobs, "gmail:user2@example.com", "user2@example.com should be scheduled")
-	assert.NotContains(s.jobs, "gmail:disabled@example.com", "disabled@example.com should not be scheduled")
-	assert.NotContains(s.jobs, "gmail:noschedule@example.com", "noschedule@example.com should not be scheduled")
-}
-
-func TestAddAccountsFromConfigWithErrors(t *testing.T) {
-	s := New(func(ctx context.Context, email string) error {
-		return nil
-	})
-
-	cfg := &config.Config{
-		Accounts: []config.AccountSchedule{
+			{Email: "disabled@example.com", SourceType: "gmail", Source: "disabled@example.com", Schedule: "0 3 * * *"},
+			{Email: "noschedule@example.com", SourceType: "gmail", Source: "noschedule@example.com", Enabled: true},
+		}, 2, 0, map[string]string{"gmail:user1@example.com": "0 1 * * *", "gmail:user2@example.com": "0 2 * * *"}, map[string]string{"gmail:disabled@example.com": "", "gmail:noschedule@example.com": ""}},
+		{"invalid cron", []config.AccountSchedule{
 			{Email: "valid@example.com", SourceType: "gmail", Source: "valid@example.com", Schedule: "0 1 * * *", Enabled: true},
 			{Email: "invalid@example.com", SourceType: "gmail", Source: "invalid@example.com", Schedule: "not a cron", Enabled: true},
-		},
+		}, 1, 1, map[string]string{"gmail:valid@example.com": "0 1 * * *"}, map[string]string{"gmail:invalid@example.com": ""}},
+		{"duplicates and unbound", []config.AccountSchedule{
+			{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "shared", SourceType: "teams", Source: "reader@example.test", Schedule: "0 3 * * *", Enabled: true},
+			{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 6 * * *", Enabled: true},
+			{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 4 * * *"},
+			{Email: "unbound", Schedule: "0 5 * * *", Enabled: true},
+		}, 3, 1, map[string]string{"gmail:reader@example.test": "0 6 * * *", "teams:reader@example.test": "0 3 * * *"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(func(context.Context, string) error { return nil })
+			count, errs := s.AddAccountsFromConfig(&config.Config{Accounts: tc.accounts})
+			assert.Equal(t, tc.count, count)
+			assert.Len(t, errs, tc.errors)
+			statuses := make(map[string]string)
+			for _, status := range s.Status() {
+				statuses[status.Email] = status.Schedule
+			}
+			for key, schedule := range tc.want {
+				assert.Contains(t, statuses, key)
+				assert.Equal(t, schedule, statuses[key])
+			}
+			for key := range tc.absent {
+				assert.NotContains(t, statuses, key)
+			}
+		})
 	}
-
-	scheduled, errs := s.AddAccountsFromConfig(cfg)
-
-	assert.Equal(t, 1, scheduled, "scheduled")
-	assert.Len(t, errs, 1, "errs")
 }
 
 func TestSchedulerGenericJobStatus(t *testing.T) {
@@ -3785,28 +3782,4 @@ func TestEndedPassKeepsAcceptedTrigger(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestAddAccountsFromConfigLastEnabledScheduleWins(t *testing.T) {
-	s := New(func(context.Context, string) error { return nil })
-	cfg := &config.Config{Accounts: []config.AccountSchedule{
-		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 2 * * *", Enabled: true},
-		{Email: "shared", SourceType: "teams", Source: "reader@example.test", Schedule: "0 3 * * *", Enabled: true},
-		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 6 * * *", Enabled: true},
-		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 4 * * *", Enabled: false},
-		{Email: "unbound", Schedule: "0 5 * * *", Enabled: true},
-	}}
-	count, errs := s.AddAccountsFromConfig(cfg)
-	assert.Equal(t, 3, count)
-	assert.Len(t, errs, 1)
-	assert.True(t, s.IsScheduled(config.ScheduleKey("gmail", "reader@example.test")))
-	assert.True(t, s.IsScheduled(config.ScheduleKey("teams", "reader@example.test")))
-	found := false
-	for _, status := range s.Status() {
-		if status.Email == config.ScheduleKey("gmail", "reader@example.test") {
-			found = true
-			assert.Equal(t, "0 6 * * *", status.Schedule)
-		}
-	}
-	assert.True(t, found, "Gmail schedule is registered")
 }
