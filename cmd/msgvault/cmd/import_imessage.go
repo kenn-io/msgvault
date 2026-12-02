@@ -526,7 +526,7 @@ func printImessageSummary(
 		fmt.Printf("  Attachments skipped: %d (media policy or path outside the Messages folder%s)\n", summary.AttachmentsSkipped, messagesRootHint())
 	}
 	if summary.BodiesUndecoded > 0 {
-		fmt.Printf("  Unreadable text errors: %d messages\n", summary.BodiesUndecoded)
+		fmt.Printf("  Unreadable text:  %d errors\n", summary.BodiesUndecoded)
 	}
 	if summary.DatesCleared > 0 {
 		fmt.Printf("  Dates cleared:    %d\n", summary.DatesCleared)
