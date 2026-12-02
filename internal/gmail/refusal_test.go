@@ -24,6 +24,7 @@ func TestIsRefusal(t *testing.T) {
 		{"unauthorized", 401, "", false},
 		{"request timeout", 408, "", false},
 		{"scope", 403, `insufficient authentication scopes`, false},
+		{"insufficient permissions", 403, `{"error":{"errors":[{"reason":"insufficientPermissions"}]}}`, false},
 		{"server", 501, "", false},
 		{"domain policy", 403, `{"error":{"errors":[{"reason":"domainPolicy"}]}}`, false},
 	} {
