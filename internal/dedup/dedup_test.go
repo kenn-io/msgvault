@@ -341,6 +341,31 @@ func TestEngine_SurvivorFavorsSentCopy(t *testing.T) {
 	assert.True(survivor.IsSentCopy(), "survivor should be a sent copy")
 }
 
+func TestEngine_BeforeMergeRunsOnceBeforeHiding(t *testing.T) {
+	f := storetest.New(t)
+	first := addMessage(t, f.Store, f.Source, "first", "hook@example.test", false)
+	second := addMessage(t, f.Store, f.Source, "second", "hook@example.test", false)
+	var calls []string
+	engine := dedup.NewEngine(f.Store, dedup.Config{
+		AccountSourceIDs: []int64{f.Source.ID},
+		BeforeMerge: func(batch string) {
+			calls = append(calls, batch)
+			assertSoftDeleted(t, f.Store, first, false)
+			assertSoftDeleted(t, f.Store, second, false)
+		},
+	}, nil)
+	report, err := engine.Scan(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Groups, 1)
+	_, err = engine.Execute(t.Context(), report, "hook-batch")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"hook-batch"}, calls)
+	group := report.Groups[0]
+	for i, message := range group.Messages {
+		assertSoftDeleted(t, f.Store, message.ID, i != group.Survivor)
+	}
+}
+
 func TestEngine_DefaultConfig_NeverStagesRemote(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1647,11 +1672,13 @@ func TestEngine_ExecuteStopsBeforeMergeWhenBackfillRevealsDuplicate(t *testing.T
 	require.NoError(f.Store.UpsertMessageRaw(loserID, raw))
 
 	deletionsDir := filepath.Join(t.TempDir(), "deletions")
+	var calls int
 	engine := dedup.NewEngine(f.Store, dedup.Config{
 		AccountSourceIDs:           []int64{f.Source.ID},
 		Account:                    f.Source.Identifier,
 		DeleteDupsFromSourceServer: true,
 		DeletionsDir:               deletionsDir,
+		BeforeMerge:                func(string) { calls++ },
 	}, nil)
 	report, err := engine.Scan(t.Context())
 	require.NoError(err)
@@ -1663,6 +1690,7 @@ func TestEngine_ExecuteStopsBeforeMergeWhenBackfillRevealsDuplicate(t *testing.T
 	require.ErrorIs(err, dedup.ErrPlanChangedAfterRFC822Backfill)
 	assert.Equal(int64(1), summary.RFC822IDsBackfilled)
 	assert.Equal(0, summary.GroupsMerged)
+	assert.Zero(calls)
 	assertSoftDeleted(t, f.Store, winnerID, false)
 	assertSoftDeleted(t, f.Store, loserID, false)
 

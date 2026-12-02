@@ -63,6 +63,9 @@ import (
 
 // Config controls the dedup engine behaviour.
 type Config struct {
+	// BeforeMerge runs immediately before the first duplicate group is merged.
+	BeforeMerge func(batchID string)
+
 	// SourcePreference orders source types when picking a survivor
 	// inside a duplicate group. Earlier entries win.
 	SourcePreference []string
@@ -246,6 +249,7 @@ type ExecutionSummary struct {
 	RFC822IDsBackfilled int64
 	BatchID             string
 	StagedManifests     []StagedManifest
+	StagingIncomplete   bool
 }
 
 // StagedManifest records a single deletion manifest created by dedup.
@@ -1288,6 +1292,7 @@ func (e *Engine) Execute(
 		}
 	}
 
+	summary.StagingIncomplete = len(remoteByKey) > 0
 	if err := e.mergeGroups(ctx, report, batchID, summary); err != nil {
 		return summary, err
 	}
@@ -1299,6 +1304,7 @@ func (e *Engine) Execute(
 		}
 		summary.StagedManifests = staged
 	}
+	summary.StagingIncomplete = false
 
 	e.logger.Info("dedup execute done",
 		"batch", batchID,
@@ -1398,6 +1404,9 @@ func (e *Engine) mergeGroups(
 	for i, group := range report.Groups {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if i == 0 && e.config.BeforeMerge != nil {
+			e.config.BeforeMerge(batchID)
 		}
 		survivorID := group.Messages[group.Survivor].ID
 		duplicateIDs := make([]int64, 0, len(group.Messages)-1)

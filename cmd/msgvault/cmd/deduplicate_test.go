@@ -5,8 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,9 +20,11 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/dedup"
+	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -111,7 +117,7 @@ func TestPrintDedupSummaryOmitsUndoForBackfillOnlyExecution(t *testing.T) {
 		BatchID:             "metadata-only-batch",
 		RFC822IDsBackfilled: 2,
 		RawMIMEBackfilled:   3,
-	})
+	}, false)
 	out := done()
 
 	assert.Contains(out, "RFC822 Message-IDs derived: 2")
@@ -235,6 +241,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 			AccountSourceIDs: []int64{f.Source.ID},
 			Account:          f.Source.Identifier,
 		}
+		cfgScoped.BeforeMerge = func(batch string) { printDedupExecutionPrelude(true, batch, false) }
 		cmd := &cobra.Command{}
 		cmd.SetContext(t.Context())
 
@@ -250,6 +257,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 		assert.NotContains(out, "Deriving RFC822 Message-IDs...")
 		assert.Contains(out, "Batch ID:")
 		assert.Contains(out, "Groups merged:       1")
+		assert.Equal(1, strings.Count(out, "To undo:"))
 	})
 
 	t.Run("per source", func(t *testing.T) {
@@ -268,7 +276,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		done := captureStdout(t)
-		err = runDeduplicatePerSource(cmd, f.Store, "", dedup.Config{}, testDiscardLogger())
+		err = runDeduplicatePerSource(cmd, f.Store, "", dedup.Config{BeforeMerge: func(batch string) { printDedupExecutionPrelude(true, batch, false) }}, testDiscardLogger())
 		out := done()
 
 		require.NoError(err)
@@ -276,7 +284,188 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 		assert.NotContains(out, "Deriving RFC822 Message-IDs...")
 		assert.Contains(out, "Batch ID:")
 		assert.Contains(out, "Groups merged:       1")
+		assert.Equal(1, strings.Count(out, "To undo:"))
 	})
+}
+
+func TestDeduplicateStoppedRunCanBeUndoneAndRestaged(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	dedupYes, dedupNoBackup = true, true
+	f := storetest.New(t)
+	ids := f.CreateMessages(2)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET rfc822_message_id = ? WHERE id IN (?, ?)`), "stopped@example.test", ids[0], ids[1])
+	require.NoError(t, err)
+	for _, id := range ids {
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Message-ID: <stopped@example.test>\r\n\r\nBody")))
+	}
+	dir := filepath.Join(t.TempDir(), "deletions")
+	require.NoError(t, os.WriteFile(dir, []byte("blocked"), 0600))
+	cfg := dedup.Config{AccountSourceIDs: []int64{f.Source.ID}, Account: f.Source.Identifier, DeleteDupsFromSourceServer: true, DeletionsDir: dir}
+	cfg.BeforeMerge = func(batch string) { printDedupExecutionPrelude(true, batch, true) }
+	engine := dedup.NewEngine(f.Store, cfg, nil)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	done := captureStdout(t)
+	err = runDeduplicateOnce(cmd, f.Store, "", cfg, engine)
+	out := done()
+	require.Error(t, err)
+	assert.Contains(t, out, "Deduplication Stopped")
+	assert.Contains(t, out, "Not all server deletions were staged")
+	assert.NotContains(t, out, "Deduplication Complete")
+	before, _, found := strings.Cut(out, "Merging duplicates...")
+	require.True(t, found)
+	_, batch, found := strings.Cut(before, "To undo: msgvault deduplicate --undo ")
+	require.True(t, found)
+	batch = strings.TrimSpace(batch)
+	require.NoError(t, os.Remove(dir))
+	restored, _, err := engine.Undo(t.Context(), batch)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), restored)
+	report, err := engine.Scan(t.Context())
+	require.NoError(t, err)
+	summary, err := engine.Execute(t.Context(), report, "retry-batch")
+	require.NoError(t, err)
+	assert.False(t, summary.StagingIncomplete)
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	pending, err := mgr.ListPending()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Len(t, pending[0].GmailIDs, 1)
+}
+
+func TestDeduplicateUnusableDeletionsFolderHidesNothing(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	dedupYes, dedupNoBackup, dedupDeleteFromSourceSrvr = true, true, true
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cfg := lifecycleTestConfig(t.TempDir())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	var sourceIDs []int64
+	for _, source := range []struct{ kind, name string }{{"mbox", "a@example.test"}, {"gmail", "b@example.test"}} {
+		src, err := st.GetOrCreateSource(source.kind, source.name)
+		require.NoError(t, err)
+		sourceIDs = append(sourceIDs, src.ID)
+		conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Subject")
+		require.NoError(t, err)
+		for _, id := range []string{"one", "two"} {
+			messageID, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: id, RFC822MessageID: sql.NullString{String: source.name, Valid: true}, MessageType: "email", SizeEstimate: 1000})
+			require.NoError(t, err)
+			require.NoError(t, st.UpsertMessageRaw(messageID, []byte("Message-ID: <"+source.name+">\r\n\r\nBody")))
+		}
+	}
+	require.NoError(t, st.Close())
+	dir := filepath.Join(cfg.Data.DataDir, "deletions")
+	require.NoError(t, os.WriteFile(dir, []byte("blocked"), 0600))
+	cmd := &cobra.Command{}
+	cmd.SetContext(withStoreResolverConfig(t, cfg))
+	err := runDeduplicate(cmd, nil)
+	require.ErrorContains(t, err, dir)
+	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	for _, id := range sourceIDs {
+		report, err := dedup.NewEngine(st, dedup.Config{AccountSourceIDs: []int64{id}}, nil).Scan(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, 1, report.DuplicateGroups)
+	}
+	require.NoError(t, st.Close())
+	require.NoError(t, os.Remove(dir))
+	done := captureStdout(t)
+	err = runDeduplicate(cmd, nil)
+	done()
+	require.NoError(t, err)
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	pending, err := mgr.ListPending()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Len(t, pending[0].GmailIDs, 1)
+}
+
+func TestDeduplicatePartialMergeCanBeUndoneAndRestaged(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger injects a merge failure")
+	resetDeduplicateRoutingGlobals(t)
+	dedupYes, dedupNoBackup = true, true
+	f := storetest.New(t)
+	for _, group := range []string{"first", "second"} {
+		for _, suffix := range []string{"one", "two"} {
+			id := f.CreateMessage(group + "-" + suffix)
+			_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET rfc822_message_id = ? WHERE id = ?`, group+"@example.test", id)
+			require.NoError(t, err)
+			require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Message-ID: <"+group+"@example.test>\r\n\r\nBody")))
+		}
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_second_hide BEFORE UPDATE OF deleted_at ON messages WHEN NEW.deleted_at IS NOT NULL AND (SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL) > 0 BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
+	require.NoError(t, err)
+	dir := filepath.Join(t.TempDir(), "deletions")
+	cfg := dedup.Config{AccountSourceIDs: []int64{f.Source.ID}, Account: f.Source.Identifier, DeleteDupsFromSourceServer: true, DeletionsDir: dir}
+	cfg.BeforeMerge = func(batch string) { printDedupExecutionPrelude(true, batch, true) }
+	engine := dedup.NewEngine(f.Store, cfg, nil)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	done := captureStdout(t)
+	err = runDeduplicateOnce(cmd, f.Store, "", cfg, engine)
+	out := done()
+	require.ErrorContains(t, err, "injected failure")
+	assert.Contains(t, out, "Groups merged:       1")
+	assert.Contains(t, out, "Not all server deletions were staged")
+	before, _, found := strings.Cut(out, "Merging duplicates...")
+	require.True(t, found)
+	_, batch, found := strings.Cut(before, "To undo: msgvault deduplicate --undo ")
+	require.True(t, found)
+	_, err = f.Store.DB().ExecContext(t.Context(), `DROP TRIGGER fail_second_hide`)
+	require.NoError(t, err)
+	_, _, err = engine.Undo(t.Context(), strings.TrimSpace(batch))
+	require.NoError(t, err)
+	report, err := engine.Scan(t.Context())
+	require.NoError(t, err)
+	summary, err := engine.Execute(t.Context(), report, "retry-partial")
+	require.NoError(t, err)
+	require.Len(t, summary.StagedManifests, 1)
+	assert.Equal(t, 2, summary.StagedManifests[0].MessageCount)
+}
+
+func TestDeduplicatePerSourceStoppedBatchUndoComesLast(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger injects a merge failure")
+	resetDeduplicateRoutingGlobals(t)
+	dedupYes, dedupNoBackup = true, true
+	f := storetest.New(t)
+	sources := []int64{f.Source.ID}
+	for _, name := range []string{"second@example.test", "third@example.test"} {
+		source, err := f.Store.GetOrCreateSource("gmail", name)
+		require.NoError(t, err)
+		sources = append(sources, source.ID)
+	}
+	for i, sourceID := range sources {
+		conversation, err := f.Store.EnsureConversation(t.Context(), sourceID, "thread", "Thread")
+		require.NoError(t, err)
+		groups := 1
+		if i == 2 {
+			groups = 2
+		}
+		for group := range groups {
+			id := fmt.Sprintf("source-%d-group-%d@example.test", i, group)
+			for copy := range 2 {
+				_, err := f.Store.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: sourceID, SourceMessageID: fmt.Sprintf("%s-%d", id, copy), MessageType: "email", RFC822MessageID: sql.NullString{String: id, Valid: true}})
+				require.NoError(t, err)
+			}
+		}
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_fourth_hide BEFORE UPDATE OF deleted_at ON messages WHEN NEW.deleted_at IS NOT NULL AND (SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL) >= 3 BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
+	require.NoError(t, err)
+	cfg := dedup.Config{BeforeMerge: func(batch string) { printDedupExecutionPrelude(true, batch, false) }}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	done := captureStdout(t)
+	err = runDeduplicatePerSource(cmd, f.Store, "", cfg, testDiscardLogger())
+	out := done()
+	require.ErrorContains(t, err, "injected failure")
+	hint := strings.LastIndex(out, "To undo all of the above:")
+	stopped := strings.LastIndex(out, "Deduplication Stopped")
+	lastUndo := strings.LastIndex(out, "To undo: msgvault deduplicate --undo ")
+	assert.GreaterOrEqual(t, hint, 0)
+	require.Greater(t, stopped, hint)
+	assert.Greater(t, lastUndo, stopped)
+	assert.Contains(t, out[stopped:], "Groups merged:       1")
 }
 
 func TestDeduplicateLocalAndDaemonPromptDescribeDerivationFence(t *testing.T) {
@@ -446,9 +635,16 @@ func TestDeduplicatePlanChangedOutputReportsCommitAndNoBatch(t *testing.T) {
 	require.NoError(err)
 	require.NoError(f.Store.UpsertMessageRaw(messageIDs[1], []byte(
 		"Message-ID: <"+sharedID+">\r\n\r\nRevealed duplicate")))
+	more := []int64{f.CreateMessage("existing-one"), f.CreateMessage("existing-two")}
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		`UPDATE messages SET rfc822_message_id = ? WHERE id IN (?, ?)`), "existing@example.test", more[0], more[1])
+	require.NoError(err)
 	cfgScoped := dedup.Config{
-		AccountSourceIDs: []int64{f.Source.ID},
-		Account:          f.Source.Identifier,
+		AccountSourceIDs:           []int64{f.Source.ID},
+		Account:                    f.Source.Identifier,
+		DeleteDupsFromSourceServer: true,
+		DeletionsDir:               t.TempDir(),
+		BeforeMerge:                func(batch string) { printDedupExecutionPrelude(true, batch, true) },
 	}
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
@@ -467,6 +663,8 @@ func TestDeduplicatePlanChangedOutputReportsCommitAndNoBatch(t *testing.T) {
 	assert.Contains(err.Error(), "no dedup batch was created")
 	assert.Contains(err.Error(), "rerun deduplicate to review the updated plan")
 	assert.NotContains(out, "Batch ID:")
+	assert.NotContains(out, "To undo:")
+	assert.NotContains(out, "Merging duplicates...")
 	assert.Equal(sharedID, storedRFC822IDForCLI(t, f.Store, messageIDs[1]), "derivation committed")
 	var hidden int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(

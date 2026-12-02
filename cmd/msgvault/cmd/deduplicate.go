@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/dedup"
+	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -155,6 +156,11 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		printStillRunningWarning(allStillRunning)
 		return errors.Join(undoErrs...)
 	}
+	if dedupDeleteFromSourceSrvr && !dedupDryRun {
+		if err := checkDeletionsDir(deletionsDir); err != nil {
+			return err
+		}
+	}
 
 	var preferenceWarnings io.Writer = os.Stderr
 	if dedupPlanConfirmed {
@@ -179,6 +185,10 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		ScopeIsCollection:          scope.IsCollection,
 		DeleteDupsFromSourceServer: dedupDeleteFromSourceSrvr,
 		DeletionsDir:               deletionsDir,
+	}
+
+	config.BeforeMerge = func(batchID string) {
+		printDedupExecutionPrelude(true, batchID, config.DeleteDupsFromSourceServer)
 	}
 
 	if len(scope.SourceIDs) > 0 {
@@ -207,6 +217,25 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	// across the whole scope.
 	engine := dedup.NewEngine(st, config, logger)
 	return runDeduplicateOnce(cmd, st, dbPath, config, engine)
+}
+
+func checkDeletionsDir(dir string) error {
+	check := func() error {
+		mgr, err := deletion.NewManager(dir)
+		if err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(mgr.PendingDir(), ".write-check-*")
+		if err != nil {
+			return err
+		}
+		_, err = f.Write([]byte("probe"))
+		return errors.Join(err, f.Close(), os.Remove(f.Name()))
+	}
+	if err := check(); err != nil {
+		return fmt.Errorf("deletions folder %s is not usable; no duplicates were hidden: %w", dir, err)
+	}
+	return nil
 }
 
 func deduplicateCanUseDaemonRunner() bool {
@@ -839,27 +868,25 @@ func runDeduplicatePerSource(
 			dedup.SanitizeFilenameComponent(src.Identifier),
 			randomBatchToken(),
 		)
-		printDedupExecutionPrelude(report)
+		if report.DuplicateGroups == 0 {
+			printDedupExecutionPrelude(false, batchID, cfgScoped.DeleteDupsFromSourceServer)
+		}
 		summary, err := engineScoped.Execute(
 			cmd.Context(), report, batchID,
 		)
 		if err != nil {
-			if summary != nil && summary.GroupsMerged > 0 {
-				printDedupSummary(summary)
+			// Show earlier batches first so the stopped batch's undo command is last.
+			printAccumulatedUndoHint(executedBatches)
+			if summary.GroupsMerged > 0 {
+				printDedupSummary(summary, true)
 				fmt.Println()
 			}
-			// Surface the undo hint for any prior sources that DID
-			// succeed in this run before returning the error. Without
-			// this, a user who hit an error on source N has no
-			// visibility into how to undo sources 1..N-1's changes
-			// without grepping the slog output.
-			printAccumulatedUndoHint(executedBatches)
 			return fmt.Errorf("execute %s: %w", src.Identifier, err)
 		}
 		if summary.GroupsMerged > 0 {
 			executedBatches = append(executedBatches, summary.BatchID)
 		}
-		printDedupSummary(summary)
+		printDedupSummary(summary, false)
 		fmt.Println()
 	}
 
@@ -978,33 +1005,43 @@ func runDeduplicateOnce(
 		time.Now().Format("20060102-150405"),
 		randomBatchToken(),
 	)
-	printDedupExecutionPrelude(report)
+	if report.DuplicateGroups == 0 {
+		printDedupExecutionPrelude(false, batchID, cfgScoped.DeleteDupsFromSourceServer)
+	}
 	summary, err := engine.Execute(cmd.Context(), report, batchID)
 	if err != nil {
-		if summary != nil && summary.GroupsMerged > 0 {
-			printDedupSummary(summary)
+		if summary.GroupsMerged > 0 {
+			printDedupSummary(summary, true)
 			fmt.Println()
 		}
 		return fmt.Errorf("execute: %w", err)
 	}
 
-	printDedupSummary(summary)
+	printDedupSummary(summary, false)
 	// The analytics cache picks up dedup hides on the next TUI launch
 	// (cacheNeedsBuild detects deleted_at after LastSyncAt and forces a
 	// full rebuild). No manual rebuild required.
 	return nil
 }
 
-func printDedupExecutionPrelude(report *dedup.Report) {
-	if report.DuplicateGroups > 0 {
+func printDedupExecutionPrelude(hasGroups bool, batchID string, remote bool) {
+	if hasGroups {
+		if remote {
+			fmt.Println()
+			printDedupUndo(batchID)
+		}
 		fmt.Println("Merging duplicates...")
 		return
 	}
 	fmt.Println("Deriving RFC822 Message-IDs...")
 }
 
-func printDedupSummary(summary *dedup.ExecutionSummary) {
-	fmt.Printf("\n=== Deduplication Complete ===\n")
+func printDedupSummary(summary *dedup.ExecutionSummary, failed bool) {
+	if failed {
+		fmt.Printf("\n=== Deduplication Stopped ===\n")
+	} else {
+		fmt.Printf("\n=== Deduplication Complete ===\n")
+	}
 	if summary.GroupsMerged > 0 {
 		fmt.Printf("Batch ID:            %s\n", summary.BatchID)
 	}
@@ -1028,10 +1065,21 @@ func printDedupSummary(summary *dedup.ExecutionSummary) {
 				"'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged'.",
 		)
 	}
-	if summary.GroupsMerged > 0 {
-		fmt.Printf("\nTo undo: msgvault deduplicate --undo %s\n",
-			summary.BatchID)
+	if summary.StagingIncomplete {
+		fmt.Println(
+			"\nNot all server deletions were staged. Before running any of this batch's\n" +
+				"staged deletions, undo the batch and rerun deduplicate with the same options\n" +
+				"to stage the ones it missed.",
+		)
 	}
+	if summary.GroupsMerged > 0 {
+		fmt.Println()
+		printDedupUndo(summary.BatchID)
+	}
+}
+
+func printDedupUndo(batchID string) {
+	fmt.Printf("To undo: msgvault deduplicate --undo %s\n", batchID)
 }
 
 func newDedupPromptReader(cmd *cobra.Command) *bufio.Reader {
