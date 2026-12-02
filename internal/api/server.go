@@ -1026,8 +1026,17 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.closeNativeMCP()
 		return importJobsErr
 	}
+	return s.shutdownHTTP(ctx, server, importJobsErr)
+}
+
+func (s *Server) shutdownHTTP(ctx context.Context, server *http.Server, importJobsErr error) error {
 	s.logger.Info("shutting down API server")
 	drainErr := server.Shutdown(ctx)
+	if errors.Is(drainErr, context.DeadlineExceeded) {
+		s.logger.Warn("API server drain timed out; closing active requests")
+		_ = server.Close()
+		drainErr = nil
+	}
 	if drainErr == nil {
 		s.closeNativeMCP()
 	}

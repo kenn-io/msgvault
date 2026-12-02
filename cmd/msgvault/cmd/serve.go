@@ -1163,6 +1163,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err := prepareServeConfig(fresh); err != nil {
 				return err
 			}
+			if err := precheckVectorFeatures(dbPath, fresh); err != nil {
+				return err
+			}
+			if err := fresh.ValidateRemoteClientKeys(); err != nil {
+				return err
+			}
 			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
 				return err
 			}

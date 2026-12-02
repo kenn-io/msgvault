@@ -350,6 +350,14 @@ func (c *Config) PrepareServerKey() error {
 	return c.loadRemoteClientKeys()
 }
 
+// ValidateRemoteClientKeys checks configured client keys without minting an owner key.
+func (c *Config) ValidateRemoteClientKeys() error {
+	if len(c.Server.RemoteClients) == 0 || c.Server.shouldAutoMintKey() {
+		return nil
+	}
+	return c.loadRemoteClientKeys()
+}
+
 // loadRemoteClientKeys reads remote client keys once the owner key is final,
 // so a missing reader key file only stops the server.
 func (c *Config) loadRemoteClientKeys() error {

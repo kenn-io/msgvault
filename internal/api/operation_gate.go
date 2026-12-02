@@ -378,6 +378,7 @@ func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate Operati
 // DELETE /api/v1/agent-tokens/{id} uses a dynamic path; its exemption is
 // handled by the strings.HasPrefix check in operationGateRequest below.
 var operationGateExemptPaths = map[string]bool{
+	"/api/v1/daemon/restart": true,
 	// MCP envelopes delegate gate acquisition to their nested API requests.
 	"/mcp":        true,
 	"/mcp/writes": true,

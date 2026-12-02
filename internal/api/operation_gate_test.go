@@ -176,25 +176,26 @@ func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
 	}
 }
 
-func TestOperationGateMiddlewareSkipsDaemonShutdown(t *testing.T) {
+func TestOperationGateMiddlewareSkipsDaemonShutdownAndRestart(t *testing.T) {
 	t.Parallel()
-	assert := assert.New(t)
-
-	gate := &recordingOperationGate{allow: true}
-	called := false
-	handler := operationGateMiddleware(gate, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusAccepted)
-	}))
-
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, DaemonShutdownPath, nil)
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	assert.True(called, "handler called")
-	assert.Equal(http.StatusAccepted, resp.Code, "status")
-	begin, done := gate.counts()
-	assert.Equal(0, begin, "begin calls")
-	assert.Equal(0, done, "done calls")
+	for _, path := range []string{DaemonShutdownPath, "/api/v1/daemon/restart"} {
+		t.Run(path, func(t *testing.T) {
+			gate := &recordingOperationGate{allow: false}
+			called := false
+			handler := operationGateMiddleware(gate, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			assert.True(t, called, "handler called")
+			assert.Equal(t, http.StatusAccepted, resp.Code, "status")
+			begin, done := gate.counts()
+			assert.Equal(t, 0, begin, "begin calls")
+			assert.Equal(t, 0, done, "done calls")
+		})
+	}
 }
 
 func TestOperationGateMiddlewareSkipsLogCLIRunAndRestoresBody(t *testing.T) {

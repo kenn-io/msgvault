@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -67,4 +68,34 @@ func TestSettingsUnavailableAfterRestartAccepted(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, response.Code)
 	response = performSessionRequest(t, srv, http.MethodGet, "/api/v1/settings", nil, headers, false)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
+
+func TestShutdownClosesHungHTTPRequests(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+	}))
+	httpServer.Start()
+	defer httpServer.Close()
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
+	srv.server = httpServer.Config
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpServer.URL, nil)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	err = srv.Shutdown(ctx)
+	close(release)
+	<-done
+	assert.NoError(t, err)
 }

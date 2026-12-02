@@ -138,9 +138,10 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 			assert.Equal(t, http.StatusOK, response.StatusCode)
 			require.NoError(t, response.Body.Close())
 		}
-		for _, invalid := range []string{"[server\n", content + "\n[log]\nlevel = 'invalid'\n"} {
+		for _, invalid := range []string{"[server\n", content + "\n[log]\nlevel = 'invalid'\n", strings.Replace(content, "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768\n[vector.embed.schedule]\ncron = '0 2 * * ,'", 1), strings.Replace(content, "[analytics]", "[[server.remote_clients]]\nclient_id = 'reader'\napi_key_file = 'missing.key'\n[analytics]", 1)} {
 			require.NoError(t, os.WriteFile(configPath, []byte(invalid), 0o600))
-			assert.Equal(t, http.StatusBadRequest, request())
+			require.Equal(t, http.StatusBadRequest, request())
+			assert.Empty(t, replaced)
 			health, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/health", nil)
 			require.NoError(t, reqErr)
 			response, reqErr := http.DefaultClient.Do(health)

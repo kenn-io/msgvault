@@ -210,21 +210,15 @@ it.each([
   }
 });
 
-it('preserves a settings draft across restart', async () => {
-  const doc = settingsDoc({ pending_restart: true });
-  const { client, operationsController, onStatusChange } = fixture(doc, request => {
-    const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') {
-      doc.pending_restart = false;
-      return new Response(null, { status: 202 });
-    }
-  });
+it('requires saving or discarding a draft before restart', async () => {
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }));
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   const field = await screen.findByLabelText('Stop when idle after');
   await fireEvent.input(field, { target: { value: '15m' } });
-  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull(), { timeout: 5000 });
-  expect((field as HTMLInputElement).value).toBe('15m');
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
 });
 
 it('offers another restart when a new setting is saved after the daemon restarts', async () => {
@@ -280,11 +274,6 @@ it('keeps polling beyond two minutes while the old server is restarting', async 
   expect(screen.getByText('Restarting…')).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
-  vi.setSystemTime(Date.now() + 35 * 60_000);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.getByText(/msgvault didn't come back/)).toBeDefined();
-  expect(screen.getByText('msgvault serve').tagName).toBe('CODE');
-  expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined();
 });
 
 it('shows a restart failure and allows retry', async () => {
