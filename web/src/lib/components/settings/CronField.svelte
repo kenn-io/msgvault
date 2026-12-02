@@ -357,7 +357,7 @@
      box) moves nothing beside it. Zone names are long; the list opens wider
      than the trigger and the toolkit keeps it inside the window. */
   .cron__zone {
-    flex: 0 0 9.5rem;
+    flex: 1 0 9.5rem;
     --typeahead-min-width: 0;
     --typeahead-max-width: none;
     --typeahead-panel-min-width: 18rem;
