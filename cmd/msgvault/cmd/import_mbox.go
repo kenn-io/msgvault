@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
@@ -25,11 +23,6 @@ var (
 	importMboxNoAttachments      bool
 	noDefaultIdentityImportMbox  bool
 )
-
-type mboxCheckpoint struct {
-	File   string `json:"file"`
-	Export string `json:"export,omitzero"`
-}
 
 var importMboxCmd = &cobra.Command{
 	Use:   "import-mbox <identifier> <export-file>",
@@ -132,83 +125,7 @@ Examples:
 			return err
 		}
 
-		zipExport := ""
-		if strings.EqualFold(filepath.Ext(exportPath), ".zip") {
-			zipExport, err = filepath.Abs(exportPath)
-			if err != nil {
-				return fmt.Errorf("abs export path: %w", err)
-			}
-			if resolved, err := filepath.EvalSymlinks(zipExport); err == nil {
-				zipExport = resolved
-			}
-		}
-		restartZip := false
-
-		// If we're resuming, start from the checkpointed file in a multi-file zip export.
-		// Source creation here is for resume detection only; the post-import
-		// runPostSourceCreateMigrations call below covers both resume and
-		// --no-resume paths.
-		if !importMboxNoResume {
-			src, err := st.GetOrCreateSource(importMboxSourceType, identifier)
-			if err != nil {
-				return fmt.Errorf("get/create source: %w", err)
-			}
-			active, err := st.GetActiveSync(src.ID)
-			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-				return fmt.Errorf("check active sync: %w", err)
-			}
-			if active == nil {
-				active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
-				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-					return fmt.Errorf("check resumable sync: %w", err)
-				}
-			}
-			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
-				var cp mboxCheckpoint
-				if err := json.Unmarshal([]byte(active.CursorBefore.String), &cp); err == nil && cp.File != "" {
-					if cp.Export != "" && cp.Export != zipExport {
-						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.Export)
-					}
-					cpFile := cp.File
-					if abs, err := filepath.Abs(cpFile); err == nil {
-						cpFile = abs
-					}
-					cpFile = filepath.Clean(cpFile)
-					if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-						cpFile = resolved
-					}
-					cpInfo, cpInfoErr := os.Stat(cpFile)
-
-					startIdx := -1
-					for i, p := range mboxFiles {
-						pp := p
-						if abs, err := filepath.Abs(pp); err == nil {
-							pp = abs
-						}
-						pp = filepath.Clean(pp)
-
-						if pp == cpFile {
-							startIdx = i
-							break
-						}
-						if cpInfoErr == nil {
-							if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-								startIdx = i
-								break
-							}
-						}
-					}
-					if startIdx == -1 && zipExport != "" && cp.Export == zipExport {
-						restartZip = true
-						startIdx = 0
-					}
-					if startIdx == -1 {
-						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.File)
-					}
-					mboxFiles = mboxFiles[startIdx:]
-				}
-			}
-		}
+		isZip := strings.EqualFold(filepath.Ext(exportPath), ".zip")
 
 		var (
 			totalProcessed     int64
@@ -232,8 +149,7 @@ Examples:
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,
-				NoResume:           importMboxNoResume || restartZip,
-				ExportPath:         zipExport,
+				NoResume:           importMboxNoResume || isZip,
 				CheckpointInterval: importMboxCheckpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),
