@@ -190,6 +190,30 @@ func TestSetupProvidersPreservesInvalidDisabledVisualSettings(t *testing.T) {
 	}
 }
 
+func TestSetupProvidersDryRunRedactsInvalidVisualEndpoint(t *testing.T) {
+	fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+`
+[vector.multimodal]
+enabled = false
+provider = "voyage"
+endpoint = "https://sample-user:sample-password@visual.example/v1?key=sample-secret#sample-fragment"
+`)
+	output, err := fixture.run(t, "providers", "--dry-run", "--json")
+	require.NoError(t, err, output)
+	var result setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	found := false
+	for _, lane := range result.Plan {
+		if lane.Lane == laneVisualSearch {
+			found = true
+			assert.Contains(t, lane.Reason, "vector.multimodal.endpoint")
+		}
+	}
+	require.True(t, found)
+	for _, secret := range []string{"sample-user", "sample-password", "sample-secret", "sample-fragment"} {
+		assert.NotContains(t, output, secret)
+	}
+}
+
 func TestSetupProvidersResolvesDisabledVisualCredential(t *testing.T) {
 	for _, test := range []struct {
 		name, storedEndpoint            string

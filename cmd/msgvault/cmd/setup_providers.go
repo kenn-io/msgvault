@@ -282,7 +282,11 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 	// Voyage environment key may belong only to the text lane.
 	multimodal := loaded.Vector.Multimodal
 	if err := multimodal.Validate(); err != nil {
-		detection.visualUnavailable = err.Error() + "; configure [vector.multimodal] before enabling visual search"
+		reason := err.Error()
+		if strings.HasPrefix(reason, "vector.multimodal.endpoint:") {
+			reason = "vector.multimodal.endpoint: invalid endpoint"
+		}
+		detection.visualUnavailable = reason + "; configure [vector.multimodal] before enabling visual search"
 	} else if multimodal.Provider == "vertex" {
 		if err := env.googleCredentialError(); err != nil {
 			detection.visualUnavailable = "Google Application Default Credentials are unavailable"
