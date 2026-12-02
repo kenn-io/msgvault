@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Button, NumberInput, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
+  import { Button, Disclosure, NumberInput, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
@@ -100,7 +100,7 @@
 
   // Closing stops only the polling: the import starts and runs on the daemon, and Sources shows it.
   async function sync(signal: AbortSignal): Promise<void> {
-    error = '';
+    error = ''; stage = 'adding';
     try {
       if (!job || job.status === 'failed') {
         try { job = await startImport(client, sourceID); } finally { onadded(sourceID); }
@@ -151,11 +151,36 @@
                   <input bind:this={fileInput} type="file" accept=".json,application/json" aria-labelledby="client-file-label" onchange={chooseFile} hidden />
                 </div>
               </div>
+              <Disclosure variant="plain" title="How do I get a client file?">
+                <ol>
+                  <li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud</a>, create or select a project and <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer">enable the Gmail API</a>.</li>
+                  <li>In <a href="https://console.cloud.google.com/auth/branding" target="_blank" rel="noreferrer">Google Auth Platform</a>, set up the consent screen. For personal Gmail, choose External and add your email under Audience → Test users.</li>
+                  <li>Under <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">Clients</a>, create a Desktop app client and download its JSON file.</li>
+                  <li>Choose the downloaded file here.</li>
+                </ol>
+                <a href="https://msgvault.io/docs/guides/oauth-setup/#google-setup-troubleshooting" target="_blank" rel="noreferrer">Troubleshooting</a>
+              </Disclosure>
             {/if}
           {/if}
-          <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
         </div>
-      {:else if status && !savedClient}<label>Application (client) ID<TextInput block bind:value={clientID} /></label>{/if}
+      {:else if status && !savedClient}
+        <div class="client">
+          <label>Application (client) ID<TextInput block bind:value={clientID} /></label>
+          <Disclosure variant="plain" title="How do I get a client ID?">
+            <p>An Outlook.com-only account needs a work or free Entra tenant to register an app.</p>
+            <ol>
+              <li>In <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">Microsoft Entra</a>, open App registrations → New registration. Choose accounts in any organizational directory and personal Microsoft accounts.</li>
+              <li>Choose Mobile and desktop applications for the redirect URI and enter:</li>
+            </ol>
+            <CommandLine command={status.microsoft_redirect_uri} />
+            <ol start="3">
+              <li>Add the delegated permission IMAP.AccessAsUser.All. Under Authentication, enable Allow public client flows.</li>
+              <li>Copy the Application (client) ID from Overview and paste it here.</li>
+            </ol>
+            <a href={kind.docs} target="_blank" rel="noreferrer">Troubleshooting</a>
+          </Disclosure>
+        </div>
+      {/if}
       <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" autofocus /></label>
     {/if}
   {:else if stage === 'waiting'}
@@ -177,11 +202,10 @@
     <p>You can close this; Sources keeps showing its progress</p>
   {:else if stage === 'done'}
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
+    {#if kind.id === 'gmail' && clientJSON}<p>To avoid re-signing in weekly, publish the app in Google Auth Platform.</p>{/if}
   {/if}
   {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
-  {#if stage === 'form' && kind.id !== 'gmail'}
-    <a href={kind.docs} target="_blank" rel="noreferrer">Setup guide</a>
-  {/if}
+  {#if stage === 'form' && kind.id === 'imap'}<p>Use an app password if your provider offers one.</p>{/if}
 </div>
 
 <style>
@@ -192,6 +216,7 @@
   .file-choice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The client file's guidance sits 8 under its picker, closer than the next field. */
   .client { display: grid; gap: var(--space-group); min-width: 0; }
+  ol { display: grid; gap: var(--space-tight); padding-left: 1.5em; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   /* The spinner is 4 from the line it marks, centered on it. */
   .waiting { display: flex; align-items: center; gap: var(--space-tight); }
   /* The command sits 4 under its lead-in, like a field under its label. */

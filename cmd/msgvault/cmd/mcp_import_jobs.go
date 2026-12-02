@@ -16,7 +16,7 @@ import (
 func importJobMCPCapabilities(hasRoute mcpRouteCheck, capabilities *apiprotocol.MCPCapabilities) []string {
 	var names []string
 	if hasRoute("createImportJob", http.MethodPost, "/api/v1/imports") &&
-		mcpRequestPropertiesPresent(capabilities, "createImportJob", "account", "limit", "after", "before", "query", "noresume") {
+		mcpRequestPropertiesPresent(capabilities, "createImportJob", "account", "source_id", "limit", "after", "before", "query", "noresume") {
 		names = append(names, "create_import_job")
 	}
 	if hasRoute("getImportJob", http.MethodGet, "/api/v1/imports/{job_id}") {
@@ -27,12 +27,10 @@ func importJobMCPCapabilities(hasRoute mcpRouteCheck, capabilities *apiprotocol.
 
 func decodeImportJobArguments(args map[string]any) (generated.ImportJobRequest, bool) {
 	input, err := decodeMCPOperationArguments[generated.ImportJobRequest](args)
-	if err != nil || input.Account == nil {
-		return input, false
+	if err == nil && input.Account != nil {
+		*input.Account = strings.TrimSpace(*input.Account)
 	}
-	account := strings.TrimSpace(*input.Account)
-	input.Account = &account
-	return input, account != "" && input.SourceID == nil
+	return input, err == nil && ((input.Account != nil && *input.Account != "" && input.SourceID == nil) || (input.Account == nil && input.SourceID != nil && *input.SourceID > 0))
 }
 
 func importJobRefusal(code string) bool {

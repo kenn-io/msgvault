@@ -6840,6 +6840,9 @@ type ImportJobRequest struct {
 
 func (i ImportJobRequest) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := runtime.ValidatePattern(i.Account, `\S`); err != nil {
+		errors = errors.Append("Account", err)
+	}
 	if err := runtime.ValidatePattern(i.After, `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); err != nil {
 		errors = errors.Append("After", err)
 	}

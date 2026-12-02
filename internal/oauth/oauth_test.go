@@ -935,6 +935,21 @@ func TestAuthorizePreservingGrantedScopesRejectsTokenMissingPreservedScope(t *te
 	assert.ElementsMatch(existingScopes, loaded.Scopes, "existing scopes must be preserved")
 }
 
+func TestPreserveScopesForEquivalentGmailAddress(t *testing.T) {
+	mgr := setupTestManager(t, Scopes)
+	require.NoError(t, mgr.saveToken("reader@gmail.com", &oauth2.Token{AccessToken: "old", RefreshToken: "refresh"}, []string{ScopeCalendarReadonly}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"emailAddress":"reader@gmail.com"}`)
+	}))
+	defer srv.Close()
+	mgr.profileURL = srv.URL
+	mgr.browserFlowFn = func(context.Context, string, bool) (*oauth2.Token, error) {
+		return (&oauth2.Token{AccessToken: "new", RefreshToken: "refresh"}).WithExtra(map[string]any{"scope": strings.Join(Scopes, " ")}), nil
+	}
+	err := mgr.AuthorizePreservingGrantedScopes(t.Context(), "r.eader@gmail.com")
+	require.ErrorContains(t, err, ScopeCalendarReadonly)
+}
+
 // saveToken seeds OAuth fixtures without a pending authorization or refresh.
 func (m *Manager) saveToken(email string, token *oauth2.Token, scopes []string) error {
 	return m.saveTokenComparedContext(context.Background(), email, token, scopes, nil)

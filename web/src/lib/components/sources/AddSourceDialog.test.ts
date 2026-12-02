@@ -45,6 +45,19 @@ async function fillIMAP() {
   await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
 }
 
+it.each(['gmail', 'microsoft'])('guides first-time %s client setup in the dialog', async provider => {
+  open(provider, daemon());
+  const help = await screen.findByText(provider === 'gmail' ? 'How do I get a client file?' : 'How do I get a client ID?');
+  await fireEvent.click(help);
+  if (provider === 'gmail') {
+    expect(screen.getByText(/Test users/)).toBeDefined();
+    expect(screen.getByText(/Desktop app/)).toBeDefined();
+  } else {
+    expect(screen.getByText(/IMAP.AccessAsUser.All/)).toBeDefined();
+    expect(screen.getByText('http://localhost:8089/callback/microsoft')).toBeDefined();
+  }
+});
+
 it('adds Gmail on a fresh install from the client file through the first sync', async () => {
   const fake = daemon({ jobs: [{ status: 'running', processed: 2, added: 1 }, { status: 'done', processed: 3, added: 3, summary: { added: 3, errors: 1, processed: 3, skipped: 0, updated: 0 } }] });
   const view = open('gmail', fake);
@@ -266,6 +279,28 @@ it('does not report an unfamiliar import status as a finished sync', async () =>
   await fireEvent.click(screen.getByRole('button', { name: 'Retry sync' }));
   await waitFor(() => expect(fake.calls.filter(call => call.method === 'GET' && call.path === '/api/v1/imports/job').length).toBeGreaterThan(reads));
   expect(fake.posts('/imports')).toHaveLength(1);
+});
+
+it('starts only one retry while the import response is pending', async () => {
+  const fake = daemon({ jobs: [{ status: 'failed', error: 'Sync failed' }] });
+  let attempts = 0;
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/imports' && ++attempts > 1) {
+      return new Promise<Response>(resolve => { finish = resolve; });
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
+  await fillIMAP();
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  const retry = await screen.findByRole('button', { name: 'Retry sync' });
+  await fireEvent.click(retry);
+  await fireEvent.click(retry);
+  expect(attempts).toBe(2);
+  finish(Response.json({ account: 'reader@example.com', job_id: 'job', status: 'done', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null }));
+  await screen.findByText('First sync finished · 0 added');
 });
 
 it('refreshes Sources when closed during the first sync', async () => {

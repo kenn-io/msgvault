@@ -615,8 +615,30 @@ func (m *Manager) prepareAuthorizationContext(ctx context.Context, email string,
 	existing.snapshotExists = exists
 	if preserveGrants {
 		m = m.WithScopes(scopesWithPreservedGrants(m.config.Scopes, existing.Scopes))
+		if m, err = m.preserveAliasGrants(ctx, email); err != nil {
+			return nil, nil, err
+		}
 	}
 	return m, &existing, nil
+}
+
+// preserveAliasGrants also keeps scopes held by other stored spellings of the
+// same Google account (Gmail dot aliases), skipping other-client tokens.
+func (m *Manager) preserveAliasGrants(ctx context.Context, email string) (*Manager, error) {
+	aliases, err := m.EquivalentTokenEmails(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	for _, alias := range aliases {
+		info, err := m.InspectToken(ctx, alias)
+		if err != nil {
+			return nil, err
+		}
+		if !info.DifferentClient {
+			m = m.WithScopes(scopesWithPreservedGrants(m.config.Scopes, info.Scopes))
+		}
+	}
+	return m, nil
 }
 
 // WithScopes reuses client credentials with another requested scope set.

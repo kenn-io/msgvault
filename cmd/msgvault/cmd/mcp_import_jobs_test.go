@@ -148,6 +148,26 @@ func TestMCPImportSDKDateValidation(t *testing.T) {
 	<-st.requests
 }
 
+func TestMCPImportSDKSelectsSourceID(t *testing.T) {
+	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)}, requests: make(chan api.CLISyncRequest, 1), release: make(chan struct{})}
+	source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(func() { close(st.release); assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	session := operationMCPSession(t, sourceOperationFixture(t, srv), []mcpserver.OperationFamily{mcpserver.OperationFamilyImports}, &sdkmcp.ClientOptions{ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
+		return &sdkmcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}})
+	for _, args := range []map[string]any{{"limit": 3}, {"account": "archive@example.com", "source_id": source.ID, "limit": 3}, {"account": "", "limit": 3}, {"account": "   ", "limit": 3}} {
+		result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: args})
+		require.NoError(t, err)
+		assert.True(t, result.IsError)
+	}
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: map[string]any{"source_id": source.ID, "limit": 3}})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	assert.Equal(t, source.ID, (<-st.requests).SourceID)
+}
+
 func TestMCPImportRealWorker(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		name := "success"
