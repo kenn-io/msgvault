@@ -293,3 +293,42 @@ func TestSourceSyncSettingsRejectsSharedExistingSelector(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, initial, string(content))
 }
+
+func TestSourceSyncSettingsSharedScheduledSource(t *testing.T) {
+	for _, sourceType := range []string{"teams", "discord"} {
+		t.Run(sourceType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			mail, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+			require.NoError(t, err)
+			_, err = st.GetOrCreateSourceContext(t.Context(), sourceType, mail.Identifier)
+			require.NoError(t, err)
+			require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), mail.ID, "Personal mail"))
+			route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", mail.ID)
+			initial := "[[accounts]]\nemail = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"
+			srv, path := newSettingsTestServer(t, initial)
+			srv.store = st
+			snapshot, err := config.ReadConfigFile(path)
+			require.NoError(t, err)
+			get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+			assert.Equal(t, http.StatusConflict, get.Code, get.Body.String())
+			for _, body := range []string{`{"enabled":true,"schedule":"0 3 * * *"}`, `{"enabled":false,"schedule":""}`} {
+				put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(body), snapshot.ETag, "")
+				assert.Equal(t, http.StatusConflict, put.Code, put.Body.String())
+			}
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, initial, string(content))
+
+			newServer, newPath := newSettingsTestServer(t, "")
+			newServer.store = st
+			get = performSettingsRequest(t, newServer, http.MethodGet, route, nil, "", "")
+			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+			put := performSettingsRequest(t, newServer, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *"}`), get.Header().Get("ETag"), "")
+			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+			saved, err := config.Load(newPath, "")
+			require.NoError(t, err)
+			require.Len(t, saved.Accounts, 1)
+			assert.Equal(t, "Personal mail", saved.Accounts[0].Email)
+		})
+	}
+}

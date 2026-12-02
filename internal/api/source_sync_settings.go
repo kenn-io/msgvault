@@ -53,14 +53,14 @@ func sameMailSyncAccount(left, right *store.Source) bool {
 	return gmail(left.SourceType) && gmail(right.SourceType) && strings.EqualFold(left.Identifier, right.Identifier)
 }
 
-func resolveMailSyncAccounts(ctx context.Context, st mailSyncStore, selector string) ([]*store.Source, error) {
+func resolveScheduledAccounts(ctx context.Context, st mailSyncStore, selector string) ([]*store.Source, error) {
 	matches, err := st.GetSourcesByIdentifierOrDisplayNameContext(ctx, selector)
 	if err != nil {
 		return nil, err
 	}
 	var accounts []*store.Source
 	for _, match := range matches {
-		if match.MergedIntoSourceID != 0 || !isMailSyncSource(match.SourceType) {
+		if match.MergedIntoSourceID != 0 || !(isMailSyncSource(match.SourceType) || match.SourceType == "teams" || (match.SourceType == "discord" && match.Identifier == selector)) {
 			continue
 		}
 		duplicate := false
@@ -150,7 +150,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	var account config.AccountSchedule
 	found := false
 	for _, entry := range cfg.Accounts {
-		matches, err := resolveMailSyncAccounts(r.Context(), st, entry.Email)
+		matches, err := resolveScheduledAccounts(r.Context(), st, entry.Email)
 		if err != nil {
 			writeError(w, 500, "internal_error", "Failed to resolve account")
 			return
@@ -186,7 +186,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			}
 			unique := false
 			for _, candidate := range candidates {
-				matches, err := resolveMailSyncAccounts(r.Context(), st, candidate)
+				matches, err := resolveScheduledAccounts(r.Context(), st, candidate)
 				if err != nil {
 					writeError(w, 500, "internal_error", "Failed to resolve account")
 					return
