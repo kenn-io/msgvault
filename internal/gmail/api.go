@@ -116,6 +116,7 @@ func (e *DraftWriteError) Unwrap() error { return e.Err }
 type StatusError struct {
 	StatusCode int
 	msg        string
+	reason     string
 }
 
 func (e *StatusError) Error() string { return e.msg }

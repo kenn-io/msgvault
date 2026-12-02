@@ -16,7 +16,7 @@ func seedSetAside(t *testing.T, env *TestEnv, ids ...string) {
 	t.Helper()
 	env.CreateSourceWithHistory(t, "1000")
 	for _, id := range ids {
-		env.Mock.GetMessageError[id] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+		env.Mock.GetMessageError[id] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	}
 	records := make([]gmail.HistoryRecord, 0, len(ids))
 	for _, id := range ids {
@@ -32,7 +32,7 @@ func seedSetAside(t *testing.T, env *TestEnv, ids ...string) {
 func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	env := newTestEnv(t)
 	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	env.SetHistory(1001, historyAdded("refused"))
 	for i := 1; i <= 21; i++ {
 		if i == 5 {
@@ -80,7 +80,7 @@ func TestRefusalCountUsesRunSource(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, syncer.initAcquisitionReplay(t.Context(), source.ID, run))
 	syncer.setAsideSummary = map[string]string{}
-	refusal := fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	refusal := gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	for range 4 {
 		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: refusal.Error()}))
 	}
@@ -150,7 +150,7 @@ func TestSetAsideSurvivesAutomaticRecovery(t *testing.T) {
 func TestRepeatedRefusalsInOneSyncCountOnce(t *testing.T) {
 	env := newTestEnv(t)
 	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	env.SetHistory(1001, historyLabelAdded("refused", "STARRED"), historyLabelAdded("refused", "IMPORTANT"), historyLabelAdded("refused", "INBOX"), historyLabelAdded("refused", "SENT"), historyLabelAdded("refused", "UNREAD"))
 	runIncrementalSync(t, env)
 	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
@@ -165,7 +165,7 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 	env := newTestEnv(t)
 	env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
 	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	env.SetHistory(1001, historyAdded("refused"))
 	for range 3 {
 		runIncrementalSync(t, env)
@@ -184,7 +184,7 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 func TestSetAsideReportedWhenHistoryFails(t *testing.T) {
 	env := newTestEnv(t)
 	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	env.SetHistory(1001, historyAdded("refused"))
 	for range 4 {
 		runIncrementalSync(t, env)
