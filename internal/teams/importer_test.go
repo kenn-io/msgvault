@@ -40,7 +40,7 @@ func selfChatAbsent(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-func fakeChatGraph(t *testing.T) *httptest.Server {
+func fakeChatGraph(t *testing.T, addMessage *atomic.Bool) *httptest.Server {
 	t.Helper()
 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,10 +54,14 @@ func fakeChatGraph(t *testing.T) *httptest.Server {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
+			added := ""
+			if addMessage != nil && addMessage.Load() {
+				added = `,{"id":"m2","createdDateTime":"2025-01-02T00:00:00Z","lastModifiedDateTime":"2025-01-02T00:00:00Z","body":{"contentType":"text","content":"second"}}`
+			}
 			_, _ = w.Write([]byte(`{"value":[
 			  {"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
 			   "from":{"user":{"id":"alice@outlook.com","displayName":"Alice","userIdentityType":"emailUser"}},
-			   "body":{"contentType":"text","content":"hello world"}}
+			   "body":{"contentType":"text","content":"hello world"}}` + added + `
 			]}`))
 		default:
 			http.Error(w, "404", http.StatusNotFound)
@@ -68,7 +72,7 @@ func fakeChatGraph(t *testing.T) *httptest.Server {
 func TestImportChatsEndToEnd(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	srv := fakeChatGraph(t)
+	srv := fakeChatGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
@@ -143,7 +147,7 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	assert.Equal(2, linkedParticipants)
 }
 
-func fakeChannelGraph(t *testing.T) *httptest.Server {
+func fakeChannelGraph(t *testing.T, addReply *atomic.Bool) *httptest.Server {
 	t.Helper()
 
 	serverURL := ""
@@ -161,8 +165,14 @@ func fakeChannelGraph(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`{"value":[{"id":"chanA","displayName":"General","membershipType":"standard"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/messages/delta"):
 			_, _ = w.Write([]byte(`{"value":[{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"channel post"}}],"@odata.deltaLink":"` + serverURL + `/delta?token=next"}`))
+		case strings.HasSuffix(r.URL.Path, "/replies"):
+			if addReply != nil && addReply.Load() {
+				_, _ = w.Write([]byte(`{"value":[{"id":"c2","replyToId":"c1","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"reply"}}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"value":[]}`))
+			}
 		case strings.HasSuffix(r.URL.Path, "/messages"):
-			_, _ = w.Write([]byte(`{"value":[]}`))
+			_, _ = w.Write([]byte(`{"value":[{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"channel post"}}]}`))
 		default:
 			http.Error(w, "404", http.StatusNotFound)
 		}
@@ -958,34 +968,49 @@ func TestChatMemberFetchFailureDoesNotAdvanceCursor(t *testing.T) {
 }
 
 func TestRawArchiveFailureFailsImport(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
+	for _, tc := range []struct {
+		name            string
+		server          func(*testing.T, *atomic.Bool) *httptest.Server
+		includeChannels bool
+	}{
+		{name: "chat", server: fakeChatGraph},
+		{name: "channel", server: fakeChannelGraph, includeChannels: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
 
-	srv := fakeChatGraph(t)
-	defer srv.Close()
-	st := testutil.NewTestStore(t)
-	installFailingTeamsRawArchiveTrigger(t, st)
+			srv := tc.server(t, nil)
+			defer srv.Close()
+			st := testutil.NewTestStore(t)
+			installFailingTeamsRawArchiveTrigger(t, st)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
-	_, err := imp.Import(t.Context(), ImportOptions{
-		Email:           "me@example.com",
-		IncludeChannels: false,
-	})
-	require.Error(err)
-	assert.Contains(err.Error(), "archive teams message raw")
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			sum, err := imp.Import(t.Context(), ImportOptions{
+				Email:           "me@example.com",
+				IncludeChannels: tc.includeChannels,
+			})
+			require.Error(err)
+			assert.Contains(err.Error(), "archive teams message raw")
+			assert.EqualValues(1, sum.MessagesAdded)
 
-	src, err := st.GetOrCreateSource("teams", "me@example.com")
-	require.NoError(err)
-	_, err = st.GetLastSuccessfulSync(src.ID)
-	require.ErrorIs(err, store.ErrSyncRunNotFound)
+			src, err := st.GetOrCreateSource("teams", "me@example.com")
+			require.NoError(err)
+			_, err = st.GetLastSuccessfulSync(src.ID)
+			require.ErrorIs(err, store.ErrSyncRunNotFound)
 
-	var failedRuns int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			var failedRuns int
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*)
 		FROM sync_runs
 		WHERE source_id = ? AND status = 'failed'
 	`), src.ID).Scan(&failedRuns))
-	assert.Equal(1, failedRuns)
+			assert.Equal(1, failedRuns)
+			var added int
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT messages_added FROM sync_runs WHERE source_id = ? AND status = 'failed'`), src.ID).Scan(&added))
+			assert.Equal(1, added)
+		})
+	}
 }
 
 func installFailingTeamsRawArchiveTrigger(t *testing.T, st *store.Store) {
@@ -1063,7 +1088,7 @@ func TestChatMessageIDsAreNamespacedByConversation(t *testing.T) {
 
 func TestImportChannelsEndToEnd(t *testing.T) {
 	assert := assert.New(t)
-	srv := fakeChannelGraph(t)
+	srv := fakeChannelGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
@@ -1077,6 +1102,48 @@ func TestImportChannelsEndToEnd(t *testing.T) {
 	prev, _ := st.GetLastSuccessfulSync(src.ID)
 	state, _ := LoadSyncState(prev.CursorAfter.String)
 	assert.Contains(state.ChannelDelta("team1/chanA"), "token=next")
+}
+
+func TestFullSyncCountsOnlyNewMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		server          func(*testing.T, *atomic.Bool) *httptest.Server
+		includeChannels bool
+	}{
+		{name: "chat", server: fakeChatGraph},
+		{name: "channel", server: fakeChannelGraph, includeChannels: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var addMessage atomic.Bool
+			srv := tc.server(t, &addMessage)
+			defer srv.Close()
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			opts := ImportOptions{Email: "me@example.com", IncludeChannels: tc.includeChannels, Full: true}
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.MessagesAdded)
+
+			addMessage.Store(true)
+			sum, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, sum.MessagesProcessed)
+			assert.EqualValues(t, 1, sum.MessagesAdded)
+			src, err := st.GetOrCreateSource("teams", "me@example.com")
+			require.NoError(t, err)
+			last, err := st.GetLastSuccessfulSync(src.ID)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, last.MessagesAdded)
+
+			sum, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, sum.MessagesProcessed)
+			assert.Zero(t, sum.MessagesAdded)
+			last, err = st.GetLastSuccessfulSync(src.ID)
+			require.NoError(t, err)
+			assert.Zero(t, last.MessagesAdded)
+		})
+	}
 }
 
 // TestChannelMediaPolicyUsesTeamParticipantCount verifies that channel imports
@@ -1941,7 +2008,7 @@ func TestImportProgressCallback(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := fakeChatGraph(t)
+	srv := fakeChatGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
@@ -1967,7 +2034,7 @@ func TestImportChannelProgressCallback(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := fakeChannelGraph(t)
+	srv := fakeChannelGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
@@ -1991,7 +2058,7 @@ func TestImportChannelProgressCallback(t *testing.T) {
 func TestCheckpointFlushedAfterEachConversation(t *testing.T) {
 	require := require.New(t)
 
-	srv := fakeChatGraph(t)
+	srv := fakeChatGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
@@ -2144,7 +2211,7 @@ func TestImportMigratesLegacyRawMessageID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := fakeChatGraph(t)
+	srv := fakeChatGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("teams", "me@example.com")
@@ -2248,7 +2315,7 @@ func TestTeamsImportEnqueuesPersistedMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := fakeChatGraph(t)
+	srv := fakeChatGraph(t, nil)
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 	enqueuer := &recordingEnqueuer{}
