@@ -144,6 +144,42 @@ func TestImportRecoveredRunIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestImportEMLReconcilesEmptyAndMovedRoots(t *testing.T) {
+	for _, scenario := range []string{"empty after other root", "moved root"} {
+		t.Run(scenario, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			base := t.TempDir()
+			root := filepath.Join(base, "A")
+			message := filepath.Join(root, "Inbox.mailbox", "one.eml")
+			require.NoError(t, os.MkdirAll(filepath.Dir(message), 0700))
+			raw := []byte("Subject: test\r\n\r\nbody")
+			require.NoError(t, os.WriteFile(message, raw, 0600))
+			opts := EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
+			first, err := ImportEMLDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			require.True(t, first.HardErrors)
+			other := filepath.Join(base, "B")
+			opts.NoResume, opts.MaxMessageBytes = true, 200
+			if scenario == "moved root" {
+				require.NoError(t, os.Rename(root, other))
+			} else {
+				require.NoError(t, os.Remove(message))
+				require.NoError(t, os.MkdirAll(filepath.Join(other, "Inbox.mailbox"), 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(other, "Inbox.mailbox", "other.eml"), raw, 0600))
+			}
+			_, err = ImportEMLDir(t.Context(), st, other, opts)
+			require.NoError(t, err)
+			if scenario == "empty after other root" {
+				_, err = ImportEMLDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+			}
+			items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "eml")
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
+	}
+}
+
 func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 	for _, format := range []string{"eml", "maildir"} {
 		for _, scenario := range []string{"canceled", "fatal", "other root", "symlink"} {

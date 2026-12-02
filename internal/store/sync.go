@@ -1205,6 +1205,15 @@ func (s *Store) ListUnresolvedDirectoryImportErrors(ctx context.Context, sourceI
 	return s.listUnresolvedSyncItemErrors(ctx, sourceID, 0, filter)
 }
 
+// SyncRunCheckpointContext returns the checkpoint saved by a sync run.
+func (s *Store) SyncRunCheckpointContext(ctx context.Context, syncID int64) (string, error) {
+	var cursor sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT cursor_before FROM sync_runs WHERE id = ?`, syncID).Scan(&cursor); err != nil {
+		return "", fmt.Errorf("get sync checkpoint: %w", err)
+	}
+	return cursor.String, nil
+}
+
 func (s *Store) listUnresolvedSyncItemErrors(ctx context.Context, sourceID, lowerBound int64, runFilter string) ([]SyncRunItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sync_run_id, source_message_id, phase, status,
