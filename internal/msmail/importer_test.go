@@ -455,6 +455,31 @@ func TestImportResumesFromCheckpoint(t *testing.T) {
 	assert.Len(state(t, st), 5)
 }
 
+func TestImportCheckpointKeepsCompletedRetryCleared(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("delayed", "inbox")
+	f.valueStatus["delayed"] = http.StatusLocked
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+
+	f.valueStatus["delayed"] = 0
+	f.put("one", "inbox")
+	f.put("two", "inbox")
+	f.put("three", "inbox")
+	f.stopAt = 2
+	f.stopInDelta = true
+	_, err = f.sync(t, st)
+	require.Error(t, err)
+	assert.Equal(t, "Inbox", state(t, st)["delayed"])
+
+	f.lookupCalls.Store(0)
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, f.lookupCalls.Load(), "the completed retry must stay cleared")
+	assert.Len(t, state(t, st), 4)
+}
+
 func TestImportExpiredTokenWalksAgain(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

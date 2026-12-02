@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -996,4 +998,10 @@ func TestSyncFullGraphAccountPointsToSync(t *testing.T) {
 	err = runSyncFullLocal(cmd, nil)
 	require.Error(err)
 	assert.Contains(err.Error(), "msgvault sync --source-id "+strconv.FormatInt(src.ID, 10))
+}
+
+func TestMSMailSyncSummaryRefused(t *testing.T) {
+	var out bytes.Buffer
+	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{Refused: []string{"message-1: Graph refused"}})
+	assert.Contains(t, out.String(), "message-1: Graph refused")
 }

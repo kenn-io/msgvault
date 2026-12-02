@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/discord"
-	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/teams"
 )
@@ -207,10 +206,4 @@ func TestBeeperSummariesReportOverCapBytesSeparately(t *testing.T) {
 			assert.Contains(t, output.String(), tt.want)
 		})
 	}
-}
-
-func TestMSMailSyncSummaryRefused(t *testing.T) {
-	var out bytes.Buffer
-	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{Refused: []string{"message-1: Graph refused"}})
-	assert.Contains(t, out.String(), "message-1: Graph refused")
 }
