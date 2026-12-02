@@ -1183,7 +1183,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if _, err := os.Executable(); err != nil {
 				return err
 			}
-			restart := &restartRequest{}
+			restart := &restartError{}
 			if fresh.Server.APIPort == 0 {
 				restart.port = boundPort
 			}

@@ -1,7 +1,7 @@
 package cmd
 
-type restartRequest struct {
+type restartError struct {
 	port int
 }
 
-func (r *restartRequest) Error() string { return "daemon restart requested" }
+func (r *restartError) Error() string { return "daemon restart requested" }

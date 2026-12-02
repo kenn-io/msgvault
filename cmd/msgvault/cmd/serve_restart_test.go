@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +37,7 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 			var got []string
 			reexecServe = func(_ context.Context, args, _ []string) error { got = args; return nil }
 			root := &cobra.Command{Use: "probe", RunE: func(command *cobra.Command, _ []string) error {
-				invocationFromCommand(command).restart.Store(&restartRequest{port: tc.port})
+				invocationFromCommand(command).restart.Store(&restartError{port: tc.port})
 				return nil
 			}}
 			root.SetArgs([]string{})
@@ -94,7 +96,7 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 	runtime, ready, err := waitForDaemonRuntime(ctx, home, 45*time.Second, daemonRuntimeReady, done)
 	require.NoError(t, err)
 	require.True(t, ready)
-	address := fmt.Sprintf("http://%s:%d", runtime.Host, runtime.Port)
+	address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
 	var responseBody string
 	request := func() int {
 		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
@@ -102,8 +104,8 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 		req.Header.Set("Authorization", "Bearer test-restart-api-key")
 		response, reqErr := http.DefaultClient.Do(req)
 		require.NoError(t, reqErr)
-		defer response.Body.Close()
 		body, readErr := io.ReadAll(response.Body)
+		require.NoError(t, response.Body.Close())
 		require.NoError(t, readErr)
 		responseBody = string(body)
 		return response.StatusCode

@@ -431,8 +431,7 @@ func ExecuteContext(ctx context.Context) error {
 
 func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
-	var restart *restartRequest
-	if errors.As(err, &restart) {
+	if restart, ok := errors.AsType[*restartError](err); ok {
 		args := append([]string(nil), os.Args...)
 		if restart.port != 0 {
 			args = append(args, "--port", strconv.Itoa(restart.port))
@@ -488,8 +487,7 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 		return fmt.Errorf("execute command: %w", err)
 	}
 	if restart := inv.restart.Load(); restart != nil {
-		copy := *restart
-		return &copy
+		return restart
 	}
 	return nil
 }

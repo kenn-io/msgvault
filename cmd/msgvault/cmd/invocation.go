@@ -51,7 +51,7 @@ type invocationOptions struct {
 }
 
 type invocation struct {
-	restart   atomic.Pointer[restartRequest]
+	restart   *atomic.Pointer[restartError]
 	options   invocationOptions
 	cfg       *config.Config
 	logger    *slog.Logger
@@ -67,6 +67,7 @@ type invocationContextKey struct{}
 
 func newInvocation() *invocation {
 	return &invocation{
+		restart:            new(atomic.Pointer[restartError]),
 		logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		sends:              &posthog.SendGroup{},
 		imapFolderAccounts: new(sync.Once),
