@@ -303,6 +303,48 @@ func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
 }
 
 func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
+	t.Run("retry after first member fails", func(t *testing.T) {
+		markDaemonCLISubprocessForTest(t)
+		t.Cleanup(saveImportMboxState(t))
+		prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+		t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+		tmp := t.TempDir()
+		zipPath := filepath.Join(tmp, "export.zip")
+		writeZipFile(t, zipPath, map[string]string{
+			"a.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n",
+			"b.mbox": "From b@example.com Mon Jan 1 00:00:00 2024\nSubject: Two\n\nBody\n",
+		})
+		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_first_message BEFORE INSERT ON messages WHEN NEW.subject = 'One' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+		require.NoError(t, err)
+		require.NoError(t, st.Close())
+		rootCmd.SetOut(io.Discard)
+		rootCmd.SetErr(io.Discard)
+		args := []string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--no-attachments"}
+		rootCmd.SetArgs(args)
+		require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with")
+		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(t, err)
+		src, err := st.GetOrCreateSource("mbox", "me@example.com")
+		require.NoError(t, err)
+		_, err = st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
+		require.NoError(t, err)
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+		require.Zero(t, count)
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_first_message`)
+		require.NoError(t, err)
+		require.NoError(t, st.Close())
+		rootCmd.SetArgs(args)
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = st.Close() })
+		for _, subject := range []string{"One", "Two"} {
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subject).Scan(&count))
+			require.Equal(t, 1, count)
+		}
+	})
 	t.Run("legacy checkpoint survives another zip", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
 		t.Cleanup(saveImportMboxState(t))

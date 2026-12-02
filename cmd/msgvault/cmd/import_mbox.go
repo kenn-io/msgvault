@@ -183,10 +183,7 @@ Examples:
 				break
 			}
 
-			// Stop processing subsequent files when the current file had
-			// hard errors. Otherwise resume would advance past this file
-			// based on a later successful file's checkpoint, permanently
-			// skipping the failed file's unprocessed messages.
+			// A later completed run would hide this file's failed checkpoint.
 			if summary.HardErrors {
 				break
 			}
