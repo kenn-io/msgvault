@@ -67,7 +67,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if app != "" {
-			if provider == "gmail" {
+			if provider == sourceTypeGmail {
 				_, err = cfg.OAuth.CredentialsFor(app)
 				status.GoogleClient = err == nil
 			} else {
@@ -89,7 +89,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Email = strings.TrimSpace(req.Email)
 	address, err := mail.ParseAddress(req.Email)
-	if (req.Provider != "gmail" && req.Provider != "microsoft") || err != nil || address.Address != req.Email {
+	if (req.Provider != sourceTypeGmail && req.Provider != "microsoft") || err != nil || address.Address != req.Email || (req.Provider == "microsoft" && req.ClientJSON != "") || (req.Provider == sourceTypeGmail && req.ClientID != "") {
 		writeError(w, http.StatusBadRequest, "bad_request", "Enter a valid email address and provider")
 		return
 	}
@@ -203,10 +203,20 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 		if err != nil {
 			return "", "", err
 		}
+		var match *store.Source
 		for _, source := range sources {
-			if source.SourceType == "gmail" && strings.EqualFold(source.Identifier, email) {
-				return source.OAuthApp.String, source.Identifier, nil
+			if source.SourceType != sourceTypeGmail || source.MergedIntoSourceID != 0 || !strings.EqualFold(source.Identifier, email) {
+				continue
 			}
+			if match == nil || source.Identifier == email {
+				match = source
+			}
+			if source.Identifier == email {
+				break
+			}
+		}
+		if match != nil {
+			return match.OAuthApp.String, match.Identifier, nil
 		}
 		return "", email, nil
 	}
@@ -259,7 +269,7 @@ func (s *Server) commitMailClient(ctx context.Context, req mailSignInRequest, cf
 		return err
 	}
 	_, rollbackErr := config.RestoreConfigFile(cfg.ConfigFilePath(), published, before)
-	if rollbackErr == nil && req.ClientJSON != "" {
+	if rollbackErr == nil && req.Provider == sourceTypeGmail && req.ClientJSON != "" {
 		rollbackErr = os.Remove(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
 	}
 	return errors.Join(err, rollbackErr)
@@ -288,7 +298,13 @@ func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag 
 		}
 		defer func() {
 			if err != nil {
-				_ = os.Remove(path)
+				snapshot, readErr := config.ReadConfigFile(cfg.ConfigFilePath())
+				if readErr == nil {
+					current, loadErr := config.LoadConfigFile(snapshot, "")
+					if loadErr == nil && current.OAuth.ClientSecrets != path {
+						_ = os.Remove(path)
+					}
+				}
 			}
 		}()
 		edits = []config.Edit{{Key: "oauth.client_secrets", Value: path}, {Key: "oauth.client_secrets_command", Remove: true}}

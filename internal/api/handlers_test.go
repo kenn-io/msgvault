@@ -5278,6 +5278,24 @@ func TestHandleUploadTokenInvalidEmail(t *testing.T) {
 	}
 }
 
+func TestHandleAddAccountPreservesSavedMailClients(t *testing.T) {
+	srv, path := newSettingsTestServer(t, "")
+	snapshot, cfg, err := srv.readPersistedSettings()
+	require.NoError(t, err)
+	_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: "client"}, cfg, snapshot.ETag)
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(path)
+	require.NoError(t, err)
+	_, err = config.EditConfigFilePrivate(path, snapshot.ETag, []config.Edit{{Key: "microsoft.client_id", Value: "00000000-0000-0000-0000-000000000001"}})
+	require.NoError(t, err)
+	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/accounts", []byte(`{"email":"reader@example.com"}`), "", "")
+	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(cfg.TokensDir(), "google_client_secret.json"), saved.OAuth.ClientSecrets)
+	assert.Equal(t, "00000000-0000-0000-0000-000000000001", saved.Microsoft.ClientID)
+}
+
 func TestHandleAddAccount(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

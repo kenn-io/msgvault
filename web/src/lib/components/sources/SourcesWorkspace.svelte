@@ -564,7 +564,7 @@
 {/if}
 
 {#if adding && (addingKind !== undefined || sources.length > 0 || contacts.length > 0 || statusError || contactsError)}
-  <AddSourceDialog {client} onback={sources.length === 0 && contacts.length === 0 ? () => (adding = false) : undefined} bind:kind={addingKind} onclose={() => (adding = false)} ondone={() => { adding = false; refresh(); }} onadded={(sourceID) => { awaitingSourceID = sourceID; awaitingBaselineRunID = undefined; awaitingAttempts = 0; awaitingState = 'awaiting'; refresh(); }} {onOpenSettings} />
+  <AddSourceDialog {client} onback={sources.length === 0 && contacts.length === 0 ? () => (adding = false) : undefined} bind:kind={addingKind} onclose={() => (adding = false)} ondone={() => { adding = false; refresh(); }} onadded={(sourceID) => { awaitingSourceID = sourceID; awaitingBaselineRunID = sources.find(source => source.id === sourceID)?.latest_sync?.id; awaitingAttempts = 0; awaitingState = 'awaiting'; refresh(); }} {onOpenSettings} />
 {/if}
 
 <style>

@@ -9,7 +9,7 @@ const encoder = new TextEncoder();
 type Call = { method: string; path: string; body?: Record<string, unknown>; signal: AbortSignal };
 
 /** A fake daemon: the sign-in stream stays open until the test sends its events. */
-function daemon({ googleClient = false, microsoftClient = false, jobs = [{ status: 'done', processed: 3, added: 3 }] as Record<string, unknown>[] } = {}) {
+function daemon({ googleClient = false, microsoftClient = false, redirectURI = 'http://localhost:8089/callback/microsoft', jobs = [{ status: 'done', processed: 3, added: 3 }] as Record<string, unknown>[] } = {}) {
   const calls: Call[] = [];
   let send: (event: Record<string, unknown>) => void = () => { throw new Error('No sign-in stream is open'); };
   let imports = 0;
@@ -18,7 +18,7 @@ function daemon({ googleClient = false, microsoftClient = false, jobs = [{ statu
     const path = new URL(request.url).pathname;
     const body = request.method === 'POST' ? await request.json() as Record<string, unknown> : undefined;
     calls.push({ method: request.method, path, body, signal: request.signal });
-    if (path === '/api/v1/mail-sign-in' && request.method === 'GET') return Response.json({ google_client: googleClient, microsoft_client: microsoftClient, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    if (path === '/api/v1/mail-sign-in' && request.method === 'GET') return Response.json({ google_client: googleClient, microsoft_client: microsoftClient, microsoft_redirect_uri: redirectURI });
     if (path === '/api/v1/mail-sign-in') {
       return new Response(new ReadableStream({
         start(controller) {
@@ -225,6 +225,21 @@ it('shows port forwarding instructions for a remote browser', async () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
     await screen.findByText(/Using msgvault from another computer/);
     expect(screen.getByRole('button', { name: 'Copy ssh -L 8089:localhost:8089 user@server' })).toBeDefined();
+  } finally {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+  }
+});
+
+it('uses port 443 for a Microsoft HTTPS callback without an explicit port', async () => {
+  const original = window.location;
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...original, hostname: 'archive.example.com' } });
+  try {
+    const fake = daemon({ microsoftClient: true, redirectURI: 'https://localhost/callback' });
+    open('microsoft', fake);
+    await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
+    await screen.findByText(/Using msgvault from another computer/);
+    expect(screen.getByRole('button', { name: 'Copy ssh -L 443:localhost:443 user@server' })).toBeDefined();
   } finally {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
   }

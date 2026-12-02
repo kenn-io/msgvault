@@ -32,7 +32,11 @@
   let fileInput = $state<HTMLInputElement>();
 
   // Google's sign-in listener is fixed at 8089; Microsoft's follows its saved redirect URI.
-  const signInPort = $derived(kind.id === 'gmail' || !status ? '8089' : new URL(status.microsoft_redirect_uri).port || '80');
+  const signInPort = $derived.by(() => {
+    if (kind.id === 'gmail' || !status) return '8089';
+    const url = new URL(status.microsoft_redirect_uri);
+    return url.port || (url.protocol === 'https:' ? '443' : '80');
+  });
   const canRetryRegistration = $derived(kind.id !== 'imap' && signedIn?.requested === email.trim());
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'

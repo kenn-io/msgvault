@@ -89,6 +89,63 @@ func TestMailSignInRestoresSettingsWhenTokenWriteFails(t *testing.T) {
 		})
 	}
 }
+
+func TestMailSignInRejectsOtherProviderClient(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "")
+	for _, body := range []string{
+		`{"provider":"microsoft","email":"reader@example.com","client_id":"00000000-0000-0000-0000-000000000001","client_json":"{}"}`,
+		`{"provider":"gmail","email":"reader@example.com","client_json":"{}","client_id":"unexpected"}`,
+	} {
+		resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(body), "", "")
+		assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	}
+}
+
+func TestMailSignInMicrosoftFailureKeepsGoogleClient(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "")
+	snapshot, cfg, err := srv.readPersistedSettings()
+	require.NoError(t, err)
+	path := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte("existing"), 0600))
+	writeErr := errors.New("token write failed")
+	err = srv.commitMailClient(t.Context(), mailSignInRequest{Provider: "microsoft", ClientID: "00000000-0000-0000-0000-000000000001", ClientJSON: "unexpected"}, cfg, snapshot, func() error { return writeErr })
+	require.ErrorIs(t, err, writeErr)
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "existing", string(contents))
+}
+
+func TestMailSignInFailedEditKeepsReferencedClient(t *testing.T) {
+	srv, path := newSettingsTestServer(t, "")
+	_, cfg, err := srv.readPersistedSettings()
+	require.NoError(t, err)
+	clientPath := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
+	snapshot, err := config.ReadConfigFile(path)
+	require.NoError(t, err)
+	_, err = config.EditConfigFilePrivate(path, snapshot.ETag, []config.Edit{{Key: "oauth.client_secrets", Value: clientPath}})
+	require.NoError(t, err)
+	_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: "client"}, cfg, snapshot.ETag)
+	require.ErrorIs(t, err, config.ErrConfigConflict)
+	contents, err := os.ReadFile(clientPath)
+	require.NoError(t, err)
+	assert.Equal(t, "client", string(contents))
+}
+
+func TestMailSignInSelectsLiveExactGmailAccount(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "")
+	st := newImportJobTestStore()
+	st.sourcesByLookup["reader@example.com"] = []*store.Source{
+		{SourceType: "gmail", Identifier: "reader@example.com", MergedIntoSourceID: 9, OAuthApp: sql.NullString{String: "old", Valid: true}},
+		{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "alternate", Valid: true}},
+		{SourceType: "gmail", Identifier: "reader@example.com", OAuthApp: sql.NullString{String: "live", Valid: true}},
+	}
+	srv.store = st
+	app, email, err := srv.mailAccountApp("gmail", "reader@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "live", app)
+	assert.Equal(t, "reader@example.com", email)
+}
 func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")
 	resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`), "", "")

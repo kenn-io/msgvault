@@ -41,3 +41,28 @@ it('keeps watching a newly added source until its first sync appears', async () 
     expect(reads).toBeGreaterThan(1);
   } finally { view.unmount(); }
 }, 10_000);
+
+it('keeps watching a re-added source until its new sync appears', async () => {
+  let readded = false, reads = 0;
+  const oldRun = syncRunStatus({ id: 8, source_id: 42 });
+  const client = createCaptureClient(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path.endsWith('/sources/status')) {
+      if (readded) reads++;
+      return Response.json({ sources: [sourceStatus({ id: 42, display_name: 'Mailbox', latest_sync: oldRun, ...(reads > 1 ? { active_sync: syncRunStatus({ id: 9, source_id: 42, status: 'running', completed_at: null }) } : {}) })] });
+    }
+    if (path.endsWith('/carddav/connections')) return Response.json({ connections: [] });
+    return Response.json({}, { status: 404 });
+  }, []);
+  const view = render(SourcesWorkspace, { client });
+  try {
+    const row = await screen.findByRole('row', { name: /Mailbox/ });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
+    await waitFor(() => expect(dialog.onadded).toBeDefined());
+    readded = true;
+    await act(() => dialog.onadded!(42));
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(within(row).getByText('Running')).toBeDefined(), { timeout: 5000 });
+    expect(reads).toBeGreaterThan(1);
+  } finally { view.unmount(); }
+}, 10_000);

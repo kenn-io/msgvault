@@ -2106,8 +2106,17 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// Preserve clients saved by sign-in since the daemon started.
+	previousClients := *s.cfg
+	currentClients := s.cfg.ReloadMailClients()
+	s.cfg.OAuth.ClientSecrets = currentClients.OAuth.ClientSecrets
+	s.cfg.OAuth.ClientSecretsCommand = currentClients.OAuth.ClientSecretsCommand
+	s.cfg.Microsoft.ClientID = currentClients.Microsoft.ClientID
 	// Save config; rollback in-memory state on failure
 	if err := s.cfg.Save(); err != nil {
+		s.cfg.OAuth.ClientSecrets = previousClients.OAuth.ClientSecrets
+		s.cfg.OAuth.ClientSecretsCommand = previousClients.OAuth.ClientSecretsCommand
+		s.cfg.Microsoft.ClientID = previousClients.Microsoft.ClientID
 		if index >= 0 {
 			s.cfg.Accounts[index] = previous
 		} else {
