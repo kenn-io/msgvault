@@ -150,6 +150,7 @@ func TestReimportRepairsPartialRecord(t *testing.T) {
 			name: "call length", file: "calls.xml", content: `<calls>` + tierCall(1, int(CallOutgoing), 240) + `</calls>`,
 			damage: `UPDATE messages SET metadata = NULL`, opts: ImportOptions{OwnerPhone: tierOwner, IncludeCalls: true},
 			check: func(t *testing.T, st *store.Store) {
+				t.Helper()
 				var id int64
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE message_type = ?`), store.MessageTypeSynctechCall).Scan(&id))
 				metadata, err := st.GetMessageMetadata(id)
@@ -161,6 +162,7 @@ func TestReimportRepairsPartialRecord(t *testing.T) {
 			name: "send state", file: "messages.xml", content: `<smses>` + tierSMS(1, 3, "draft") + `</smses>`,
 			damage: `UPDATE messages SET is_sent = TRUE`, opts: ImportOptions{OwnerPhone: tierOwner, IncludeSMS: true},
 			check: func(t *testing.T, st *store.Store) {
+				t.Helper()
 				var sent bool
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_sent FROM messages WHERE message_type = 'sms'`).Scan(&sent))
 				assert.False(t, sent)
@@ -170,6 +172,7 @@ func TestReimportRepairsPartialRecord(t *testing.T) {
 			name: "recipients", file: "messages.xml", content: `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" /></smses>`,
 			damage: `DELETE FROM message_recipients WHERE recipient_type = 'to'`, opts: ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true},
 			check: func(t *testing.T, st *store.Store) {
+				t.Helper()
 				var recipients int
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&recipients))
 				assert.Equal(t, 1, recipients)
