@@ -329,3 +329,38 @@ it('keeps Sign in off until the new address is looked up, then clears a failed l
   release();
   await waitFor(() => expect(button.disabled).toBe(false));
 });
+
+it('registers an existing account using the spelling returned by sign-in', async () => {
+  const fake = daemon({ googleClient: true });
+  open('gmail', fake);
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  fake.send({ type: 'complete', email: 'Reader@example.com' });
+  await screen.findByText('First sync finished · 3 added');
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--', 'Reader@example.com']);
+});
+
+it('retries registration without asking for consent again', async () => {
+  const fake = daemon({ googleClient: true });
+  let registrations = 0;
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (new URL(request.url).pathname === '/api/v1/cli/run' && registrations++ === 0) {
+      return new Response('{"type":"error","error":"Registration failed"}\n');
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  fake.send({ type: 'complete', email: 'reader@example.com' });
+  await screen.findByText('Registration failed');
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(registrations).toBe(2));
+  expect(fake.posts('/mail-sign-in')).toHaveLength(1);
+  await screen.findByText('First sync finished · 3 added');
+});

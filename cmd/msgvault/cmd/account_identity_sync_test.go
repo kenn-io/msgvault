@@ -76,7 +76,7 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		optOut := flag != "--no-default-identity=false"
 		cmd := &cobra.Command{Use: addAccountUse, RunE: runAddAccountLocal}
 		registerAddAccountFlags(cmd)
-		args := []string{"user@example.com"}
+		args := []string{"user@example.com", "--result-json"}
 		if flag != "" {
 			args = append(args, flag)
 		}
@@ -86,6 +86,7 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		output := stop()
 		require.NoError(err)
 		assert.Contains(output, "msgvault sync-full user@example.com\n")
+		assert.Contains(output, `"source_id":`)
 		st, err := store.Open(cfg.DatabaseDSN())
 		require.NoError(err)
 		t.Cleanup(func() { _ = st.Close() })

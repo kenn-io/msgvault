@@ -213,6 +213,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.NoError(t, err)
 			if tc.named {
 				assert.Equal(t, "work-client", authURL.Query().Get("client_id"))
+				assert.Equal(t, "Reader@example.com", authURL.Query().Get("login_hint"))
 			}
 			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
 			require.NoError(t, err)
@@ -240,6 +241,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			}
 			assert.Equal(t, "complete", event.Type, event.Error)
 			assert.Equal(t, tc.readonly, event.Readonly)
+			if tc.named {
+				assert.Equal(t, "Reader@example.com", event.Email)
+			}
 			saved, err := config.Load(path, "")
 			require.NoError(t, err)
 			if tc.named {
@@ -247,7 +251,11 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			} else {
 				assert.NotEmpty(t, saved.OAuth.ClientSecrets)
 			}
-			token, err := os.ReadFile(oauth.TokenFilePath(cfg.TokensDir(), "reader@example.com"))
+			tokenEmail := "reader@example.com"
+			if tc.named {
+				tokenEmail = "Reader@example.com"
+			}
+			token, err := os.ReadFile(oauth.TokenFilePath(cfg.TokensDir(), tokenEmail))
 			require.NoError(t, err)
 			if tc.named {
 				assert.Contains(t, string(token), "work-client")
@@ -336,7 +344,7 @@ func (s *mailAccountTestStore) ListSources(string) ([]*store.Source, error) { re
 
 func TestMailSignInNamedMicrosoftAccount(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "[microsoft]\nclient_id = '00000000-0000-0000-0000-000000000001'\n[microsoft.apps.work]\nclient_id = '00000000-0000-0000-0000-000000000002'\nredirect_uri = 'http://localhost:18089/callback/microsoft'\n")
-	srv.store = &mailAccountTestStore{importJobTestStore: newImportJobTestStore(), sources: []*store.Source{{SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office365.com:993", SyncConfig: sql.NullString{String: `{"auth_method":"xoauth2"}`, Valid: true}, OAuthApp: sql.NullString{String: "work", Valid: true}}}}
+	srv.store = &mailAccountTestStore{importJobTestStore: newImportJobTestStore(), sources: []*store.Source{{SourceType: "imap", Identifier: "imaps://Reader%40example.com@outlook.office365.com:993", SyncConfig: sql.NullString{String: `{"auth_method":"xoauth2"}`, Valid: true}, OAuthApp: sql.NullString{String: "work", Valid: true}}}}
 	status := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?provider=microsoft&email=reader%40example.com", nil, "", "")
 	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
 	assert.Contains(t, status.Body.String(), "18089")
@@ -356,6 +364,7 @@ func TestMailSignInNamedMicrosoftAccount(t *testing.T) {
 	authURL, err := url.Parse(event.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "00000000-0000-0000-0000-000000000002", authURL.Query().Get("client_id"))
+	assert.Equal(t, "Reader@example.com", authURL.Query().Get("login_hint"))
 	assert.Contains(t, authURL.Query().Get("redirect_uri"), "18089")
 }
 
@@ -369,4 +378,35 @@ func TestMailSignInStatusFindsNamedGmailClient(t *testing.T) {
 	var status mailSignInStatus
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
 	assert.True(t, status.GoogleClient)
+}
+
+func TestMailSignInRefusesExistingClientFileBeforeConsent(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "")
+	srv.store = newImportJobTestStore()
+	_, cfg, err := srv.readPersistedSettings()
+	require.NoError(t, err)
+	path := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte("existing"), 0600))
+	body := []byte(`{"provider":"gmail","email":"reader@example.com","client_json":"{\"installed\":{\"client_id\":\"client\",\"client_secret\":\"secret\",\"auth_uri\":\"https://example.com/auth\",\"token_uri\":\"https://example.com/token\",\"redirect_uris\":[\"http://localhost\"]}}"}`)
+	server := httptest.NewServer(srv.Router())
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	if resp.StatusCode == http.StatusConflict {
+		var event map[string]any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+		assert.Contains(t, event["message"], "google_client_secret.json")
+	}
+	cancel()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "existing", string(data))
 }

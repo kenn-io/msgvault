@@ -535,6 +535,9 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
+		if err := printMailAccountResult(cmd, source.ID); err != nil {
+			return err
+		}
 		fmt.Printf("Account %s authorized via service account.\n", email)
 		fmt.Println("Next step:")
 		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)

@@ -7637,6 +7637,8 @@ components:
     MailSignInEvent:
       additionalProperties: true
       properties:
+        email:
+          type: string
         error:
           type: string
         readonly:

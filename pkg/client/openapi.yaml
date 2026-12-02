@@ -7593,6 +7593,8 @@ components:
       type: object
     MailSignInEvent:
       properties:
+        email:
+          type: string
         error:
           type: string
         readonly:

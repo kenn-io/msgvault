@@ -36,6 +36,7 @@ type mailSignInStatus struct {
 }
 type mailSignInEvent struct {
 	Type     string `json:"type"`
+	Email    string `json:"email,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Readonly bool   `json:"readonly,omitzero"`
@@ -60,7 +61,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 	status := mailSignInStatus{GoogleClient: cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
 	provider, email := r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))
 	if email != "" && (provider == "gmail" || provider == "microsoft") {
-		app, lookupErr := s.mailAccountApp(provider, email)
+		app, _, lookupErr := s.mailAccountApp(provider, email)
 		if lookupErr != nil {
 			writeError(w, http.StatusInternalServerError, "account_lookup_failed", lookupErr.Error())
 			return
@@ -101,11 +102,12 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
-	app, err := s.mailAccountApp(req.Provider, req.Email)
+	app, canonicalEmail, err := s.mailAccountApp(req.Provider, req.Email)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "account_lookup_failed", err.Error())
 		return
 	}
+	req.Email = canonicalEmail
 	if app != "" && (req.ClientJSON != "" || req.ClientID != "") {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
@@ -116,6 +118,15 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Provider == "gmail" && req.ClientJSON != "" {
+		if _, statErr := os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json")); statErr == nil {
+			writeError(w, http.StatusConflict, "client_file_exists", "Remove or move the existing google_client_secret.json in the tokens directory, then try again.")
+			return
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			writeError(w, http.StatusInternalServerError, "client_file_unavailable", "Could not check the Google client file")
+			return
+		}
+	}
 	var manager *oauth.Manager
 	if req.Provider == "gmail" {
 		if req.ClientJSON != "" {
@@ -176,7 +187,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	if restart {
 		s.settingsPendingRestart.Store(true)
 	}
-	_ = writeEvent(mailSignInEvent{Type: "complete", Readonly: readonly})
+	_ = writeEvent(mailSignInEvent{Type: "complete", Readonly: readonly, Email: req.Email})
 }
 
 func appIfMicrosoft(provider, app string) string {
@@ -186,32 +197,32 @@ func appIfMicrosoft(provider, app string) string {
 	return ""
 }
 
-func (s *Server) mailAccountApp(provider, email string) (string, error) {
+func (s *Server) mailAccountApp(provider, email string) (string, string, error) {
 	if provider == "gmail" {
 		st, ok := s.store.(importJobStore)
 		if !ok {
-			return "", errors.New("mail sign-in is unavailable")
+			return "", "", errors.New("mail sign-in is unavailable")
 		}
 		sources, err := st.GetSourcesByIdentifierOrDisplayName(email)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		for _, source := range sources {
-			if source.SourceType == "gmail" && strings.EqualFold(source.Identifier, email) && source.OAuthApp.Valid {
-				return source.OAuthApp.String, nil
+			if source.SourceType == "gmail" && strings.EqualFold(source.Identifier, email) {
+				return source.OAuthApp.String, source.Identifier, nil
 			}
 		}
-		return "", nil
+		return "", email, nil
 	}
 	lister, ok := s.store.(interface {
 		ListSources(string) ([]*store.Source, error)
 	})
 	if !ok {
-		return "", errors.New("mail sign-in is unavailable")
+		return "", "", errors.New("mail sign-in is unavailable")
 	}
 	sources, err := lister.ListSources("imap")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	accounts := make([]daemonclient.CLIAccount, 0, len(sources))
 	for _, source := range sources {
@@ -225,15 +236,19 @@ func (s *Server) mailAccountApp(provider, email string) (string, error) {
 	}
 	account, unknown, err := microsoft.SelectMailAccount(accounts, email, false)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if unknown {
-		return "", errors.New("cannot determine the IMAP authentication method")
+		return "", "", errors.New("cannot determine the IMAP authentication method")
 	}
 	if account != nil {
-		return account.OAuthApp, nil
+		parsed, err := imapclient.ParseIdentifier(account.Identifier)
+		if err != nil {
+			return "", "", err
+		}
+		return account.OAuthApp, parsed.Username, nil
 	}
-	return "", nil
+	return "", email, nil
 }
 
 func (s *Server) commitMailClient(ctx context.Context, req mailSignInRequest, cfg *config.Config, before config.ConfigFile, write func() error) error {
@@ -287,6 +302,9 @@ func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag 
 	return config.EditConfigFilePrivate(cfg.ConfigFilePath(), etag, edits)
 }
 func mailSignInError(err error) string {
+	if errors.Is(err, os.ErrExist) {
+		return "Remove or move the existing google_client_secret.json in the tokens directory, then try again."
+	}
 	if mismatch, ok := errors.AsType[*oauth.TokenMismatchError](err); ok {
 		return fmt.Sprintf("You signed in as %s; sign in as %s or change the address.", mismatch.Actual, mismatch.Expected)
 	}

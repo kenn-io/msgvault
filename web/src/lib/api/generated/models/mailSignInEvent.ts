@@ -3,6 +3,7 @@
  */
 
 export interface MailSignInEvent {
+  email?: string;
   error?: string;
   readonly?: boolean;
   type: string;

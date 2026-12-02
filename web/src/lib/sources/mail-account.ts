@@ -6,7 +6,7 @@ import type { MailSignInStatus } from '../api/generated/models/mailSignInStatus'
 import type { APIClient } from '../api/client';
 import { requireCompletedCLIRun } from '../api/cli-run';
 
-export interface SignInResult { readonly: boolean }
+export interface SignInResult { readonly: boolean; email?: string }
 
 export async function signInStatus(client: APIClient, provider: 'gmail' | 'microsoft', email: string, signal?: AbortSignal): Promise<MailSignInStatus> {
   const result = await getMailSignIn({ provider, email }, { ...client, signal });
@@ -33,7 +33,7 @@ export async function signIn(client: APIClient, body: MailSignInRequest, onURL: 
       const event = JSON.parse(line) as MailSignInEvent;
       if (event.type === 'url' && event.url) onURL(event.url);
       if (event.type === 'error') throw new Error(event.error || 'Sign-in failed');
-      if (event.type === 'complete') return { readonly: !!event.readonly };
+      if (event.type === 'complete') return { readonly: !!event.readonly, ...(event.email ? { email: event.email } : {}) };
     }
     if (done) throw new Error('Sign-in ended before it finished');
   }

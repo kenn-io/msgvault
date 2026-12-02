@@ -25,6 +25,7 @@
   let statusEmail = $state(''), lookupError = $state('');
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
+  let signedIn = $state<{ requested: string; email: string; readonly: boolean }>();
   let sourceID = 0;
   // One controller per attempt: Start over, Back, and closing abort the sign-in stream and stop polling.
   let attempt = new AbortController();
@@ -32,13 +33,14 @@
 
   // Google's sign-in listener is fixed at 8089; Microsoft's follows its saved redirect URI.
   const signInPort = $derived(kind.id === 'gmail' || !status ? '8089' : new URL(status.microsoft_redirect_uri).port || '80');
+  const canRetryRegistration = $derived(kind.id !== 'imap' && signedIn?.requested === email.trim());
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
     : !!status && statusEmail === email.trim() && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
-    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
+    primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' ? 'Add mailbox' : canRetryRegistration ? 'Retry' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
     finished = stage === 'done';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
@@ -63,17 +65,20 @@
     const { signal } = attempt;
     error = '';
     try {
-      let readonly = false;
-      if (kind.id !== 'imap') {
+      let readonly = canRetryRegistration ? signedIn!.readonly : false;
+      let signedInEmail = canRetryRegistration ? signedIn!.email : email.trim();
+      if (kind.id !== 'imap' && !canRetryRegistration) {
         urls = [];
         stage = 'waiting';
         const result = await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
         readonly = result.readonly;
+        signedInEmail = result.email || signedInEmail;
+        signedIn = { requested: email.trim(), email: signedInEmail, readonly };
         // A supplied client is saved now; a later attempt uses it instead of sending it again.
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
       }
       stage = 'adding';
-      account = kind.id === 'imap' ? username.trim() : email.trim();
+      account = kind.id === 'imap' ? username.trim() : signedInEmail;
       const args = kind.id === 'imap'
         ? ['add-imap', `--host=${host.trim()}`, `--username=${username.trim()}`, ...(port ? [`--port=${port}`] : []), ...(security === 'starttls' ? ['--starttls'] : [])]
         : kind.id === 'gmail' ? ['add-account', ...(readonly ? ['--readonly'] : []), '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
