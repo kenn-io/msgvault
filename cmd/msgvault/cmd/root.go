@@ -842,11 +842,7 @@ func (c *oauthManagers) load(ctx context.Context, appName string) (*oauth.Manage
 	if mgr, ok := c.cached(appName); ok {
 		return mgr, nil
 	}
-	state, err := liveMailInvocation(c.state)
-	if err != nil {
-		return nil, err
-	}
-	mgr, err := loadOAuthManager(ctx, state, appName)
+	mgr, err := loadOAuthManager(ctx, liveMailInvocation(c.state), appName)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, &loaderContextEndedError{err: err}

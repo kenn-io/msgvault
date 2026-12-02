@@ -79,26 +79,16 @@ func withInvocation(ctx context.Context, inv *invocation) context.Context {
 }
 
 func invocationBoundJobRun(inv *invocation, run func(context.Context) error) func(context.Context) error {
-	return func(ctx context.Context) error {
-		current, err := liveMailInvocation(inv)
-		if err != nil {
-			return err
-		}
-		return run(withInvocation(ctx, current))
-	}
+	return func(ctx context.Context) error { return run(withInvocation(ctx, inv)) }
 }
 
-func liveMailInvocation(inv *invocation) (*invocation, error) {
+func liveMailInvocation(inv *invocation) *invocation {
 	if inv == nil || !inv.liveMailClients || inv.cfg == nil {
-		return inv, nil
-	}
-	cfg, err := inv.cfg.ReloadMailClients()
-	if err != nil {
-		return nil, err
+		return inv
 	}
 	current := *inv
-	current.cfg = cfg
-	return &current, nil
+	current.cfg = inv.cfg.ReloadMailClients()
+	return &current
 }
 
 func invocationFromContext(ctx context.Context) *invocation {

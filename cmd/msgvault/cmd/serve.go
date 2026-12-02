@@ -497,13 +497,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// by the background startVectorInit) discovers them on its next run, so
 	// the sync path no longer threads the vector features.
 	syncFunc := func(ctx context.Context, email string) error {
-		current, err := liveMailInvocation(state)
-		if err != nil {
-			return err
-		}
-		ctx = withInvocation(ctx, current)
+		ctx = withInvocation(ctx, state)
 		return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
-			return runScheduledSync(ctx, email, s, getOAuthMgr, current)
+			return runScheduledSync(ctx, email, s, getOAuthMgr, state)
 		})
 	}
 
@@ -1174,12 +1170,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		DocbankAttachments:            docbankAttachments,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
-		current, err := liveMailInvocation(state)
-		if err != nil {
-			return "", err
-		}
 		client, serviceAccount, err := newDaemonGmailClient(
-			ctx, source.Identifier, source, getOAuthMgr, current, oauth.Scopes,
+			ctx, source.Identifier, source, getOAuthMgr, state, oauth.Scopes,
 		)
 		if err != nil {
 			return "", err
@@ -2117,13 +2109,7 @@ type storeAPIAdapter struct {
 // publishedConfig applies live mail clients and vector activation without adopting
 // other saved edits that remain pending until their runtime is activated.
 func (a *storeAPIAdapter) publishedConfig(ctx context.Context) *config.Config {
-	cfg, err := a.config.ReloadMailClients()
-	if err != nil {
-		if a.logger != nil {
-			a.logger.Error("reload mail clients", "error", err)
-		}
-		cfg = a.config
-	}
+	cfg := a.config.ReloadMailClients()
 	vectorCfg, ok := api.PublishedVectorConfig(ctx)
 	if !ok || cfg == nil {
 		return cfg
@@ -2139,7 +2125,6 @@ func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context
 	}
 	state := newInvocation()
 	state.cfg = a.publishedConfig(ctx)
-	state.liveMailClients = true
 	state.options = a.options
 	if a.logger != nil {
 		state.logger = a.logger
