@@ -113,7 +113,11 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	if summary.WasResumed {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Resumed from checkpoint.")
 	}
-	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete!")
+	if summary.HardErrors {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import incomplete.")
+	} else {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete!")
+	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:       %s\n", summary.Duration.Round(time.Millisecond))
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Threads:        %d processed, %d skipped\n",
 		summary.ThreadsProcessed, summary.ThreadsSkipped)
@@ -133,7 +137,13 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 			importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
+	if err := rebuildCacheAfterWrite(ctx, dbPath, state); err != nil {
+		return err
+	}
+	if summary.HardErrors {
+		return errors.New("some Messenger threads could not be imported")
+	}
+	return nil
 }
 
 func init() {

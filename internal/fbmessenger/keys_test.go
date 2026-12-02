@@ -70,6 +70,9 @@ func TestImportDYI_LaterExportKeepsMessageDetails(t *testing.T) {
 	writeJSON(t, root, b, c)
 	require.False(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, after, messageDetails(t, st))
+	raw, err = st.GetMessageRawContext(t.Context(), rawID)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"content":"a"`)
 	var rawCount int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&rawCount))
 	assert.Equal(t, 1, rawCount)
@@ -114,13 +117,18 @@ func TestImportDYI_OldKeysAndHTMLAttachments(t *testing.T) {
 	}
 }
 
-func TestImportDYI_JSONEditKeepsKey(t *testing.T) {
+func TestImportDYI_ConflictingSingleMessageKeepsOriginal(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	writeJSON(t, root, jsonMessage(0, "Alice", "old", ""))
 	importFixture(t, st, root)
-	writeJSON(t, root, jsonMessage(0, "Bob", "new", ""))
-	require.False(t, importFixture(t, st, root).HardErrors)
+	writeJSON(t, root, jsonMessage(0, "Alice", "new", ""))
+	require.True(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, 1, countMessages(t, st, ""))
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "old", body)
 }
 
 func TestImportDYI_ExactMinuteDropKeepsReaction(t *testing.T) {
@@ -329,4 +337,16 @@ func TestImportDYI_SameMillisecondDropWithChangedReaction(t *testing.T) {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ? AND reaction_value = 'like'`), id).Scan(&count))
 		assert.Equal(t, 1, count)
 	}
+}
+
+func TestImportDYI_LegacyHTMLAttachmentWithoutSourceID(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="x.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL`)
+	require.NoError(t, err)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, 1, countMessages(t, st, ""))
 }
