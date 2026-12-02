@@ -163,7 +163,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
   return {
     async explore(predicate, signal) {
       const options = { ...client, signal };
-      for (;;) {
+      for (let attempt = 1; ; attempt++) {
         const { data, error, response } = await (scope?.kind === 'person'
           ? getParticipantTimeline({ id: scope.id }, predicate, options)
           : scope?.kind === 'domain'
@@ -173,7 +173,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
         if (response.status === 503 && isCacheUnavailable(error)) {
           return { status: 'unavailable', unavailable: error };
         }
-        if (response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
+        if (attempt < 10 && response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
           await new Promise(resolve => setTimeout(resolve, 1000));
           continue;
         }

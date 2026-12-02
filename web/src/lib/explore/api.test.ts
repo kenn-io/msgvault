@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
 import type { FileMetadata, FileSearchRow } from './models';
-import { createExploreAPI } from './api';
+import { createExploreAPI, ExploreAPIError } from './api';
 import { sourceGroup } from './fixtures.test-support';
 
 type RequiredNonNullableString<T, K extends keyof T> =
@@ -15,6 +15,23 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
+  it('reports a persistent timeout during an archive upgrade', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }));
+      const api = createExploreAPI(createAPIClient(fetchFn));
+      let failure: unknown;
+      const result = api.explore({ filters: [], presentation: 'table' }).catch(error => { failure = error; });
+      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(failure).toBeInstanceOf(ExploreAPIError);
+      await result;
+      expect(fetchFn).toHaveBeenCalledTimes(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { header: 'pending', retries: true },
     { header: '', retries: false }
