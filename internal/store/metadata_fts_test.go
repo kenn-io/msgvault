@@ -126,14 +126,6 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 					require.NoError(t, st.ensureMetadataFTS(t.Context(), true))
 					assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
 				})
-				t.Run("version 2 missing recipients", func(t *testing.T) {
-					st := metadataTrigramStore(t)
-					require.NoError(t, st.InitSchema())
-					_, err := st.DB().ExecContext(t.Context(), `DROP TABLE recipients_metadata_fts`)
-					require.NoError(t, err)
-					require.NoError(t, st.InitSchema())
-					assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
-				})
 			case "rollback":
 				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
 				requirements.NoError(err)
@@ -147,6 +139,15 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
+	st := metadataTrigramStore(t)
+	require.NoError(t, st.InitSchema())
+	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE recipients_metadata_fts`)
+	require.NoError(t, err)
+	require.NoError(t, st.InitSchema())
+	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 }
 
 func metadataTrigramVersionOne(t *testing.T, st *Store) {
