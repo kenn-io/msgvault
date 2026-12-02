@@ -254,7 +254,7 @@ func startDaemonAnalyticsInitializer(
 ) *daemonAnalyticsInitHandle {
 	h := newDaemonAnalyticsInitHandle()
 
-	if liveNow && !s.IsPostgreSQL() {
+	if liveNow && !s.IsPostgreSQL() && (c.Analytics.Engine == "" || c.Analytics.Engine == config.AnalyticsEngineAuto) {
 		h.liveEngine = query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
 		apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
 	}

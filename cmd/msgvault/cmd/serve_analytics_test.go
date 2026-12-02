@@ -285,6 +285,44 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 	})
 }
 
+func TestStartDaemonAnalyticsInitializerDuckDBKeepsAnalyticsUnavailableDuringUpgrade(t *testing.T) {
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineDuckDB
+	source, err := st.GetOrCreateSource("gmail", "owner@example.com")
+	require.NoError(t, err)
+	conversation, err := st.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Thread 1")
+	require.NoError(t, err)
+	messageID, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: "message-1", MessageType: "email"})
+	require.NoError(t, err)
+	initial, mode, _, _, err := prepareDaemonAnalyticsEngine(t.Context(), c, st, startupCacheBuildIntentNone)
+	require.NoError(t, err)
+	adapter := &storeAPIAdapter{store: st, config: c, analyticsDir: c.AnalyticsDir()}
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Store: adapter, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan struct{})
+	h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentNone, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
+	t.Cleanup(func() {
+		cancel()
+		require.True(t, h.WaitContext(context.WithoutCancel(t.Context())))
+		require.NoError(t, closeDaemonAnalyticsEngines(srv, initial, h))
+	})
+	require.True(t, h.WaitStarted(t.Context()))
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{http.MethodPost, "/api/v1/explore", `{"limit":1}`, http.StatusServiceUnavailable},
+		{http.MethodGet, "/api/v1/aggregates?view_type=senders", "", http.StatusServiceUnavailable},
+		{http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", messageID), "", http.StatusOK},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, req)
+		assert.Equal(t, tc.status, response.Code, "%s: %s", tc.path, response.Body.String())
+	}
+}
+
 func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
