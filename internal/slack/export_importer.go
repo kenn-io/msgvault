@@ -230,7 +230,11 @@ func ImportSlackdump(
 			return summary, err
 		}
 		if !folderExists {
-			summary.ConversationsWithoutFolder = append(summary.ConversationsWithoutFolder, title)
+			missingTitle := title
+			if conversation.IsIM {
+				missingTitle = fmt.Sprintf("%s (%s)", title, conversation.ID)
+			}
+			summary.ConversationsWithoutFolder = append(summary.ConversationsWithoutFolder, missingTitle)
 			if err = scopedStore.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 				SyncRunID: syncID, SourceMessageID: conversation.ID, Phase: "fetch",
 				Status: store.SyncRunItemStatusSkipped, ErrorKind: "slackdump_folder_missing",

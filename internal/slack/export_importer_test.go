@@ -130,6 +130,17 @@ func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
 	}
 }
 
+func TestImportSlackdumpIdentifiesDirectMessagesWithoutFolder(t *testing.T) {
+	t.Parallel()
+	root := copySlackdumpFixture(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "D001")))
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "D002")))
+	summary, err := ImportSlackdump(t.Context(), testutil.NewTestStore(t), root, SlackdumpImportOptions{Me: "alice@example.com"})
+	require.NoError(t, err)
+	assert.Contains(t, summary.ConversationsWithoutFolder, "Bob Test (D001)")
+	assert.Contains(t, summary.ConversationsWithoutFolder, "Alice Test (D002)")
+}
+
 func TestImportSlackdumpRequiresUniqueExportIdentity(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

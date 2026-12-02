@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/slack"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 type slackdumpCLIOptions struct {
@@ -121,7 +122,7 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:   %d stored, %d missing, %d skipped\n",
 		summary.AttachmentsDownloaded, summary.AttachmentsMissing, summary.AttachmentsSkipped)
 	for _, title := range summary.ConversationsWithoutFolder {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", title)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", textutil.SanitizeTerminal(title))
 	}
 	if summary.Errors > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:        %d\n", summary.Errors)
