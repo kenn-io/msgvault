@@ -492,8 +492,21 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			}
 
 			fullRead := prevDelta == ""
-			if prevDelta == "" {
-				// First run: backfill root messages + replies, then prime delta cursor.
+			if !fullRead {
+				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
+				if derr != nil {
+					fullRead = true
+				} else {
+					channelTruncated = deltaTruncated
+					for i := range deltaMessages {
+						addMsg(deltaMessages[i])
+					}
+					if !channelTruncated {
+						newDelta = dl
+					}
+				}
+			}
+			if fullRead {
 				roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
 				if lerr != nil {
 					sum.Errors++
@@ -502,120 +515,57 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					}
 					continue
 				}
-				if rootsTruncated {
-					channelTruncated = true
-				}
-				for i := range roots {
-					addMsg(roots[i])
+				channelTruncated = rootsTruncated
+				readReplies := func(root ChatMessage) {
 					replyLimit := remainingLimit()
 					if opts.Limit > 0 && replyLimit == 0 {
 						channelTruncated = true
-						break
+						return
 					}
-					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, roots[i].ID, replyLimit)
+					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
 					if rerr != nil {
 						sum.Errors++
 						channelComplete = false
 						if opts.Progress != nil {
 							opts.Progress(fmt.Sprintf("channel %s: read replies: %v", title, rerr))
 						}
-						continue
+						return
 					}
 					if repliesTruncated {
 						channelTruncated = true
 					}
-					for j := range replies {
-						addMsg(replies[j])
+					for i := range replies {
+						addMsg(replies[i])
 					}
+				}
+				for i := range roots {
+					addMsg(roots[i])
+					if opts.Limit > 0 && remainingLimit() == 0 {
+						channelTruncated = true
+						break
+					}
+					readReplies(roots[i])
 				}
 				if channelComplete && !channelTruncated {
-					// Prime the delta cursor only after a complete roots+replies backfill.
-					deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
-					if derr != nil {
+					primeMessages, dl, primeTruncated, perr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
+					if perr != nil {
 						sum.Errors++
 						if opts.Progress != nil {
-							opts.Progress(fmt.Sprintf("channel %s: prime delta: %v", title, derr))
+							opts.Progress(fmt.Sprintf("channel %s: prime delta: %v", title, perr))
 						}
 					} else {
-						if deltaTruncated {
-							channelTruncated = true
+						channelTruncated = primeTruncated
+						for i := range primeMessages {
+							gm := primeMessages[i]
+							_, hadRoot := seen[gm.ID]
+							addMsg(gm)
+							if !hadRoot && gm.ReplyToID == "" {
+								readReplies(gm)
+							}
 						}
-						for i := range deltaMessages {
-							addMsg(deltaMessages[i])
-						}
-						if !channelTruncated {
+						if channelComplete && !channelTruncated {
 							newDelta = dl
 						}
-					}
-				}
-			} else {
-				// Subsequent run: use stored delta link.
-				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
-				if derr != nil {
-					fullRead = true
-					// On 400/410, fall back to full re-page + re-prime.
-					roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
-					if lerr != nil {
-						sum.Errors++
-						if opts.Progress != nil {
-							opts.Progress(fmt.Sprintf("channel %s: read messages: %v", title, lerr))
-						}
-						continue
-					}
-					if rootsTruncated {
-						channelTruncated = true
-					}
-					for i := range roots {
-						addMsg(roots[i])
-						replyLimit := remainingLimit()
-						if opts.Limit > 0 && replyLimit == 0 {
-							channelTruncated = true
-							break
-						}
-						replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, roots[i].ID, replyLimit)
-						if rerr != nil {
-							sum.Errors++
-							channelComplete = false
-							if opts.Progress != nil {
-								opts.Progress(fmt.Sprintf("channel %s: read replies: %v", title, rerr))
-							}
-							continue
-						}
-						if repliesTruncated {
-							channelTruncated = true
-						}
-						for j := range replies {
-							addMsg(replies[j])
-						}
-					}
-					if channelComplete && !channelTruncated {
-						primeMessages, pdl, primeTruncated, perr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
-						if perr != nil {
-							sum.Errors++
-							if opts.Progress != nil {
-								opts.Progress(fmt.Sprintf("channel %s: prime delta: %v", title, perr))
-							}
-						} else {
-							if primeTruncated {
-								channelTruncated = true
-							}
-							for i := range primeMessages {
-								addMsg(primeMessages[i])
-							}
-							if !channelTruncated {
-								newDelta = pdl
-							}
-						}
-					}
-				} else {
-					if deltaTruncated {
-						channelTruncated = true
-					}
-					for i := range deltaMessages {
-						addMsg(deltaMessages[i])
-					}
-					if !channelTruncated {
-						newDelta = dl
 					}
 				}
 			}
@@ -675,8 +625,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			truncated := channelTruncated || (opts.Limit > 0 && convCount < len(collected))
-			if !truncated && newDelta != "" && fullRead {
+			if newDelta != "" && fullRead {
 				present := make(map[string]struct{}, len(collected))
 				for _, gm := range collected {
 					if gm.DeletedDateTime == nil {
@@ -691,7 +640,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					}
 				}
 			}
-			if !truncated && newDelta != "" {
+			if newDelta != "" {
 				state.SetChannelDelta(key, newDelta)
 			}
 			imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
