@@ -505,7 +505,7 @@
               {#if controller.syncUnknown}<span class="muted" role="alert">Sync state unknown.</span><Button size="sm" label="Retry sync state" disabled={controller.syncPending} onclick={() => void controller.retrySyncState()} />{/if}
               {#if controller.syncError}<span class="muted" role="alert">{controller.syncError}</span>{/if}
             </div></td>
-            <td>{@render lastGood(contactLastGood(connection.status), 'Succeeded')}</td>
+            <td>{@render lastGood(contactLastGood(connection.status), 'Last good')}</td>
             <td class="action">
               {#if contactCanSync(connection.status) || controller.syncPending}
                 <Button
