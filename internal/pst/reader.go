@@ -177,7 +177,7 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 				onUnreadable(entry, err)
 			}
 		}
-		return nil //nolint:nilerr // intentional: keep walking sibling folders
+		return nil // Keep walking sibling folders.
 	}
 	if onUnreadable != nil {
 		onUnreadable(entry, nil)
@@ -293,7 +293,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 			filename = att.GetAttachFilename()
 		}
 
-		size := int64(uint32(att.GetAttachSize())) // PST stores this size as an unsigned 32-bit value.
+		size := int64(uint32(att.GetAttachSize())) //nolint:gosec // PST stores this size as an unsigned 32-bit value.
 		if limitReached || (maxBytes > 0 && size > 0 && totalBytes+size > maxBytes) {
 			limitReached = true
 			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: size})
