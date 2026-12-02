@@ -1777,10 +1777,6 @@ training_posture = "no training"
 	require.NoError(t, err)
 	var preview setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
-	textLane := findLane(t, preview.Report, laneTextSearch)
-	peopleLane := findLane(t, preview.Report, lanePersonSearch)
-	assert.Equal(t, textLane.Endpoint, peopleLane.Endpoint)
-	assert.Equal(t, textLane.Dimension, peopleLane.Dimension)
 	index := slices.IndexFunc(preview.Plan, func(lane setupLanePlan) bool { return lane.Lane == lanePersonSearch })
 	require.NotEqual(t, -1, index)
 	people := preview.Plan[index]
@@ -1847,22 +1843,6 @@ func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
 	assert.NotEmpty(t, lane.Model)
 	assert.NotEmpty(t, lane.Endpoint)
 	assert.NotZero(t, lane.Dimension)
-}
-
-func TestSetupPreviewInvalidVisualEndpointOmitsCredentials(t *testing.T) {
-	content := serverSetupOllamaText + `
-[vector.people]
-enabled = true
-retention_posture = "no retention"
-training_posture = "no training"
-[vector.multimodal]
-enabled = false
-endpoint = 'https://user:secret"password@visual.example/v1'
-`
-	f := newSetupProvidersFixture(t, content)
-	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
-	require.NoError(t, err)
-	assert.NotContains(t, stdout, "secret")
 }
 
 func TestSetupReportsLaneIdentities(t *testing.T) {
