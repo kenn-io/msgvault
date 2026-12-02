@@ -602,6 +602,14 @@ type SnoozeLoopQuery struct {
 	QuestionMessageIds []int64 `json:"question_message_ids,omitempty"`
 }
 
+type GetMailSignInQuery struct {
+	// Provider Mail provider
+	Provider *string `json:"provider,omitempty"`
+
+	// Email Account email
+	Email *string `json:"email,omitempty"`
+}
+
 type SearchMediaQuery struct {
 	// Q Words to find in recordings and attachments
 	Q string `json:"q" validate:"required"`

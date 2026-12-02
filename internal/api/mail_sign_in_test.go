@@ -326,3 +326,47 @@ func TestMailSignInRejectsClientForNamedAccount(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.Code)
 	assert.Contains(t, resp.Body.String(), "client_configured")
 }
+
+type mailAccountTestStore struct {
+	*importJobTestStore
+	sources []*store.Source
+}
+
+func (s *mailAccountTestStore) ListSources(string) ([]*store.Source, error) { return s.sources, nil }
+
+func TestMailSignInNamedMicrosoftAccount(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "[microsoft]\nclient_id = '00000000-0000-0000-0000-000000000001'\n[microsoft.apps.work]\nclient_id = '00000000-0000-0000-0000-000000000002'\nredirect_uri = 'http://localhost:18089/callback/microsoft'\n")
+	srv.store = &mailAccountTestStore{importJobTestStore: newImportJobTestStore(), sources: []*store.Source{{SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office365.com:993", SyncConfig: sql.NullString{String: `{"auth_method":"xoauth2"}`, Valid: true}, OAuthApp: sql.NullString{String: "work", Valid: true}}}}
+	status := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?provider=microsoft&email=reader%40example.com", nil, "", "")
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	assert.Contains(t, status.Body.String(), "18089")
+	server := httptest.NewServer(srv.Router())
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", strings.NewReader(`{"provider":"microsoft","email":"reader@example.com"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	var event mailSignInEvent
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+	require.Equal(t, "url", event.Type, event.Error)
+	authURL, err := url.Parse(event.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "00000000-0000-0000-0000-000000000002", authURL.Query().Get("client_id"))
+	assert.Contains(t, authURL.Query().Get("redirect_uri"), "18089")
+}
+
+func TestMailSignInStatusFindsNamedGmailClient(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "[oauth.apps.work]\nclient_secrets = 'work.json'\n")
+	st := newImportJobTestStore()
+	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "work", Valid: true}}}
+	srv.store = st
+	response := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?provider=gmail&email=reader%40example.com", nil, "", "")
+	require.Equal(t, http.StatusOK, response.Code)
+	var status mailSignInStatus
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
+	assert.True(t, status.GoogleClient)
+}

@@ -74,6 +74,7 @@ it('registers a read-only Gmail grant with --readonly and hides a saved client f
   expect(screen.queryByText('Google client file')).toBeNull();
   expect(screen.queryByText('Which password?')).toBeNull();
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
   await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
   expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com' });
@@ -229,4 +230,25 @@ it('shows port forwarding instructions for a remote browser', async () => {
   } finally {
     Object.defineProperty(window, 'location', { configurable: true, value: original });
   }
+});
+
+it('allows an existing named Gmail account without a default client', async () => {
+  const fake = daemon();
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in' && url.searchParams.get('email') === 'reader@example.com') {
+      return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await screen.findByText('Google client file');
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await screen.findByText('Uses the Google client saved in msgvault.');
+  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  await fireEvent.click(button);
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com' });
 });

@@ -25164,6 +25164,17 @@ paths:
   /api/v1/mail-sign-in:
     get:
       operationId: getMailSignIn
+      parameters:
+        - description: Mail provider
+          in: query
+          name: provider
+          schema:
+            type: string
+        - description: Account email
+          in: query
+          name: email
+          schema:
+            type: string
       responses:
         "200":
           content:

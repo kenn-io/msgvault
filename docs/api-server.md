@@ -731,7 +731,7 @@ See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clie
 
 ## Mail sign-in
 
-`GET /api/v1/mail-sign-in` reports whether Google and Microsoft clients are configured and returns the Microsoft redirect URI. `POST /api/v1/mail-sign-in` accepts `provider`, `email`, and, when needed, `client_json` for Gmail or `client_id` for Microsoft. It streams newline-delimited JSON events: `url` supplies a consent URL, `complete` reports `readonly`, and `error` reports a failure. Closing the request cancels sign-in. A newly saved client requires a daemon restart for scheduled syncs.
+`GET /api/v1/mail-sign-in` reports whether Google and Microsoft clients are configured and returns the Microsoft redirect URI. Pass `provider` and `email` to resolve an existing account's named client. `POST /api/v1/mail-sign-in` accepts `provider`, `email`, and, when needed, `client_json` for Gmail or `client_id` for Microsoft. It streams newline-delimited JSON events: `url` supplies a consent URL, `complete` reports `readonly`, and `error` reports a failure. Closing the request cancels sign-in. A newly saved client requires a daemon restart for scheduled syncs.
 
 ## Historical import jobs {#historical-import-jobs}
 

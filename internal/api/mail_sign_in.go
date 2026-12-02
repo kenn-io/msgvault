@@ -16,8 +16,11 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type mailSignInRequest struct {
@@ -42,6 +45,7 @@ var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 
 func (s *Server) registerMailSignInRoutes(api huma.API) {
 	get := rawAPIV1Operation("getMailSignIn", http.MethodGet, "/mail-sign-in", "Get mail sign-in settings")
+	get.Parameters = append(get.Parameters, queryStringParam("provider", "Mail provider", false), queryStringParam("email", "Account email", false))
 	get.Responses = jsonResponsesFor[mailSignInStatus](api)
 	addErrorResponses(api, get.Responses, http.StatusUnauthorized, http.StatusInternalServerError)
 	registerRawHumaRoute(api, get, s.handleGetMailSignIn)
@@ -53,7 +57,29 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	writeJSON(w, http.StatusOK, mailSignInStatus{GoogleClient: cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()})
+	status := mailSignInStatus{GoogleClient: cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
+	provider, email := r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))
+	if email != "" && (provider == "gmail" || provider == "microsoft") {
+		app, lookupErr := s.mailAccountApp(provider, email)
+		if lookupErr != nil {
+			writeError(w, http.StatusInternalServerError, "account_lookup_failed", lookupErr.Error())
+			return
+		}
+		if app != "" {
+			if provider == "gmail" {
+				_, err = cfg.OAuth.CredentialsFor(app)
+				status.GoogleClient = err == nil
+			} else {
+				var ms config.MicrosoftConfig
+				ms, _, err = microsoft.MailApp(cfg, app)
+				status.MicrosoftClient = err == nil
+				if err == nil {
+					status.MicrosoftRedirectURI = ms.EffectiveRedirectURI()
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	var req mailSignInRequest
@@ -75,29 +101,21 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
-	app := ""
-	if req.Provider == "gmail" {
-		jobStore, ok := s.store.(importJobStore)
-		if !ok {
-			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Mail sign-in is unavailable")
-			return
-		}
-		sources, lookupErr := jobStore.GetSourcesByIdentifierOrDisplayName(req.Email)
-		if lookupErr != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Could not find the mail account")
-			return
-		}
-		for _, source := range sources {
-			if source.SourceType == "gmail" && strings.EqualFold(source.Identifier, req.Email) && source.OAuthApp.Valid {
-				app = source.OAuthApp.String
-				break
-			}
-		}
-		if app != "" && req.ClientJSON != "" {
-			writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
-			return
-		}
+	app, err := s.mailAccountApp(req.Provider, req.Email)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "account_lookup_failed", err.Error())
+		return
 	}
+	if app != "" && (req.ClientJSON != "" || req.ClientID != "") {
+		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
+		return
+	}
+	msApp, tokenDir, err := microsoft.MailApp(cfg, appIfMicrosoft(req.Provider, app))
+	if err != nil && req.Provider == "microsoft" {
+		writeError(w, http.StatusBadRequest, "bad_client_id", err.Error())
+		return
+	}
+
 	var manager *oauth.Manager
 	if req.Provider == "gmail" {
 		if req.ClientJSON != "" {
@@ -116,7 +134,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	} else {
 		id := req.ClientID
 		if id == "" {
-			id = cfg.Microsoft.ClientID
+			id = msApp.ClientID
 		}
 		if !mailClientIDPattern.MatchString(id) {
 			writeError(w, http.StatusBadRequest, "bad_client_id", "Paste the Application (client) ID from Overview.")
@@ -146,9 +164,9 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	} else {
 		id := req.ClientID
 		if id == "" {
-			id = cfg.Microsoft.ClientID
+			id = msApp.ClientID
 		}
-		err = microsoft.NewManager(id, cfg.Microsoft.EffectiveTenantID(), cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), s.logger).WithAuthURLHandler(present).WithTokenCommit(commit).Authorize(ctx, req.Email)
+		err = microsoft.NewManager(id, msApp.EffectiveTenantID(), msApp.EffectiveRedirectURI(), tokenDir, s.logger).WithAuthURLHandler(present).WithTokenCommit(commit).Authorize(ctx, req.Email)
 	}
 	if err != nil {
 		_ = writeEvent(mailSignInEvent{Type: "error", Error: mailSignInError(err)})
@@ -159,6 +177,63 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		s.settingsPendingRestart.Store(true)
 	}
 	_ = writeEvent(mailSignInEvent{Type: "complete", Readonly: readonly})
+}
+
+func appIfMicrosoft(provider, app string) string {
+	if provider == "microsoft" {
+		return app
+	}
+	return ""
+}
+
+func (s *Server) mailAccountApp(provider, email string) (string, error) {
+	if provider == "gmail" {
+		st, ok := s.store.(importJobStore)
+		if !ok {
+			return "", errors.New("mail sign-in is unavailable")
+		}
+		sources, err := st.GetSourcesByIdentifierOrDisplayName(email)
+		if err != nil {
+			return "", err
+		}
+		for _, source := range sources {
+			if source.SourceType == "gmail" && strings.EqualFold(source.Identifier, email) && source.OAuthApp.Valid {
+				return source.OAuthApp.String, nil
+			}
+		}
+		return "", nil
+	}
+	lister, ok := s.store.(interface {
+		ListSources(string) ([]*store.Source, error)
+	})
+	if !ok {
+		return "", errors.New("mail sign-in is unavailable")
+	}
+	sources, err := lister.ListSources("imap")
+	if err != nil {
+		return "", err
+	}
+	accounts := make([]daemonclient.CLIAccount, 0, len(sources))
+	for _, source := range sources {
+		account := daemonclient.CLIAccount{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier, OAuthApp: source.OAuthApp.String, MergedIntoSourceID: source.MergedIntoSourceID}
+		if source.SyncConfig.Valid {
+			if cfg, err := imapclient.ConfigFromJSON(source.SyncConfig.String); err == nil {
+				account.AuthMethod = string(cfg.EffectiveAuthMethod())
+			}
+		}
+		accounts = append(accounts, account)
+	}
+	account, unknown, err := microsoft.SelectMailAccount(accounts, email, false)
+	if err != nil {
+		return "", err
+	}
+	if unknown {
+		return "", errors.New("cannot determine the IMAP authentication method")
+	}
+	if account != nil {
+		return account.OAuthApp, nil
+	}
+	return "", nil
 }
 
 func (s *Server) commitMailClient(ctx context.Context, req mailSignInRequest, cfg *config.Config, before config.ConfigFile, write func() error) error {

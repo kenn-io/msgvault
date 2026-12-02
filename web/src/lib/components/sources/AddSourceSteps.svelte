@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { Button, Disclosure, NumberInput, SelectDropdown, Spinner, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
@@ -22,6 +22,7 @@
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
   let status = $state<MailSignInStatus>();
+  let statusEmail = $state('');
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
   let sourceID = 0;
@@ -34,7 +35,7 @@
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
-    : !!status && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
+    : !!status && statusEmail === email.trim() && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
     primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
@@ -42,8 +43,15 @@
     finished = stage === 'done';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
-  onMount(() => {
-    if (kind.id !== 'imap') signInStatus(client, attempt.signal).then(value => status = value, e => { if (!attempt.signal.aborted) error = message(e, 'Could not read sign-in settings'); });
+  $effect(() => {
+    if (kind.id === 'imap') return;
+    const address = email.trim();
+    const lookup = /^[^\s@]+@[^\s@]+$/.test(address) ? address : '';
+    const controller = new AbortController();
+    status = undefined;
+    signInStatus(client, kind.id === 'gmail' ? 'gmail' : 'microsoft', lookup, controller.signal)
+      .then(value => { if (!controller.signal.aborted) { status = value; statusEmail = lookup; } }, e => { if (!controller.signal.aborted) error = message(e, 'Could not read sign-in settings'); });
+    return () => controller.abort();
   });
   onDestroy(() => attempt.abort());
 

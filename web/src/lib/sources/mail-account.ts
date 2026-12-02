@@ -8,8 +8,8 @@ import { requireCompletedCLIRun } from '../api/cli-run';
 
 export interface SignInResult { readonly: boolean }
 
-export async function signInStatus(client: APIClient, signal?: AbortSignal): Promise<MailSignInStatus> {
-  const result = await getMailSignIn({ ...client, signal });
+export async function signInStatus(client: APIClient, provider: 'gmail' | 'microsoft', email: string, signal?: AbortSignal): Promise<MailSignInStatus> {
+  const result = await getMailSignIn({ provider, email }, { ...client, signal });
   if (!result.data) throw new Error(result.error?.message || 'Could not read sign-in settings');
   return result.data;
 }
