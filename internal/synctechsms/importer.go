@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -441,12 +442,24 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			if err != nil {
 				return false, err
 			}
-			if err := reader.Close(); err != nil {
+			if err := verifyAttachment(reader, identity.ContentHash); err != nil {
 				return false, err
 			}
 		}
 	}
 	return true, nil
+}
+
+func verifyAttachment(reader io.ReadCloser, expectedHash string) error {
+	hash := sha256.New()
+	_, readErr := io.Copy(hash, reader)
+	if err := errors.Join(readErr, reader.Close()); err != nil {
+		return fmt.Errorf("read stored attachment: %w", err)
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != expectedHash {
+		return fmt.Errorf("stored attachment hash mismatch: %s", expectedHash)
+	}
+	return nil
 }
 
 func (i *Importer) participantID(ctx context.Context, address, displayName string) (int64, error) {

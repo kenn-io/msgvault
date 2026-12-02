@@ -405,6 +405,20 @@ func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 }
 
 func TestImporterRestoresAttachments(t *testing.T) {
+	t.Run("loose file corrupted", func(t *testing.T) {
+		f := storetest.New(t)
+		dir := t.TempDir()
+		attachments := filepath.Join(dir, "attachments")
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachments, IncludeMMS: true, IncludeAttachments: true})
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		var path string
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&path))
+		require.NoError(t, os.WriteFile(filepath.Join(attachments, filepath.FromSlash(path)), []byte("wrong"), 0o600))
+		_, err = imp.ImportPath(t.Context(), dir)
+		require.Error(t, err)
+	})
 	t.Run("enabled later", func(t *testing.T) {
 		f := storetest.New(t)
 		dir := t.TempDir()
