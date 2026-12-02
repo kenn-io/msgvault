@@ -87,7 +87,7 @@ func TestMetadataTrigramIndexesRelayAddress(t *testing.T) {
 }
 
 func TestMetadataTrigramUpgrade(t *testing.T) {
-	for _, scenario := range []string{"preserve", "repair", "rollback"} {
+	for _, scenario := range []string{"preserve", "repair"} {
 		t.Run(scenario, func(t *testing.T) {
 			requirements := require.New(t)
 			st := metadataTrigramStore(t)
@@ -124,16 +124,6 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 				requirements.NoError(err)
 				requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
-			case "rollback":
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
-				requirements.NoError(err)
-				requirements.ErrorContains(st.ensureMetadataFTS(t.Context(), true), "injected failure")
-				var version string
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version))
-				assert.Equal(t, "1", version)
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET display_name='after rollback' WHERE id=1`)
-				requirements.NoError(err)
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "after rollback"))
 			}
 		})
 	}
@@ -188,6 +178,12 @@ func TestPrepareSchemaKeepsVersionUntilFinishSucceeds(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
 	assert.Zero(t, count)
 	requirements.ErrorContains(finish(t.Context()), "injected failure")
+	var metadataVersion string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metadataVersion))
+	assert.Equal(t, "1", metadataVersion)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET display_name='after rollback' WHERE id=1`)
+	requirements.NoError(err)
+	assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "after rollback"))
 	version, err := st.SchemaVersionContext(t.Context())
 	requirements.NoError(err)
 	assert.Equal(t, 55, version)

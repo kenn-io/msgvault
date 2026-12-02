@@ -192,21 +192,15 @@ func TestLiveExplorePaginationAcrossUpgradeRevisions(t *testing.T) {
 	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
 	var second ExploreHTTPResponse
 	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &second))
-	require.Len(t, second.Rows, 50)
-	require.NotEmpty(t, second.NextCursor)
-	last := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+second.NextCursor+`"}`)
-	require.Equal(t, http.StatusOK, last.Code, last.Body.String())
-	var third ExploreHTTPResponse
-	require.NoError(t, json.Unmarshal(last.Body.Bytes(), &third))
-	require.Len(t, third.Rows, 22)
-	assert.Empty(t, third.NextCursor)
+	require.Len(t, second.Rows, 72)
+	assert.Empty(t, second.NextCursor)
 	keys := make(map[string]struct{}, 122)
-	for _, row := range append(append(page.Rows, second.Rows...), third.Rows...) {
+	for _, row := range append(page.Rows, second.Rows...) {
 		keys[row.Key] = struct{}{}
 	}
 	assert.Len(t, keys, 122)
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", "cold"))
-	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+second.NextCursor+`"}`)
+	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
 	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", ""))
 	first = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)

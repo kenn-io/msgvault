@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -35,10 +34,6 @@ func newDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {
 		done:    make(chan struct{}),
 		fatal:   make(chan error, 1),
 	}
-}
-
-func clearStartupCachePending(h *daemonAnalyticsInitHandle, pending *atomic.Bool) {
-	go func() { <-h.done; pending.Store(false) }()
 }
 
 func completedDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {

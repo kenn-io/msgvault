@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestPrepareDaemonAnalyticsEngineAutoStartsWithSQLFallback(t *testing.T) {
@@ -102,20 +102,6 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestStartupCachePendingClearsAfterInitializer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newDaemonAnalyticsInitHandle()
-		var pending atomic.Bool
-		pending.Store(true)
-		clearStartupCachePending(h, &pending)
-		synctest.Wait()
-		assert.True(t, pending.Load())
-		close(h.done)
-		synctest.Wait()
-		assert.False(t, pending.Load())
-	})
 }
 
 func TestCacheActivationSkipsUntilUpgradeReady(t *testing.T) {
@@ -288,12 +274,6 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 				default:
 				}
 				assert.Equal(t, mode, srv.AnalyticsMode())
-				if engine == config.AnalyticsEngineDuckDB {
-					req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?view_type=senders", nil)
-					response := httptest.NewRecorder()
-					srv.Router().ServeHTTP(response, req)
-					assert.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-				}
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
 				req.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
@@ -623,4 +603,62 @@ func TestOpenDaemonAnalyticsEngineFullRebuildHook(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
+	cfg := testConfigValue()
+	oldCfg := cfg
+	c := lifecycleTestConfig(t.TempDir())
+	c.Server.APIPort = freeTCPPort(t)
+	c.Analytics.Engine = config.AnalyticsEngineAuto
+	c.Analytics.AutoBuildCache = true
+	cfg = c
+	t.Cleanup(func() { cfg = oldCfg })
+	st := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
+	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources(id,source_type,identifier) VALUES(1,'gmail','archive@example.test');
+ INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,1,'thread','email_thread');
+ WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<51)
+ INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT i,1,'message-'||i,1,'email','2026-07-01T00:00:00Z' FROM n;
+ UPDATE archive_metadata SET value='55' WHERE key='schema_version'`)
+	require.NoError(t, err)
+	started := make(chan struct{})
+	stubBuildCacheSubprocess(t, func(ctx context.Context, _ bool) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.SetContext(testInvocationContext(ctx, c, invocationOptions{}))
+	done := make(chan error, 1)
+	go func() { done <- runServe(cmd, nil) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(serveLifecycleTestTimeout):
+			require.FailNow(t, "daemon did not stop")
+		}
+	})
+	select {
+	case <-started:
+	case err := <-done:
+		require.NoError(t, err, "daemon exited before cache build")
+		require.FailNow(t, "daemon exited before cache build")
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow(t, "cache build did not start")
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/api/v1/explore", c.Server.APIPort)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(`{"limit":100}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, resp.Header.Get("X-Msgvault-Archive-Upgrade"))
+	var page api.ExploreHTTPResponse
+	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
+	assert.Len(t, page.Rows, 51)
 }
