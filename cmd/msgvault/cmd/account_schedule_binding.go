@@ -112,7 +112,9 @@ func writeScheduleBackup(path string, content []byte) error {
 			return fmt.Errorf("read schedule backup: %w", readErr)
 		}
 		if !bytes.Equal(existing, content) {
-			return errors.New("existing schedule backup differs from config")
+			if err := os.Rename(backup.Name(), path); err != nil {
+				return fmt.Errorf("replace schedule backup: %w", err)
+			}
 		}
 	}
 	return nil
