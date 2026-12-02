@@ -353,13 +353,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 				ParticipantCount: max(container.Channel.MemberCount, floor.count),
 			})
 		}
+		issueCount := len(summary.ContainerIssues)
 		if err := imp.importContainer(
 			ctx, source.ID, syncID, container, staged[container.Channel.ID], lowerBound, state, summary, media,
 			repairLower, opts.Full,
 		); err != nil {
 			return summary, fmt.Errorf("import Discord container %s: %w", container.Channel.ID, err)
 		}
-		if _, failed := summary.failedChannels[container.Channel.ID]; !failed {
+		if len(summary.ContainerIssues) == issueCount || summary.ContainerIssues[len(summary.ContainerIssues)-1].Kind != ContainerIssueAPI {
 			summary.ContainersProcessed++
 		}
 		if opts.Progress != nil {

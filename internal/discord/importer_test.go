@@ -2636,6 +2636,34 @@ func TestImporterIncrementalReconcileSkipsUnchangedMessagesAndRefreshesChanges(t
 	assert.Zero(third.MessagesProcessed)
 }
 
+func TestImporterCountsReadableChannelAfterArchiveFailure(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "parent"))
+	api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+		if channel == "301" && !private {
+			return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusInternalServerError}
+		}
+		return ThreadPage{}, nil
+	}
+	id := importerTestSnowflake(t, time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC), 1)
+	api.messages["301"] = []Message{importerTestMessage(id, "301", "message")}
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Errors)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	assert.EqualValues(t, 2, summary.ContainersProcessed)
+	api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+		if channel == "301" {
+			return nil, &APIError{Operation: "list channel messages", StatusCode: http.StatusInternalServerError}, true
+		}
+		return nil, nil, false
+	}
+	summary, err = newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Errors)
+	assert.EqualValues(t, 1, summary.ContainersProcessed)
+}
+
 func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
