@@ -290,7 +290,7 @@ func (s *Server) archiveUpgradeExploreRevision(ctx context.Context) string {
 		return ""
 	}
 	policyStore, ok := s.store.(interface {
-		ConversationPolicyRevision(context.Context) (int64, error)
+		ConversationPolicyRevision(ctx context.Context) (int64, error)
 	})
 	if !ok {
 		return ""
