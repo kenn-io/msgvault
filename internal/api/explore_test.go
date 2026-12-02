@@ -205,8 +205,12 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 		keys[row.Key] = struct{}{}
 	}
 	assert.Len(t, keys, 122)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", "cold"))
+	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+second.NextCursor+`"}`)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", ""))
 	release()
-	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	changed = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
 	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
 	retryRelease, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
 	require.True(t, ok)
