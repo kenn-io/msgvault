@@ -661,7 +661,7 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { assert.NoError(t, resp.Body.Close()) }()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Empty(t, resp.Header.Get("X-Msgvault-Archive-Upgrade"))
 	var page api.ExploreHTTPResponse
