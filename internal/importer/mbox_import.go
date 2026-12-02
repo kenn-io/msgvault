@@ -618,11 +618,11 @@ func sameMboxExport(checkpoint mboxCheckpoint, ident, member string) bool {
 			return true
 		}
 		previous, err := os.Stat(checkpoint.File)
-		if errors.Is(err, os.ErrNotExist) {
-			return true
+		if err != nil {
+			return false
 		}
-		current, currentErr := os.Stat(ident)
-		return err == nil && currentErr == nil && os.SameFile(previous, current)
+		current, err := os.Stat(ident)
+		return err == nil && os.SameFile(previous, current)
 	}
 	// The path matches a replaced ZIP; the content-keyed directory matches a moved one, including older checkpoints.
 	return checkpoint.Export == ident || filepath.Dir(checkpoint.File) == filepath.Dir(member)
