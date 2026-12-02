@@ -274,6 +274,12 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 				default:
 				}
 				assert.Equal(t, mode, srv.AnalyticsMode())
+				if engine == config.AnalyticsEngineDuckDB {
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?view_type=senders", nil)
+					response := httptest.NewRecorder()
+					srv.Router().ServeHTTP(response, req)
+					assert.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+				}
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
 				req.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()

@@ -46,6 +46,10 @@ func TestStoreAPIAdapterExploreCursorDuringUpgrade(t *testing.T) {
 	var page api.ExploreHTTPResponse
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
 	require.NotEmpty(t, page.NextCursor)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET hidden_text_present = TRUE WHERE id = 1`)
+	require.NoError(t, err)
+	second := post(page.NextCursor)
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", "cold"))
 	changed := post(page.NextCursor)
 	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
