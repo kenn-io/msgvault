@@ -1817,6 +1817,19 @@ func TestFullSyncFailuresRemainUntilReplay(t *testing.T) {
 	assert.Equal(t, "msg2", items[0].SourceMessageID)
 }
 
+func TestUnresolvedItemsExcludeTerminalGmailKinds(t *testing.T) {
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	run, err := env.Store.StartSyncContext(t.Context(), source.ID, "full")
+	require.NoError(t, err)
+	for _, kind := range []string{syncItemKindGmailNotFound, syncItemKindMessageGone, syncItemKindExcludedGmailLabel, syncItemKindFetchError, syncItemKindBatchFetchError, syncItemKindIngestError, syncItemKindAttachmentError, syncItemKindRemoteImageError, syncItemKindAttachmentAndRemoteImageError} {
+		require.NoError(t, env.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: kind, Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusSkipped, ErrorKind: kind}))
+	}
+	total, _, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
+
 func TestStoreAttachment_ComputesHashWhenMissing(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

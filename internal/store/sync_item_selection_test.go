@@ -274,7 +274,7 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(24), total)
-	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label"} {
+	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label", "fetch_error", "batch_fetch_error", "ingest_error", "attachment_error", "remote_image_error", "attachment_remote_image_error"} {
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: kind, Phase: "fetch", Status: "skipped", ErrorKind: kind}))
 	}
 	for range 2 {
