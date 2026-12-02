@@ -39,6 +39,24 @@ func TestOperationalCatalogUsesFixedNamesAndWriteGates(t *testing.T) {
 	readOnly := toolsByName(t, rawListTools(t, opts, false))
 	assertions.Contains(readOnly, "get_import_job")
 	assertions.NotContains(readOnly, "create_import_job")
+	sweepOpts := opts
+	sweepNames := []string{"get_people_sweep_status", "list_people_sweep_history", "run_people_sweep"}
+	sweepOpts.OperationCapabilities = sweepNames
+	sweepOpts.OperationWriteFamilies = nil
+	sweep := operationalCatalog(sweepOpts, true)
+	for _, definition := range sweep {
+		assertions.Contains(sweepNames[:2], definition.definition.name)
+		assertions.False(*definition.definition.annotations.OpenWorldHint)
+	}
+	assertions.Len(sweep, 2)
+	sweepOpts.OperationWriteFamilies = []OperationFamily{OperationFamilySweep}
+	sweep = operationalCatalog(sweepOpts, true)
+	assertions.Len(sweep, 3)
+	for _, definition := range sweep {
+		if definition.definition.name == "run_people_sweep" {
+			assertions.True(*definition.definition.annotations.OpenWorldHint)
+		}
+	}
 	opts.DelegatedOnly = true
 	delegatedTools := toolsByName(t, rawListTools(t, opts, true))
 	assertions.Len(delegatedTools, 2)

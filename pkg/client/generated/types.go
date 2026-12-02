@@ -7457,8 +7457,9 @@ func (l LoopListResponse) Validate() error {
 }
 
 type MCPCapabilities struct {
-	Routes  []MCPRouteDescriptor `json:"routes" validate:"required"`
-	Version int64                `json:"version"`
+	CliContracts []string             `json:"cli_contracts,omitempty"`
+	Routes       []MCPRouteDescriptor `json:"routes" validate:"required"`
+	Version      int64                `json:"version"`
 }
 
 func (m MCPCapabilities) Validate() error {

@@ -95,6 +95,7 @@ type GapRequest struct {
 	CatalogFingerprint string
 	SourceLanes        []SourceClass
 	AfterPersonID      int64
+	PersonID           int64 // when positive, only this tracked person
 	Limit              int
 	Now                time.Time
 	BackstopInterval   time.Duration

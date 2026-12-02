@@ -1205,7 +1205,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 	for {
 		page, err := w.Store.ReconcilePersonSweepWorkContext(ctx, GapRequest{
 			ProgramFingerprint: ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
-			SourceLanes: profile.AllowedSources, AfterPersonID: after,
+			SourceLanes: profile.AllowedSources, AfterPersonID: after, PersonID: request.PersonID,
 			Limit: w.Config.WorkBatchSize, Now: now, BackstopInterval: w.Config.BackstopInterval,
 			ForceBackstop: request.Mode == RunBackstop,
 		})
