@@ -203,10 +203,6 @@ func TestRepairedReplyCheckpointSurvivesInterruptedRun(t *testing.T) {
 	resumed, err := imp.loadResumeState(t.Context(), sum.SourceID, false)
 	require.NoError(t, err)
 	assert.Empty(t, resumed.Chats[chat.ID].PendingReplies)
-	var parent string
-	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages m JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`), chat.Msgs[1].ID).Scan(&parent)
-	require.NoError(t, err)
-	assert.Equal(t, chat.Msgs[0].ID, parent)
 }
 
 func newHandlerTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store) {

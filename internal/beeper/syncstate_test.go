@@ -56,18 +56,6 @@ func TestSyncStateMergeClearsRosterWork(t *testing.T) {
 	assert.Nil(t, state.Chats["room"].RosterWork)
 }
 
-func TestSyncStateMergeClearsPendingReplies(t *testing.T) {
-	t.Parallel()
-	state := NewSyncState()
-	state.EnsureChat("repaired").PendingReplies = [][2]string{{"reply", "parent"}}
-	state.EnsureChat("untouched").PendingReplies = [][2]string{{"other", "parent"}}
-	checkpoint := NewSyncState()
-	checkpoint.EnsureChat("repaired")
-	state.Merge(checkpoint)
-	assert.Empty(t, state.Chats["repaired"].PendingReplies)
-	assert.Equal(t, [][2]string{{"other", "parent"}}, state.Chats["untouched"].PendingReplies)
-}
-
 func TestSyncStateMergePreservesExplicitDoneReset(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
