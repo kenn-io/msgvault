@@ -353,9 +353,8 @@
     flex: 1 1 7rem;
     min-width: 6.5rem;
   }
-  /* Fixed width, so opening the menu (which swaps the button for a search
-     box) moves nothing beside it. Zone names are long; the list opens wider
-     than the trigger and the toolkit keeps it inside the window. */
+  /* Keep the trigger at least 9.5rem wide and fill a wrapped row. Zone names
+     are long; the list opens wider than the trigger and stays in the window. */
   .cron__zone {
     flex: 1 0 9.5rem;
     --typeahead-min-width: 0;
