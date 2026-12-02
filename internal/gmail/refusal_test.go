@@ -19,6 +19,8 @@ func TestIsRefusal(t *testing.T) {
 		{"scope", 403, `insufficient authentication scopes`, false},
 		{"server", 501, "", false},
 		{"quota", 403, `{"error":{"errors":[{"reason":"dailyLimitExceeded"}]}}`, false},
+		{"domain policy", 403, `{"error":{"errors":[{"reason":"domainPolicy"}]}}`, false},
+		{"API disabled", 403, `{"error":{"errors":[{"reason":"accessNotConfigured"}]}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, IsRefusal(newStatusError(tc.status, []byte(tc.body))))

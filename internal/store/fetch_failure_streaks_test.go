@@ -23,7 +23,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, st.RecordSyncRunItem(item))
 		item.ErrorKind = "set_aside"
 		require.NoError(t, st.RecordSyncRunItem(item))
-		count, err := st.RecentFetchRefusals(t.Context(), source.ID, "message", 5)
+		count, err := st.RecentFetchRefusals(t.Context(), source.ID, "message", "", 5)
 		require.NoError(t, err)
 		assert.Equal(t, 2, count)
 		item.ErrorKind = "fetch_refused"

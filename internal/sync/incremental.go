@@ -250,7 +250,9 @@ func (s *Syncer) incrementalWithRecovery(
 
 			for _, record := range historyResp.History {
 				for _, msg := range record.MessagesAdded {
-					if _, exists := existingMap[msg.Message.ID]; !exists {
+					if _, setAside := s.setAsideIDs[msg.Message.ID]; setAside {
+						continue
+					} else if _, exists := existingMap[msg.Message.ID]; !exists {
 						newMsgThreads[msg.Message.ID] = msg.Message.ThreadID
 					} else {
 						identityDiscoverySet[msg.Message.ID] = struct{}{}
@@ -266,7 +268,7 @@ func (s *Syncer) incrementalWithRecovery(
 					}
 					// Removing Spam or Trash can make a previously skipped
 					// message eligible. Its current labels decide at fetch time.
-					if s.opts.GmailSkipSpamTrash && !exists && hasGmailSpamOrTrash(item.LabelIDs) {
+					if _, setAside := s.setAsideIDs[item.Message.ID]; s.opts.GmailSkipSpamTrash && !exists && !setAside && hasGmailSpamOrTrash(item.LabelIDs) {
 						newMsgThreads[item.Message.ID] = item.Message.ThreadID
 					}
 				}
@@ -639,11 +641,7 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 	if !exists {
 		// Message doesn't exist locally - if adding labels, we should fetch it
 		if isAdd {
-			count, err := s.store.RecentFetchRefusals(ctx, sourceID, messageID, gmailFetchAttemptLimit)
-			if err != nil {
-				return false, false, fmt.Errorf("%w: count fetch refusals: %w", errAcquisitionFailureRecord, err)
-			}
-			if count >= gmailFetchAttemptLimit {
+			if _, setAside := s.setAsideIDs[messageID]; setAside {
 				return false, false, nil
 			}
 			checkpoint.MessagesProcessed++
