@@ -1,12 +1,14 @@
 package gmail
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
 
 func TestIsRefusal(t *testing.T) {
+	assert.False(t, IsRefusal(errors.New("network failure")))
 	for _, tc := range []struct {
 		name   string
 		status int
