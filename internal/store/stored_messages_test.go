@@ -24,6 +24,7 @@ func persistStoredMessage(
 			SourceMessageID: sourceMessageID,
 			ConversationID:  conversationID,
 			MessageType:     "whatsapp",
+			IsSent:          sql.NullBool{Bool: true, Valid: true},
 			SentAt:          sql.NullTime{Time: time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true},
 			Snippet:         body,
 			SizeEstimate:    int64(len(body.String)),
@@ -70,6 +71,7 @@ func TestStoredMessagesContext(t *testing.T) {
 	assert.Equal("body first", first.Snippet.String)
 	assert.True(first.SourceIsFromMe.Valid)
 	assert.False(first.SourceIsFromMe.Bool)
+	assert.Equal(sql.NullBool{Bool: true, Valid: true}, first.IsSent)
 	assert.Equal(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), first.SentAt.Time.UTC())
 	assert.Nil(stored["other-format"].Raw)
 	_, foreign := stored["foreign"]
@@ -165,6 +167,45 @@ func TestMessageContentMatchesContext(t *testing.T) {
 	absent, err := st.MessageContentMatchesContext(ctx, id, body, doc)
 	require.NoError(err)
 	assert.False(absent, "a message without a search document never matches")
+}
+
+func TestTolerantMessageContentMatchesContext(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("whatsapp", "+15555550100")
+	require.NoError(t, err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "chat-1", "direct_chat", "")
+	require.NoError(t, err)
+	id := persistStoredMessage(t, st, source.ID, conversationID, "first", []byte(`{}`), "whatsapp_apple_json")
+	body := sql.NullString{String: "body first", Valid: true}
+
+	t.Run("rebuilt search", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		participant, err := st.EnsureParticipant("recipient@example.test", "Recipient", "example.test")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageRecipientsContext(ctx, id, "to", []int64{participant}, []string{""}))
+		require.NoError(st.IndexStoredMessageContext(ctx, id))
+		bodyOnly := store.FTSDoc{Body: body.String}
+		strict, err := st.MessageContentMatchesContext(ctx, id, body, bodyOnly)
+		require.NoError(err)
+		assert.False(strict)
+		matches, err := st.TolerantMessageContentMatchesContext(ctx, id, body, bodyOnly)
+		require.NoError(err)
+		assert.True(matches)
+	})
+	t.Run("missing empty body", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		emptyID := persistStoredMessage(t, st, source.ID, conversationID, "empty", []byte(`{}`), "whatsapp_apple_json")
+		_, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_bodies WHERE message_id = ?`), emptyID)
+		require.NoError(err)
+		require.NoError(st.UpsertFTS(emptyID, "", "", "", "", ""))
+		matches, err := st.TolerantMessageContentMatchesContext(ctx, emptyID, sql.NullString{}, store.FTSDoc{})
+		require.NoError(err)
+		assert.True(matches)
+	})
 }
 
 func TestStoredMessageMatches(t *testing.T) {
