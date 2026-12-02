@@ -44,7 +44,7 @@ func TestToolSummariesCoverRegistries(t *testing.T) {
 		}
 	}
 	assertions.Equal("owner-only", byName[ToolQuerySQL].GrantPermission)
-	for _, name := range []string{"list_deletions", "get_deletion"} {
+	for _, name := range []string{"list_deletions", "get_deletion", "get_docbank_attachment_status"} {
 		assertions.Equal("owner-only", byName[name].GrantPermission)
 	}
 	assertions.Equal("message.read", byName[ToolGetMessage].GrantPermission)
