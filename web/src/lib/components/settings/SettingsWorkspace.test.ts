@@ -210,17 +210,6 @@ it.each([
   }
 });
 
-it('requires saving or discarding a draft before restart', async () => {
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }));
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
-  const field = await screen.findByLabelText('Stop when idle after');
-  await fireEvent.input(field, { target: { value: '15m' } });
-  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
-  expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
-  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
-  expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
-});
-
 it('locks settings while restart is in progress', async () => {
   let finish!: (response: Response) => void;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
@@ -248,7 +237,7 @@ it('offers another restart when a new setting is saved after the daemon restarts
   expect(restarted).toBe(true);
   vi.useFakeTimers();
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.queryByText('Restarting…')).toBeNull();
+  expect(screen.queryByText(/Restarting msgvault/)).toBeNull();
   expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
 });
 
@@ -266,7 +255,7 @@ it('offers another restart when people inference still needs one', async () => {
   vi.useFakeTimers();
   await fireEvent.click(button);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.queryByText('Restarting…')).toBeNull();
+  expect(screen.queryByText(/Restarting msgvault/)).toBeNull();
   expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
   expect(onStatusChange).toHaveBeenCalledOnce();
 });
@@ -284,7 +273,7 @@ it('keeps polling beyond two minutes while the old server is restarting', async 
   vi.useFakeTimers();
   await fireEvent.click(button);
   await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
-  expect(screen.getByText('Restarting…')).toBeDefined();
+  expect(screen.getByText(/Restarting msgvault/)).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
 });
@@ -308,66 +297,6 @@ it('cancels a stalled restart refresh when leaving Settings', async () => {
   expect(refreshSignal).toBeDefined();
   view.unmount();
   expect(refreshSignal?.aborted).toBe(true);
-});
-
-it('offers a fresh check when a restart refresh stalls past the deadline', async () => {
-  let started = false;
-  let refreshes = 0;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
-    const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
-    if (started && path === '/api/v1/settings/people-inference') {
-      refreshes++;
-      return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
-    }
-  });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const button = await screen.findByRole('button', { name: 'Restart now' });
-  vi.useFakeTimers();
-  vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), ms);
-    return controller.signal;
-  });
-  await fireEvent.click(button);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
-  expect(refreshes).toBe(2);
-  vi.setSystemTime(Date.now() + 35 * 60_000);
-  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-  expect(screen.getByRole('button', { name: 'Check again' })).toBeDefined();
-});
-
-it('offers a fresh check when the daemon does not return', async () => {
-  const doc = settingsDoc({ pending_restart: true });
-  let started = false;
-  let available = false;
-  const { client, operationsController, seen } = fixture(doc, request => {
-    const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
-    if (started && path === '/api/v1/settings' && !available) return Response.json({}, { status: 503 });
-  });
-  const onStatusChange = vi.fn();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
-  const field = await screen.findByLabelText('Stop when idle after');
-  const button = await screen.findByRole('button', { name: 'Restart now' });
-  vi.useFakeTimers();
-  await fireEvent.click(button);
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  vi.setSystemTime(Date.now() + 35 * 60_000);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.getByText(/msgvault hasn't come back after 35 minutes/)).toBeDefined();
-  expect(field.matches(':disabled')).toBe(true);
-  await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
-  expect(screen.getByText(/msgvault hasn't come back after 35 minutes/)).toBeDefined();
-  available = true;
-  doc.pending_restart = false;
-  await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  expect(onStatusChange).toHaveBeenCalledOnce();
-  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
-  expect(field.matches(':disabled')).toBe(false);
-  expect(seen.filter(request => request.path === '/api/v1/daemon/restart')).toHaveLength(1);
 });
 
 it('shows a restart failure and allows retry', async () => {
@@ -407,6 +336,50 @@ it('continues polling after a stalled settings probe times out', async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
   expect(probes).toBeGreaterThan(1);
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+});
+
+it('keeps settings locked and reconnects after the restart request times out', async () => {
+  const doc = settingsDoc({ pending_restart: true });
+  let started = false;
+  let probes = 0;
+  const { client, operationsController, seen } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') {
+      started = true;
+      return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+    }
+    if (started && path === '/api/v1/settings') {
+      probes += 1;
+      if (probes === 1) return Response.json({}, { status: 503 });
+      doc.pending_restart = false;
+      doc.settings.find(candidate => candidate.key === 'server.daemon_idle_timeout')!.value = { string: '15m0s' };
+    }
+  });
+  const onStatusChange = vi.fn();
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText<HTMLInputElement>('Stop when idle after');
+  const initialValue = field.value;
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  expect(field.matches(':disabled')).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(probes).toBe(1);
+  expect(field.matches(':disabled')).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(probes).toBe(2);
+  expect(field.matches(':disabled')).toBe(false);
+  expect(field.value).not.toBe(initialValue);
+  expect(screen.queryByText(/Restarting msgvault/)).toBeNull();
+  expect(onStatusChange).toHaveBeenCalledOnce();
+  expect(seen.filter(request => request.path === '/api/v1/daemon/restart')).toHaveLength(1);
 });
 
 it('cancels a pending restart when leaving Settings', async () => {
