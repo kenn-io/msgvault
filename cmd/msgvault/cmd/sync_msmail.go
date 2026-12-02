@@ -16,7 +16,6 @@ import (
 const msmailQPS = 15
 
 func newGraphMailManager(state *invocation, src *store.Source) (*microsoft.GraphManager, error) {
-	state = liveMailInvocation(state)
 	app, dir, err := microsoftMailApp(state.cfg, sourceOAuthApp(src))
 	if err != nil {
 		return nil, err
@@ -25,7 +24,6 @@ func newGraphMailManager(state *invocation, src *store.Source) (*microsoft.Graph
 }
 
 func newGraphMailWriteManager(state *invocation, src *store.Source) (*microsoft.GraphManager, error) {
-	state = liveMailInvocation(state)
 	app, dir, err := microsoftMailApp(state.cfg, sourceOAuthApp(src))
 	if err != nil {
 		return nil, err

@@ -63,6 +63,7 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   await screen.findByText('First sync running · 2 processed · 1 added');
   expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
   await screen.findByText('First sync finished · 3 added · 1 errors', undefined, { timeout: 4000 });
+  expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
   expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--', 'reader@example.com']);
   expect(fake.posts('/imports')[0].body).toEqual({ source_id: 42 });
 }, 15_000);

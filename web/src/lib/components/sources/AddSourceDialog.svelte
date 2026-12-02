@@ -22,7 +22,7 @@
 
   let { client, kind = $bindable(), inline = false, onchoose, onback, onclose = () => undefined, ondone = onclose, onadded = () => {}, onOpenSettings }: Props = $props();
   let primaryLabel = $state(''), primaryDisabled = $state(true), onprimary = $state<() => void>(() => {});
-  let added = $state(false), finished = $state(false);
+  let added = $state(false);
   const close = () => (added ? ondone() : onclose());
   const back = () => { if (added) ondone(); else if (onback) onback(); else kind = undefined; };
   const accountAdded = (sourceID: number) => { added = true; onadded(sourceID); };
@@ -47,9 +47,9 @@
 {#if inline}
   <section aria-labelledby="first-source-heading"><h2 id="first-source-heading">Add your first source</h2>{@render choices()}</section>
 {:else}
-  <Dialog {title} onclose={close} onback={kind && !finished ? back : undefined} backLabel="Back to Add source"
+  <Dialog {title} onclose={close} onback={kind ? back : undefined} backLabel="Back to Add source"
     primaryLabel={kind ? primaryLabel || undefined : undefined} {primaryDisabled} cancellable={false} {onprimary}>
-    {#if kind}{#key kind.id}<AddSourceSteps {kind} {client} ondone={close} onadded={accountAdded} bind:finished bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
+    {#if kind}{#key kind.id}<AddSourceSteps {kind} {client} ondone={close} onadded={accountAdded} bind:primaryLabel bind:primaryDisabled bind:onprimary />{/key}
     {:else}{@render choices()}{/if}
   </Dialog>
 {/if}

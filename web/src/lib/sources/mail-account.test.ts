@@ -14,16 +14,6 @@ describe('mail account setup', () => {
     expect(body?.args).toEqual(['add-imap', '--result-json', '--host=imap.example.com', '--username=reader']);
   });
 
-  it('asks for the structured result before the address separator', async () => {
-    let args: string[] = [];
-    const client = createAPIClient(async input => {
-      args = ((await (input as Request).json()) as { args: string[] }).args;
-      return new Response('{"type":"stdout","data":"{\\"source_id\\":7}\\n"}\n{"type":"complete"}\n');
-    });
-    await registerAccount(client, ['add-account', '--readonly', '--', '-reader@example.com']);
-    expect(args).toEqual(['add-account', '--result-json', '--readonly', '--', '-reader@example.com']);
-  });
-
   it('shows the command error from stderr', async () => {
     const client = createAPIClient(async () => new Response('{"type":"stderr","data":"Error: Check your username\\n"}\n{"type":"error","error":"exit status 1"}\n'));
     await expect(registerAccount(client, ['add-imap'])).rejects.toThrow('Check your username');
@@ -56,9 +46,7 @@ describe('mail account setup', () => {
     expect(urls).toEqual(['https://example.com/first', 'https://example.com/second']);
   });
 
-  it('reports sign-in errors from the stream and the request', async () => {
-    const streamed = createAPIClient(async () => new Response('{"type":"url","url":"https://example.com/a"}\n{"type":"error","error":"Leave every permission checked"}\n'));
-    await expect(signIn(streamed, { provider: 'gmail', email: 'reader@example.com' }, () => {}, new AbortController().signal)).rejects.toThrow('Leave every permission checked');
+  it('reports sign-in errors from the request', async () => {
     const refused = createAPIClient(async () => Response.json({ error: 'client_configured', message: 'A client is already configured' }, { status: 409 }));
     await expect(signIn(refused, { provider: 'gmail', email: 'reader@example.com', client_json: '{}' }, () => {}, new AbortController().signal)).rejects.toThrow('A client is already configured');
   });

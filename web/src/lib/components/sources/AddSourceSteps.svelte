@@ -9,12 +9,10 @@
   import InlineNotice from '../common/InlineNotice.svelte';
   import CommandLine from './CommandLine.svelte';
 
-  let { kind, client, ondone, onadded = () => {}, finished = $bindable(false), primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
+  let { kind, client, ondone, onadded = () => {}, primaryLabel = $bindable(''), primaryDisabled = $bindable(true), onprimary = $bindable<() => void>(() => {}) }: {
     kind: CommandSourceKind; client: APIClient; ondone: () => void;
     /** The account is registered, so closing should refresh Sources to show its first sync. */
     onadded?: (sourceID: number) => void;
-    /** The first sync finished, so the dialog drops its way back. */
-    finished?: boolean;
     primaryLabel?: string; primaryDisabled?: boolean; onprimary?: () => void;
   } = $props();
 
@@ -47,7 +45,6 @@
   $effect(() => {
     primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (kind.id === 'imap' ? 'Add mailbox' : canRetryRegistration ? 'Retry' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
     primaryDisabled = stage === 'form' ? !valid : stage === 'adding';
-    finished = stage === 'done';
     onprimary = () => { if (stage === 'form') void begin(); else if (stage === 'failed') void sync(attempt.signal); else ondone(); };
   });
   $effect(() => {
