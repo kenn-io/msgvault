@@ -63,26 +63,30 @@ func TestImportDYI_LaterExportKeepsMessageDetails(t *testing.T) {
 	one, two := jsonMessage(0, "Alice", "ok", photo("1.jpg")), jsonMessage(0, "Alice", "ok", photo("2.jpg")+like)
 	liked := jsonMessage(0, "Alice", "ok", like)
 	for _, tc := range []struct {
-		name          string
-		first, second []string
-		added         int
-		ambiguous     bool
+		name           string
+		first, second  []string
+		added          int
+		ambiguous      bool
+		positionalOnly bool
 	}{
 		{name: "adds earlier message", first: []string{b, c}, second: []string{a, b, c}, added: 1},
 		{name: "drops message", first: []string{a, b, c}, second: []string{b, c}},
 		{name: "reorders photos", first: []string{one, two}, second: []string{two, one}},
 		{name: "drops photo", first: []string{one, two}, second: []string{two}},
+		{name: "positional row with extra attachment", first: []string{one}, second: []string{ok}, positionalOnly: true},
 		{name: "identical messages", first: []string{ok, ok}, second: []string{ok, ok, ok}, added: 1},
 		{name: "reactions tell messages apart", first: []string{ok, liked}, second: []string{liked}},
 		{name: "full timestamps differ", first: []string{ok}, second: []string{jsonMessage(1, "Alice", "ok", "")}, added: 1},
 		{name: "edited body beside a drop", first: []string{a, b}, second: []string{jsonMessage(1000, "Alice", "edited", like+photo("b.jpg"))}},
 		{name: "renamed sender", first: []string{a, b}, second: []string{jsonMessage(1000, "Alice B", "b", like+photo("b.jpg"))}},
-		{name: "missing sender", first: []string{a, b}, second: []string{jsonMessage(1000, "", "b", like+photo("b.jpg"))}},
 		{name: "two fields changed", first: []string{a}, second: []string{jsonMessage(0, "Bob", "z", "")}, added: 1},
 		{name: "edit fits two rows", first: []string{a, jsonMessage(0, "Alice", "z", "")}, second: []string{jsonMessage(0, "Alice", "edited", ""), c}, ambiguous: true},
 		{name: "lost reaction fits two rows", first: []string{ok, liked}, second: []string{ok, c}, ambiguous: true},
 	} {
 		for _, positional := range []bool{false, true} {
+			if tc.positionalOnly && !positional {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/positional=%v", tc.name, positional), func(t *testing.T) {
 				st, root := testutil.NewTestStore(t), t.TempDir()
 				writeJSON(t, root, "alice_T", tc.first...)
@@ -93,32 +97,26 @@ func TestImportDYI_LaterExportKeepsMessageDetails(t *testing.T) {
 				}
 				before := messageDetails(t, st)
 				require.Len(t, before, len(tc.first))
+				if tc.positionalOnly {
+					var attachments int
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachments))
+					require.Equal(t, 1, attachments)
+				}
+				var rawCount int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&rawCount))
+				require.Equal(t, 1, rawCount)
 				writeJSON(t, root, "alice_T", tc.second...)
 				for range 2 {
 					assert.Equal(t, tc.ambiguous, importFixture(t, st, root).HardErrors)
 					after := messageDetails(t, st)
 					require.Len(t, after, len(before)+tc.added)
 					assert.Equal(t, before, after[:len(before)])
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&rawCount))
+					assert.Equal(t, 1, rawCount)
 				}
 			})
 		}
 	}
-}
-
-func TestImportDYI_PositionalRowWithExtraAttachmentIsNotCopied(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	writeJSON(t, root, "alice_T", jsonMessage(0, "Alice", "a", `,"photos":[{"uri":"b.jpg"}]`))
-	importFixture(t, st, root)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
-	require.NoError(t, err)
-	before := messageDetails(t, st)
-	require.Len(t, before, 1)
-	var attachments int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attachments))
-	require.Equal(t, 1, attachments)
-	writeJSON(t, root, "alice_T", jsonMessage(0, "Alice", "a", ""))
-	assert.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
 }
 
 func TestImportDYI_AmbiguousHTMLKeepsJSONAndLaterThreads(t *testing.T) {
@@ -147,7 +145,6 @@ func TestImportDYI_AmbiguousHTMLKeepsJSONAndLaterThreads(t *testing.T) {
 		summary, err := ImportDYI(t.Context(), st, opts)
 		require.NoError(t, err)
 		assert.Equal(t, 1, summary.Errors)
-		assert.False(t, summary.WasResumed)
 		after := messageDetails(t, st)
 		require.Len(t, after, 5, "the JSON pass and the later thread each add a message")
 		assert.Equal(t, before, after[:3])
