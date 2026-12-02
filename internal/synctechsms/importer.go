@@ -11,11 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/packstore"
+
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -405,6 +409,11 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
+		blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+		if err != nil {
+			return false, err
+		}
+		defer blobs.Close()
 		for index, part := range mms.Parts {
 			if len(part.Data) == 0 {
 				continue
@@ -423,6 +432,17 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			}
 			if !found {
 				return false, nil
+			}
+			reader, _, err := blobs.Open(ctx, hex.EncodeToString(hash[:]))
+			missing := errors.Is(err, os.ErrNotExist) || errors.Is(err, packstore.ErrPhysicalMissing)
+			if missing {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			if err := reader.Close(); err != nil {
+				return false, err
 			}
 		}
 	}
@@ -612,6 +632,29 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		storagePath, err := export.StoreAttachmentFile(i.opts.AttachmentsDir, att)
 		if err != nil {
 			return count, fmt.Errorf("store MMS attachment: %w", err)
+		}
+		// A missing pack can leave a stale index entry even after the loose
+		// content has been restored and verified by StoreAttachmentFile.
+		entry, err := i.store.GetAttachmentPackEntry(ctx, att.ContentHash)
+		if err != nil {
+			return count, err
+		}
+		if entry != nil {
+			blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+			if err != nil {
+				return count, err
+			}
+			reader, _, readErr := blobs.Open(ctx, att.ContentHash)
+			if readErr == nil {
+				readErr = reader.Close()
+			}
+			closeErr := blobs.Close()
+			if errors.Is(readErr, os.ErrNotExist) || errors.Is(readErr, packstore.ErrPhysicalMissing) {
+				readErr = i.store.DeletePackIndexEntryContext(ctx, att.ContentHash)
+			}
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return count, err
+			}
 		}
 		if err := i.store.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{
 			Filename:      filename,
