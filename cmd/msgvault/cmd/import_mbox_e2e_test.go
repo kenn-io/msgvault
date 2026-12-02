@@ -397,7 +397,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		if err := os.Symlink(extracted[0], linkPath); err == nil {
 			cpFile = linkPath
 		}
-		b, err := json.Marshal(mboxCheckpoint{File: cpFile})
+		b, err := json.Marshal(map[string]any{"file": cpFile})
 		require.NoError(err, "marshal checkpoint")
 		cp := &store.Checkpoint{
 			PageToken:         string(b),
@@ -490,22 +490,19 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
 		require.NoError(t, err)
 		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-		opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", ExportPath: zipPath}
+		opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", NoResume: true}
 		_, err = importer.ImportMbox(t.Context(), st, files[0], opts)
 		require.NoError(t, err)
-		opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-			return errors.New("ingest failed")
-		}
 		_, err = importer.ImportMbox(t.Context(), st, files[1], opts)
 		require.NoError(t, err)
+		src, err := st.GetOrCreateSource("mbox", "me@example.com")
+		require.NoError(t, err)
+		syncID, err := st.StartSync(src.ID, "import-mbox")
+		require.NoError(t, err)
+		cursor, err := json.Marshal(map[string]any{"file": files[1], "offset": 42, "seq": 1})
+		require.NoError(t, err)
+		require.NoError(t, st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: string(cursor), MessagesProcessed: 1}))
 		require.NoError(t, st.Close())
-		otherZip := filepath.Join(tmp, "other.zip")
-		writeZipFile(t, otherZip, map[string]string{"a.mbox": one, "b.mbox": two})
-		rootCmd.SetOut(io.Discard)
-		rootCmd.SetErr(io.Discard)
-		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", otherZip, "--source-type", "mbox", "--no-attachments"})
-		err = rootCmd.ExecuteContext(t.Context())
-		require.ErrorContains(t, err, "active mbox import is for a different file")
 		writeZipFile(t, zipPath, map[string]string{"a.mbox": added + one, "b.mbox": two})
 		rootCmd.SetOut(io.Discard)
 		rootCmd.SetErr(io.Discard)
@@ -514,9 +511,11 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = st.Close() })
-		var count int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = 'New'`).Scan(&count))
-		assert.Equal(t, 1, count)
+		for _, subject := range []string{"New", "One", "Two"} {
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subject).Scan(&count))
+			assert.Equal(t, 1, count, "subject %q", subject)
+		}
 	})
 	t.Run("completed run reimports earlier file", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
