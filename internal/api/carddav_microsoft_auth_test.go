@@ -69,8 +69,8 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 	}{
 		{name: "authorized", want: "authorized"},
 		{name: "mismatch", err: &microsoft.TokenMismatchError{Expected: "person@example.com", Actual: "other@example.com"}, want: "failed", message: "account does not match"},
-		{name: "denied", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, want: "failed", message: "app consent"},
-		{name: "storage", err: &os.PathError{Op: "write", Path: "/private/path", Err: os.ErrPermission}, want: "failed", message: "data directory permissions"},
+		{name: "denied", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, want: "failed", message: "accept the requested permissions"},
+		{name: "storage", err: &os.PathError{Op: "write", Path: "/private/path", Err: os.ErrPermission}, want: "failed", message: "daemon's data directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.NewDefaultConfig()

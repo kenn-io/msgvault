@@ -124,13 +124,13 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 
 func microsoftCardDAVAuthorizationError(err error) string {
 	if _, ok := errors.AsType[*microsoft.TokenMismatchError](err); ok {
-		return "The Microsoft account does not match. Sign in with the account email entered here."
+		return "The Microsoft account does not match this email. Sign in with the account that owns it."
 	}
 	if oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && oauthErr.ErrorCode == "access_denied" {
-		return "Microsoft denied sign-in. Check the account's app consent and try again."
+		return "Microsoft denied access. Sign in again and accept the requested permissions, or ask your administrator to approve the app."
 	}
 	if _, ok := errors.AsType[*os.PathError](err); ok {
-		return "Microsoft sign-in could not access a file. Check the daemon's data directory permissions."
+		return "Unable to save the Microsoft sign-in. Check the permissions and free space of the daemon's data directory."
 	}
 	return "Microsoft sign-in failed. Try again."
 }
