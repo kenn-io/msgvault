@@ -394,9 +394,10 @@ type cliRebuildFTSEvent struct {
 }
 
 type cliStreamEvent struct {
-	Type  string `json:"type"`
-	Data  string `json:"data,omitempty"`
-	Error string `json:"error,omitempty"`
+	Type     string `json:"type"`
+	Data     string `json:"data,omitempty"`
+	Error    string `json:"error,omitempty"`
+	AckToken string `json:"ack_token,omitempty"`
 }
 
 const (
@@ -590,13 +591,27 @@ func (c *Client) RunCLICommand(
 	req CLIRunRequest,
 	output func(stream, data string) error,
 ) error {
+	if len(req.Args) > 0 && (req.Args[0] == "deduplicate" || req.Args[0] == "dedup" || req.Args[0] == "dedupe") {
+		for _, arg := range req.Args[1:] {
+			if arg == "--delete-dups-from-source-server" || strings.HasPrefix(arg, "--delete-dups-from-source-server=") {
+				health, err := c.Health(ctx)
+				if err != nil {
+					return err
+				}
+				if health == nil || health.APISchemaVersion == nil || !apiSchemaVersionAtLeast(*health.APISchemaVersion, "5.36.0") {
+					return errors.New("upgrade the daemon before staging dedup deletions")
+				}
+				break
+			}
+		}
+	}
 	if req.GrantDecided {
 		if c.localDaemonToken == "" {
 			return errors.New("grant preflight proof is unavailable for this daemon")
 		}
 		ctx = context.WithValue(ctx, grantDecisionContextKey{}, true)
 	}
-	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd)}
+	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd), OutputAck: new(true)}
 	return c.runCLIStream(ctx, "/api/v1/cli/run", "run", &generated.RunCLIRequestOptions{Body: &body}, output)
 }
 
@@ -824,6 +839,21 @@ func (c *Client) runCLIStream(
 
 	return decodeCLIStream(resp.Body, operation, func(event cliStreamEvent) (bool, error) {
 		switch event.Type {
+		case "dedup-undo":
+			if output == nil || event.AckToken == "" {
+				return false, errors.New("cannot acknowledge dedup undo output")
+			}
+			if err := output("stdout", event.Data); err != nil {
+				return false, err
+			}
+			ack, err := c.DoGeneratedRequestWithContext(ctx, http.MethodPost, "/api/v1/cli/output-ack", &generated.AckCLIOutputRequestOptions{Body: &generated.AckCLIOutputBody{Token: event.AckToken}})
+			if err != nil {
+				return false, err
+			}
+			defer ack.Body.Close()
+			if ack.StatusCode != http.StatusOK {
+				return false, fmt.Errorf("acknowledge dedup undo output: HTTP %d", ack.StatusCode)
+			}
 		case "stdout", "stderr", "outcome":
 			if output != nil && event.Data != "" {
 				if err := output(event.Type, event.Data); err != nil {

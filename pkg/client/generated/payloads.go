@@ -72,6 +72,8 @@ type DiscoverCLIIdentitiesBody = DiscoverRequest
 
 type ImportCLIIdentitiesBody = ImportRequest
 
+type AckCLIOutputBody = CliOutputAckRequest
+
 type RepairMessageCLIBody = CLIRepairMessageRequest
 
 type RunCLIBody = CLIRunRequest

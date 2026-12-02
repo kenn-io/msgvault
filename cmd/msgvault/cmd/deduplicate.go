@@ -187,8 +187,20 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		DeletionsDir:               deletionsDir,
 	}
 
-	config.BeforeMerge = func(batchID string) {
+	config.BeforeMerge = func(batchID string) error {
+		if config.DeleteDupsFromSourceServer && os.Getenv(dedupAckEnv) == "1" {
+			if _, err := fmt.Fprintf(os.Stdout, "\n%sTo undo: msgvault deduplicate --undo %s\n", dedupAckPrefix, batchID); err != nil {
+				return err
+			}
+			var ack [1]byte
+			if _, err := io.ReadFull(os.Stdin, ack[:]); err != nil {
+				return err
+			}
+			fmt.Println("Merging duplicates...")
+			return nil
+		}
 		printDedupExecutionPrelude(true, batchID, config.DeleteDupsFromSourceServer)
+		return nil
 	}
 
 	if len(scope.SourceIDs) > 0 {

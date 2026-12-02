@@ -255,7 +255,8 @@ type analyticsEngineContextKey struct{}
 
 // Server represents the HTTP API server.
 type Server struct {
-	nativeMCP nativeMCPHandlers
+	nativeMCP     nativeMCPHandlers
+	cliOutputAcks sync.Map
 
 	// statsSnapshots bounds /stats latency under load (see snapshotCache).
 	// Background computations run on importContext, the server-lifetime

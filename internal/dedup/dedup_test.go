@@ -348,10 +348,11 @@ func TestEngine_BeforeMergeRunsOnceBeforeHiding(t *testing.T) {
 	var calls []string
 	engine := dedup.NewEngine(f.Store, dedup.Config{
 		AccountSourceIDs: []int64{f.Source.ID},
-		BeforeMerge: func(batch string) {
+		BeforeMerge: func(batch string) error {
 			calls = append(calls, batch)
 			assertSoftDeleted(t, f.Store, first, false)
 			assertSoftDeleted(t, f.Store, second, false)
+			return nil
 		},
 	}, nil)
 	report, err := engine.Scan(t.Context())
@@ -1678,7 +1679,7 @@ func TestEngine_ExecuteStopsBeforeMergeWhenBackfillRevealsDuplicate(t *testing.T
 		Account:                    f.Source.Identifier,
 		DeleteDupsFromSourceServer: true,
 		DeletionsDir:               deletionsDir,
-		BeforeMerge:                func(string) { calls++ },
+		BeforeMerge:                func(string) error { calls++; return nil },
 	}, nil)
 	report, err := engine.Scan(t.Context())
 	require.NoError(err)

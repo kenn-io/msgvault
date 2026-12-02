@@ -1161,6 +1161,8 @@ components:
       type: object
     CLIRunEvent:
       properties:
+        ack_token:
+          type: string
         data:
           type: string
         error:
@@ -1183,6 +1185,8 @@ components:
           additionalProperties:
             type: string
           type: object
+        output_ack:
+          type: boolean
       required:
         - args
       type: object
@@ -2971,6 +2975,21 @@ components:
       required:
         - message
         - mime
+      type: object
+    CliOutputAckRequest:
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+      required:
+        - token
+      type: object
+    CliOutputAckResponse:
+      properties:
+        acknowledged:
+          type: boolean
+      required:
+        - acknowledged
       type: object
     CliRebuildFTSEvent:
       properties:
@@ -21120,6 +21139,33 @@ paths:
       security:
         - apiKey: []
       summary: Stream messages in a time window as msgvault-message-export/1 JSON Lines
+      tags:
+        - API
+  /api/v1/cli/output-ack:
+    post:
+      operationId: ackCLIOutput
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CliOutputAckRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CliOutputAckResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Acknowledge CLI output
       tags:
         - API
   /api/v1/cli/rebuild-fts:

@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +22,8 @@ import (
 )
 
 const daemonCLISubprocessEnv = "MSGVAULT_DAEMON_CLI_PARENT_PID"
+const dedupAckEnv = "MSGVAULT_DEDUP_ACK"
+const dedupAckPrefix = "\x1eMSGVAULT_DEDUP_UNDO "
 
 // ErrSyncPaused signals a sync that paused until a later run.
 var ErrSyncPaused = errors.New("sync paused")
@@ -54,6 +58,15 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
+	var dedupInput io.WriteCloser
+	if len(args) > 0 && (args[0] == "deduplicate" || args[0] == "dedup" || args[0] == "dedupe") {
+		cmd.Env = append(slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, dedupAckEnv+"=") }), dedupAckEnv+"=1")
+		dedupInput, err = cmd.StdinPipe()
+		if err != nil {
+			return fmt.Errorf("open dedup subprocess input: %w", err)
+		}
+		defer dedupInput.Close()
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("open CLI subprocess stdout: %w", err)
@@ -78,7 +91,11 @@ func runDaemonCLISubprocessStreamWithEnv(
 
 	streamErrCh := make(chan error, 2)
 	go func() {
-		streamErrCh <- streamDaemonCLIPipe(stdout, cliStreamStdout, emitLocked)
+		if dedupInput != nil {
+			streamErrCh <- streamDedupCLIPipe(stdout, dedupInput, emitLocked)
+		} else {
+			streamErrCh <- streamDaemonCLIPipe(stdout, cliStreamStdout, emitLocked)
+		}
 	}()
 	go func() {
 		streamErrCh <- streamDaemonCLIPipe(stderr, cliStreamStderr, emitLocked)
@@ -94,6 +111,39 @@ func runDaemonCLISubprocessStreamWithEnv(
 		return secondStreamErr
 	}
 	return classifyDaemonCLIWaitErr(waitErr, args, emitLocked)
+}
+
+func streamDedupCLIPipe(stdout io.Reader, input io.WriteCloser, emit func(string, string) error) error {
+	r := bufio.NewReader(stdout)
+	var firstErr error
+	for {
+		line, err := r.ReadString('\n')
+		if line != "" && firstErr == nil {
+			if strings.HasPrefix(line, dedupAckPrefix) {
+				firstErr = emit("dedup-undo", strings.TrimPrefix(line, dedupAckPrefix))
+				if firstErr == nil {
+					_, firstErr = input.Write([]byte{1})
+				}
+				if firstErr != nil {
+					_ = input.Close()
+				}
+			} else {
+				firstErr = emit(cliStreamStdout, line)
+				if firstErr != nil {
+					_ = input.Close()
+				}
+			}
+		}
+		if err != nil {
+			if firstErr != nil {
+				return firstErr
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
 }
 
 // cliSubprocessExitSentinel marks a daemon CLI subprocess that ran and exited

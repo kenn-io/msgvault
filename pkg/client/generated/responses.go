@@ -695,6 +695,10 @@ type ExportCLIMessagesErrorResponseJSON503 = ErrorResponse
 
 type ExportCLIMessagesErrorResponseJSONDefault = ErrorResponse
 
+type AckCLIOutputResponse = CliOutputAckResponse
+
+type AckCLIOutputErrorResponse = ErrorResponse
+
 type RebuildCLIFTSResponse = []byte
 
 type RebuildCLIFTSErrorResponse = ErrorResponse
@@ -5126,6 +5130,14 @@ type ExportCLIMessagesResp struct {
 	JSON500      *ExportCLIMessagesErrorResponseJSON500
 	JSON503      *ExportCLIMessagesErrorResponseJSON503
 	JSONDefault  *ExportCLIMessagesErrorResponseJSONDefault
+}
+
+type AckCLIOutputResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *AckCLIOutputResponse
+	JSONDefault  *AckCLIOutputErrorResponse
 }
 
 type RebuildCLIFTSResp struct {

@@ -1028,6 +1028,7 @@ type CLIRepairMessageRequest struct {
 }
 
 type CLIRunEvent struct {
+	AckToken  *string `json:"ack_token,omitzero"`
 	Data      *string `json:"data,omitzero"`
 	ErrorData *string `json:"error,omitzero"`
 	Type      string  `json:"type" validate:"required"`
@@ -1038,9 +1039,10 @@ func (c CLIRunEvent) Validate() error {
 }
 
 type CLIRunRequest struct {
-	Args []string          `json:"args" validate:"required"`
-	Cwd  *string           `json:"cwd,omitzero"`
-	Env  map[string]string `json:"env,omitempty"`
+	Args      []string          `json:"args" validate:"required"`
+	Cwd       *string           `json:"cwd,omitzero"`
+	Env       map[string]string `json:"env,omitempty"`
+	OutputAck *bool             `json:"output_ack,omitempty"`
 }
 
 func (c CLIRunRequest) Validate() error {
@@ -2899,6 +2901,18 @@ func (c CliOriginalMessageResponse) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type CliOutputAckRequest struct {
+	Token string `json:"token" validate:"required"`
+}
+
+func (c CliOutputAckRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CliOutputAckResponse struct {
+	Acknowledged bool `json:"acknowledged"`
 }
 
 type CliRebuildFTSEvent struct {

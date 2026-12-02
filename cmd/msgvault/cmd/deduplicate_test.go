@@ -241,7 +241,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 			AccountSourceIDs: []int64{f.Source.ID},
 			Account:          f.Source.Identifier,
 		}
-		cfgScoped.BeforeMerge = func(batch string) { printDedupExecutionPrelude(true, batch, false) }
+		cfgScoped.BeforeMerge = func(batch string) error { printDedupExecutionPrelude(true, batch, false); return nil }
 		cmd := &cobra.Command{}
 		cmd.SetContext(t.Context())
 
@@ -276,7 +276,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		done := captureStdout(t)
-		err = runDeduplicatePerSource(cmd, f.Store, "", dedup.Config{BeforeMerge: func(batch string) { printDedupExecutionPrelude(true, batch, false) }}, testDiscardLogger())
+		err = runDeduplicatePerSource(cmd, f.Store, "", dedup.Config{BeforeMerge: func(batch string) error { printDedupExecutionPrelude(true, batch, false); return nil }}, testDiscardLogger())
 		out := done()
 
 		require.NoError(err)
@@ -301,7 +301,7 @@ func TestDeduplicateStoppedRunCanBeUndoneAndRestaged(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "deletions")
 	require.NoError(t, os.WriteFile(dir, []byte("blocked"), 0600))
 	cfg := dedup.Config{AccountSourceIDs: []int64{f.Source.ID}, Account: f.Source.Identifier, DeleteDupsFromSourceServer: true, DeletionsDir: dir}
-	cfg.BeforeMerge = func(batch string) { printDedupExecutionPrelude(true, batch, true) }
+	cfg.BeforeMerge = func(batch string) error { printDedupExecutionPrelude(true, batch, true); return nil }
 	engine := dedup.NewEngine(f.Store, cfg, nil)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
@@ -417,7 +417,7 @@ func TestDeduplicatePartialMergeCanBeUndoneAndRestaged(t *testing.T) {
 	require.NoError(t, err)
 	dir := filepath.Join(t.TempDir(), "deletions")
 	cfg := dedup.Config{AccountSourceIDs: []int64{f.Source.ID}, Account: f.Source.Identifier, DeleteDupsFromSourceServer: true, DeletionsDir: dir}
-	cfg.BeforeMerge = func(batch string) { printDedupExecutionPrelude(true, batch, true) }
+	cfg.BeforeMerge = func(batch string) error { printDedupExecutionPrelude(true, batch, true); return nil }
 	engine := dedup.NewEngine(f.Store, cfg, nil)
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
@@ -471,7 +471,7 @@ func TestDeduplicatePerSourceStoppedBatchUndoComesLast(t *testing.T) {
 	}
 	_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_fourth_hide BEFORE UPDATE OF deleted_at ON messages WHEN NEW.deleted_at IS NOT NULL AND (SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL) >= 3 BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
 	require.NoError(t, err)
-	cfg := dedup.Config{BeforeMerge: func(batch string) { printDedupExecutionPrelude(true, batch, false) }}
+	cfg := dedup.Config{BeforeMerge: func(batch string) error { printDedupExecutionPrelude(true, batch, false); return nil }}
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	done := captureStdout(t)
@@ -663,7 +663,7 @@ func TestDeduplicatePlanChangedOutputReportsCommitAndNoBatch(t *testing.T) {
 		Account:                    f.Source.Identifier,
 		DeleteDupsFromSourceServer: true,
 		DeletionsDir:               t.TempDir(),
-		BeforeMerge:                func(batch string) { printDedupExecutionPrelude(true, batch, true) },
+		BeforeMerge:                func(batch string) error { printDedupExecutionPrelude(true, batch, true); return nil },
 	}
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())

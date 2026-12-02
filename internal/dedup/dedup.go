@@ -64,7 +64,7 @@ import (
 // Config controls the dedup engine behaviour.
 type Config struct {
 	// BeforeMerge runs immediately before the first duplicate group is merged.
-	BeforeMerge func(batchID string)
+	BeforeMerge func(batchID string) error
 
 	// SourcePreference orders source types when picking a survivor
 	// inside a duplicate group. Earlier entries win.
@@ -1406,7 +1406,9 @@ func (e *Engine) mergeGroups(
 			return err
 		}
 		if i == 0 && e.config.BeforeMerge != nil {
-			e.config.BeforeMerge(batchID)
+			if err := e.config.BeforeMerge(batchID); err != nil {
+				return fmt.Errorf("announce dedup batch: %w", err)
+			}
 		}
 		survivorID := group.Messages[group.Survivor].ID
 		duplicateIDs := make([]int64, 0, len(group.Messages)-1)

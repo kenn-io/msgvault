@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json/jsontext"
@@ -518,6 +519,7 @@ type CLIRepairMessageEvent struct {
 
 type CLIRunRequest struct {
 	Args         []string          `json:"args"`
+	OutputAck    bool              `json:"output_ack,omitzero"`
 	Env          map[string]string `json:"env,omitempty"`
 	Cwd          string            `json:"cwd,omitempty"`
 	GrantDecided bool              `json:"-"`
@@ -624,9 +626,32 @@ type CLIDeduplicatePlanItem struct {
 }
 
 type CLIRunEvent struct {
-	Type  string `json:"type"`
-	Data  string `json:"data,omitempty"`
-	Error string `json:"error,omitempty"`
+	Type     string `json:"type"`
+	Data     string `json:"data,omitempty"`
+	Error    string `json:"error,omitempty"`
+	AckToken string `json:"ack_token,omitempty"`
+}
+
+type cliOutputAckRequest struct {
+	Token string `json:"token"`
+}
+type cliOutputAckResponse struct {
+	Acknowledged bool `json:"acknowledged"`
+}
+
+func (s *Server) handleCLIOutputAck(w http.ResponseWriter, r *http.Request) {
+	var req cliOutputAckRequest
+	if err := json.UnmarshalRead(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid acknowledgement")
+		return
+	}
+	value, ok := s.cliOutputAcks.LoadAndDelete(req.Token)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "acknowledgement not found")
+		return
+	}
+	close(value.(chan struct{}))
+	writeJSON(w, http.StatusOK, cliOutputAckResponse{Acknowledged: true})
 }
 
 type cliDeleteDedupedScopeRequest struct {
@@ -1443,7 +1468,32 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeEvent := newCLINDJSONEventWriter[CLIRunEvent](w)
-	if err := runner.RunCLICommand(s.WithPublishedVectorConfig(r.Context()), req, writeEvent); err != nil {
+	emit := func(event CLIRunEvent) error {
+		if event.Type != "dedup-undo" {
+			return writeEvent(event)
+		}
+		if !req.OutputAck {
+			return errors.New("client cannot acknowledge dedup undo output")
+		}
+		var token [24]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return err
+		}
+		event.AckToken = fmt.Sprintf("%x", token)
+		ack := make(chan struct{})
+		s.cliOutputAcks.Store(event.AckToken, ack)
+		defer s.cliOutputAcks.Delete(event.AckToken)
+		if err := writeEvent(event); err != nil {
+			return err
+		}
+		select {
+		case <-ack:
+			return nil
+		case <-r.Context().Done():
+			return r.Context().Err()
+		}
+	}
+	if err := runner.RunCLICommand(s.WithPublishedVectorConfig(r.Context()), req, emit); err != nil {
 		if coded, ok := errors.AsType[*CLIRunCodedError](err); ok {
 			s.logger.Error("failed to run CLI command", "command", req.Args[0], "error_code", coded.Code, "cause", coded.Err)
 		} else {
