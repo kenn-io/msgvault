@@ -105,7 +105,12 @@ func TestServeRestartKeepsAutomaticPort(t *testing.T) {
 		for _, entry := range next.env {
 			key, value, ok := strings.Cut(entry, "=")
 			if ok && key == "MSGVAULT_RESTART_PORT" {
-				t.Setenv(key, value)
+				if cycle == 0 {
+					// A concurrent CLI start wins without the replacement's environment.
+					t.Setenv(key, "")
+				} else {
+					t.Setenv(key, value)
+				}
 			}
 		}
 	}
@@ -168,6 +173,7 @@ func TestServeRestartRejectsInvalidConfig(t *testing.T) {
 		{"named CardDAV", "[analytics]", "[carddav_connections.work]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
 		{"missing suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "is not set", ""},
 		{"short suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "at least 32 bytes", "short"},
+		{"unknown enrichment target", "[analytics]", invalidEnrichment + "\n[analytics]", "not present in catalog", "01234567890123456789012345678901"},
 	}
 	for _, change := range rejected {
 		name := change.name

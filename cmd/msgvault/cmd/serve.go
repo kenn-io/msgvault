@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -248,12 +249,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	port, err := restartListenPort(cfg.Server.APIPort)
+	port, err := restartListenPort(cfg.Data.DataDir, cfg.Server.APIPort)
 	if err != nil {
 		return err
 	}
 	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, port)
 	if err != nil {
+		_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 		return err
 	}
 	logger.Info("Server listener bound", "address", apiListener.Addr().String(), "bind_source", cfg.BindAddressSource())
@@ -276,6 +278,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("claim daemon ownership: %w", err)
 	}
+	_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 	if !cfg.Server.HasCredentialSource() && !cfg.Server.AllowInsecure && cfg.Server.AuthenticationKey() != "" {
 		logger.Info("Server API credential is persisted", "path", cfg.ServerKeyFilePath())
 	}
@@ -1180,9 +1183,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			}
 			connections := make(map[string]config.CardDAVConfig, len(fresh.CardDAVConnections)+1)
 			connections[config.DefaultCardDAVConnection] = fresh.CardDAV
-			for name, connection := range fresh.CardDAVConnections {
-				connections[name] = connection
-			}
+			maps.Copy(connections, fresh.CardDAVConnections)
 			for name, connection := range connections {
 				if connection.Enabled && connection.Schedule != "" {
 					if err := scheduler.ValidateCronExpr(connection.Schedule); err != nil {
@@ -1196,6 +1197,17 @@ func runServe(cmd *cobra.Command, args []string) error {
 					return err
 				}
 				hasher.Clear()
+				catalog, err := s.BuildPersonFactCatalogContext(cmd.Context(), true)
+				if err != nil {
+					return fmt.Errorf("build person enrichment target catalog: %w", err)
+				}
+				for _, provider := range fresh.People.Enrichment.Providers {
+					if provider.Enabled {
+						if _, err := provider.Profile(catalog); err != nil {
+							return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
+						}
+					}
+				}
 			}
 			if cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr) != bindAddr {
 				return restartListenerChangedError("server.bind_addr")
@@ -1457,6 +1469,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if serverStartupErr != nil {
 		return fmt.Errorf("API server: %w", serverStartupErr)
 	}
+	if state.restart.Load() != nil {
+		if err := os.WriteFile(restartPortPath(cfg.Data.DataDir), []byte(strconv.Itoa(boundPort)), 0o600); err != nil {
+			return fmt.Errorf("save restart port: %w", err)
+		}
+	}
 
 	return nil
 }
@@ -1578,11 +1595,21 @@ func restartListenerChangedError(setting string) error {
 	return fmt.Errorf("%s changed; msgvault is still running. Restore the old value, or restart msgvault on its computer and open the new address", setting)
 }
 
-func restartListenPort(configPort int) (int, error) {
+func restartListenPort(dataDir string, configPort int) (int, error) {
 	restartPort := os.Getenv(restartPortEnv)
 	_ = os.Unsetenv(restartPortEnv)
-	if configPort != 0 || restartPort == "" {
+	if configPort != 0 {
 		return configPort, nil
+	}
+	if restartPort == "" {
+		data, err := os.ReadFile(restartPortPath(dataDir))
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read restart port: %w", err)
+		}
+		restartPort = string(data)
 	}
 	port, err := strconv.Atoi(restartPort)
 	if err != nil {

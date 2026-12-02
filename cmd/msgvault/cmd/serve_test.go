@@ -873,7 +873,7 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				started := make(chan struct{})
 				release := make(chan struct{})
 				listener := &inProcessListener{connections: make(chan net.Conn), closed: make(chan struct{})}
-				server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					close(started)
 					<-release
 					w.WriteHeader(http.StatusNoContent)
@@ -918,7 +918,7 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				} else {
 					select {
 					case err := <-shutdownDone:
-						assert.ErrorIs(t, err, context.DeadlineExceeded)
+						require.ErrorIs(t, err, context.DeadlineExceeded)
 					default:
 						assert.Fail(t, "stop did not time out")
 					}
