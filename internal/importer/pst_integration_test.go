@@ -753,11 +753,7 @@ func TestImportPst_RecoveredFolderBeforeCheckpoint(t *testing.T) {
 			summary, err := importPstWithBatchSize(t.Context(), st, path, PstImportOptions{Identifier: "recovered@example.test", IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
 				items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
 				require.NoError(t, err)
-				if folder == "ROOT_FOLDER" {
-					assert.Empty(t, items)
-				} else {
-					assert.NotEmpty(t, items)
-				}
+				assert.NotEmpty(t, items)
 				calls++
 				return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
 			}}, 200)
@@ -773,6 +769,42 @@ func TestImportPst_RecoveredFolderBeforeCheckpoint(t *testing.T) {
 			assert.Empty(t, items)
 		})
 	}
+}
+
+func TestImportPst_InterruptedRecoveredFolderResumes(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path, err := filepath.Abs(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	archiveID, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("pst", "interrupted-recovery@example.test")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	key := "pst-folder-" + archiveID + "-ROOT_FOLDER"
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "unreadable", ErrorMessage: "unreadable"}))
+	cp := store.Checkpoint{}
+	require.NoError(t, savePstCheckpoint(st, syncID, path, archiveID, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 11, &cp))
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{Identifier: "interrupted-recovery@example.test", IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		cancel()
+		return ctx.Err()
+	}}, 1)
+	require.NoError(t, err)
+	assert.True(t, interrupted.WasResumed)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, key, items[0].SourceMessageID)
+	resumed, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "interrupted-recovery@example.test"})
+	require.NoError(t, err)
+	assert.True(t, resumed.WasResumed)
+	assert.Equal(t, int64(17), resumed.MessagesAdded)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
 }
 
 func TestImportPst_ResumeKeepsCursor(t *testing.T) {
