@@ -3031,8 +3031,12 @@ it.each([
   { view: 'timeline', code: 'vector_not_enabled', detail: 'Terminal instructions', message: 'Search by meaning is off.', patch: { presentation: 'timeline' as const }, path: '/api/v1/explore' },
 ])('offers settings for $code in $view: $message', async ({ code, detail, message, patch, path }) => {
   window.history.replaceState(null, '', '/');
+  let requests = 0;
   const client = createAPIClient(async input => {
-    if (new URL((input as Request).url).pathname === path) return Response.json({ error: code, message: detail }, { status: 503 });
+    if (new URL((input as Request).url).pathname === path) {
+      requests += 1;
+      if (requests === 1) return Response.json({ error: code, message: detail }, { status: 503 });
+    }
     return Response.json(exploreResponse());
   });
   const state = new ExploreState(window);
@@ -3040,6 +3044,24 @@ it.each([
   const view = render(AppShell, { client, state });
   try {
     await screen.findByText(message);
+    expect(screen.getByRole('button', { name: 'Open Settings' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry request' }));
+    await waitFor(() => expect(requests).toBe(2));
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  } finally { view.unmount(); state.destroy(); }
+});
+
+it('opens settings from a search error', async () => {
+  window.history.replaceState(null, '', '/');
+  const client = createAPIClient(async input => {
+    if (new URL((input as Request).url).pathname === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText('Search by meaning is off.');
     await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
   } finally { view.unmount(); state.destroy(); }
@@ -3050,13 +3072,14 @@ it.each([
   { view: 'grouped', path: '/api/v1/explore/groups', groupingChain: ['source'] as Array<'source'>, label: 'Example source' },
 ])('offers settings after a stale index on a later $view page', async ({ path, groupingChain, label }) => {
   window.history.replaceState(null, '', '/');
+  let pageRequests = 0;
   const client = createAPIClient(async input => {
     const request = input as Request;
     if (new URL(request.url).pathname !== path) return Response.json(exploreResponse());
     const body = await request.clone().json();
-    if (body.cursor) return Response.json({ error: 'index_stale', message: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild' }, { status: 503 });
+    if (body.cursor && ++pageRequests === 1) return Response.json({ error: 'index_stale', message: 'if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild' }, { status: 503 });
     const row = groupingChain.length ? { key: '1', label, count: 1, estimated_bytes: 0, latest_at: '2026-07-18T12:00:00Z' } : { key: 'message:1', kind: 'email', title: label, occurred_at: '2026-07-18T12:00:00Z', first_at: '2026-07-18T12:00:00Z', message_type: 'email', conversation_type: 'email', source_id: 1, source_type: 'gmail', source_identifier: 'owner@example.com', participant_labels: [], participant_ids: [], attachment_count: 0, attachment_size: 0, message_count: 1, deleted_from_source: false, conversation_id: 1, anchor_message_id: 1, match: {} };
-    return Response.json(exploreResponse({ rows: [row], total_count: 2, next_cursor: 'page-2' }));
+    return Response.json(exploreResponse({ rows: [body.cursor ? { ...row, key: '2', label: 'Second source', title: 'Second message' } : row], total_count: 2, next_cursor: body.cursor ? undefined : 'page-2' }));
   });
   const state = new ExploreState(window);
   state.replaceTransient({ query: 'example', searchMode: 'semantic', groupingChain });
@@ -3068,7 +3091,10 @@ it.each([
     await fireEvent.keyDown(grid, { key: 'End' });
     await screen.findByText('Check the embedding account scope in Settings and restart, or rebuild the search index.');
     expect(screen.getByText(label)).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-    await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
+    expect(screen.getByRole('button', { name: 'Open Settings' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry loading more' }));
+    await screen.findByText(groupingChain.length ? 'Second source' : 'Second message');
+    expect(screen.getByText(label)).toBeDefined();
+    expect(pageRequests).toBe(2);
   } finally { view.unmount(); state.destroy(); }
 });

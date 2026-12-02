@@ -468,14 +468,13 @@
             <span>{error}</span>
             {#if errorAction}
               <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
-            {:else}
+            {/if}
             <Button
               label={restoring ? 'Retry restoration' : 'Retry request'}
               tone="info"
               surface="outline"
               onclick={() => onRetry?.()}
             />
-            {/if}
           </div>
         </div>
         </div>
@@ -599,7 +598,8 @@
             <span>{pageError}</span>
             {#if errorAction}
               <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
-            {:else if hasMore}
+            {/if}
+            {#if hasMore}
               <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
             {:else}
               <Button size="sm" surface="outline" label="Reload view" onclick={() => onRetry?.()} />

@@ -330,14 +330,13 @@
         <span>{error}</span>
         {#if errorAction}
         <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
-        {:else}
+        {/if}
         <Button
           label={restoring ? 'Retry restoration' : 'Retry request'}
           tone="info"
           surface="outline"
           onclick={() => onRetry?.()}
         />
-        {/if}
         </div></div></div>
       {:else if loading && rows.length === 0}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-state" role="status">Loading grouped results…</div></div></div>
@@ -404,7 +403,8 @@
           <span>{pageError}</span>
           {#if errorAction}
             <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
-          {:else if hasMore}
+          {/if}
+          {#if hasMore}
             <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
           {:else}
             <Button size="sm" surface="outline" label="Reload view" onclick={() => onRetry?.()} />
