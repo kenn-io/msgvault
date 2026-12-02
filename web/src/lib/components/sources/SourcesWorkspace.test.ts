@@ -249,9 +249,7 @@ describe('SourcesWorkspace', () => {
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
-    expect(screen.getByText('At :00 past every 6th hour', { selector: 'span' })).toBeDefined();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByText(formatDateTime('2026-07-19T18:00:00Z'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();

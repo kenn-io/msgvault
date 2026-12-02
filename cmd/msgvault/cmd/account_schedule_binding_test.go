@@ -31,6 +31,12 @@ func TestBindAccountSchedules(t *testing.T) {
 			require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
 			require.Len(t, cfg.Accounts, 2)
 			assert.Equal(t, []string{"gmail", "teams"}, []string{cfg.Accounts[0].SourceType, cfg.Accounts[1].SourceType})
+			for _, account := range cfg.Accounts {
+				source, err := scheduledSource(t.Context(), st, account.SourceType, account.Source)
+				require.NoError(t, err)
+				require.NotNil(t, source)
+				assert.Equal(t, account.SourceType, source.SourceType)
+			}
 			backup, err := os.ReadFile(path + ".pre-source-bound")
 			require.NoError(t, err)
 			assert.Equal(t, input, string(backup))

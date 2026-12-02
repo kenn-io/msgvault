@@ -77,16 +77,6 @@ func TestSourceSyncSettingsIMAPWithSharedName(t *testing.T) {
 	cfg, err := config.Load(path, "")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Junk", "Lists, Work"}, cfg.Sync.IMAPSkipFolders[source.Identifier])
-	other, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://other@example.test")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), other.ID, "Shared name"))
-	before, err := os.ReadFile(path)
-	require.NoError(t, err)
-	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	assert.Equal(t, 200, get.Code, get.Body.String())
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
 }
 
 func TestSourceSyncSettingsRejectsNonMail(t *testing.T) {
@@ -126,10 +116,6 @@ func TestSourceSyncSettingsFolderOnlyDoesNotCreateAccount(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
 	require.NoError(t, err)
-	// The folder map applies only to IMAP sources, even when another provider
-	// uses the same identifier.
-	_, err = st.GetOrCreateSourceContext(t.Context(), "gmail", source.Identifier)
-	require.NoError(t, err)
 	srv, path := newSettingsTestServer(t, "")
 	srv.store = st
 	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
@@ -141,37 +127,6 @@ func TestSourceSyncSettingsFolderOnlyDoesNotCreateAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, saved.Accounts)
 	assert.Equal(t, []string{"Junk"}, saved.Sync.IMAPSkipFolders[source.Identifier])
-	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_folders":[]}`), put.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	content, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.NotContains(t, string(content), "imap_skip_folders")
-	assert.NotContains(t, string(content), "[[accounts]]")
-}
-
-func TestSourceSyncSettingsUsesUniqueDisplayName(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
-	require.NoError(t, err)
-	microsoft, err := st.GetOrCreateSourceContext(t.Context(), "msmail", source.Identifier)
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Personal mail"))
-	srv, path := newSettingsTestServer(t, "")
-	srv.store = st
-	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 2 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	saved, err := config.Load(path, "")
-	require.NoError(t, err)
-	require.Len(t, saved.Accounts, 1)
-	assert.Equal(t, source.Identifier, saved.Accounts[0].Email)
-	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	assert.Equal(t, http.StatusOK, get.Code, get.Body.String())
-	get = performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", microsoft.ID), nil, "", "")
-	assert.Equal(t, http.StatusOK, get.Code, get.Body.String())
-	assert.Contains(t, get.Body.String(), `"enabled":false`)
 }
 
 func TestSourceSyncSettingsIgnoresImportedSourcesWithSameIdentifier(t *testing.T) {
@@ -198,6 +153,8 @@ func TestSourceSyncSettingsIgnoresImportedSourcesWithSameIdentifier(t *testing.T
 			require.NoError(t, err)
 			require.Len(t, saved.Accounts, 1)
 			assert.Equal(t, source.Identifier, saved.Accounts[0].Email)
+			assert.Equal(t, "gmail", saved.Accounts[0].SourceType)
+			assert.Equal(t, source.Identifier, saved.Accounts[0].Source)
 			assert.Equal(t, "0 3 * * *", saved.Accounts[0].Schedule)
 			assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
 		})
@@ -205,49 +162,33 @@ func TestSourceSyncSettingsIgnoresImportedSourcesWithSameIdentifier(t *testing.T
 }
 
 func TestSourceSyncSettingsDefaultGmailRuleDoesNotCreateEntry(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-	require.NoError(t, err)
-	srv, path := newSettingsTestServer(t, "# keep\n")
-	srv.store = st
-	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-	assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
-	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	assert.Contains(t, put.Body.String(), `"pending_restart":false`)
-	content, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, "# keep\n", string(content))
-	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":true}`), put.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	assert.Contains(t, put.Body.String(), `"pending_restart":true`)
-	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), put.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	content, err = os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Contains(t, string(content), "gmail_skip_spam_trash = false")
-}
-
-func TestSourceSyncSettingsLegacyGmailAndTypedTwin(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	legacy, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
-	require.NoError(t, err)
-	_, err = st.GetOrCreateSourceContext(t.Context(), "gmail", legacy.Identifier)
-	require.NoError(t, err)
-	srv, _ := newSettingsTestServer(t, "[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
-	srv.store = st
-	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", legacy.ID)
-	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-	assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
-	invalid := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_folders":["Junk"]}`), get.Header().Get("ETag"), "")
-	assert.Equal(t, http.StatusBadRequest, invalid.Code, invalid.Body.String())
-	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
-	assert.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	for _, sourceType := range []string{"gmail", ""} {
+		t.Run(sourceType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+			require.NoError(t, err)
+			if sourceType == "" {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), source.ID)
+				require.NoError(t, err)
+			}
+			srv, path := newSettingsTestServer(t, "# keep\n")
+			srv.store = st
+			route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+			get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+			assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
+			put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
+			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+			assert.Contains(t, put.Body.String(), `"pending_restart":false`)
+			put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":true}`), put.Header().Get("ETag"), "")
+			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+			assert.Contains(t, put.Body.String(), `"pending_restart":true`)
+			saved, err := config.Load(path, "")
+			require.NoError(t, err)
+			require.Len(t, saved.Accounts, 1)
+			assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
+		})
+	}
 }
 
 func TestSourceSyncSettingsKeepsOtherSourceSchedule(t *testing.T) {

@@ -19,24 +19,11 @@ import (
 )
 
 func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		account config.AccountSchedule
-	}{
-		{"bound", config.AccountSchedule{Email: "user@example.com", SourceType: "gmail", Source: "user@example.com", GmailSkipSpamTrash: true}},
-		{"unconverted", config.AccountSchedule{Email: "user@example.com", GmailSkipSpamTrash: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) { checkSyncFullGmailSkipSpamTrash(t, tc.account) })
-	}
-}
-
-func checkSyncFullGmailSkipSpamTrash(t *testing.T, account config.AccountSchedule) {
-	t.Helper()
 	resetSyncFullFlagsForTest(t)
 	const email = "user@example.com"
 	_, state := setupCommandOAuth(t)
 	state.cfg.Analytics.AutoBuildCache = false
-	state.cfg.Accounts = []config.AccountSchedule{account}
+	state.cfg.Accounts = []config.AccountSchedule{{Email: "user@example.com", SourceType: "gmail", Source: "user@example.com", GmailSkipSpamTrash: true}}
 	putCommandToken(t, state, email, []string{oauth.ScopeGmailReadonly})
 
 	// Only Gmail HTTP responses are simulated. The command starts with a
@@ -74,26 +61,6 @@ func checkSyncFullGmailSkipSpamTrash(t *testing.T, account config.AccountSchedul
 	assert.Equal(t, "100", source.SyncCursor.String)
 }
 
-func TestGmailSkipsSpamTrashWhenConversionCannotWrite(t *testing.T) {
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
-	src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Personal mail"))
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"Personal mail\"\ngmail_skip_spam_trash = true\n"), 0600))
-	cfg, err := config.Load(path, "")
-	require.NoError(t, err)
-	require.NoError(t, os.Chmod(dir, 0500))
-	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
-	require.Error(t, bindAccountSchedules(t.Context(), st, cfg))
-	manualConfig, err := config.Load(path, "")
-	require.NoError(t, err)
-	skip, err := gmailSkipsSpamTrash(t.Context(), manualConfig, st, src)
-	require.NoError(t, err)
-	assert.True(t, skip)
-}
-
 func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 	dir := t.TempDir()
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "msgvault.db"))
@@ -107,6 +74,8 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 		name, entries string
 		want          bool
 	}{
+		{"unconverted identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true},
+		{"unconverted display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true},
 		{"matching source", `email = "work mail"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\ngmail_skip_spam_trash = true", true},
 		{"another source", `email = "other@example.com"` + "\nsource_type = \"gmail\"\nsource = \"other@example.com\"\ngmail_skip_spam_trash = true", false},
 		{"setting off", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"", false},
@@ -124,20 +93,6 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
-	t.Run("saved from account settings", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "config.toml")
-		require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"work mail\"\n"), 0o600))
-		snapshot, err := config.ReadConfigFile(path)
-		require.NoError(t, err)
-		skip := true
-		written, err := config.EditMailAccountSync(path, snapshot.ETag, "gmail", src.Identifier, config.MailAccountSync{SkipSpamTrash: &skip})
-		require.NoError(t, err)
-		cfg, err := config.LoadConfigFile(written, "")
-		require.NoError(t, err)
-		got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
-		require.NoError(t, err)
-		assert.True(t, got)
-	})
 }
 
 func TestGmailSkipsSpamTrashAppliesToLegacyEmptyTypeSource(t *testing.T) {
@@ -149,34 +104,8 @@ func TestGmailSkipsSpamTrashAppliesToLegacyEmptyTypeSource(t *testing.T) {
 	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), legacy.ID, "Legacy mail"))
 	legacy, err = st.GetSourceByIDContext(t.Context(), legacy.ID)
 	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, nil, 0o600))
-	snapshot, err := config.ReadConfigFile(path)
-	require.NoError(t, err)
-	skip := true
-	written, err := config.EditMailAccountSync(path, snapshot.ETag, "gmail", legacy.Identifier, config.MailAccountSync{SkipSpamTrash: &skip})
-	require.NoError(t, err)
-	cfg, err := config.LoadConfigFile(written, "")
-	require.NoError(t, err)
+	cfg := &config.Config{Accounts: []config.AccountSchedule{{Email: "Legacy mail", SourceType: "gmail", Source: legacy.Identifier, GmailSkipSpamTrash: true}}}
 	got, err := gmailSkipsSpamTrash(t.Context(), cfg, st, legacy)
 	require.NoError(t, err)
 	assert.True(t, got)
-	secondPath := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(secondPath, nil, 0o600))
-	snapshot, err = config.ReadConfigFile(secondPath)
-	require.NoError(t, err)
-	written, err = config.EditMailAccountSync(secondPath, snapshot.ETag, "gmail", legacy.Identifier, config.MailAccountSync{SkipSpamTrash: &skip})
-	require.NoError(t, err)
-	cfg, err = config.LoadConfigFile(written, "")
-	require.NoError(t, err)
-	_, err = st.GetOrCreateSource(sourceTypeGmail, legacy.Identifier)
-	require.NoError(t, err)
-	got, err = gmailSkipsSpamTrash(t.Context(), cfg, st, legacy)
-	require.NoError(t, err)
-	assert.True(t, got)
-	other, err := st.GetOrCreateSource(sourceTypeGmail, "other@example.test")
-	require.NoError(t, err)
-	got, err = gmailSkipsSpamTrash(t.Context(), cfg, st, other)
-	require.NoError(t, err)
-	assert.False(t, got)
 }

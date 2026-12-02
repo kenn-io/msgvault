@@ -3792,12 +3792,18 @@ func TestAddAccountsFromConfigLastEnabledScheduleWins(t *testing.T) {
 	cfg := &config.Config{Accounts: []config.AccountSchedule{
 		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 2 * * *", Enabled: true},
 		{Email: "shared", SourceType: "teams", Source: "reader@example.test", Schedule: "0 3 * * *", Enabled: true},
+		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 6 * * *", Enabled: true},
 		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 4 * * *", Enabled: false},
 		{Email: "unbound", Schedule: "0 5 * * *", Enabled: true},
 	}}
 	count, errs := s.AddAccountsFromConfig(cfg)
-	assert.Equal(t, 2, count)
+	assert.Equal(t, 3, count)
 	assert.Len(t, errs, 1)
 	assert.True(t, s.IsScheduled(config.ScheduleKey("gmail", "reader@example.test")))
 	assert.True(t, s.IsScheduled(config.ScheduleKey("teams", "reader@example.test")))
+	for _, status := range s.Status() {
+		if status.Email == config.ScheduleKey("gmail", "reader@example.test") {
+			assert.Equal(t, "0 6 * * *", status.Schedule)
+		}
+	}
 }
