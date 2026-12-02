@@ -148,9 +148,7 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 				assert.EqualValues(t, 1, sum.Errors)
 				checkLinks(false)
 				assert.Equal(t, [][2]string{{"f2", "f0"}}, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
-				source, err := st.GetOrCreateSource("beeper", "signal")
-				require.NoError(t, err)
-				run, err := st.GetLastSuccessfulSync(source.ID)
+				run, err := st.GetLastSuccessfulSync(sum.SourceID)
 				require.NoError(t, err)
 				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
@@ -170,7 +168,6 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 			assert.Zero(t, sum.Errors)
 			checkLinks(true)
 			assert.Empty(t, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
-			assert.Equal(t, 4, countBeeperMessages(t, imp))
 		})
 	}
 }

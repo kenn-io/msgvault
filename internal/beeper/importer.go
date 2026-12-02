@@ -269,10 +269,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		// Keep known chat IDs so the full listing can reconcile disappearances.
 		// Each chat starts with empty progress so its history is fetched again.
 		for chatID, previousChat := range previous.Chats {
-			chat := state.EnsureChat(chatID)
-			if previousChat != nil {
-				chat.PendingReplies = previousChat.PendingReplies
-			}
+			state.EnsureChat(chatID).PendingReplies = previousChat.PendingReplies
 		}
 	}
 	if opts.stopRequested() {
