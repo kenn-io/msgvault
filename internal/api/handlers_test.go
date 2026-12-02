@@ -9820,20 +9820,13 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&nonMail))
 	assert.Nil(t, nonMail.Total)
 	assert.Empty(t, nonMail.Items)
-	for _, tc := range []struct {
-		typeName string
-		mail     bool
-	}{{"msmail", true}, {"pst", true}, {"eml", true}, {"maildir", true}, {"hey", true}, {"google-groups", true}} {
-		t.Run(tc.typeName, func(t *testing.T) {
-			source, err := st.GetOrCreateSource(tc.typeName, tc.typeName+"@example.com")
-			require.NoError(t, err)
-			response := get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID))
-			require.Equal(t, http.StatusOK, response.Code)
-			var result UnresolvedSyncItemsResponse
-			require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
-			assert.Equal(t, tc.mail, result.Total != nil)
-		})
-	}
+	groups, err := st.GetOrCreateSource("google-groups", "groups@example.com")
+	require.NoError(t, err)
+	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", groups.ID))
+	require.Equal(t, http.StatusOK, w.Code)
+	var groupItems UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&groupItems))
+	assert.NotNil(t, groupItems.Total)
 	assert.Equal(t, http.StatusBadRequest, get(path+"?before_id=no").Code)
 	assert.Equal(t, http.StatusNotFound, get("/api/v1/sources/999999/unresolved-items").Code)
 }

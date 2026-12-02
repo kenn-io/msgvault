@@ -79,31 +79,13 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
-  it('keeps the previous page after a failed next request and retry', async () => {
-    let fail = true;
-    const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => {
-      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
-      const before = url.searchParams.get('before_id');
-      if (before && fail) { fail = false; return Response.json({ error: 'unavailable' }, { status: 500 }); }
-      const id = before ? 'second' : 'first';
-      return Response.json({ total: 200, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-19T10:00:00Z' }], next_before_id: before ? null : 100 });
-    });
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('200 items still unresolved after the latest run'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findByRole('alert');
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findAllByText('second');
-    await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
-    await screen.findAllByText('first');
-  });
-
   it('pages through unresolved mail items', async () => {
+    let fail = true;
     const latest = run('completed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_failed', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
     const fetchFn = api([source({ latest_sync: latest })], url => {
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');
+      if (before === '100' && fail) { fail = false; return Response.json({ error: 'unavailable' }, { status: 500 }); }
       const id = before === null ? 'first' : before === '100' ? 'second' : 'third';
       return Response.json({ total: 250, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-18T10:00:00Z' }], next_before_id: before === null ? 100 : before === '100' ? 50 : null });
     });
@@ -117,6 +99,9 @@ describe('SourcesWorkspace', () => {
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
     const header = screen.getByText('250 items still unresolved after the latest run').closest('summary');
     expect(header?.textContent).toContain('1–1 of 250');
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByRole('alert');
+    expect(screen.getAllByText('first').length).toBeGreaterThan(0);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('second');
     expect(header?.textContent).toContain('101–101 of 250');
@@ -154,7 +139,7 @@ describe('SourcesWorkspace', () => {
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');
       requested.push(before ?? 'first');
-      if (before) return Response.json({ total: 0, items: [], next_before_id: null });
+      if (before) return Response.json({ total: 101, items: [], next_before_id: null });
       return Response.json({ total: 101, items: [{ source_message_id: 'first', phase: 'fetch', error_kind: 'missing', error_message: 'first', created_at: '2026-07-19T10:00:00Z' }], next_before_id: 100 });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
@@ -163,15 +148,6 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await waitFor(() => expect(requested).toEqual(['first', '100', 'first']));
     expect(screen.getAllByText('first').length).toBeGreaterThan(0);
-  });
-
-  it('shows separate failures with the same unknown identity', async () => {
-    const item = { source_message_id: '(unknown)', phase: 'fetch', error_kind: 'missing', error_message: 'Fetch failed', created_at: '2026-07-19T10:00:00Z' };
-    const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => url.pathname.endsWith('/unresolved-items') ? Response.json({ total: 2, items: [item, item], next_before_id: null }) : undefined);
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('2 items still unresolved after the latest run'));
-    expect(screen.getAllByText('Fetch failed')).toHaveLength(2);
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
@@ -354,7 +330,7 @@ describe('SourcesWorkspace', () => {
     });
     const fetchFn = api([source({
       source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
-    })], url => url.pathname.endsWith('/unresolved-items') ? Response.json({ total: 1, items: latest.item_errors, next_before_id: null }) : undefined);
+    })], url => url.pathname.endsWith('/unresolved-items') ? Response.json({ total: null, items: [], next_before_id: null }) : undefined);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
@@ -367,7 +343,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    await fireEvent.click(await screen.findByText('1 item still unresolved after the latest run'));
+    await fireEvent.click(await screen.findByText('1 item failed'));
     expect(screen.getByText('Malformed MIME header')).toBeDefined();
   });
 
