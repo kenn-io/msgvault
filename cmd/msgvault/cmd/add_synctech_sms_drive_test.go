@@ -55,7 +55,7 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	assert.NotContains(lower, clientSecretKey, "config contains secret material:\n%s", text)
 }
 
-func TestSynctechSMSDriveRunUsesSingleOuterSyncRun(t *testing.T) {
+func TestSynctechSMSDriveRunCountsRepeatedBackup(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	home := t.TempDir()
@@ -582,7 +582,7 @@ func TestSynctechSMSDriveCancelRecomputesStatsForImportedFiles(t *testing.T) {
 // committed before the failure, so their conversation needs current
 // statistics. If the recompute waited for a whole file to import,
 // message_count would stay at zero for a conversation holding a saved message.
-func TestSynctechSMSDriveFailureInFirstFileRecomputesStatsForSavedRecords(t *testing.T) {
+func TestSynctechSMSDriveFailureRecomputesStatsForSavedRecords(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	home := t.TempDir()
@@ -619,7 +619,7 @@ func TestSynctechSMSDriveFailureInFirstFileRecomputesStatsForSavedRecords(t *tes
 	source := getSynctechSource(t, f.Store, src.OwnerPhone)
 	assertSourceMessageCount(t, f.Store, source.ID, 2)
 	var conversationCount int
-	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT message_count FROM conversations WHERE source_id = ?`, source.ID).Scan(&conversationCount))
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, f.Store.Rebind(`SELECT message_count FROM conversations WHERE source_id = ?`), source.ID).Scan(&conversationCount))
 	assert.Equal(2, conversationCount)
 	var status string
 	var processed, added int

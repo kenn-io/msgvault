@@ -167,8 +167,21 @@ func TestMessageContentMatchesContext(t *testing.T) {
 	absent, err := st.MessageContentMatchesContext(ctx, id, body, doc)
 	require.NoError(err)
 	assert.False(absent, "a message without a search document never matches")
+}
+
+func TestTolerantMessageContentMatchesContext(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("whatsapp", "+15555550100")
+	require.NoError(t, err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "chat-1", "direct_chat", "")
+	require.NoError(t, err)
+	id := persistStoredMessage(t, st, source.ID, conversationID, "first", []byte(`{}`), "whatsapp_apple_json")
+	body := sql.NullString{String: "body first", Valid: true}
 
 	t.Run("rebuilt search", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
 		participant, err := st.EnsureParticipant("recipient@example.test", "Recipient", "example.test")
 		require.NoError(err)
 		require.NoError(st.ReplaceMessageRecipientsContext(ctx, id, "to", []int64{participant}, []string{""}))
@@ -182,6 +195,9 @@ func TestMessageContentMatchesContext(t *testing.T) {
 		assert.True(matches)
 	})
 	t.Run("missing empty body", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
 		emptyID := persistStoredMessage(t, st, source.ID, conversationID, "empty", []byte(`{}`), "whatsapp_apple_json")
 		_, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_bodies WHERE message_id = ?`), emptyID)
 		require.NoError(err)

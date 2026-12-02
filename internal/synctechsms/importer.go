@@ -52,6 +52,7 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 	scoped.store = i.store.ScopedToSync(src.ID, syncID)
 	i = &scoped
 	summary, importErr := i.ImportPathIntoSource(ctx, src.ID, path)
+	total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 	// Messages written before a failure or cancel stay committed, so their
 	// conversations need current statistics either way.
 	refreshCtx := context.WithoutCancel(ctx)
@@ -61,13 +62,11 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 				importErr = errors.Join(importErr, fmt.Errorf("recompute conversation stats: %w", err))
 			}
 		}
-		total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 		if err := i.store.FailSyncWithCheckpointContext(refreshCtx, syncID, importErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); err != nil {
 			importErr = errors.Join(importErr, fmt.Errorf("fail sync: %w", err))
 		}
 		return summary, importErr
 	}
-	total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 	if err := i.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
 		MessagesProcessed: int64(summary.RecordsProcessed),
 		MessagesAdded:     total,
@@ -124,16 +123,16 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 
 func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Record, summary *ImportSummary) error {
 	var id int64
-	var change recordChange
+	var isNew bool
 	var attachments int
 	var err error
 	switch {
 	case record.Kind == RecordSMS && i.opts.IncludeSMS && record.SMS != nil:
-		id, change, err = i.importSMS(ctx, sourceID, *record.SMS)
+		id, isNew, err = i.importSMS(ctx, sourceID, *record.SMS)
 	case record.Kind == RecordMMS && i.opts.IncludeMMS && record.MMS != nil:
-		id, attachments, change, err = i.importMMS(ctx, sourceID, *record.MMS)
+		id, attachments, isNew, err = i.importMMS(ctx, sourceID, *record.MMS)
 	case record.Kind == RecordCall && i.opts.IncludeCalls && record.Call != nil:
-		id, change, err = i.importCall(ctx, sourceID, *record.Call)
+		id, isNew, err = i.importCall(ctx, sourceID, *record.Call)
 	default:
 		return nil
 	}
@@ -143,7 +142,7 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 	if id != 0 {
 		summary.MessageIDs = append(summary.MessageIDs, id)
 	}
-	if id != 0 && change == recordNew {
+	if id != 0 && isNew {
 		switch record.Kind {
 		case RecordSMS:
 			summary.SMSImported++
@@ -159,22 +158,15 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 	return err
 }
 
-type recordChange uint8
-
-const (
-	recordUnchanged recordChange = iota
-	recordNew
-)
-
-func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int64, recordChange, error) {
+func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int64, bool, error) {
 	msgID := stableID("sms", sms.Address, sms.Timestamp.String(), fmt.Sprint(sms.Type), sms.Body)
 	remoteID, err := i.participantID(ctx, sms.Address, sms.ContactName.String)
 	if err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	ownerID, err := i.participantID(ctx, i.opts.OwnerPhone, "Me")
 	if err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	// Unsent texts are owner-authored and stay on the owner's side.
 	fromMe := SMSFromOwner(sms.Type)
@@ -184,34 +176,34 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int6
 		senderID = ownerID
 		recipientIDs = []int64{remoteID}
 	}
-	expected := textMessage(sourceID, 0, msgID, "sms", senderID, fromMe, !SMSUnsent(sms.Type), sms.Timestamp, sms.Body, sms.Body, 0)
-	unchanged, change, err := i.unchangedRecord(ctx, expected, sms, recipientIDs, nil, nil)
+	expected := textMessage(sourceID, msgID, "sms", senderID, fromMe, !SMSUnsent(sms.Type), sms.Timestamp, sms.Body, sms.Body, 0)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, sms, recipientIDs, nil, nil)
 	if err != nil || unchanged {
-		return 0, change, err
+		return 0, isNew, err
 	}
 	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey([]int64{ownerID, remoteID}), sms.ContactName.String)
 	if err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	if err := i.store.EnsureConversationParticipantContext(ctx, convID, remoteID, "member"); err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	if err := i.store.EnsureConversationParticipantContext(ctx, convID, ownerID, "member"); err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	expected.ConversationID = convID
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, sms)
-	return id, change, err
+	return id, isNew, err
 }
 
-func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int64, int, recordChange, error) {
+func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int64, int, bool, error) {
 	ownerID, err := i.participantID(ctx, i.opts.OwnerPhone, "Me")
 	if err != nil {
-		return 0, 0, recordUnchanged, err
+		return 0, 0, false, err
 	}
 	participantIDs, senderID, recipientIDs, err := i.mmsParticipants(ctx, mms, ownerID)
 	if err != nil {
-		return 0, 0, recordUnchanged, err
+		return 0, 0, false, err
 	}
 	body := mmsText(mms)
 	srcIDPart := mms.MessageID.String
@@ -221,39 +213,39 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
-	expected := textMessage(sourceID, 0, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	unchanged, change, err := i.unchangedRecord(ctx, expected, mms, recipientIDs, &mms, nil)
+	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipientIDs, &mms, nil)
 	if err != nil || unchanged {
-		return 0, 0, change, err
+		return 0, 0, isNew, err
 	}
 	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey(participantIDs), mms.ContactName.String)
 	if err != nil {
-		return 0, 0, recordUnchanged, err
+		return 0, 0, false, err
 	}
 	for _, participantID := range participantIDs {
 		if err := i.store.EnsureConversationParticipantContext(ctx, convID, participantID, "member"); err != nil {
-			return 0, 0, recordUnchanged, err
+			return 0, 0, false, err
 		}
 	}
 	expected.ConversationID = convID
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, mms)
 	if err != nil {
-		return id, 0, change, err
+		return id, 0, isNew, err
 	}
 	imported, err := i.importMMSAttachments(ctx, sourceID, msgID, mms)
-	return id, imported, change, err
+	return id, imported, isNew, err
 }
 
-func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (int64, recordChange, error) {
+func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (int64, bool, error) {
 	remoteAddress := callParticipantAddress(call)
 	msgID := stableID("call", remoteAddress, call.Timestamp.String(), fmt.Sprint(call.Type), strconv.Itoa(call.DurationSeconds))
 	remoteID, err := i.participantID(ctx, remoteAddress, call.ContactName.String)
 	if err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	ownerID, err := i.participantID(ctx, i.opts.OwnerPhone, "Me")
 	if err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	fromMe := call.Type == CallOutgoing
 	senderID := remoteID
@@ -269,30 +261,30 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 	if call.Type == CallIncoming || call.Type == CallOutgoing {
 		connected = call.DurationSeconds
 	}
-	expected := textMessage(sourceID, 0, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
-	unchanged, change, err := i.unchangedRecord(ctx, expected, call, recipientIDs, nil, &connected)
+	expected := textMessage(sourceID, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, call, recipientIDs, nil, &connected)
 	if err != nil || unchanged {
-		return 0, change, err
+		return 0, isNew, err
 	}
 	convID, err := i.ensureConversation(ctx, sourceID, "calls:"+canonicalAddress(remoteAddress), call.ContactName.String)
 	if err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	if err := i.store.EnsureConversationParticipantContext(ctx, convID, remoteID, "member"); err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	if err := i.store.EnsureConversationParticipantContext(ctx, convID, ownerID, "member"); err != nil {
-		return 0, recordUnchanged, err
+		return 0, false, err
 	}
 	expected.ConversationID = convID
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, call)
 	if err != nil {
-		return id, change, err
+		return id, isNew, err
 	}
 	if err := i.store.SetMessageMetadataContext(ctx, id, store.CallConnectedMetadata(connected)); err != nil {
-		return id, change, fmt.Errorf("record call length: %w", err)
+		return id, isNew, fmt.Errorf("record call length: %w", err)
 	}
-	return id, change, nil
+	return id, isNew, nil
 }
 
 func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, recipientIDs []int64, raw any) (int64, error) {
@@ -321,14 +313,16 @@ func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, re
 	// The message is saved; index it even when a stop request arrives now,
 	// or it stays out of search until a reimport.
 	if err := i.store.UpsertFTSContext(context.WithoutCancel(ctx), id, msg.Subject.String, msg.Snippet.String, "", "", ""); err != nil {
-		slog.Warn("failed to update Synctech message FTS index", "message_id", id, "message_type", msg.MessageType, "error", err)
+		slog.Warn("failed to update Synctech message FTS index",
+			"message_id", id,
+			"message_type", msg.MessageType,
+			"error", err)
 	}
 	return id, nil
 }
 
-func textMessage(sourceID, convID int64, sourceMessageID, messageType string, senderID int64, fromMe, sent bool, sentAt time.Time, body, subject string, attachmentCount int) *store.Message {
+func textMessage(sourceID int64, sourceMessageID, messageType string, senderID int64, fromMe, sent bool, sentAt time.Time, body, subject string, attachmentCount int) *store.Message {
 	return &store.Message{
-		ConversationID:  convID,
 		SourceID:        sourceID,
 		SourceMessageID: sourceMessageID,
 		MessageType:     messageType,
@@ -344,14 +338,14 @@ func textMessage(sourceID, convID int64, sourceMessageID, messageType string, se
 	}
 }
 
-func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message, raw any, recipients []int64, mms *MMS, connected *int) (bool, recordChange, error) {
+func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message, raw any, recipients []int64, mms *MMS, connected *int) (bool, bool, error) {
 	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
 	if err != nil {
-		return false, recordUnchanged, fmt.Errorf("marshal raw record: %w", err)
+		return false, false, fmt.Errorf("marshal raw record: %w", err)
 	}
 	rows, err := i.store.StoredMessagesContext(ctx, expected.SourceID, RawFormat, []string{expected.SourceMessageID})
 	if err != nil {
-		return false, recordUnchanged, err
+		return false, false, err
 	}
 	stored := rows[expected.SourceMessageID]
 	expected.ConversationID = stored.ConversationID
@@ -361,15 +355,12 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 			rawJSON = stored.Raw
 		}
 	}
-	change := recordUnchanged
-	if stored.ID == 0 {
-		change = recordNew
-	}
+	isNew := stored.ID == 0
 	if !stored.Matches(expected, rawJSON) || stored.HasAttachments != expected.HasAttachments {
-		return false, change, nil
+		return false, isNew, nil
 	}
 	complete, err := i.completeRecord(ctx, stored, expected, recipients, mms, connected)
-	return complete, change, err
+	return complete, isNew, err
 }
 
 func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessage, expected *store.Message, recipients []int64, mms *MMS, connected *int) (bool, error) {
@@ -434,7 +425,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			if !found {
 				return false, nil
 			}
-			reader, _, err := blobs.Open(ctx, identity.ContentHash)
+			reader, _, err := blobs.OpenStream(ctx, identity.ContentHash)
 			missing := errors.Is(err, os.ErrNotExist) || errors.Is(err, packstore.ErrPhysicalMissing)
 			if missing {
 				return false, nil
@@ -442,24 +433,14 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			if err != nil {
 				return false, err
 			}
-			if err := verifyAttachment(reader, identity.ContentHash); err != nil {
-				return false, err
+			// OpenStream checks the content hash as it is read.
+			_, readErr := io.Copy(io.Discard, reader)
+			if err := errors.Join(readErr, reader.Close()); err != nil {
+				return false, fmt.Errorf("read stored attachment: %w", err)
 			}
 		}
 	}
 	return true, nil
-}
-
-func verifyAttachment(reader io.ReadCloser, expectedHash string) error {
-	hash := sha256.New()
-	_, readErr := io.Copy(hash, reader)
-	if err := errors.Join(readErr, reader.Close()); err != nil {
-		return fmt.Errorf("read stored attachment: %w", err)
-	}
-	if hex.EncodeToString(hash.Sum(nil)) != expectedHash {
-		return fmt.Errorf("stored attachment hash mismatch: %s", expectedHash)
-	}
-	return nil
 }
 
 func (i *Importer) participantID(ctx context.Context, address, displayName string) (int64, error) {
