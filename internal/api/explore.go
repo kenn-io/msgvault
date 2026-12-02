@@ -426,7 +426,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if live {
 		warning := ""
 		if s.archiveUpgradePending() {
-			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions need the analytical cache."
+			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions are unavailable during the upgrade."
 			if s.archiveUpgradeFailedFunc != nil && s.archiveUpgradeFailedFunc() {
 				warning = "Archive upgrade failed. The daemon will retry after one minute. Saved results may be out of date. Check the daemon log and resolve the cause."
 			}

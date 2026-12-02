@@ -50,7 +50,7 @@
   .job {
     display: flex;
     min-width: 260px;
-    max-width: 340px;
+    flex: 1;
     align-items: center;
     gap: var(--control-gap);
     padding: var(--space-2) 0;

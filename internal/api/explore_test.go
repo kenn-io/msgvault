@@ -148,7 +148,7 @@ func TestLiveExploreWarnings(t *testing.T) {
 		pending, failed bool
 		mode, message   string
 	}{
-		{true, false, AnalyticsModeSQLFallback, "upgrade finishes"},
+		{true, false, AnalyticsModeSQLFallback, "Grouping, person filters, semantic search, and bulk actions are unavailable during the upgrade."},
 		{true, true, AnalyticsModeSQLFallback, "retry after one minute"},
 		{false, false, AnalyticsModeSQL, ""},
 	} {
