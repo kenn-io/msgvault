@@ -965,3 +965,23 @@ func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, summary.Errors)
 }
+
+func TestImportPst_ResolvesUnreadableAttachmentWarning(t *testing.T) {
+	st := openIntegrationStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	var messageID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? AND subject = ?`), first.SourceID, "IMPORTANT: Support portal downtime for maintenance").Scan(&messageID))
+	syncID, err := st.StartSync(first.SourceID, "import-pst")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID + "#attachments", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_attachments_unreadable", ErrorMessage: "unreadable"}))
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, retry.Errors)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
