@@ -477,7 +477,6 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 			inv.logger.Info("msgvault exit",
 				"outcome", "error", "error", err.Error(),
 			)
-
 		} else {
 			inv.logger.Info("msgvault exit", "outcome", "ok")
 		}

@@ -450,7 +450,7 @@ import (
 // 5.33.0 adds the refresh_labels option to CLI full sync.
 // 5.36.0 adds the read-only doctor fts check to the daemon CLI runner.
 // 5.37.0 adds mail sign-in and source-scoped imports.
-// 5.38.0 adds daemon restart and reports Settings unavailable while restarting.
+// 5.38.0 adds daemon restart and a Settings instance ID.
 const APISchemaVersion = "5.38.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration

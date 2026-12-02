@@ -120,7 +120,7 @@
       const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(10_000)]);
       const settings = await generatedGetSettings({ ...client, signal });
       if (!settings.data || settings.data.instance_id === instanceID) return 'waiting';
-      await loadSettings(true, settings, signal);
+      await loadSettings(true, signal);
       onStatusChange();
       return 'ready';
     } catch {
@@ -370,10 +370,10 @@
     }
   });
 
-  async function loadSettings(retainDrafts: boolean, current?: Awaited<ReturnType<typeof generatedGetSettings>>, signal?: AbortSignal): Promise<void> {
+  async function loadSettings(retainDrafts: boolean, signal?: AbortSignal): Promise<void> {
     if (!retainDrafts) loading = true;
     try {
-      const [{ data: document, error: responseError, response }] = await Promise.all([current ?? generatedGetSettings({ ...client, signal }), inference.load(signal)]);
+      const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
       settings = document.settings;
