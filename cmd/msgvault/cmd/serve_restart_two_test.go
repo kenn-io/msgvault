@@ -77,37 +77,6 @@ func TestServeRestartKeepsAutomaticPort(t *testing.T) {
 		address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
 		if cycle == 0 {
 			oldPort = runtime.Port
-			rejected := []struct{ name, old, updated, want string }{
-				{"port", "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port changed"},
-				{"bind", "bind_addr = '127.0.0.1'", "bind_addr = '0.0.0.0'", "server.bind_addr changed"},
-				{"server key", "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", "server API key"},
-				{"log level", "[analytics]", "[log]\nlevel = 'loud'\n[analytics]", "invalid log level"},
-				{"sweep", "[people.sweep]\nenabled = false", invalidSweep, "invalid cron expression"},
-				{"vector", "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", "without vector support"},
-			}
-			for _, change := range rejected {
-				name := change.name
-				if name == "vector" && pgvector.Available() {
-					continue
-				}
-				updated := strings.Replace(config, change.old, change.updated, 1)
-				if name == "vector" {
-					updated = strings.Replace(updated, "[server]", "database_url = 'postgres://user:pass@localhost/example'\n[server]", 1)
-				}
-				require.NoError(t, os.WriteFile(configPath, []byte(updated), 0o600))
-				req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
-				require.NoError(t, reqErr)
-				req.Header.Set("Authorization", "Bearer test-restart-api-key")
-				response, reqErr := http.DefaultClient.Do(req)
-				require.NoError(t, reqErr)
-				body, readErr := io.ReadAll(response.Body)
-				require.NoError(t, readErr)
-				require.NoError(t, response.Body.Close())
-				assert.Equal(t, http.StatusBadRequest, response.StatusCode, name)
-				assert.Contains(t, string(body), change.want, name)
-				assert.Empty(t, replaced, name)
-			}
-			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		} else {
 			assert.Equal(t, oldPort, runtime.Port)
 		}
@@ -139,5 +108,94 @@ func TestServeRestartKeepsAutomaticPort(t *testing.T) {
 				t.Setenv(key, value)
 			}
 		}
+	}
+}
+
+const invalidEnrichment = `[people.enrichment]
+enabled = true
+suppression_key_env = 'TEST_RESTART_SUPPRESSION_KEY'
+[[people.enrichment.providers]]
+name = 'test'
+kind = 'exa'
+enabled = true
+api_key_env = 'TEST_PROVIDER_KEY'
+allowed_identifiers = ['name', 'email']
+target_keys = ['attribute:bio']
+retention_posture = 'zero_retention'
+training_posture = 'no_training'
+refresh_interval = '24h'
+max_requests_per_run = 10
+max_requests_per_day = 100`
+
+func TestServeRestartRejectsInvalidConfig(t *testing.T) {
+	home := t.TempDir()
+	configPath := filepath.Join(home, "config.toml")
+	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '127.0.0.1'\napi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home)
+	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+	originalArgs, originalReexec := os.Args, reexecServe
+	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
+	replaced := make(chan struct{}, 1)
+	reexecServe = func(context.Context, []string, []string) error { replaced <- struct{}{}; return nil }
+	os.Args = []string{"msgvault", "--home", home, "--config", configPath, "serve"}
+	root := newRootCommand()
+	leaf := markStrictConfig(&cobra.Command{Use: "serve", RunE: runServe})
+	addServeConfigFlags(leaf)
+	root.AddCommand(leaf)
+	root.SetArgs(os.Args[1:])
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- executeAndRestart(ctx, root) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(serveLifecycleTestTimeout):
+			assert.Fail(t, "serve did not stop")
+		}
+	})
+	runtime, ready, err := waitForDaemonRuntime(ctx, home, 45*time.Second, daemonRuntimeReady, done)
+	require.NoError(t, err)
+	require.True(t, ready)
+	address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
+	rejected := []struct{ name, old, updated, want, key string }{
+		{"port", "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port changed", ""},
+		{"bind", "bind_addr = '127.0.0.1'", "bind_addr = '0.0.0.0'", "server.bind_addr changed", ""},
+		{"server key", "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", "server API key", ""},
+		{"log level", "[analytics]", "[log]\nlevel = 'loud'\n[analytics]", "invalid log level", ""},
+		{"sweep", "[people.sweep]\nenabled = false", invalidSweep, "invalid cron expression", ""},
+		{"vector", "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", "without vector support", ""},
+		{"default CardDAV", "[analytics]", "[carddav]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
+		{"named CardDAV", "[analytics]", "[carddav_connections.work]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
+		{"missing suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "is not set", ""},
+		{"short suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "at least 32 bytes", "short"},
+	}
+	for _, change := range rejected {
+		name := change.name
+		if name == "vector" && pgvector.Available() {
+			continue
+		}
+		t.Setenv("TEST_RESTART_SUPPRESSION_KEY", change.key)
+		updated := strings.Replace(config, change.old, change.updated, 1)
+		if name == "vector" {
+			updated = strings.Replace(updated, "[server]", "database_url = 'postgres://user:pass@localhost/example'\n[server]", 1)
+		}
+		require.NoError(t, os.WriteFile(configPath, []byte(updated), 0o600))
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer test-restart-api-key")
+		response, reqErr := http.DefaultClient.Do(req)
+		require.NoError(t, reqErr)
+		body, readErr := io.ReadAll(response.Body)
+		require.NoError(t, readErr)
+		require.NoError(t, response.Body.Close())
+		assert.Equal(t, http.StatusBadRequest, response.StatusCode, name)
+		assert.Contains(t, string(body), change.want, name)
+		assert.Empty(t, replaced, name)
+		healthReq, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, address+"/health", nil)
+		require.NoError(t, reqErr)
+		health, reqErr := http.DefaultClient.Do(healthReq)
+		require.NoError(t, reqErr, name)
+		assert.Equal(t, http.StatusOK, health.StatusCode, name)
+		require.NoError(t, health.Body.Close())
 	}
 }

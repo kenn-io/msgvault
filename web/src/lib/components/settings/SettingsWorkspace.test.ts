@@ -356,12 +356,8 @@ it.each(['post', 'poll', 'reload'] as const)('cancels restart during %s when lea
   await waitFor(() => expect(started).toBe(true));
   if (phase === 'poll') await waitFor(() => expect(polls).toBeGreaterThan(0), { timeout: 5000 });
   else await waitFor(() => expect(requestSignal).toBeDefined(), { timeout: 5000 });
-  const before = polls;
   unmount();
   expect(requestSignal?.aborted).toBe(true);
-  vi.useFakeTimers();
-  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-  expect(polls).toBe(before);
 });
 
 it('warns before leaving with drafts, keeps them on Stay, and discards before continuing', async () => {

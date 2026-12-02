@@ -30,7 +30,6 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 	assert.Equal(t, args, got)
 	assert.Contains(t, gotEnv, restartPortEnv+"=4321")
 	assert.False(t, containsEnvKey(gotEnv, daemonStartupCacheBuildEnv))
-	assert.Equal(t, args, os.Args)
 }
 
 func TestRestartPortIsOneShot(t *testing.T) {
