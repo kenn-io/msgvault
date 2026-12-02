@@ -5,8 +5,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSweepRefusalNamesChannelOnceAndRetriesReplies(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
+	f, root := parkedSweepWorkspace(t, base)
+	imp, opts := testImporter(t, f)
+	pinParkedSweepClock(imp, base)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	first := addParkedSweepReply(f, root, tsFormat(base.Add(time.Hour)))
+	second := addParkedSweepReply(f, root, tsFormat(base.Add(25*time.Hour)))
+	f.mu.Lock()
+	f.onSearch = func(string, int) { f.notInChannel["C09"] = true }
+	f.mu.Unlock()
+	pinParkedSweepClock(imp, base.Add(48*time.Hour))
+	sum, err := imp.Import(t.Context(), opts)
+	require.Error(t, err)
+	assert.GreaterOrEqual(t, sum.FetchErrors, 2)
+	require.Len(t, sum.RefusedChannels, 1)
+	assert.Contains(t, sum.RefusedChannels[0], "#archive:")
+	var count int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs) AND status = 'error'`).Scan(&count))
+	assert.Equal(t, 1, count)
+	f.mu.Lock()
+	f.onSearch = nil
+	delete(f.notInChannel, "C09")
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	requireParkedSweepReply(t, imp, first)
+	requireParkedSweepReply(t, imp, second)
+}
 
 func parkedSweepTS(base time.Time, minutes int) string {
 	instant := base.Add(-25 * time.Hour).Add(time.Duration(minutes) * time.Minute)

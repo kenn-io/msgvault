@@ -355,4 +355,5 @@ type ImportSummary struct {
 	processedMessageIDs map[string]struct{}
 	RefusedChannels     []string
 	refusedFetches      int
+	refusedRecorded     map[string]bool
 }
