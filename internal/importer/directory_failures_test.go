@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"os"
@@ -44,6 +45,32 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 		phases[item.SourceMessageID] = item.Phase
 	}
 	assert.Equal(t, map[string]string{large: "fetch", bad: "ingest"}, phases)
+}
+
+func TestImportEMLPartialSummaryAfterFatalError(t *testing.T) {
+	for _, tc := range []struct {
+		name, trigger, want string
+	}{
+		{"label", `CREATE TRIGGER reject_label BEFORE INSERT ON labels WHEN NEW.name = 'B' BEGIN SELECT RAISE(FAIL, 'label rejected'); END`, "label rejected"},
+		{"ledger", `CREATE TRIGGER reject_item BEFORE INSERT ON sync_run_items BEGIN SELECT RAISE(FAIL, 'item rejected'); END`, "item rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, root := openTestStore(t)
+			for _, name := range []string{"A", "B"} {
+				dir := filepath.Join(root, name+".mailbox")
+				require.NoError(t, os.MkdirAll(dir, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "message.eml"), []byte("Subject: test\r\n\r\nbody"), 0600))
+			}
+			_, err := st.DB().ExecContext(t.Context(), tc.trigger)
+			require.NoError(t, err)
+			summary, err := ImportEMLDir(t.Context(), st, root, EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1})
+			require.ErrorContains(t, err, tc.want)
+			require.NotNil(t, summary)
+			assert.Equal(t, int64(1), summary.Errors)
+			assert.True(t, summary.HardErrors)
+			assert.Equal(t, []string{filepath.Join(root, "A.mailbox", "message.eml") + ": message exceeds 1-byte limit"}, summary.Failures)
+		})
+	}
 }
 
 func TestImportEMLDirResolvesFileFailures(t *testing.T) {
@@ -136,4 +163,39 @@ func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
 	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	assert.Empty(t, items)
+}
+
+func TestImportMaildirResolvesCheckpointAliases(t *testing.T) {
+	st, root := openTestStore(t)
+	email.Maildir(t, root)
+	old := filepath.Join(root, "new", "one")
+	alias := filepath.Join(root, "cur", "one:2,S")
+	other := filepath.Join(root, "new", "two")
+	for _, path := range []string{old, other} {
+		require.NoError(t, os.WriteFile(path, []byte("Subject: test\r\n\r\nbody"), 0600))
+	}
+	opts := MaildirImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
+	first, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	run, err := st.GetLatestSync(first.SourceID)
+	require.NoError(t, err)
+	var checkpoint emlCheckpoint
+	require.NoError(t, json.Unmarshal([]byte(run.CursorBefore.String), &checkpoint))
+	checkpoint.FailedFiles[alias] = true
+	encoded, err := json.Marshal(checkpoint)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET cursor_before = ? WHERE id = ?`, string(encoded), run.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run.ID, SourceMessageID: alias, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error", ErrorMessage: alias + ": failed"}))
+	require.NoError(t, os.Rename(old, alias))
+	require.NoError(t, os.Remove(other))
+	opts.MaxMessageBytes = 200
+	result, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), result.Errors)
+	assert.Equal(t, []string{other + ": message exceeds 1-byte limit"}, result.Failures)
+	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, other, items[0].SourceMessageID)
 }

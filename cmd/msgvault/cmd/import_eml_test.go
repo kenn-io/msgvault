@@ -130,6 +130,27 @@ func TestImportEMLCommandShowsInterruptedSummary(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Contains(t, output.String(), "Messages: 0 added, 0 updated, 0 skipped, 1 error(s)")
 	assert.Contains(t, output.String(), "Not imported:\n  /mail/message.eml: read failed\n")
+
+	root := t.TempDir()
+	for _, name := range []string{"A", "B"} {
+		dir := filepath.Join(root, name+".mailbox")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message.eml"), []byte("Subject: test\r\n\r\nbody"), 0600))
+	}
+	cmd = newImportRawDirectoryCommand("eml", func(ctx context.Context, st *store.Store, root string, opts importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+		_, err := st.DB().ExecContext(ctx, `CREATE TRIGGER reject_label BEFORE INSERT ON labels WHEN NEW.name = 'B' BEGIN SELECT RAISE(FAIL, 'label rejected'); END`)
+		require.NoError(t, err)
+		opts.MaxMessageBytes = 1
+		return importer.ImportEMLDir(ctx, st, root, opts)
+	})
+	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(t.TempDir())))
+	output.Reset()
+	cmd.SetOut(&output)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--identifier", "user@example.com", root})
+	err = cmd.Execute()
+	require.ErrorContains(t, err, "label rejected")
+	assert.Contains(t, output.String(), "Not imported:\n  "+filepath.Join(root, "A.mailbox", "message.eml")+": message exceeds 1-byte limit\n")
 }
 
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {
