@@ -1,6 +1,7 @@
 package pst
 
 import (
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -116,4 +117,63 @@ func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
 	require.Len(t, unreadable, 1)
 	assert.Contains(t, visited, unreadable[0].Path)
 	assert.NotEqual(t, unreadable[0].Path, visited[len(visited)-1])
+}
+
+// failPSTRead lets the fixture's first attachment load and fails a content
+// block belonging to its second attachment.
+type failPSTRead struct {
+	pstlib.Reader
+	offsets []int64
+	failAt  int64
+}
+
+func (r *failPSTRead) ReadAt(p []byte, off int64) (int, error) {
+	r.offsets = append(r.offsets, off)
+	if off == r.failAt {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return r.Reader.ReadAt(p, off)
+}
+
+func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
+	f, err := Open(filepath.Join("testdata", "support.pst"))
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	reader := &failPSTRead{Reader: f.pstFile.Reader, failAt: -1}
+	f.pstFile.Reader = reader
+
+	found := false
+	err = f.WalkFolders(func(entry FolderEntry, folder *pstlib.Folder) error {
+		iter, err := folder.GetMessageIterator()
+		if err != nil {
+			return nil //nolint:nilerr // empty folders have no message iterator
+		}
+		for iter.Next() {
+			msg := iter.Value()
+			message := ExtractMessage(msg, entry.Path)
+			if message == nil || message.Subject != "IMPORTANT: Support portal downtime for maintenance" {
+				continue
+			}
+			found = true
+			want, omitted, err := ReadAttachments(msg, 0)
+			require.NoError(t, err)
+			require.Empty(t, omitted)
+			require.Len(t, want, 2)
+			second, err := msg.GetAttachment(1)
+			require.NoError(t, err)
+			reader.offsets = nil
+			_, err = second.WriteTo(io.Discard)
+			require.NoError(t, err)
+			require.NotEmpty(t, reader.offsets)
+			reader.failAt = reader.offsets[len(reader.offsets)-1]
+			got, omitted, err := ReadAttachments(msg, 0)
+			require.ErrorContains(t, err, "read attachment")
+			require.Len(t, got, 1)
+			assert.Equal(t, want[0], got[0])
+			assert.Empty(t, omitted)
+		}
+		return iter.Err()
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, found)
 }
