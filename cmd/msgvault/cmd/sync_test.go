@@ -1004,5 +1004,6 @@ func TestMSMailSyncSummaryRefused(t *testing.T) {
 	var out bytes.Buffer
 	refusal := "message-1: Received 2024-01-01T10:00:00Z: Graph 400 ErrorInvalidMessage: Cannot download message"
 	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{Refused: []string{refusal}})
+	assert.Contains(t, out.String(), "Unresolved items: 1")
 	assert.Contains(t, out.String(), refusal)
 }

@@ -72,6 +72,9 @@ func writeMSMailSyncSummary(out io.Writer, email string, sum *msmail.Summary) {
 	_, _ = fmt.Fprintf(out, "  Updated:         %d\n", sum.Updated)
 	_, _ = fmt.Fprintf(out, "  Moved:           %d\n", sum.Moved)
 	_, _ = fmt.Fprintf(out, "  Deleted:         %d\n", sum.Deleted)
+	if len(sum.Refused) > 0 {
+		_, _ = fmt.Fprintf(out, "  Unresolved items: %d\n", len(sum.Refused))
+	}
 	for _, refusal := range sum.Refused {
 		_, _ = fmt.Fprintf(out, "  %s\n", refusal)
 	}

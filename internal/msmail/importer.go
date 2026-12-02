@@ -495,8 +495,10 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 				return ctx.Err()
 			}
 			var status *msgraph.StatusError
-			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && s.refusalCount(id) > 0 {
-				s.cursors[refusedPrefix+id] = strconv.Itoa(s.refusalCount(id) + 1)
+			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && !s.refusedThisRun[id] {
+				if err := s.recordRefusal(ctx, DeltaMessage{ID: id}, status); err != nil {
+					return err
+				}
 			}
 			s.log.Warn("message lookup failed, retrying on the next sync", "id", id, "error", err)
 			s.sum.Errors++
@@ -575,8 +577,12 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 			continue
 		}
 		if err != nil {
-			var status *msgraph.StatusError
-			if s.refusalCount(id) >= refusalLimit && errors.As(err, &status) && status.StatusCode == http.StatusBadRequest {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if s.refusalCount(id) >= refusalLimit {
+				s.log.Warn("set-aside message lookup failed", "id", id, "error", err)
+				s.sum.Errors++
 				continue
 			}
 			return fmt.Errorf("look up removed message: %w", err)
@@ -624,7 +630,10 @@ func (s *syncer) refusalCount(id string) int {
 
 func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *msgraph.StatusError) error {
 	n := s.refusalCount(msg.ID) + 1
-	message := fmt.Sprintf("Received %s: Graph %d %s (attempt %d of %d)", msg.ReceivedDateTime.Format(time.RFC3339), status.StatusCode, status.Reason, n, refusalLimit)
+	message := fmt.Sprintf("Graph %d %s (attempt %d of %d)", status.StatusCode, status.Reason, n, refusalLimit)
+	if !msg.ReceivedDateTime.IsZero() {
+		message = fmt.Sprintf("Received %s: %s", msg.ReceivedDateTime.Format(time.RFC3339), message)
+	}
 	if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_refused", ErrorMessage: message}); err != nil {
 		return err
 	}

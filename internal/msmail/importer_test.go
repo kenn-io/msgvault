@@ -46,11 +46,12 @@ type fakeGraph struct {
 	broken         map[string]bool   // message IDs whose MIME does not parse
 	goneOnValue    map[string]bool   // message IDs deleted just before their $value
 	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
-	valueStatus    map[string]int    // message IDs whose $value answers a given status
-	badValue       map[string]bool   // message IDs whose $value answers 400
-	attachDir      string            // attachments directory; a fresh one when empty
-	throttle       bool              // answer the next $value with 429 once
-	denied         bool              // answer move and permanentDelete with 403
+	lookupStatus   map[string]int
+	valueStatus    map[string]int  // message IDs whose $value answers a given status
+	badValue       map[string]bool // message IDs whose $value answers 400
+	attachDir      string          // attachments directory; a fresh one when empty
+	throttle       bool            // answer the next $value with 429 once
+	denied         bool            // answer move and permanentDelete with 403
 	pageSize       int
 	stopAt         int    // fail the delta page at this skip offset, when non-zero
 	stopStatus     int    // HTTP status returned by stopAt
@@ -187,6 +188,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, r)
 	case strings.HasPrefix(p, "/me/messages/"):
 		id := strings.TrimPrefix(p, "/me/messages/")
+		if status := f.lookupStatus[id]; status != 0 {
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "lookup failed", status)
+			return
+		}
 		if f.badLookup[id] {
 			http.Error(w, "bad lookup", http.StatusBadRequest)
 			return
@@ -1272,17 +1278,16 @@ func TestRefusedMetadataLookupReachesLimit(t *testing.T) {
 	require.NoError(t, err)
 	f.badLookup = map[string]bool{"bad": true}
 	var errorCount int
-	for range 4 {
+	for i := range 4 {
 		sum, err := f.sync(t, st)
 		require.NoError(t, err)
 		errorCount += sum.Errors
 		require.Len(t, sum.Refused, 1)
-		assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
-		assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+		assert.Contains(t, sum.Refused[0], fmt.Sprintf("attempt %d of 3", min(i+2, 3)))
 	}
 	assert.Equal(t, 2, errorCount)
 
-	t.Run("lookup failures without a prior refusal stay retryable", func(t *testing.T) {
+	t.Run("lookup refusals without a prior refusal reach the limit", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		f := newFakeGraph(t)
 		f.put("bad", "inbox")
@@ -1290,29 +1295,33 @@ func TestRefusedMetadataLookupReachesLimit(t *testing.T) {
 		_, err := f.sync(t, st)
 		require.NoError(t, err)
 		f.badLookup = map[string]bool{"bad": true}
-		for range 4 {
+		for i := range 4 {
 			sum, err := f.sync(t, st)
 			require.NoError(t, err)
-			assert.Equal(t, 1, sum.Errors)
-			assert.Empty(t, sum.Refused)
+			require.Len(t, sum.Refused, 1)
+			assert.Contains(t, sum.Refused[0], fmt.Sprintf("attempt %d of 3", min(i+1, 3)))
 		}
 	})
 }
 
 func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("bad", "inbox")
-	f.badValue["bad"] = true
-	for range 3 {
-		_, err := f.sync(t, st)
-		require.NoError(t, err)
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusLocked, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("bad", "inbox")
+			f.badValue["bad"] = true
+			for range 3 {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+			}
+			f.lookupStatus = map[string]int{"bad": status}
+			f.put("bad", "archive")
+			f.put("good", "archive")
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			assert.Equal(t, "Archive", state(t, st)["good"])
+			require.Len(t, sum.Refused, 1)
+		})
 	}
-	f.badLookup = map[string]bool{"bad": true}
-	f.put("bad", "archive")
-	f.put("good", "archive")
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	assert.Equal(t, "Archive", state(t, st)["good"])
-	require.Len(t, sum.Refused, 1)
 }
