@@ -1,5 +1,7 @@
 package config
 
+import "log/slog"
+
 // ReloadMailClients applies only the client fields saved by mail sign-in.
 // Other settings retain the daemon's startup values until their own activation.
 func (c *Config) ReloadMailClients() *Config {
@@ -8,6 +10,7 @@ func (c *Config) ReloadMailClients() *Config {
 	}
 	snapshot, err := ReadConfigFile(c.ConfigFilePath())
 	if err != nil {
+		slog.Warn("failed to reload mail clients", "error", err)
 		return c
 	}
 	if !snapshot.Exists {
@@ -15,11 +18,10 @@ func (c *Config) ReloadMailClients() *Config {
 	}
 	loaded, err := c.ReloadConfigFile(snapshot)
 	if err != nil {
+		slog.Warn("failed to reload mail clients", "error", err)
 		return c
 	}
 	current := *c
-	current.OAuth.ClientSecrets = loaded.OAuth.ClientSecrets
-	current.OAuth.ClientSecretsCommand = loaded.OAuth.ClientSecretsCommand
-	current.Microsoft.ClientID = loaded.Microsoft.ClientID
+	current.OAuth.ClientSecrets, current.OAuth.ClientSecretsCommand, current.Microsoft.ClientID = loaded.OAuth.ClientSecrets, loaded.OAuth.ClientSecretsCommand, loaded.Microsoft.ClientID
 	return &current
 }
