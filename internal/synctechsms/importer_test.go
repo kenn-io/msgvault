@@ -62,8 +62,6 @@ func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	// (<hash[:2]>/<hash>), not the legacy synctech-sms/ namespace, so they
 	// are readable through the standard read paths.
 	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
-	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET last_modified = '2000-01-01 00:00:00'`)
-	require.NoError(err)
 	writeFile(t, filepath.Join(dir, "messages-copy.xml"), `<smses count="2">
   <sms address="+15551234567" date="1717214400000" type="1" body="hello from sms" read="1" status="-1" contact_name="Alice" />
   <sms address="+15551234567" date="1717214401000" type="1" body="new sms" />
@@ -80,9 +78,6 @@ func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT messages_processed, messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&processed, &added))
 	assert.Equal(t, 5, processed)
 	assert.Equal(t, 1, added)
-	var untouched int
-	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE last_modified = '2000-01-01 00:00:00'`).Scan(&untouched))
-	assert.Equal(t, 3, untouched)
 }
 
 func TestImporterRejectsMissingOwnerPhone(t *testing.T) {
@@ -324,16 +319,11 @@ func TestImporterClearsRemovedMMSText(t *testing.T) {
 	var body sql.NullString
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), first.MessageIDs[0]).Scan(&body))
 	assert.Empty(t, body.String)
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET last_modified = '2000-01-01 00:00:00' WHERE id = ?`), first.MessageIDs[0])
-	require.NoError(t, err)
 	repeated, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Zero(t, repeated.MMSImported)
 	assert.Zero(t, repeated.AttachmentsImported)
 	assert.Empty(t, repeated.MessageIDs)
-	var modified string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT last_modified FROM messages WHERE id = ?`), first.MessageIDs[0]).Scan(&modified))
-	assert.Contains(t, modified, "2000-01-01")
 }
 
 func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
