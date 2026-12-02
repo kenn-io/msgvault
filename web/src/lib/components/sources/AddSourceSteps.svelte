@@ -22,7 +22,7 @@
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
   let status = $state<MailSignInStatus>();
-  let statusEmail = $state('');
+  let statusEmail = $state(''), lookupError = $state('');
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
   let sourceID = 0;
@@ -48,9 +48,10 @@
     const address = email.trim();
     const lookup = /^[^\s@]+@[^\s@]+$/.test(address) ? address : '';
     const controller = new AbortController();
-    status = undefined;
+    // The last answer stays on screen so the client field doesn't flicker per keystroke; Sign in waits for this address's answer.
+    lookupError = '';
     signInStatus(client, kind.id === 'gmail' ? 'gmail' : 'microsoft', lookup, controller.signal)
-      .then(value => { if (!controller.signal.aborted) { status = value; statusEmail = lookup; } }, e => { if (!controller.signal.aborted) error = message(e, 'Could not read sign-in settings'); });
+      .then(value => { if (!controller.signal.aborted) { status = value; statusEmail = lookup; } }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
     return () => controller.abort();
   });
   onDestroy(() => attempt.abort());
@@ -171,7 +172,7 @@
   {:else if stage === 'done'}
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
   {#if stage === 'form'}
     {#if kind.id === 'microsoft'}
       <Disclosure variant="plain" title="How do I get a client ID?">

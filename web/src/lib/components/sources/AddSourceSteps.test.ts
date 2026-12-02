@@ -252,3 +252,80 @@ it('allows an existing named Gmail account without a default client', async () =
   await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
   expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com' });
 });
+
+it('allows an existing named Microsoft account without asking for a client ID', async () => {
+  const fake = daemon();
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in' && url.searchParams.get('email') === 'reader@example.com') {
+      expect(url.searchParams.get('provider')).toBe('microsoft');
+      return Response.json({ google_client: false, microsoft_client: true, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('microsoft'), client, onOpenSettings: () => {} });
+  await screen.findByLabelText('Application (client) ID');
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await waitFor(() => expect(screen.queryByLabelText('Application (client) ID')).toBeNull());
+  const button = screen.getByRole('button', { name: 'Sign in with Microsoft' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+  expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'microsoft', email: 'reader@example.com' });
+});
+
+it('ignores a slower lookup for an address that was changed', async () => {
+  const fake = daemon();
+  let releaseOld: () => void = () => {};
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
+      const email = url.searchParams.get('email');
+      if (email === 'saved@example.com') {
+        await new Promise<void>(resolve => releaseOld = resolve);
+        return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+      }
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await screen.findByText('Google client file');
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'saved@example.com' } });
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'other@example.com' } });
+  releaseOld();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(screen.queryByText('Uses the Google client saved in msgvault.')).toBeNull();
+  expect(screen.getByText('Google client file')).toBeDefined();
+  expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('keeps Sign in off until the new address is looked up, then clears a failed lookup', async () => {
+  const fake = daemon({ googleClient: true });
+  let failing = true;
+  let release: () => void = () => {};
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
+      const email = url.searchParams.get('email');
+      if (email === 'broken@example.com' && failing) return Response.json({ title: 'Lookup failed', detail: 'Lookup failed' }, { status: 500 });
+      if (email === 'reader@example.com') await new Promise<void>(resolve => release = resolve);
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await screen.findByText('Uses the Google client saved in msgvault.');
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'broken@example.com' } });
+  await screen.findByRole('alert');
+  failing = false;
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  // The saved-client line stays put while the new address is checked, but Sign in waits for it.
+  expect(screen.getByText('Uses the Google client saved in msgvault.')).toBeDefined();
+  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  release();
+  await waitFor(() => expect(button.disabled).toBe(false));
+});
