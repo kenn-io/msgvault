@@ -25,6 +25,7 @@ func TestMboxKeyByHash(t *testing.T) {
 	}
 	a, d := strings.Repeat("a", 64), strings.Repeat("c", 64)
 	add(src.ID, "mbox-"+a+"-12")
+	add(src.ID, "mbox-"+a+"-1")
 	add(src.ID, "mbox-"+strings.Repeat("a", 63)+"c-1")
 	add(other.ID, "mbox-"+d+"-1")
 	for hash, want := range map[string]string{
