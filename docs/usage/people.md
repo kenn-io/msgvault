@@ -19,6 +19,7 @@ searchable.
 | Save someone you have never messaged | [Create a person](#create-a-person) |
 | Save an observed contact's details or notes | [Promote a profile](#promote-a-durable-person) |
 | See which conversations still need an answer | [Open loops](open-loops.md) |
+| Keep their stated communication preferences | [Standing instructions](people-instructions.md) |
 | Remember what they recently shared | [Person briefs](/docs/usage/people-briefs/) |
 | Review meeting time and recorded follow-ups | [Meeting activity](meetings.md#export-context-and-read-follow-ups) |
 | Find files you exchanged | [Person files](#find-files-related-to-a-person) |

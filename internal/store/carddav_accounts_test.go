@@ -444,6 +444,40 @@ func TestCardDAVSetBookRolesUnsubscribePreservesUserLinkedImports(t *testing.T) 
 	assert.Equal(attributeWrite.Value.ID, attributes[0].ID)
 }
 
+func TestCardDAVSetBookRolesUnsubscribePreservesOwnerInstructions(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	st, book, mappings := importCardDAVRoleTestPeople(t, "instruction")
+	mapping := mappings["instruction"]
+	require.NotNil(mapping.PersonID)
+	personID := *mapping.PersonID
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+
+	instruction := addTestInstruction(t, st, personID, "Vee")
+	afterAdd, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	assert.Equal(person.Revision, afterAdd.Revision,
+		"adding an instruction must exercise the ledger ownership guard")
+
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
+		IsSubscribed: false, IsLookupSource: true,
+	}))
+
+	_, err = st.GetPersonContext(t.Context(), personID)
+	require.NoError(err, "owner instruction must preserve its imported person")
+	gotInstruction, err := st.GetPersonInstructionContext(t.Context(), instruction.ID)
+	require.NoError(err, "owner instruction must survive CardDAV cleanup")
+	assert.Equal(instruction.Text, gotInstruction.Text)
+	assert.Equal(1, instructionEventCount(t, st, instruction.ID, "propose"),
+		"instruction history must survive CardDAV cleanup")
+
+	gotMapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
+	require.NoError(err)
+	assert.Nil(gotMapping.PersonID, "the remote mapping should be unbound while the person survives")
+}
+
 func TestCardDAVSetBookRolesUnsubscribePreservesReviewedRelationships(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

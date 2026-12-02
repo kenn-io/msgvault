@@ -448,7 +448,8 @@ import (
 // 5.31.0 adds the Kit text embedding format setting.
 // 5.32.0 accepts include:cold in lexical message search to include Cold rooms.
 // 5.33.0 adds the refresh_labels option to CLI full sync.
-const APISchemaVersion = "5.35.0"
+// 5.36.0 adds owner-only standing instruction ledger operations.
+const APISchemaVersion = "5.36.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1059,6 +1060,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		return
 	}
 	schemas := doc.Components.Schemas.Map()
+
 	// These response properties stay required in JSON, but allow empty strings.
 	for _, field := range []struct{ schema, property string }{
 		{"Attendee", "email"},
@@ -1076,6 +1078,8 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		{"MessagingRoute", "network_label"},
 		{"MessagingRoute", "provider_chat_id"},
 		{"PersonMessagingRoutesPage", "alias_reason"},
+		{"PersonInstruction", "scope_key"},
+		{"PersonInstruction", "value_text"},
 		{"ParticipantAddress", "display_value"},
 		{"ParticipantAddress", "service_slug"},
 		{"ParticipantAddress", "service_label"},
