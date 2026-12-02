@@ -1928,22 +1928,57 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case sourceScheduleAccount:
-		key := config.ScheduleKey(sourceType, account)
-		if !s.scheduler.IsScheduled(key) {
-			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
-			return
-		}
-		if err := s.scheduler.TriggerSync(key, manual); err != nil {
-			s.logger.Error("failed to trigger sync", "account", account, "error", err)
-			writeError(w, http.StatusConflict, "sync_error", err.Error())
-			return
-		}
-		s.logger.Info("sync triggered via API", "account", account)
-		writeJSON(w, http.StatusAccepted, TriggerSyncResponse{
-			Status:  "accepted",
-			Message: "Sync started for " + account,
-		})
+		s.triggerScheduledAccounts(w, account, sourceType, manual)
 	}
+}
+
+func (s *Server) scheduledAccountKeys(account, sourceType string) []string {
+	var keys []string
+	if sourceType != "" {
+		keys = append(keys, config.ScheduleKey(sourceType, account))
+	}
+	s.cfgMu.RLock()
+	for _, entry := range s.cfg.Accounts {
+		if (sourceType == "" || entry.SourceType == sourceType) && (entry.Email == account || entry.Source == account) {
+			key := config.ScheduleKey(entry.SourceType, entry.Source)
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	s.cfgMu.RUnlock()
+	if len(keys) == 0 {
+		keys = append(keys, config.ScheduleKey(sourceType, account))
+	}
+	return keys
+}
+
+func (s *Server) triggerScheduledAccounts(w http.ResponseWriter, account, sourceType string, manual bool) {
+	var errs []error
+	started := false
+	for _, key := range s.scheduledAccountKeys(account, sourceType) {
+		if !s.scheduler.IsScheduled(key) {
+			continue
+		}
+		started = true
+		if err := s.scheduler.TriggerSync(key, manual); err != nil {
+			errs = append(errs, err)
+		}
+		if sourceType != "" {
+			break
+		}
+	}
+	if !started {
+		writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
+		return
+	}
+	if err := errors.Join(errs...); err != nil {
+		s.logger.Error("failed to trigger sync", "account", account, "error", err)
+		writeError(w, http.StatusConflict, "sync_error", err.Error())
+		return
+	}
+	s.logger.Info("sync triggered via API", "account", account)
+	writeJSON(w, http.StatusAccepted, TriggerSyncResponse{Status: "accepted", Message: "Sync started for " + account})
 }
 
 // handleSchedulerStatus returns the scheduler status.

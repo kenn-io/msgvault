@@ -9722,3 +9722,34 @@ func TestCLIAccountsIncludeIMAPAuthMethod(t *testing.T) {
 	assert.Equal(t, "password", *methods["imaps://other@example.com@outlook.office365.com:993"])
 	assert.Nil(t, methods["gmail@example.com"])
 }
+
+func TestHandleTriggerSyncResolvesUntypedScheduledAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		want       []string
+		status     int
+	}{
+		{"shared label", "/api/v1/sync/shared", []string{"teams:reader@example.test", "imap:reader@example.test"}, http.StatusAccepted},
+		{"shared identifier", "/api/v1/sync/reader@example.test", []string{"teams:reader@example.test", "imap:reader@example.test"}, http.StatusAccepted},
+		{"typed identifier", "/api/v1/sync/reader@example.test?source_type=teams", []string{"teams:reader@example.test"}, http.StatusAccepted},
+		{"typed label", "/api/v1/sync/shared?source_type=teams", []string{"teams:reader@example.test"}, http.StatusAccepted},
+		{"missing", "/api/v1/sync/missing", nil, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Accounts: []config.AccountSchedule{
+				{Email: "shared", SourceType: "teams", Source: "reader@example.test", Schedule: "0 2 * * *", Enabled: true},
+				{Email: "shared", SourceType: "imap", Source: "reader@example.test", Schedule: "0 3 * * *", Enabled: true},
+			}}
+			sched := newMockScheduler()
+			sched.scheduled["teams:reader@example.test"] = true
+			sched.scheduled["imap:reader@example.test"] = true
+			var triggered []string
+			sched.triggerFn = func(key string, _ bool) error { triggered = append(triggered, key); return nil }
+			srv := NewServer(cfg, nil, sched, testLogger())
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, nil))
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			assert.Equal(t, tc.want, triggered)
+		})
+	}
+}
