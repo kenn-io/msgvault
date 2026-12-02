@@ -17,9 +17,9 @@ func TestRecentFetchRefusals(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.CompleteSync(run, ""))
 	const refusal = "request failed (400): invalid message"
-	refused := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: refusal}
+	refused := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: refusal}
 	setAside := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "set_aside", ErrorMessage: "set aside after 5 refusals: " + refusal}
-	changed := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: "forbidden (403): forbidden"}
+	changed := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "forbidden (403): forbidden"}
 	transient := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "network failure"}
 	for _, tc := range []struct {
 		name  string
@@ -63,4 +63,24 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, count)
 	})
+}
+
+func TestListSetAsideSyncItemIDs(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", "user@example.com")
+	require.NoError(t, err)
+	other, err := st.GetOrCreateSource("gmail", "other@example.com")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "incremental")
+	require.NoError(t, err)
+	for _, id := range []string{"pending", "resolved", "other-source"} {
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "fetch", Status: "error", ErrorKind: "set_aside"}))
+	}
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "resolved", Phase: "fetch", Status: "resolved", ErrorKind: "acquired"}))
+	otherRun, err := st.StartSync(other.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "other-source", Phase: "fetch", Status: "resolved", ErrorKind: "acquired"}))
+	ids, err := st.ListSetAsideSyncItemIDs(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"pending", "other-source"}, ids)
 }

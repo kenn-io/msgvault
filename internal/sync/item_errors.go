@@ -18,7 +18,6 @@ const (
 	syncItemKindBatchFetchError               = "batch_fetch_error"
 	syncItemKindFetchError                    = "fetch_error"
 	syncItemKindSetAside                      = "set_aside"
-	syncItemKindFetchRefused                  = "fetch_refused"
 	gmailFetchAttemptLimit                    = 5
 	syncItemKindGmailNotFound                 = "gmail_not_found"
 	syncItemKindMessageGone                   = "message_gone"
@@ -36,7 +35,7 @@ func AcquisitionFailureDescription(kind string) string {
 	switch kind {
 	case syncItemKindSetAside:
 		return "message set aside"
-	case syncItemKindFetchError, syncItemKindFetchRefused, syncItemKindBatchFetchError:
+	case syncItemKindFetchError, syncItemKindBatchFetchError:
 		return "message download failed"
 	case syncItemKindIngestError:
 		return "message processing failed"
@@ -55,7 +54,7 @@ func AcquisitionFailureDescription(kind string) string {
 // a usable Gmail message ID.
 func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
 	return ((item.Phase == syncItemPhaseFetch &&
-		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindFetchRefused || item.ErrorKind == syncItemKindBatchFetchError)) ||
+		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError)) ||
 		(item.Phase == syncItemPhaseIngest && (item.ErrorKind == syncItemKindIngestError || materializationFromKind(item.ErrorKind) != 0))) &&
 		item.SourceMessageID != "" && item.SourceMessageID != "(unknown)"
 }
@@ -290,7 +289,6 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 		if err != nil {
 			return fmt.Errorf("%w: count fetch refusals: %w", errAcquisitionFailureRecord, err)
 		}
-		kind = syncItemKindFetchRefused
 		if count >= gmailFetchAttemptLimit-1 {
 			kind = syncItemKindSetAside
 			s.setAsideIDs[sourceMessageID] = struct{}{}

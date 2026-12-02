@@ -1198,7 +1198,7 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID i
 		if err := rows.Scan(&previousSyncID, &status, &kind, &previous); err != nil {
 			return 0, fmt.Errorf("scan fetch refusal: %w", err)
 		}
-		if status != "error" || (kind != "fetch_refused" && kind != "set_aside") || (previous != message && previous != fmt.Sprintf("set aside after %d refusals: %s", limit+1, message)) {
+		if status != "error" || (kind != "fetch_error" && kind != "set_aside") || (previous != message && previous != fmt.Sprintf("set aside after %d refusals: %s", limit+1, message)) {
 			break
 		}
 		if previousSyncID == predecessorID {
@@ -1214,7 +1214,11 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID i
 
 // ListSetAsideSyncItemIDs returns messages whose latest acquisition was set aside.
 func (s *Store) ListSetAsideSyncItemIDs(ctx context.Context, sourceID int64) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_message_id FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status = 'error' AND error_kind = 'set_aside'`, sourceID, 0)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.source_message_id FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+ WHERE r.source_id = ? AND i.status = 'error' AND i.error_kind = 'set_aside' AND NOT EXISTS (
+ SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id
+ WHERE lr.source_id = r.source_id AND later.source_message_id = i.source_message_id
+ AND later.id > i.id AND later.phase IN ('fetch', 'ingest'))`, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("list set-aside messages: %w", err)
 	}

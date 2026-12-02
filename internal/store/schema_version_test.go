@@ -123,6 +123,27 @@ func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestSchemaVersionSyncItemIndexes(t *testing.T) {
+	f := storetest.New(t)
+	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_sync_items_message', 'idx_sync_items_set_aside')`
+	if f.Store.IsPostgreSQL() {
+		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_sync_items_message', 'idx_sync_items_set_aside')`
+	}
+	var count int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
+	assert.Equal(t, 2, count)
+	_, err := f.Store.DB().ExecContext(t.Context(), `DROP INDEX idx_sync_items_message`)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `DROP INDEX idx_sync_items_set_aside`)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value = '57' WHERE key = 'schema_version'`)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.InitSchemaContext(t.Context()))
+	require.NoError(t, f.Store.ValidateSchemaContext(t.Context()))
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
+	assert.Equal(t, 2, count)
+}
+
 func TestSchemaVersionMeetingDecisionsPreviousUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -434,6 +455,7 @@ var (
 		55: "b083b22e40f0df982448a724e273fbe00051560d023afb80d0f928fce1d86a03",
 		56: "0cdb5a3252457cad8382cf6012f01a6ba5dd25b912dcf06d2322d64d6060033d",
 		57: "c04e56628dbe6bbf7358c9127091464444d8451f02b47c741d0e2f37f7c50e6c",
+		59: "91736ba668ba1a50273b00afc6da8b35cfe3335fac958b97529d8f9861a8dc8d",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -488,6 +510,7 @@ var (
 		55: "92dba0105ebf19b1405cf6398edbe46dbbd755de89a9d877e96610e4d0a9c9e2",
 		56: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
 		57: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
+		59: "bb7477dcbf93183f27e14789db5309e1e0a81a28b4fd5cfaf1345a8e8113129f",
 	}
 )
 

@@ -46,7 +46,7 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 			if i == 5 {
 				assert.Equal(t, "set_aside", items[0].ErrorKind)
 			} else {
-				assert.Equal(t, "fetch_refused", items[0].ErrorKind)
+				assert.Equal(t, "fetch_error", items[0].ErrorKind)
 			}
 		} else {
 			assert.Zero(t, summary.Errors)
@@ -66,10 +66,6 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	assert.Equal(t, "set_aside", items[0].ErrorKind)
 }
 
-func TestAcquisitionFailureDescriptions(t *testing.T) {
-	assert.Equal(t, "message download failed", AcquisitionFailureDescription("fetch_refused"))
-}
-
 func TestRefusalCountUsesRunSource(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	syncer := New(gmail.NewMockAPI(), st, nil)
@@ -85,13 +81,13 @@ func TestRefusalCountUsesRunSource(t *testing.T) {
 	syncer.setAsideSummary = map[string]string{}
 	refusal := fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
 	for range 4 {
-		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: refusal.Error()}))
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: refusal.Error()}))
 	}
 	require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
 	items, err := st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	assert.Equal(t, syncItemKindFetchRefused, items[0].ErrorKind)
+	assert.Equal(t, syncItemKindFetchError, items[0].ErrorKind)
 	for range 4 {
 		require.NoError(t, st.CompleteSync(run, ""))
 		run, err = st.StartSync(source.ID, "incremental")
@@ -161,7 +157,7 @@ func TestRepeatedRefusalsInOneSyncCountOnce(t *testing.T) {
 	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	assert.Equal(t, "fetch_refused", items[0].ErrorKind)
+	assert.Equal(t, "fetch_error", items[0].ErrorKind)
 }
 
 func TestRecoveryCountsAsOneSync(t *testing.T) {
@@ -181,7 +177,7 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	assert.Equal(t, "fetch_refused", items[0].ErrorKind)
+	assert.Equal(t, "fetch_error", items[0].ErrorKind)
 }
 
 func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {
