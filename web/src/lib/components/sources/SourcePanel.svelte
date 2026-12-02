@@ -115,25 +115,31 @@
         <ul class="runs">
           {#each runs as run (run.id)}
             {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span></li>
+            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span>
+              {#if run.id === latest?.id && run.item_errors?.length}
+                {@const itemErrors = run.item_errors}
+                <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
+              {/if}
+            </li>
           {/each}
         </ul>
-        {#if latest?.item_errors?.length}
-          {@const itemErrors = latest.item_errors}
-          <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}<li>{item.error_message}</li>{/each}</ul></Disclosure>
-        {/if}
       </section>
     {/if}
   </div>
 </SidePanel>
 
 <style>
+  .panel :global(.item-errors) {
+    flex-basis: 100%;
+  }
+
   .panel :global(.item-errors .kit-disclosure__summary) {
     cursor: pointer;
   }
 
   .panel :global(.item-errors ul) {
     display: grid;
+    list-style: disc;
     gap: var(--space-1);
     margin: var(--space-2) 0 0;
     padding-left: var(--space-4);
@@ -194,7 +200,7 @@
     padding: 0;
     list-style: none;
   }
-  .runs li {
+  .runs > li {
     display: flex;
     flex-wrap: wrap;
     align-items: center;

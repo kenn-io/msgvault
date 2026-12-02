@@ -276,6 +276,27 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('Malformed MIME header')).toBeDefined();
   });
 
+  it('shows failed items inside the latest run row, not after an older successful run', async () => {
+    const latest = run('completed', 10, {
+      errors_count: 1,
+      item_errors: [{
+        source_message_id: 'm-1', phase: 'ingest', error_kind: 'mime_error',
+        error_message: 'Malformed MIME header', created_at: '2026-07-19T10:01:00Z'
+      }]
+    });
+    const previous = run('completed', 4, { id: 8, started_at: '2026-07-18T08:00:00Z', completed_at: '2026-07-18T08:15:00Z' });
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({ latest_sync: latest, last_successful_sync: previous })] }));
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const runs = within(screen.getByRole('region', { name: 'Runs' }));
+    const latestRow = runs.getByText('10 processed · 10 added · 1 error').closest('li')!;
+    const previousRow = runs.getByText('4 processed · 4 added').closest('li')!;
+    expect(within(latestRow).getByText('1 item failed')).toBeDefined();
+    expect(within(latestRow).getByText('Malformed MIME header')).toBeDefined();
+    expect(within(previousRow).queryByText('1 item failed')).toBeNull();
+  });
+
   it('shows the last successful sync with a readable full date in its tooltip', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
       last_successful_sync: run('completed', 4, { completed_at: '2026-07-18T08:15:00Z' })
