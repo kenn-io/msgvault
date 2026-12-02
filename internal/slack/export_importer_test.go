@@ -112,7 +112,7 @@ func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
 				input = zipSlackdumpFixtureReverseOrder(t, root)
 			}
 			st := testutil.NewTestStore(t)
-			for attempt := 0; attempt < 2; attempt++ {
+			for range 2 {
 				summary, err := ImportSlackdump(t.Context(), st, input, SlackdumpImportOptions{Me: "alice@example.com"})
 				require.NoError(t, err)
 				assert.Equal(t, 5, summary.ConversationsProcessed)
