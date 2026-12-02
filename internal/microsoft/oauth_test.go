@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,19 +23,20 @@ import (
 )
 
 func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	require.NoError(t, listener.Close())
-	redirect := "http://" + address + "/callback/microsoft"
+	redirect := "http://127.0.0.1:0/callback/microsoft"
 	wantErr := errors.New("stop after presenting URL")
+	called := false
 	m := NewManager("client", "", redirect, t.TempDir(), nil).WithAuthURLHandler(func(_ context.Context, rawURL string) error {
+		called = true
 		parsed, parseErr := url.Parse(rawURL)
 		require.NoError(t, parseErr)
 		assert.Equal(t, redirect, parsed.Query().Get("redirect_uri"))
 		return wantErr
 	})
-	_, _, err = m.browserFlow(t.Context(), "person@example.com", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, _, err := m.browserFlow(ctx, "person@example.com", nil)
+	assert.True(t, called)
 	assert.ErrorIs(t, err, wantErr)
 }
 
