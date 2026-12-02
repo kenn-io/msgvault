@@ -1524,9 +1524,10 @@ it.each([
     expect(controller.degraded).not.toBeNull();
     await controller.buildPeopleList();
     expect(controller.listError).toBe('The operation did not complete.');
-    expect(controller.degraded).toBeNull();
+    expect(controller.degraded?.readiness).toBe('absent');
     fetchFn.mockClear();
     await controller.buildPeopleList();
+    expect(controller.degraded).toBeNull();
     expect(controller.detail).toMatchObject(detail);
     expect(controller.activityRevision).toBe(1);
     expect(controller.listRows).toHaveLength(2);
