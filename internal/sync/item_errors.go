@@ -34,8 +34,10 @@ const (
 // AcquisitionFailureDescription describes an acquisition error kind for users.
 func AcquisitionFailureDescription(kind string) string {
 	switch kind {
-	case syncItemKindFetchError, syncItemKindBatchFetchError:
+	case syncItemKindFetchError, syncItemKindFetchRefused, syncItemKindBatchFetchError:
 		return "message download failed"
+	case syncItemKindSetAside:
+		return "message set aside"
 	case syncItemKindIngestError:
 		return "message processing failed"
 	case syncItemKindAttachmentError:
@@ -280,13 +282,14 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 		return nil
 	}
 	if phase == syncItemPhaseFetch && kind == syncItemKindFetchError && gmail.IsRefusal(acquisitionErr) {
-		count, err := s.store.RecentFetchRefusals(ctx, s.acquisitionSourceID, sourceMessageID, gmailFetchAttemptLimit-1)
+		count, err := s.store.RecentFetchRefusals(ctx, s.acquisitionSourceID, sourceMessageID, acquisitionErr.Error(), gmailFetchAttemptLimit-1)
 		if err != nil {
 			return fmt.Errorf("%w: count fetch refusals: %w", errAcquisitionFailureRecord, err)
 		}
 		kind = syncItemKindFetchRefused
 		if count >= gmailFetchAttemptLimit-1 {
 			kind = syncItemKindSetAside
+			s.setAsideIDs[sourceMessageID] = struct{}{}
 			acquisitionErr = fmt.Errorf("set aside after %d refusals: %w", gmailFetchAttemptLimit, acquisitionErr)
 		}
 	}

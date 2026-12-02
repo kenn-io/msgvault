@@ -1182,8 +1182,8 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 }
 
 // RecentFetchRefusals counts consecutive refusal outcomes for a message.
-func (s *Store) RecentFetchRefusals(ctx context.Context, sourceID int64, messageID string, limit int) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.status, i.error_kind FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+func (s *Store) RecentFetchRefusals(ctx context.Context, sourceID int64, messageID, message string, limit int) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.status, i.error_kind, i.error_message FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
  WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase IN ('fetch', 'ingest') ORDER BY i.id DESC LIMIT ?`, sourceID, messageID, limit)
 	if err != nil {
 		return 0, fmt.Errorf("list recent fetch refusals: %w", err)
@@ -1191,11 +1191,11 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, sourceID int64, message
 	defer func() { _ = rows.Close() }()
 	count := 0
 	for rows.Next() {
-		var status, kind string
-		if err := rows.Scan(&status, &kind); err != nil {
+		var status, kind, previous string
+		if err := rows.Scan(&status, &kind, &previous); err != nil {
 			return 0, fmt.Errorf("scan fetch refusal: %w", err)
 		}
-		if status != "error" || (kind != "fetch_refused" && kind != "set_aside") {
+		if status != "error" || (kind != "fetch_refused" && kind != "set_aside") || (previous != message && previous != fmt.Sprintf("set aside after %d refusals: %s", limit+1, message)) {
 			break
 		}
 		count++

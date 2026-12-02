@@ -647,13 +647,15 @@ func classifyDraftWrite(err error) error {
 // IsRefusal reports a message-specific client error that is unlikely to clear on retry.
 func IsRefusal(err error) bool {
 	status, ok := errors.AsType[*StatusError](err)
-	if !ok || status.StatusCode < 400 || status.StatusCode >= 500 || status.StatusCode == http.StatusUnauthorized || status.StatusCode == http.StatusRequestTimeout || status.StatusCode == http.StatusTooManyRequests || IsInsufficientScopeError(err.Error()) {
+	if !ok {
 		return false
 	}
-	message := strings.ToLower(err.Error())
-	return !strings.Contains(message, "dailylimitexceeded") &&
-		!strings.Contains(message, "ratelimitexceeded") &&
-		!strings.Contains(message, "quotaexceeded")
+	if status.StatusCode == http.StatusBadRequest || status.StatusCode == http.StatusGone {
+		return true
+	}
+	message := err.Error()
+	start := strings.IndexByte(message, '{')
+	return status.StatusCode == http.StatusForbidden && start >= 0 && strings.SplitN(gmailErrorDetail(nil, []byte(message[start:])), ";", 2)[0] == "forbidden"
 }
 
 // IsInsufficientScopeError reports the provider messages Gmail uses when an

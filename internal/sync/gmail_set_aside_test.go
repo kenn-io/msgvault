@@ -73,6 +73,47 @@ func TestGmailRefusalTemporaryFailuresKeepRetrying(t *testing.T) {
 	assert.Len(t, env.Mock.GetMessageCalls, 7)
 }
 
+func TestGmailChangingRefusalsKeepRetrying(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.SetHistory(1001, historyAdded("message"))
+	for i := range 6 {
+		env.Mock.GetMessageError["message"] = fmt.Errorf("refusal %d: %w", i%2, &gmail.StatusError{StatusCode: 400})
+		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
+		env.SetHistory(1001)
+	}
+	assert.Len(t, env.Mock.GetMessageCalls, 6)
+}
+
+func TestGmailAccountRestrictionRecovers(t *testing.T) {
+	env := newTestEnv(t)
+	env.Mock.AddMessage("message", testMIME(), []string{"INBOX"})
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["message"] = fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"domainPolicy"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.SetHistory(1001, historyAdded("message"))
+	for range 5 {
+		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
+		env.SetHistory(1001)
+	}
+	delete(env.Mock.GetMessageError, "message")
+	summary := runIncrementalSync(t, env)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+	assert.Len(t, env.Mock.GetMessageCalls, 6)
+}
+
+func TestSetAsideAddedHistory(t *testing.T) {
+	env := newTestEnv(t)
+	seedSetAside(t, env, "refused")
+	env.SetHistory(1002, historyAdded("refused"))
+	assert.Zero(t, runIncrementalSync(t, env).Errors)
+	assert.Len(t, env.Mock.GetMessageCalls, 5)
+}
+
+func TestAcquisitionFailureDescriptions(t *testing.T) {
+	assert.Equal(t, "message set aside", AcquisitionFailureDescription("set_aside"))
+	assert.Equal(t, "message download failed", AcquisitionFailureDescription("fetch_refused"))
+}
+
 func TestSetAsideFullSyncRetry(t *testing.T) {
 	for _, restores := range []bool{true, false} {
 		t.Run(fmt.Sprintf("restored=%t", restores), func(t *testing.T) {
