@@ -1236,10 +1236,16 @@ func (s *Store) HasDirectoryImportContext(ctx context.Context, sourceID int64) (
 }
 
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
-func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []SyncRunItem, error) {
+func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, directoryOnly bool) (int64, []SyncRunItem, error) {
+	runFilter := ""
+	latestFilter := " AND phase NOT IN ('fetch', 'ingest')"
+	if directoryOnly {
+		runFilter = " AND r.sync_type IN ('import-eml', 'import-maildir')"
+		latestFilter = " AND (phase NOT IN ('fetch', 'ingest') OR sync_run_id IN (SELECT id FROM sync_runs WHERE sync_type NOT IN ('import-eml', 'import-maildir')))"
+	}
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
-		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, "")+`)
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, runFilter)+`)
 		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
 			'gmail_not_found', 'message_gone', 'excluded_gmail_label',
 			'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error',
@@ -1247,7 +1253,7 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		UNION ALL
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
-		AND phase NOT IN ('fetch', 'ingest') AND status = 'error'
+		`+latestFilter+` AND status = 'error'
 	), page AS (SELECT * FROM unresolved WHERE (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?)
 	SELECT COALESCE(page.id, 0), COALESCE(page.sync_run_id, 0), COALESCE(page.source_message_id, ''),
 	       COALESCE(page.phase, ''), COALESCE(page.status, ''), COALESCE(page.error_kind, ''),

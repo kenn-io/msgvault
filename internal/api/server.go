@@ -196,7 +196,7 @@ var _ ArchiveIdentifier = (*store.Store)(nil)
 // source status endpoint.
 type SourceStatusStore interface {
 	GetSourceByIDContext(ctx context.Context, id int64) (*store.Source, error)
-	ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []store.SyncRunItem, error)
+	ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, directoryOnly bool) (int64, []store.SyncRunItem, error)
 	HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error)
 	ListSources(sourceType string) ([]*store.Source, error)
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)

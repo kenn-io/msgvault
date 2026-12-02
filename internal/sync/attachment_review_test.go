@@ -307,7 +307,7 @@ func TestAttachmentReviewGCRetiresOnlyPurgedDebt(t *testing.T) {
 	require.NoError(err)
 	require.Len(debt, 1)
 	assert.Equal("retained", debt[0].SourceMessageID)
-	total, items, err := e.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
+	total, items, err := e.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100, false)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
 	require.Len(items, 1)

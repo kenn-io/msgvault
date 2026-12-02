@@ -133,7 +133,7 @@ func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: old, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "acquired", ErrorMessage: "acquired"}))
 	require.NoError(t, st.CompleteSync(run, "done"))
-	total, visible, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100)
+	total, visible, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
 	assert.Len(t, visible, 2)
