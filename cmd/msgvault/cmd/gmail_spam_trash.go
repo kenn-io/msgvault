@@ -11,10 +11,8 @@ import (
 )
 
 func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store, src *store.Source) (bool, error) {
-	for _, account := range slices.Backward(cfg.Accounts) {
-		if account.SourceType == sourceTypeGmail && account.Source == src.Identifier {
-			return account.GmailSkipSpamTrash, nil
-		}
+	if skip, ok := specificGmailRule(cfg.Accounts, src.Identifier); ok {
+		return skip, nil
 	}
 	skip := false
 	for _, account := range slices.Backward(cfg.Accounts) {
@@ -33,4 +31,13 @@ func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store
 		}
 	}
 	return skip, nil
+}
+
+func specificGmailRule(accounts []config.AccountSchedule, identifier string) (bool, bool) {
+	for _, account := range slices.Backward(accounts) {
+		if account.SourceType == sourceTypeGmail && account.Source == identifier {
+			return account.GmailSkipSpamTrash, true
+		}
+	}
+	return false, false
 }

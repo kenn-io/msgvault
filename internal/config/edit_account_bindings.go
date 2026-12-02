@@ -104,8 +104,8 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 }
 
 func preserveGmailRule(entry map[string]any, account AccountSchedule) {
-	if account.GmailSkipSpamTrash {
-		entry["gmail_skip_spam_trash"] = true
+	if account.SourceType == "gmail" {
+		entry["gmail_skip_spam_trash"] = account.GmailSkipSpamTrash
 	}
 }
 
@@ -118,8 +118,8 @@ func bindAccountBlock(block []tomlLine, account AccountSchedule) ([]tomlLine, er
 			return nil, err
 		}
 	}
-	if account.GmailSkipSpamTrash {
-		return editProviderBlockAssignment(block, "gmail_skip_spam_trash", true)
+	if account.SourceType == "gmail" {
+		return editProviderBlockAssignment(block, "gmail_skip_spam_trash", account.GmailSkipSpamTrash)
 	}
 	return block, nil
 }

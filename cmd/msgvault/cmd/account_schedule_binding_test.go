@@ -154,6 +154,36 @@ func TestBindAccountSchedulesPreservesInlineGmailRule(t *testing.T) {
 	assert.True(t, skip)
 }
 
+func TestBindAccountSchedulesPrefersSpecificGmailRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		want        bool
+	}{
+		{"table false", "[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = false\n\n[[accounts]]\nemail = \"reader@example.test\"\ngmail_skip_spam_trash = true\n", false},
+		{"inline false", "accounts = [{email = \"reader@example.test\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = false}, {email = \"reader@example.test\", gmail_skip_spam_trash = true}]\n", false},
+		{"inline true", "accounts = [{email = \"reader@example.test\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = true}, {email = \"reader@example.test\", gmail_skip_spam_trash = false}]\n", true},
+		{"last specific true", "[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = false\n\n[[accounts]]\nemail = \"reader@example.test\"\ngmail_skip_spam_trash = false\n\n[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+			src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+			require.NoError(t, err)
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.input), 0600))
+			cfg, err := config.Load(path, "")
+			require.NoError(t, err)
+			require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+			saved, err := config.Load(path, "")
+			require.NoError(t, err)
+			for _, current := range []*config.Config{cfg, saved} {
+				skip, err := gmailSkipsSpamTrash(t.Context(), current, st, src)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, skip)
+			}
+		})
+	}
+}
+
 func TestBindRetiredScheduleByDisplayName(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	retired, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "old@example.test")

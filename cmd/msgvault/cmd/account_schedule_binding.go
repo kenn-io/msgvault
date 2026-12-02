@@ -134,6 +134,9 @@ func boundAccounts(original []config.AccountSchedule, bindings [][]config.Accoun
 			if bound.SourceType == sourceTypeGmail {
 				seen[bound.Source] = seen[bound.Source] || bound.GmailSkipSpamTrash
 				bound.GmailSkipSpamTrash = seen[bound.Source]
+				if skip, ok := specificGmailRule(original, bound.Source); ok {
+					bound.GmailSkipSpamTrash = skip
+				}
 			}
 			accounts = append(accounts, *bound)
 		}
