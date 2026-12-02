@@ -138,9 +138,11 @@ it('keeps sync failures visible while the archive upgrade is pending', async () 
   try {
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(true);
+    expect(store.health).toBe('failed');
     sourceFails = true;
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(true);
+    expect(store.health).toBe('failed');
     sourceFails = false;
     upgrade = '';
     await store.refresh();

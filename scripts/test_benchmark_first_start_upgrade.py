@@ -37,6 +37,11 @@ class UpgradeHeaderTest(unittest.TestCase):
                     benchmark.check_freshness(results, path == "/pending")
                     with self.assertRaises(RuntimeError):
                         benchmark.check_freshness(results, path != "/pending")
+            _, response = benchmark.request(url, "/failed")
+            results = {name: response for name in ("explore", "list", "email", "chat")}
+            for pending in (True, False):
+                with self.subTest(pending=pending), self.assertRaises(RuntimeError):
+                    benchmark.check_freshness(results, pending)
         finally:
             server.shutdown()
             thread.join()
