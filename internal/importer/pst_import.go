@@ -150,6 +150,7 @@ func importPstWithBatchSize(
 	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
 		cpFile = resolved
 	}
+	folderArchiveID := pstFolderArchiveID(cpFile)
 
 	// Per-archive fingerprint namespaces source_message_id so importing
 	// multiple PST files into the same source can't collide on EntryIDs
@@ -279,7 +280,7 @@ func importPstWithBatchSize(
 	heldAttachments := make(map[string][]store.SyncRunItem)
 	for _, item := range unresolvedItems {
 		unresolved[item.SourceMessageID] = true
-		if strings.HasPrefix(item.SourceMessageID, "pst-"+archiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-"+archiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-messages-"+archiveID+"-") {
+		if strings.HasPrefix(item.SourceMessageID, "pst-"+archiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-"+folderArchiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-messages-"+folderArchiveID+"-") {
 			archiveUnresolved = true
 		}
 		if messageID, _, ok := strings.Cut(item.SourceMessageID, "#"); ok {
@@ -353,7 +354,7 @@ func importPstWithBatchSize(
 		}
 		return nil
 	}, func(entry pstreader.FolderEntry, err error) {
-		folderID := "pst-folder-" + archiveID + "-" + entry.Path
+		folderID := "pst-folder-" + folderArchiveID + "-" + entry.Path
 		if err == nil {
 			readSubfolders = append(readSubfolders, folderID)
 			return
@@ -496,7 +497,7 @@ func importPstWithBatchSize(
 								}
 							}
 							for _, n := range p.Notes {
-								if n.kind != "pst_attachments_unreadable" && !takePstAttachment(counts, n.filename) && !unresolved[n.key] {
+								if !unresolved[n.key] && (n.kind == "pst_attachments_unreadable" || !takePstAttachment(counts, n.filename)) {
 									_ = recordItem(n.key, n.kind, n.text)
 								}
 							}
@@ -651,12 +652,12 @@ func importPstWithBatchSize(
 				continue
 			}
 			failedFolders[entry.Path] = true
-			_ = recordItem("pst-folder-messages-"+archiveID+"-"+entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", entry.Path, err))
+			_ = recordItem("pst-folder-messages-"+folderArchiveID+"-"+entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", entry.Path, err))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)
 			continue
 		}
 
-		folderCounted := false
+		summary.FoldersImported++
 
 		for msgIter.Next() {
 			if ctx.Err() != nil {
@@ -678,7 +679,7 @@ func importPstWithBatchSize(
 			// Revisit messages in recovered folders and messages with unresolved items.
 			recoveredFolder := false
 			for path := fr.Entry.Path; path != ""; {
-				if unresolved["pst-folder-"+archiveID+"-"+path] || unresolved["pst-folder-messages-"+archiveID+"-"+path] {
+				if unresolved["pst-folder-"+folderArchiveID+"-"+path] || unresolved["pst-folder-messages-"+folderArchiveID+"-"+path] {
 					recoveredFolder = true
 					break
 				}
@@ -690,10 +691,6 @@ func importPstWithBatchSize(
 			}
 			if summary.WasResumed && (fi < resume.FolderIndex || (fi == resume.FolderIndex && currentMsgIdx <= resume.MsgIndex)) && !unresolved[sourceMsgID] && len(heldAttachments[sourceMsgID]) == 0 && !recoveredFolder {
 				continue
-			}
-			if !folderCounted {
-				summary.FoldersImported++
-				folderCounted = true
 			}
 			attachments, omitted, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
 			var notes []note
@@ -774,7 +771,7 @@ func importPstWithBatchSize(
 
 		if err := msgIter.Err(); err != nil {
 			failedFolders[fr.Entry.Path] = true
-			_ = recordItem("pst-folder-messages-"+archiveID+"-"+fr.Entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", fr.Entry.Path, err))
+			_ = recordItem("pst-folder-messages-"+folderArchiveID+"-"+fr.Entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", fr.Entry.Path, err))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		} else {
 			readFolders = append(readFolders, fr.Entry.Path)
@@ -794,7 +791,7 @@ func importPstWithBatchSize(
 			}
 		}
 		for _, path := range readFolders {
-			if !failedFolders[path] && resolve("pst-folder-messages-"+archiveID+"-"+path) != nil {
+			if !failedFolders[path] && resolve("pst-folder-messages-"+folderArchiveID+"-"+path) != nil {
 				break
 			}
 		}
@@ -846,6 +843,12 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 		return fmt.Errorf("reconcile PST email threads: %w", err)
 	}
 	return nil
+}
+
+// pstFolderArchiveID keeps folder warnings tied to a path as the PST changes.
+func pstFolderArchiveID(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:6])
 }
 
 // pstArchiveFingerprint returns a short stable identifier for a PST file,
