@@ -99,6 +99,16 @@ func (s *Syncer) incrementalWithRecovery(
 	summary.SyncRunID = syncID
 
 	s.setAcquisitionReplay(syncID, pendingReplayIDs)
+	for id, message := range s.setAsideIDs {
+		if err := s.writeSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindSetAside, errors.New(message)); err != nil {
+			s.failStoppedSync(syncID, err)
+			return nil, fmt.Errorf("retain set-aside message: %w", err)
+		}
+	}
+	pendingReplayIDs = slices.DeleteFunc(pendingReplayIDs, func(id string) bool {
+		_, setAside := s.setAsideIDs[id]
+		return setAside
+	})
 
 	// Defer failure handling — recover from panics and return as error
 	defer func() {
@@ -250,10 +260,10 @@ func (s *Syncer) incrementalWithRecovery(
 
 			for _, record := range historyResp.History {
 				for _, msg := range record.MessagesAdded {
-					if _, exists := existingMap[msg.Message.ID]; !exists {
-						newMsgThreads[msg.Message.ID] = msg.Message.ThreadID
-					} else {
+					if _, exists := existingMap[msg.Message.ID]; exists {
 						identityDiscoverySet[msg.Message.ID] = struct{}{}
+					} else if _, setAside := s.setAsideIDs[msg.Message.ID]; !setAside {
+						newMsgThreads[msg.Message.ID] = msg.Message.ThreadID
 					}
 				}
 				for _, msg := range record.MessagesDeleted {
@@ -266,7 +276,7 @@ func (s *Syncer) incrementalWithRecovery(
 					}
 					// Removing Spam or Trash can make a previously skipped
 					// message eligible. Its current labels decide at fetch time.
-					if s.opts.GmailSkipSpamTrash && !exists && hasGmailSpamOrTrash(item.LabelIDs) {
+					if _, setAside := s.setAsideIDs[item.Message.ID]; s.opts.GmailSkipSpamTrash && !exists && !setAside && hasGmailSpamOrTrash(item.LabelIDs) {
 						newMsgThreads[item.Message.ID] = item.Message.ThreadID
 					}
 				}
@@ -358,6 +368,15 @@ func (s *Syncer) incrementalWithRecovery(
 					checkpoint.ErrorsCount += int64(len(deletedIDs))
 					s.failStoppedSync(syncID, err)
 					return nil, fmt.Errorf("save deleted-message state: %w", err)
+				}
+				for _, id := range deletedIDs {
+					if _, setAside := s.setAsideIDs[id]; setAside {
+						if err := s.settleAcquisition(id); err != nil {
+							s.failStoppedSync(syncID, err)
+							return nil, fmt.Errorf("resolve deleted set-aside message: %w", err)
+						}
+						delete(s.setAsideIDs, id)
+					}
 				}
 			}
 
@@ -529,9 +548,11 @@ func (s *Syncer) replayAcquisitionFailures(
 					summary.MessagesSkipped++
 					continue
 				}
-				errMsg := syncItemErrorMessage(result.Err, errRawBatchMissing.Error())
-				err := errors.New(errMsg)
-				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, err); recErr != nil {
+				fetchErr := result.Err
+				if fetchErr == nil {
+					fetchErr = errRawBatchMissing
+				}
+				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, fetchErr); recErr != nil {
 					return nil, recErr
 				}
 				checkpoint.ErrorsCount++
@@ -629,6 +650,9 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 	if !exists {
 		// Message doesn't exist locally - if adding labels, we should fetch it
 		if isAdd {
+			if _, setAside := s.setAsideIDs[messageID]; setAside {
+				return false, false, nil
+			}
 			checkpoint.MessagesProcessed++
 			raw, err := s.client.GetMessageRaw(ctx, messageID)
 			if err != nil {
