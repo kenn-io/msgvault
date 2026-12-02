@@ -142,7 +142,7 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 	if id != 0 {
 		summary.MessageIDs = append(summary.MessageIDs, id)
 	}
-	if id != 0 && change != recordUnchanged {
+	if id != 0 && change == recordNew {
 		switch record.Kind {
 		case RecordSMS:
 			summary.SMSImported++
@@ -163,7 +163,6 @@ type recordChange uint8
 const (
 	recordUnchanged recordChange = iota
 	recordNew
-	recordChanged
 )
 
 func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int64, recordChange, error) {
@@ -200,10 +199,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int6
 		return 0, recordUnchanged, err
 	}
 	expected.ConversationID = convID
-	id, rawSaved, err := i.upsertTextMessage(ctx, expected, recipientIDs, sms)
-	if change == recordChanged && !rawSaved {
-		change = recordUnchanged
-	}
+	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, sms)
 	return id, change, err
 }
 
@@ -239,10 +235,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 		}
 	}
 	expected.ConversationID = convID
-	id, rawSaved, err := i.upsertTextMessage(ctx, expected, recipientIDs, mms)
-	if change == recordChanged && !rawSaved {
-		change = recordUnchanged
-	}
+	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, mms)
 	if err != nil {
 		return id, 0, change, err
 	}
@@ -291,10 +284,7 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return 0, recordUnchanged, err
 	}
 	expected.ConversationID = convID
-	id, rawSaved, err := i.upsertTextMessage(ctx, expected, recipientIDs, call)
-	if change == recordChanged && !rawSaved {
-		change = recordUnchanged
-	}
+	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, call)
 	if err != nil {
 		return id, change, err
 	}
@@ -304,35 +294,35 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 	return id, change, nil
 }
 
-func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, recipientIDs []int64, raw any) (int64, bool, error) {
+func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, recipientIDs []int64, raw any) (int64, error) {
 	id, err := i.store.UpsertMessageContext(ctx, msg)
 	if err != nil {
-		return 0, false, fmt.Errorf("upsert message: %w", err)
+		return 0, fmt.Errorf("upsert message: %w", err)
 	}
 	// The message row has committed, so later failures still return its ID:
 	// the caller must refresh conversation statistics for it.
 	if err := i.store.UpsertMessageBodyContext(ctx, id, msg.Snippet, sql.NullString{}); err != nil {
-		return id, false, fmt.Errorf("upsert body: %w", err)
+		return id, fmt.Errorf("upsert body: %w", err)
 	}
 	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
 	if err != nil {
-		return id, false, fmt.Errorf("marshal raw record: %w", err)
+		return id, fmt.Errorf("marshal raw record: %w", err)
 	}
 	if err := i.store.UpsertMessageRawWithFormatContext(ctx, id, rawJSON, RawFormat); err != nil {
-		return id, false, fmt.Errorf("upsert raw record: %w", err)
+		return id, fmt.Errorf("upsert raw record: %w", err)
 	}
 	if err := i.store.ReplaceMessageRecipientsContext(ctx, id, "from", []int64{msg.SenderID.Int64}, []string{""}); err != nil {
-		return id, true, fmt.Errorf("replace from recipient: %w", err)
+		return id, fmt.Errorf("replace from recipient: %w", err)
 	}
 	if err := i.store.ReplaceMessageRecipientsContext(ctx, id, "to", recipientIDs, blankNames(len(recipientIDs))); err != nil {
-		return id, true, fmt.Errorf("replace to recipient: %w", err)
+		return id, fmt.Errorf("replace to recipient: %w", err)
 	}
 	// The message is saved; index it even when a stop request arrives now,
 	// or it stays out of search until a reimport.
 	if err := i.store.UpsertFTSContext(context.WithoutCancel(ctx), id, msg.Subject.String, msg.Snippet.String, "", "", ""); err != nil {
 		slog.Warn("failed to update Synctech message FTS index", "message_id", id, "message_type", msg.MessageType, "error", err)
 	}
-	return id, true, nil
+	return id, nil
 }
 
 func textMessage(sourceID, convID int64, sourceMessageID, messageType string, senderID int64, fromMe, sent bool, sentAt time.Time, body, subject string, attachmentCount int) *store.Message {
@@ -373,8 +363,6 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 	change := recordUnchanged
 	if stored.ID == 0 {
 		change = recordNew
-	} else if stored.Raw != nil && !bytes.Equal(stored.Raw, rawJSON) {
-		change = recordChanged
 	}
 	if !stored.Matches(expected, rawJSON) || stored.HasAttachments != expected.HasAttachments {
 		return false, change, nil

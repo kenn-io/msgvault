@@ -284,7 +284,29 @@ func assertMMSHasAttachmentMetadata(t *testing.T, st *store.Store, wantCount int
 	require.Equal(t, wantCount, count, "mms metadata: has_attachments=%v count=%d, want true/%d", hasAttachments, count, wantCount)
 }
 
-func TestImporterCountsChangedMMS(t *testing.T) {
+func TestImporterReadStatusDoesNotCountAsNew(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	write := func(read, extra string) {
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses>
+  <sms address="+15551234567" date="1717214400000" type="1" body="old" read="`+read+`" />
+  <mms date="1717214460000" msg_box="1" m_id="old-mms" read="`+read+`"><parts><part ct="text/plain" text="old" /></parts><addrs><addr address="+15551234567" type="137" /></addrs></mms>`+extra+`</smses>`)
+	}
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+	write("0", "")
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	write("1", `<sms address="+15551234567" date="1717214401000" type="1" body="new" />`)
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.SMSImported)
+	assert.Zero(t, summary.MMSImported)
+	var added int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
+	assert.Equal(t, 1, added)
+}
+
+func TestImporterDoesNotCountChangedMMS(t *testing.T) {
 	for _, tc := range []struct{ name, before, after, failure string }{
 		{"text edited", `<part ct="text/plain" text="before" />`, `<part ct="text/plain" text="after" />`, ""},
 		{"attachment store fails", `<part ct="image/png" data="aGVsbG8=" />`, `<part ct="image/png" data="d29ybGQ=" />`, "attachment"},
@@ -323,15 +345,11 @@ func TestImporterCountsChangedMMS(t *testing.T) {
 				require.NoError(t, err)
 			default:
 				require.NoError(t, err)
-				assert.Equal(t, 1, summary.MMSImported)
 			}
+			assert.Zero(t, summary.MMSImported)
 			summary, err = imp.ImportPath(t.Context(), dir)
 			require.NoError(t, err)
-			if tc.failure == "raw" {
-				assert.Equal(t, 1, summary.MMSImported)
-			} else {
-				assert.Zero(t, summary.MMSImported)
-			}
+			assert.Zero(t, summary.MMSImported)
 		})
 	}
 }
@@ -350,7 +368,7 @@ func TestImporterClearsRemovedMMSText(t *testing.T) {
 	write("")
 	changed, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
-	assert.Equal(t, 1, changed.MMSImported)
+	assert.Zero(t, changed.MMSImported)
 	var body sql.NullString
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = ?`, first.MessageIDs[0]).Scan(&body))
 	assert.Empty(t, body.String)
