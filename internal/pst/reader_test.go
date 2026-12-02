@@ -160,7 +160,7 @@ func TestReadAttachments_SupportPST(t *testing.T) {
 			require.Len(t, omitted, len(atts))
 			for i, att := range atts {
 				assert.Equal(t, att.Filename, omitted[i].Filename)
-				assert.Equal(t, int64(att.Size), omitted[i].Size)
+				assert.Equal(t, att.Size, omitted[i].Size)
 			}
 		}
 		return nil

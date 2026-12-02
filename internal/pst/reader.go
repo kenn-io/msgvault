@@ -121,19 +121,13 @@ type AttachmentEntry struct {
 	Content   []byte
 }
 
-// OmittedAttachment describes an attachment left out after reaching the size limit.
-type OmittedAttachment struct {
-	Filename string
-	Size     int64
-}
-
 // WalkFolderFunc is called for each folder during WalkFolders. The raw pstlib
 // folder is provided so callers can iterate messages.
 type WalkFolderFunc func(entry FolderEntry, folder *pstlib.Folder) error
 
 // WalkFolders walks all folders in the PST file recursively, building
 // slash-separated folder paths. Search folders are skipped automatically.
-// Calls onUnreadable for a folder whose subfolders cannot be read, when non-nil.
+// Calls onUnreadable with the result of reading each folder’s subfolders, when non-nil.
 // Returns the first non-nil error returned by fn.
 func (f *File) WalkFolders(fn WalkFolderFunc, onUnreadable func(FolderEntry, error)) error {
 	rootFolder, err := f.pstFile.GetRootFolder()
@@ -166,15 +160,25 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 	}
 
 	if !folder.HasSubFolders {
+		if onUnreadable != nil {
+			onUnreadable(entry, nil)
+		}
 		return nil
 	}
 
 	subFolders, err := folder.GetSubFolders()
 	if err != nil {
-		if !eris.Is(err, pstlib.ErrTableContextNoRows) && onUnreadable != nil {
-			onUnreadable(entry, err)
+		if onUnreadable != nil {
+			if eris.Is(err, pstlib.ErrTableContextNoRows) {
+				onUnreadable(entry, nil)
+			} else {
+				onUnreadable(entry, err)
+			}
 		}
 		return nil //nolint:nilerr // intentional: keep walking sibling folders
+	}
+	if onUnreadable != nil {
+		onUnreadable(entry, nil)
 	}
 	for i := range subFolders {
 		if err := walkFoldersRecursive(&subFolders[i], path, fn, onUnreadable); err != nil {
@@ -263,7 +267,7 @@ func noAttachments(err error) bool {
 // including a message flagged with attachments whose table has no rows.
 // Attachments beyond maxBytes are returned as omitted metadata.
 // Individual attachment read errors are returned as a non-nil error.
-func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []OmittedAttachment, error) {
+func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []AttachmentEntry, error) {
 	iter, err := msg.GetAttachmentIterator()
 	if noAttachments(err) {
 		return nil, nil, nil
@@ -273,7 +277,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 	}
 
 	var attachments []AttachmentEntry
-	var omitted []OmittedAttachment
+	var omitted []AttachmentEntry
 	var totalBytes int64
 	limitReached := false
 
@@ -288,7 +292,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		size := int64(att.GetAttachSize())
 		if limitReached || (maxBytes > 0 && size > 0 && totalBytes+size > maxBytes) {
 			limitReached = true
-			omitted = append(omitted, OmittedAttachment{Filename: filename, Size: size})
+			omitted = append(omitted, AttachmentEntry{Filename: filename, Size: int32(size)})
 			continue
 		}
 
@@ -308,7 +312,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		if err != nil {
 			if errors.Is(err, errAttachmentTooLarge) {
 				limitReached = true
-				omitted = append(omitted, OmittedAttachment{Filename: filename, Size: size})
+				omitted = append(omitted, AttachmentEntry{Filename: filename, Size: int32(size)})
 				continue
 			}
 			return nil, nil, fmt.Errorf("read attachment %q: %w", filename, err)
