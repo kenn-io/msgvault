@@ -167,6 +167,9 @@
     {/if}
   {:else if stage === 'waiting'}
     <p class="waiting"><Spinner size={12} label="Waiting for sign-in" />{urls.length > 1 ? 'Microsoft needs one more approval for mail access' : `Finish signing in to ${provider} in your browser`}</p>
+    {#if kind.id === 'microsoft' && status && new URL(status.microsoft_redirect_uri).protocol === 'https:'}
+      <p>msgvault generates a self-signed certificate for local sign-in. If your browser warns, choose “Advanced → Accept the risk and continue.”</p>
+    {/if}
     {#if !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)}
       <div class="forward">
         <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>

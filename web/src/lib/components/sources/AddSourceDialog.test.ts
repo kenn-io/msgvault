@@ -246,6 +246,20 @@ it('uses port 443 for a Microsoft HTTPS callback without an explicit port', asyn
 });
 
 it.each([
+  ['microsoft', 'https://localhost:8443/callback', true],
+  ['microsoft', 'http://localhost:8089/callback', false],
+  ['gmail', 'https://localhost:8443/callback', false],
+])('shows certificate guidance only for an HTTPS Microsoft callback (%s, %s)', async (provider, redirectURI, visible) => {
+  const fake = daemon({ googleClient: true, microsoftClient: true, redirectURI });
+  open(provider, fake);
+  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
+  await screen.findByText(/Finish signing in to/);
+  const guidance = screen.queryByText('msgvault generates a self-signed certificate for local sign-in. If your browser warns, choose “Advanced → Accept the risk and continue.”');
+  expect(!!guidance).toBe(visible);
+});
+
+it.each([
   ['http://127.0.0.2:18089/callback', 'ssh -L 127.0.0.2:18089:127.0.0.2:18089 user@server'],
   ['http://[::1]:18089/callback', 'ssh -L [::1]:18089:[::1]:18089 user@server'],
 ])('forwards the configured Microsoft callback host for %s', async (redirectURI, command) => {
