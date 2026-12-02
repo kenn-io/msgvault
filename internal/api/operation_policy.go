@@ -99,6 +99,12 @@ var operationPolicies = map[string]OperationPolicy{
 	"createCommunicationService": {},
 	"listCommunicationServices":  {},
 
+	"addPersonInstruction":        {},
+	"getPersonInstruction":        {},
+	"listPersonInstructions":      {},
+	"listPersonInstructionReview": {},
+	"decidePersonInstruction":     {},
+
 	"createEmployment":            {},
 	"deleteEmployment":            {},
 	"endEmployment":               {},

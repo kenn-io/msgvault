@@ -1154,6 +1154,52 @@ CREATE INDEX IF NOT EXISTS idx_person_briefs_person_version
 CREATE INDEX IF NOT EXISTS idx_person_brief_evidence_evidence
     ON person_brief_evidence(evidence_id, brief_id);
 
+CREATE TABLE IF NOT EXISTS person_instructions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    instruction_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    scope_key TEXT NOT NULL DEFAULT '',
+    contact_point_id INTEGER REFERENCES person_contact_points(id) ON DELETE SET NULL,
+    original_text TEXT NOT NULL DEFAULT '',
+    normalized_text TEXT NOT NULL,
+    value_text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    review_state TEXT NOT NULL DEFAULT 'none',
+    valid_from DATETIME NOT NULL,
+    valid_until DATETIME,
+    supersedes_id INTEGER REFERENCES person_instructions(id) ON DELETE SET NULL,
+    confirmed_at DATETIME,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_person_instructions_live_key
+    ON person_instructions(person_id, instruction_key) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_person_instructions_person
+    ON person_instructions(person_id, kind, scope_key);
+CREATE INDEX IF NOT EXISTS idx_person_instructions_review
+    ON person_instructions(updated_at, id) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_person_instructions_supersedes
+    ON person_instructions(supersedes_id) WHERE supersedes_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_person_instructions_contact
+    ON person_instructions(contact_point_id) WHERE contact_point_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS person_instruction_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    instruction_id INTEGER REFERENCES person_instructions(id) ON DELETE SET NULL,
+    instruction_key TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    detail_json JSON NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_person_instruction_events_person
+    ON person_instruction_events(person_id, id);
+CREATE INDEX IF NOT EXISTS idx_person_instruction_events_instruction
+    ON person_instruction_events(instruction_id, id);
+
 CREATE INDEX IF NOT EXISTS idx_person_fact_generations_person
     ON person_fact_generations(person_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_person_fact_evidence_person

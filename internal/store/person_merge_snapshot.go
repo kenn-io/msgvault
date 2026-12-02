@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/jsonexact"
 )
 
-const personMergeSnapshotVersion = 1
+const personMergeSnapshotVersion = 2
 
 const (
 	identityMatchCandidatesTableName       = "identity_match_candidates"
@@ -31,6 +31,7 @@ const (
 	personMergeActionDeduplicated          = "deduplicated"
 	personAttributeValuesTableName         = "person_attribute_values"
 	personContactPointsTableName           = "person_contact_points"
+	personInstructionsTableName            = "person_instructions"
 	personMergeReviewCandidatesTableName   = "person_merge_review_candidates"
 	personRelationshipsTableName           = "person_relationships"
 	personRelationshipReviewsTableName     = "person_relationship_reviews"
@@ -308,6 +309,14 @@ var personMergeTableRegistry = map[string]personMergeTableSpec{
 	"person_briefs": {
 		TableName: "person_briefs", KeyColumn: "id", Snapshot: false,
 		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
+	},
+	personInstructionsTableName: {
+		TableName: personInstructionsTableName, KeyColumn: "id", Snapshot: true,
+		PersonReferences: []personMergeReference{directPersonReference("person_id")},
+	},
+	"person_instruction_events": {
+		TableName: "person_instruction_events", KeyColumn: "id", Snapshot: true,
+		PersonReferences: []personMergeReference{directPersonReference("person_id")},
 	},
 	personNamesTableName: {
 		TableName: personNamesTableName, KeyColumn: "id", Snapshot: true,
@@ -1022,7 +1031,7 @@ func appendUniqueString(values []string, value string) []string {
 }
 
 func encodePersonMergeSnapshot(snapshot personMergeSnapshot) ([]byte, string, error) {
-	if snapshot.Version != personMergeSnapshotVersion {
+	if !supportedPersonMergeSnapshot(snapshot) {
 		return nil, "", fmt.Errorf("%w: unsupported snapshot version %d",
 			ErrPersonMergeInvalid, snapshot.Version)
 	}
@@ -1074,9 +1083,26 @@ func decodePersonMergeSnapshot(compressed []byte, wantSHA256 string) (personMerg
 		return personMergeSnapshot{}, fmt.Errorf("%w: decode JSON: %w",
 			ErrPersonMergeSnapshotCorrupt, err)
 	}
-	if snapshot.Version != personMergeSnapshotVersion {
+	if !supportedPersonMergeSnapshot(snapshot) {
 		return personMergeSnapshot{}, fmt.Errorf("%w: unsupported version %d",
 			ErrPersonMergeSnapshotCorrupt, snapshot.Version)
 	}
 	return snapshot, nil
+}
+
+// Version one predates the instruction ledger. Its existing profile recovery
+// data remains readable, but instruction recovery requires version two.
+func supportedPersonMergeSnapshot(snapshot personMergeSnapshot) bool {
+	if snapshot.Version == personMergeSnapshotVersion {
+		return true
+	}
+	if snapshot.Version != 1 {
+		return false
+	}
+	for _, row := range snapshot.Rows {
+		if row.TableName == personInstructionsTableName || row.TableName == "person_instruction_events" {
+			return false
+		}
+	}
+	return true
 }

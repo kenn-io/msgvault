@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"database/sql"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -193,6 +195,169 @@ func TestSubsetIncludesFullySplitPersonMergePacket(t *testing.T) {
 	require.NoError(err)
 	_, err = destination.GetPersonContext(ctx, split.NewPerson.ID)
 	require.NoError(err)
+}
+
+func TestSubsetPersonInstructionsRoundTripWithMergePacket(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
+	source, err := Open(sourcePath)
+	require.NoError(err)
+	survivor, _, err := source.CreatePersonFromParticipant(1)
+	require.NoError(err)
+	absorbed, _, err := source.CreatePersonFromParticipant(2)
+	require.NoError(err)
+	point, err := source.AddPersonContactPointContext(ctx, absorbed.ID, PersonContactPointInput{
+		AddressKind: ContactAddressEmail, OriginalValue: "bob@example.com",
+		Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
+	})
+	require.NoError(err)
+	var contactPointID int64
+	require.NoError(source.DB().QueryRowContext(ctx, `SELECT id FROM person_contact_points
+		WHERE person_id=? AND normalized_value=? AND superseded_at IS NULL AND active_until IS NULL`,
+		absorbed.ID, point.NormalizedValue).Scan(&contactPointID))
+	instruction, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: absorbed.ID, Kind: personfacts.InstructionKindAddressAs,
+		ContactPointID: &contactPointID, ValueText: "Bob", Text: "Call me Bob", Actor: "owner",
+	})
+	require.NoError(err)
+	survivor, err = source.GetPersonContext(ctx, survivor.ID)
+	require.NoError(err)
+	absorbed, err = source.GetPersonContext(ctx, absorbed.ID)
+	require.NoError(err)
+	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "subset-instructions-merge", Actor: "test",
+	})
+	require.NoError(err)
+	require.NoError(source.Close())
+
+	defaultDir := filepath.Join(t.TempDir(), "default-subset")
+	_, err = CopySubsetWithOptions(t.Context(), sourcePath, defaultDir, 4, CopySubsetOptions{})
+	require.NoError(err)
+	defaultSubset, err := Open(filepath.Join(defaultDir, "msgvault.db"))
+	require.NoError(err)
+	var instructionCount, eventCount int
+	require.NoError(defaultSubset.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM person_instructions`).Scan(&instructionCount))
+	require.NoError(defaultSubset.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM person_instruction_events`).Scan(&eventCount))
+	assert.Zero(instructionCount)
+	assert.Zero(eventCount)
+	require.NoError(defaultSubset.Close())
+
+	destinationDir := filepath.Join(t.TempDir(), "profile-subset")
+	copyResult, err := CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, CopySubsetOptions{
+		IncludeIdentity: true, IncludeProfiles: true,
+		IncludeAttributes: true, IncludeVCardResources: true,
+	})
+	require.NoError(err)
+	assert.Equal(int64(1), copyResult.PersonMergePackets)
+	assert.Zero(copyResult.OmittedPersonMergePackets)
+	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(destination.Close()) })
+
+	copiedInstruction, err := destination.GetPersonInstructionContext(ctx, instruction.ID)
+	require.NoError(err)
+	assert.Equal(merged.Person.ID, copiedInstruction.PersonID)
+	assert.Equal(instruction.ScopeKey, copiedInstruction.ScopeKey)
+	require.NotNil(copiedInstruction.ContactPointID)
+	assert.Equal(contactPointID, *copiedInstruction.ContactPointID)
+	for _, action := range []string{"propose", "merge_moved"} {
+		var count int
+		require.NoError(destination.DB().QueryRowContext(ctx, `SELECT COUNT(*)
+			FROM person_instruction_events WHERE instruction_id=? AND action=?`,
+			instruction.ID, action).Scan(&count))
+		assert.Equal(1, count, action+" event must survive export")
+	}
+	_, err = destination.GetPersonMergeContext(ctx, merged.Merge.ID)
+	require.NoError(err)
+
+	current, err := destination.GetPersonContext(ctx, merged.Person.ID)
+	require.NoError(err)
+	split, err := destination.SplitPersonMergeContext(ctx, PersonSplitRequest{
+		SourcePersonID: current.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs: absorbed.ParticipantIDs, ExpectedSourceRevision: current.Revision,
+		IdempotencyKey: "subset-instructions-split", Actor: "test",
+	})
+	require.NoError(err)
+	require.True(split.ExactReversal)
+}
+
+func TestSubsetMergePacketAcceptsRestorableHistoricalInstructionEvents(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	sourcePath := createTestSourceDB(t, t.TempDir(), 5)
+	source, err := Open(sourcePath)
+	require.NoError(err)
+	survivor, _, err := source.CreatePersonFromParticipant(1)
+	require.NoError(err)
+	absorbed, _, err := source.CreatePersonFromParticipant(2)
+	require.NoError(err)
+	survivorInstruction, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: survivor.ID, Kind: personfacts.InstructionKindTopic,
+		Text: "avoid work", Actor: "owner",
+	})
+	require.NoError(err)
+	absorbedInstruction, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: absorbed.ID, Kind: personfacts.InstructionKindTopic,
+		Text: "avoid work", Actor: "owner",
+	})
+	require.NoError(err)
+	survivor, err = source.GetPersonContext(ctx, survivor.ID)
+	require.NoError(err)
+	absorbed, err = source.GetPersonContext(ctx, absorbed.ID)
+	require.NoError(err)
+	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "subset-historical-instruction-event", Actor: "test",
+	})
+	require.NoError(err)
+	require.NoError(source.Close())
+
+	destinationDir := filepath.Join(t.TempDir(), "subset")
+	copyResult, err := CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 5, CopySubsetOptions{
+		IncludeIdentity: true, IncludeProfiles: true,
+		IncludeAttributes: true, IncludeVCardResources: true,
+	})
+	require.NoError(err)
+	assert.Equal(int64(1), copyResult.PersonMergePackets)
+	assert.Zero(copyResult.OmittedPersonMergePackets)
+	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(destination.Close()) })
+
+	current, err := destination.GetPersonContext(ctx, merged.Person.ID)
+	require.NoError(err)
+	split, err := destination.SplitPersonMergeContext(ctx, PersonSplitRequest{
+		SourcePersonID: current.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs: absorbed.ParticipantIDs, ExpectedSourceRevision: current.Revision,
+		IdempotencyKey: "subset-historical-instruction-event-split", Actor: "test",
+	})
+	require.NoError(err)
+	require.True(split.ExactReversal)
+	assert.Equal(merged.Person.ID, testSubsetInstructionPersonID(t, destination, survivorInstruction.ID))
+	assert.Equal(split.NewPerson.ID, testSubsetInstructionPersonID(t, destination, absorbedInstruction.ID))
+	var restoredEvents int
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT COUNT(*)
+		FROM person_instruction_events WHERE instruction_id=? AND person_id=? AND action='propose'`,
+		absorbedInstruction.ID, split.NewPerson.ID).Scan(&restoredEvents))
+	assert.Equal(1, restoredEvents)
+}
+
+func testSubsetInstructionPersonID(t *testing.T, st *Store, instructionID int64) int64 {
+	t.Helper()
+	var personID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(),
+		`SELECT person_id FROM person_instructions WHERE id=?`, instructionID).Scan(&personID))
+	return personID
 }
 
 func TestSubsetPersonMergePacketCanSplitAfterNewPersonCreation(t *testing.T) {
@@ -682,58 +847,99 @@ func TestSubsetPersonMergePacketWithRemappedOrganizationDefinitionIsOmitted(t *t
 	require.ErrorIs(err, ErrPersonMergeNotFound)
 }
 
-func TestSubsetPersonMergePacketWithRemappedServiceIsOmitted(t *testing.T) {
-	require := require.New(t)
-	ctx := t.Context()
-	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
-	source, err := Open(sourcePath)
-	require.NoError(err)
-	var sourceServiceID int64
-	require.NoError(source.DB().QueryRowContext(ctx,
-		`SELECT id FROM communication_services WHERE slug = 'whatsapp'`).Scan(&sourceServiceID))
-	_, err = source.DB().ExecContext(ctx, `UPDATE communication_services
+func TestSubsetPersonMergePacketWithRemappedService(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		missingContact bool
+		packetError    error
+	}{
+		{"contact snapshot omitted", false, ErrPersonMergeNotFound},
+		{"missing contact restores destination identity", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			missingContact := tc.missingContact
+			require := require.New(t)
+			ctx := t.Context()
+			sourcePath := createTestSourceDB(t, t.TempDir(), 4)
+			source, err := Open(sourcePath)
+			require.NoError(err)
+			var sourceServiceID int64
+			require.NoError(source.DB().QueryRowContext(ctx,
+				`SELECT id FROM communication_services WHERE slug = 'whatsapp'`).Scan(&sourceServiceID))
+			_, err = source.DB().ExecContext(ctx, `UPDATE communication_services
 		SET slug = 'subset-merge-custom-chat', display_label = 'Subset Merge Custom Chat',
 		    normalization = 'lower', is_system = FALSE
 		WHERE id = ?`, sourceServiceID)
-	require.NoError(err)
-	survivor, _, err := source.CreatePersonFromParticipant(1)
-	require.NoError(err)
-	absorbed, _, err := source.CreatePersonFromParticipant(2)
-	require.NoError(err)
-	serviceSlug := "subset-merge-custom-chat"
-	_, err = source.AddPersonContactPointContext(ctx, absorbed.ID, PersonContactPointInput{
-		AddressKind: ContactAddressUsername, ServiceSlug: &serviceSlug,
-		OriginalValue: "absorbed-user",
-		Envelope:      ValueEnvelopeInput{Source: ProvenanceUser},
-	})
-	require.NoError(err)
-	survivor, err = source.GetPersonContext(ctx, survivor.ID)
-	require.NoError(err)
-	absorbed, err = source.GetPersonContext(ctx, absorbed.ID)
-	require.NoError(err)
-	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
-		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
-		ExpectedSurvivorRevision: survivor.Revision,
-		ExpectedAbsorbedRevision: absorbed.Revision,
-		IdempotencyKey:           "subset-remapped-service", Actor: "test",
-	})
-	require.NoError(err)
-	require.NoError(source.Close())
+			require.NoError(err)
+			survivor, _, err := source.CreatePersonFromParticipant(1)
+			require.NoError(err)
+			absorbed, _, err := source.CreatePersonFromParticipant(2)
+			require.NoError(err)
+			serviceSlug := "subset-merge-custom-chat"
+			point, err := source.AddPersonContactPointContext(ctx, absorbed.ID, PersonContactPointInput{
+				AddressKind: ContactAddressUsername, ServiceSlug: &serviceSlug,
+				OriginalValue: "absorbed-user",
+				Envelope:      ValueEnvelopeInput{Source: ProvenanceUser},
+			})
+			require.NoError(err)
+			var instruction, survivorInstruction *PersonInstruction
+			if missingContact {
+				survivorPoint, pointErr := source.AddPersonContactPointContext(ctx, survivor.ID, PersonContactPointInput{AddressKind: ContactAddressUsername, ServiceSlug: &serviceSlug, OriginalValue: "absorbed-user", Envelope: ValueEnvelopeInput{Source: ProvenanceUser}})
+				require.NoError(pointErr)
+				survivorInstruction, err = source.AddPersonInstructionContext(ctx, PersonInstructionInput{PersonID: survivor.ID, Kind: personfacts.InstructionKindAvoidAddress, ContactPointID: &survivorPoint.Envelope.ID, Text: "Do not use this address", Actor: "owner"})
+				require.NoError(err)
+				_, err = source.DB().ExecContext(ctx, `DELETE FROM person_contact_points WHERE id=?`, survivorPoint.Envelope.ID)
+				require.NoError(err)
+				instruction, err = source.AddPersonInstructionContext(ctx, PersonInstructionInput{PersonID: absorbed.ID, Kind: personfacts.InstructionKindAvoidAddress, ContactPointID: &point.Envelope.ID, Text: "Do not use this address", Actor: "owner"})
+				require.NoError(err)
+				_, err = source.DB().ExecContext(ctx, `DELETE FROM person_contact_points WHERE id=?`, point.Envelope.ID)
+				require.NoError(err)
+			}
+			survivor, err = source.GetPersonContext(ctx, survivor.ID)
+			require.NoError(err)
+			absorbed, err = source.GetPersonContext(ctx, absorbed.ID)
+			require.NoError(err)
+			merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+				SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+				ExpectedSurvivorRevision: survivor.Revision,
+				ExpectedAbsorbedRevision: absorbed.Revision,
+				IdempotencyKey:           "subset-remapped-service", Actor: "test",
+			})
+			require.NoError(err)
+			require.NoError(source.Close())
 
-	destinationDir := filepath.Join(t.TempDir(), "subset")
-	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, CopySubsetOptions{
-		IncludeIdentity: true, IncludeProfiles: true,
-		IncludeAttributes: true, IncludeVCardResources: true,
-	})
-	require.NoError(err)
-	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(destination.Close()) })
-	copiedService, err := destination.ResolveCommunicationServiceContext(ctx, serviceSlug)
-	require.NoError(err)
-	require.NotEqual(sourceServiceID, copiedService.ID)
-	_, err = destination.GetPersonMergeContext(ctx, merged.Merge.ID)
-	require.ErrorIs(err, ErrPersonMergeNotFound)
+			destinationDir := filepath.Join(t.TempDir(), "subset")
+			_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 4, CopySubsetOptions{
+				IncludeIdentity: true, IncludeProfiles: true,
+				IncludeAttributes: true, IncludeVCardResources: true,
+			})
+			require.NoError(err)
+			destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(destination.Close()) })
+			copiedService, err := destination.ResolveCommunicationServiceContext(ctx, serviceSlug)
+			require.NoError(err)
+			require.NotEqual(sourceServiceID, copiedService.ID)
+			_, err = destination.GetPersonMergeContext(ctx, merged.Merge.ID)
+			require.ErrorIs(err, tc.packetError)
+			if tc.packetError != nil {
+				return
+			}
+			{
+				before, readErr := destination.GetPersonInstructionContext(ctx, survivorInstruction.ID)
+				require.NoError(readErr)
+				current, readErr := destination.GetPersonContext(ctx, merged.Person.ID)
+				require.NoError(readErr)
+				split, splitErr := destination.SplitPersonMergeContext(ctx, PersonSplitRequest{SourcePersonID: current.ID, MergeID: merged.Merge.ID, ParticipantIDs: absorbed.ParticipantIDs, ExpectedSourceRevision: current.Revision, IdempotencyKey: "subset-instruction-split", Actor: "owner"})
+				require.NoError(splitErr)
+				require.True(split.ExactReversal)
+				after, readErr := destination.GetPersonInstructionContext(ctx, instruction.ID)
+				require.NoError(readErr)
+				assert.Equal(t, before.ScopeKey, after.ScopeKey, "split must preserve the destination scope")
+				assert.Equal(t, before.InstructionKey, after.InstructionKey, "split must preserve the destination identity")
+			}
+		})
+	}
 }
 
 func TestSubsetIncompletePersonMergePacketIsOmitted(t *testing.T) {
@@ -5669,6 +5875,268 @@ func TestCopySubsetPreservesSelectedMessageEligibility(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubsetRemapsOverlappingPersonInstructionServiceIDs(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	sourcePath := createTestSourceDB(t, t.TempDir(), 10)
+	source, err := Open(sourcePath)
+	require.NoError(err)
+	t.Cleanup(func() {
+		if source != nil {
+			require.NoError(source.Close())
+		}
+	})
+	person, _, err := source.CreatePersonFromParticipant(1)
+	require.NoError(err)
+
+	var maxServiceID int64
+	require.NoError(source.DB().QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(id), 0) FROM communication_services`,
+	).Scan(&maxServiceID))
+	serviceAID := maxServiceID + 2
+	serviceBID := maxServiceID + 3
+	for _, service := range []struct {
+		id   int64
+		slug string
+	}{
+		{id: maxServiceID + 1, slug: "subset-unused-gap"},
+		{id: serviceAID, slug: "subset-overlap-a"},
+		{id: serviceBID, slug: "subset-overlap-b"},
+	} {
+		_, err := source.DB().ExecContext(ctx, `INSERT INTO communication_services (
+			id,slug,display_label,scope_policy,normalization,normalization_version
+		) VALUES (?, ?, ?, 'none', 'none', 1)`, service.id, service.slug, service.slug)
+		require.NoError(err)
+	}
+	contactPoint := func(serviceID int64, address string) int64 {
+		var id int64
+		require.NoError(source.DB().QueryRowContext(ctx, `INSERT INTO person_contact_points (
+			person_id,address_kind,service_id,original_value,normalized_value,normalization,source
+		) VALUES (?, 'email', ?, ?, ?, 'email', 'user') RETURNING id`,
+			person.ID, serviceID, address, address,
+		).Scan(&id))
+		return id
+	}
+	contactPointA := contactPoint(serviceAID, "contact@example.com")
+	contactPointB := contactPoint(serviceBID, "contact@example.com")
+
+	// The source service with the later ID is inserted first so its remapped
+	// destination key temporarily collides with service A's still-live key.
+	instructionB, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: person.ID, Kind: personfacts.InstructionKindAvoidAddress,
+		ContactPointID: &contactPointB, Text: "Do not contact me at this address", Actor: "owner",
+	})
+	require.NoError(err)
+	instructionA, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: person.ID, Kind: personfacts.InstructionKindAvoidAddress,
+		ContactPointID: &contactPointA, Text: "Do not contact me at this address", Actor: "owner",
+	})
+	require.NoError(err)
+	require.Less(instructionB.ID, instructionA.ID)
+	require.NoError(source.Close())
+	source = nil
+
+	destinationDir := filepath.Join(t.TempDir(), "subset")
+	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 10, CopySubsetOptions{
+		IncludeIdentity: true, IncludeProfiles: true,
+	})
+	require.NoError(err)
+	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(destination.Close()) })
+
+	serviceID := func(slug string) int64 {
+		var id int64
+		require.NoError(destination.DB().QueryRowContext(ctx,
+			destination.Rebind(`SELECT id FROM communication_services WHERE slug=?`), slug,
+		).Scan(&id))
+		return id
+	}
+	destinationServiceA := serviceID("subset-overlap-a")
+	destinationServiceB := serviceID("subset-overlap-b")
+	require.Equal(serviceAID, destinationServiceB,
+		"service B must remap onto service A's source ID to exercise the intermediate collision")
+
+	copiedB, err := destination.GetPersonInstructionContext(ctx, instructionB.ID)
+	require.NoError(err)
+	copiedA, err := destination.GetPersonInstructionContext(ctx, instructionA.ID)
+	require.NoError(err)
+	assert.NotEqual(copiedA.InstructionKey, copiedB.InstructionKey)
+	for _, copied := range []struct {
+		instruction *PersonInstruction
+		serviceID   int64
+		sourceKey   string
+	}{
+		{instruction: copiedA, serviceID: destinationServiceA, sourceKey: instructionA.InstructionKey},
+		{instruction: copiedB, serviceID: destinationServiceB, sourceKey: instructionB.InstructionKey},
+	} {
+		var scope struct {
+			ServiceID *int64 `json:"service_id"`
+		}
+		require.NoError(json.Unmarshal([]byte(copied.instruction.ScopeKey), &scope))
+		require.NotNil(scope.ServiceID)
+		assert.Equal(copied.serviceID, *scope.ServiceID)
+		var eventKey string
+		require.NoError(destination.DB().QueryRowContext(ctx, destination.Rebind(
+			`SELECT instruction_key FROM person_instruction_events
+				WHERE instruction_id=? AND action='propose'`,
+		), copied.instruction.ID).Scan(&eventKey))
+		assert.Equal(copied.sourceKey, eventKey)
+	}
+}
+
+func TestSubsetPreservesInstructionHistoryAndMissingScope(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	sourcePath := createTestSourceDB(t, t.TempDir(), 5)
+	source, err := Open(sourcePath)
+	require.NoError(err)
+	t.Cleanup(func() {
+		if source != nil {
+			require.NoError(source.Close())
+		}
+	})
+	survivor, _, err := source.CreatePersonFromParticipant(1)
+	require.NoError(err)
+	absorbed, _, err := source.CreatePersonFromParticipant(3)
+	require.NoError(err)
+
+	var sourceServiceID int64
+	require.NoError(source.DB().QueryRowContext(ctx, `INSERT INTO communication_services (
+		id,slug,display_label,scope_policy,normalization,normalization_version
+	) VALUES (9001,'subset-history-scope','Subset History Scope','none','none',1) RETURNING id`).Scan(&sourceServiceID))
+	var contactPointID int64
+	require.NoError(source.DB().QueryRowContext(ctx, `INSERT INTO person_contact_points (
+		person_id,address_kind,service_id,original_value,normalized_value,normalization,source
+	) VALUES (?, 'email', ?, 'contact@example.com', 'contact@example.com', 'email', 'user')
+	RETURNING id`, absorbed.ID, sourceServiceID).Scan(&contactPointID))
+
+	detached, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: absorbed.ID, Kind: personfacts.InstructionKindTopic, ContactPointID: &contactPointID,
+		Text: "Avoid work discussions", Actor: "owner",
+	})
+	require.NoError(err)
+	_, err = source.DecidePersonInstructionContext(ctx, PersonInstructionDecision{
+		InstructionID: detached.ID, ExpectedRevision: detached.Revision,
+		Action: personfacts.InstructionActionReject, Reason: "Incorrect statement", Actor: "owner",
+	})
+	require.NoError(err)
+	// Detached events are an explicit recovery requirement. No current owner command
+	// deletes a row without reparenting history; raw DELETE exercises the FK state.
+	_, err = source.DB().ExecContext(ctx, `DELETE FROM person_instructions WHERE id=?`, detached.ID)
+	require.NoError(err)
+
+	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "subset-instruction-scope-merge", Actor: "test",
+	})
+	require.NoError(err)
+	instruction, err := source.AddPersonInstructionContext(ctx, PersonInstructionInput{
+		PersonID: merged.Person.ID, Kind: personfacts.InstructionKindAvoidAddress,
+		ContactPointID: &contactPointID, Text: "Do not contact me at this address", Actor: "owner",
+	})
+	require.NoError(err)
+	originalKey := instruction.InstructionKey
+	_, err = source.DB().ExecContext(ctx, source.Rebind(
+		`UPDATE person_instructions SET review_state='merged' WHERE id=?`,
+	), instruction.ID)
+	require.NoError(err)
+	editedText := "Do not contact me at this address again"
+	decision, err := source.DecidePersonInstructionContext(ctx, PersonInstructionDecision{
+		InstructionID: instruction.ID, ExpectedRevision: instruction.Revision,
+		Action: personfacts.InstructionActionConfirm,
+		Edit:   &PersonInstructionEdit{Text: &editedText}, Actor: "owner",
+	})
+	require.NoError(err)
+	currentKey := decision.Instruction.InstructionKey
+	require.NotEqual(originalKey, currentKey)
+
+	currentPerson, err := source.GetPersonContext(ctx, merged.Person.ID)
+	require.NoError(err)
+	split, err := source.SplitPersonMergeContext(ctx, PersonSplitRequest{
+		SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         []int64{absorbed.ParticipantIDs[0]},
+		ExpectedSourceRevision: currentPerson.Revision,
+		IdempotencyKey:         "subset-instruction-scope-split", Actor: "test",
+	})
+	require.NoError(err)
+	sourceInstruction, err := source.GetPersonInstructionContext(ctx, instruction.ID)
+	require.NoError(err)
+	assert.Equal(split.SourcePerson.ID, sourceInstruction.PersonID)
+	require.NotNil(sourceInstruction.ContactPointID)
+	assert.Equal(contactPointID, *sourceInstruction.ContactPointID)
+	assert.True(sourceInstruction.ScopeMissing)
+
+	type instructionEvent struct {
+		action, key string
+		detail      []byte
+	}
+	readEvents := func(st *Store) map[string]instructionEvent {
+		rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT action,instruction_key,detail_json
+			FROM person_instruction_events WHERE instruction_id=? ORDER BY id`), instruction.ID)
+		require.NoError(err)
+		defer func() { require.NoError(rows.Close()) }()
+		events := make(map[string]instructionEvent)
+		for rows.Next() {
+			var event instructionEvent
+			require.NoError(rows.Scan(&event.action, &event.key, &event.detail))
+			events[event.action] = event
+		}
+		require.NoError(rows.Err())
+		return events
+	}
+	sourceEvents := readEvents(source)
+	require.Equal(originalKey, sourceEvents[string(personfacts.InstructionActionPropose)].key)
+	require.Equal(originalKey, sourceEvents[string(personfacts.InstructionActionEdit)].key)
+	require.Equal(currentKey, sourceEvents[string(personfacts.InstructionActionConfirm)].key)
+	var editDetails map[string]string
+	require.NoError(json.Unmarshal(sourceEvents[string(personfacts.InstructionActionEdit)].detail, &editDetails))
+	require.Equal(currentKey, editDetails["new_key"])
+
+	require.NoError(source.Close())
+	source = nil
+
+	destinationDir := filepath.Join(t.TempDir(), "subset")
+	_, err = CopySubsetWithOptions(t.Context(), sourcePath, destinationDir, 5, CopySubsetOptions{
+		IncludeIdentity: true, IncludeProfiles: true,
+	})
+	require.NoError(err)
+	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(destination.Close()) })
+
+	copied, err := destination.GetPersonInstructionContext(ctx, instruction.ID)
+	require.NoError(err)
+	assert.Equal(split.SourcePerson.ID, copied.PersonID)
+	assert.Nil(copied.ContactPointID, "the contact belongs to a person omitted from the subset")
+	assert.True(copied.ScopeMissing)
+	assert.Equal(editedText, copied.Text)
+
+	var copiedScope personInstructionScopeIdentity
+	require.NoError(json.Unmarshal([]byte(copied.ScopeKey), &copiedScope))
+	require.NotNil(copiedScope.ServiceID)
+	assert.NotEqual(sourceServiceID, *copiedScope.ServiceID)
+	var destinationServiceID int64
+	require.NoError(destination.DB().QueryRowContext(ctx, destination.Rebind(
+		`SELECT id FROM communication_services WHERE slug=?`,
+	), "subset-history-scope").Scan(&destinationServiceID))
+	assert.Equal(destinationServiceID, *copiedScope.ServiceID)
+	assert.Equal(personfacts.InstructionKey(copied.Kind, copied.ScopeKey, copied.ValueText, copied.Text), copied.InstructionKey)
+
+	copiedEvents := readEvents(destination)
+	assert.Equal(sourceEvents, copiedEvents, "historical keys and payloads remain source audit identities")
+	var detachedKey, detachedActor, detachedDetail string
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT instruction_key,actor,detail_json
+		FROM person_instruction_events WHERE instruction_id IS NULL AND action='reject'`).Scan(&detachedKey, &detachedActor, &detachedDetail))
+	assert.Equal(detached.InstructionKey, detachedKey)
+	assert.Equal("owner", detachedActor)
+	assert.JSONEq(`{"reason":"Incorrect statement"}`, detachedDetail)
 }
 
 func TestSubsetCopiesLoopDecisions(t *testing.T) {
