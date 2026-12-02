@@ -289,6 +289,55 @@ it('keeps polling beyond two minutes while the old server is restarting', async 
   expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
 });
 
+it('cancels a stalled restart refresh when leaving Settings', async () => {
+  let started = false;
+  let refreshSignal: AbortSignal | undefined;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (started && path === '/api/v1/settings/people-inference') {
+      refreshSignal = request.signal;
+      return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+    }
+  });
+  const view = render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(refreshSignal).toBeDefined();
+  view.unmount();
+  expect(refreshSignal?.aborted).toBe(true);
+});
+
+it('offers a fresh check when a restart refresh stalls past the deadline', async () => {
+  let started = false;
+  let refreshes = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (started && path === '/api/v1/settings/people-inference') {
+      refreshes++;
+      return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+  expect(refreshes).toBe(2);
+  vi.setSystemTime(Date.now() + 35 * 60_000);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(screen.getByRole('button', { name: 'Check again' })).toBeDefined();
+});
+
 it('offers a fresh check when the daemon does not return', async () => {
   const doc = settingsDoc({ pending_restart: true });
   let started = false;

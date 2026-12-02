@@ -1007,8 +1007,8 @@ func (s *Server) ShutdownWithDrain(ctx, drainCtx context.Context) error {
 	var importJobsErr error
 	select {
 	case <-importsDone:
-	case <-ctx.Done():
-		importJobsErr = ctx.Err()
+	case <-drainCtx.Done():
+		importJobsErr = drainCtx.Err()
 	}
 	if s.rateLimiter != nil {
 		s.rateLimiter.Close()

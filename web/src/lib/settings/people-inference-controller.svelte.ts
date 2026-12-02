@@ -50,9 +50,9 @@ export class PeopleInferenceController {
   // Settings reloads after unrelated saves too, so a check survives a reload
   // unless the checked profile changed or the daemon dropped its check. A key
   // replaced from another tab drops the check without changing the fingerprint.
-  async load(): Promise<void> {
+  async load(signal?: AbortSignal): Promise<void> {
     await this.run(async () => {
-      this.capture(await getSettingsPeopleInference(this.client));
+      this.capture(await getSettingsPeopleInference({ ...this.client, signal }));
       if (!this.status?.profiles.some((profile) => profile.name === this.selectedName)) {
         this.choose(this.status?.configured_name ?? this.status?.profiles[0]?.name ?? '');
       } else if (this.checkedProfile && (this.checkedProfile.fingerprint !== this.selectedProfile?.fingerprint ||
@@ -60,6 +60,7 @@ export class PeopleInferenceController {
         this.clearCheck();
       }
     });
+    signal?.throwIfAborted();
     if (!this.destroyed) this.loading = false;
   }
 

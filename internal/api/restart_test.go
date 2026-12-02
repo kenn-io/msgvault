@@ -92,9 +92,10 @@ func TestShutdownReportsActiveHTTPHandler(t *testing.T) {
 		}
 	}()
 	<-started
-	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err = srv.Shutdown(ctx)
+	httpServer.Config.RegisterOnShutdown(cancel)
+	err = srv.Shutdown(expiredOnCancelContext{ctx})
 	close(release)
 	<-done
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -107,6 +108,36 @@ func (c expiredOnCancelContext) Err() error {
 		return context.DeadlineExceeded
 	}
 	return nil
+}
+
+func TestShutdownWaitsForImportsPastHTTPDeadline(t *testing.T) {
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
+	release := make(chan struct{})
+	srv.importWG.Go(func() { <-release })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.ShutdownWithDrain(ctx, t.Context()) }()
+	select {
+	case err := <-done:
+		close(release)
+		require.FailNow(t, "shutdown returned before import finished", "%v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-done)
+}
+
+func TestShutdownReportsImportDrainDeadline(t *testing.T) {
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
+	release := make(chan struct{})
+	srv.importWG.Go(func() { <-release })
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := srv.ShutdownWithDrain(ctx, ctx)
+	close(release)
+	srv.importWG.Wait()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestShutdownWaitsForHandlerAfterClosingConnection(t *testing.T) {

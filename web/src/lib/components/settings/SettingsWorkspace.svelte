@@ -118,9 +118,10 @@
 
   async function checkRestart(timeout = 10_000) {
     try {
-      const settings = await generatedGetSettings({ ...client, signal: AbortSignal.any([restartController.signal, AbortSignal.timeout(timeout)]) });
+      const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(timeout)]);
+      const settings = await generatedGetSettings({ ...client, signal });
       if (!settings.data) return false;
-      await loadSettings(true);
+      await loadSettings(true, settings, signal);
       onStatusChange();
       restartTimedOut = false;
       return true;
@@ -360,10 +361,10 @@
     }
   });
 
-  async function loadSettings(retainDrafts: boolean) {
+  async function loadSettings(retainDrafts: boolean, current?: Awaited<ReturnType<typeof generatedGetSettings>>, signal?: AbortSignal): Promise<void> {
     if (!retainDrafts) loading = true;
     try {
-      const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings(client), inference.load()]);
+      const [{ data: document, error: responseError, response }] = await Promise.all([current ?? generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
       settings = document.settings;
@@ -376,6 +377,7 @@
       else discardChanges();
       error = '';
     } catch (cause) {
+      if (signal) throw cause;
       error = cause instanceof Error ? cause.message : "Can't load settings.";
     } finally {
       loading = false;

@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/vector/pgvector"
 )
 
 func TestRestartArgumentsPreserveFlags(t *testing.T) {
@@ -84,11 +85,17 @@ func TestServeRestartValidatesAndReexecutes(t *testing.T) {
 		name  string
 		fixed bool
 	}{{"automatic port", false}, {"same fixed port", true}} {
-		t.Run(tc.name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, tc.fixed) })
+		t.Run(tc.name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, tc.fixed, "") })
 	}
 }
 
-func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
+func TestServeRestartRejectsSavedConfig(t *testing.T) {
+	for _, name := range []string{"backend", "schedule", "suppression"} {
+		t.Run(name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, false, name) })
+	}
+}
+
+func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid string) {
 	t.Helper()
 	home := t.TempDir()
 	configPath := filepath.Join(home, "custom.toml")
@@ -135,7 +142,65 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 		responseBody = string(body)
 		return response.StatusCode
 	}
-	if !fixed {
+	if invalid != "" {
+		var changed, message string
+		switch invalid {
+		case "backend":
+			if pgvector.Available() {
+				t.Skip("PostgreSQL vector support is available")
+			}
+			changed = strings.Replace(content, "[server]", "database_url = 'postgres://user:pass@localhost/example'\n[server]", 1)
+			changed = strings.Replace(changed, "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", 1)
+			message = "without vector support"
+		case "schedule":
+			changed = strings.Replace(content, "[people.sweep]\nenabled = false", `[people.sweep]
+enabled = true
+schedule = "0 2 * * ,"
+provider = "example"
+[people.sweep.providers.example]
+protocol = "openai_chat"
+endpoint = "https://provider.example.test/v1"
+model = "example"
+auth = "bearer"
+credential = "env"
+credential_env = "TEST_SWEEP_KEY"
+output_mode = "prompt_json"
+token_limit_parameter = "max_tokens"
+request_timeout = "1m"
+retention_posture = "provider-declared"
+training_posture = "provider-declared"
+allowed_sources = ["conversation_text"]
+source_since = "2026-01-01"
+allow_sensitive = true`, 1)
+			message = "cron"
+		case "suppression":
+			t.Setenv("TEST_RESTART_SUPPRESSION_KEY", "short")
+			changed = content + `
+[people.enrichment]
+enabled = true
+suppression_key_env = "TEST_RESTART_SUPPRESSION_KEY"
+[[people.enrichment.providers]]
+name = "example"
+kind = "exa"
+enabled = true
+api_key_env = "TEST_PROVIDER_KEY"
+mode = "people"
+allowed_identifiers = ["name", "current_company"]
+target_keys = ["example"]
+retention_posture = "provider-declared"
+training_posture = "provider-declared"
+refresh_interval = "720h"
+max_requests_per_run = 5
+max_requests_per_day = 20
+`
+			message = "suppression key"
+		}
+		require.NoError(t, os.WriteFile(configPath, []byte(changed), 0o600))
+		require.Equal(t, http.StatusBadRequest, request(), responseBody)
+		assert.Contains(t, responseBody, message)
+		assert.Empty(t, replaced)
+	}
+	if !fixed && invalid == "" {
 		for _, changed := range []struct{ content, setting string }{
 			{strings.Replace(content, "bind_addr = '127.0.0.1'", "bind_addr = '127.0.0.2'", 1), "server.bind_addr"},
 			{strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), 1), "server.api_port"},
