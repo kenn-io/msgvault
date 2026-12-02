@@ -210,6 +210,10 @@
     font-size: inherit;
   }
 
+  .panel :global(.item-errors nav .kit-icon-button) {
+    color: var(--text-primary);
+  }
+
   .panel {
     display: grid;
     gap: var(--section-gap);

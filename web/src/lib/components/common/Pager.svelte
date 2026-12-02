@@ -20,5 +20,4 @@
   /* 16 below the last row, at the right: the count (Small), then the 28 page arrows, 8 apart. */
   nav { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-group); margin-top: var(--space-pane); }
   span { color: var(--text-muted); font-size: var(--type-small-size); line-height: var(--type-small-line); }
-  nav :global(.kit-icon-button) { color: var(--text-primary); }
 </style>
