@@ -111,6 +111,35 @@ func TestResolveParticipantLookupRecovers(t *testing.T) {
 	assert.Equal(t, emailID, resolved)
 }
 
+func TestResolveMemberReconcilesCachedFallback(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	r := newParticipantResolver(st, nil)
+	member := ChatMember{UserID: "obj-1", DisplayName: "Bob"}
+	fallback, err := r.resolveMember(ctx, member)
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "chat", "oneOnOne", "Chat")
+	require.NoError(t, err)
+	message, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: "teams", SenderID: sql.NullInt64{Int64: fallback, Valid: true}})
+	require.NoError(t, err)
+	emailID, err := st.EnsureParticipantContext(ctx, "bob@example.com", "Bob", "example.com")
+	require.NoError(t, err)
+	require.NotEqual(t, fallback, emailID)
+
+	member.Email = "bob@example.com"
+	resolved, err := r.resolveMember(ctx, member)
+	require.NoError(t, err)
+	assert.Equal(t, emailID, resolved)
+	sender, err := r.resolve(ctx, &Identity{ID: member.UserID, UserIdentityType: "aadUser"})
+	require.NoError(t, err)
+	assert.Equal(t, emailID, sender)
+	var storedSender int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), message).Scan(&storedSender))
+	assert.Equal(t, emailID, storedSender)
+}
+
 func TestResolveParticipantConflictingPersons(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	id := &Identity{ID: "obj-1", DisplayName: "Bob", UserIdentityType: "aadUser"}

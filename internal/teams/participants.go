@@ -93,8 +93,10 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember) (
 	if id == "" {
 		return 0, nil
 	}
-	if pid, ok := r.cache[id]; ok {
-		return pid, nil
+	if m.Email == "" {
+		if pid, ok := r.cache[id]; ok {
+			return pid, nil
+		}
 	}
 	var pid int64
 	var err error
