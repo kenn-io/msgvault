@@ -3223,60 +3223,31 @@ func TestFindScheduledSyncSources(t *testing.T) {
 }
 
 func TestScheduledSyncSkipsRetiredSourcesWithoutGmailFallback(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	retired, err := f.Store.GetOrCreateSource(sourceTypeGmail, "history@example.test")
-	require.NoError(err)
-	destination, err := f.Store.GetOrCreateSource(sourceTypeGmail, "current@example.test")
-	require.NoError(err)
-	_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
-		FromSourceID: retired.ID, IntoSourceID: destination.ID,
-	})
-	require.NoError(err)
-
-	sources, retiredMatch, err := findScheduledSyncSources(t.Context(), f.Store, retired.Identifier)
-	require.NoError(err)
-	assert.Empty(sources)
-	assert.True(retiredMatch)
-
-	state := &invocation{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
-	ctx := withInvocation(t.Context(), state)
-	err = runScheduledSync(ctx, config.ScheduleKey("gmail", retired.Identifier), f.Store, func(context.Context, string) (*oauth.Manager, error) {
-		return nil, errors.New("retired source incorrectly reached Gmail fallback")
-	}, state)
-	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired source defers without entering the Gmail fallback")
-}
-
-func TestScheduledSyncSkipsRetiredLegacyGmailSourceWithoutFallback(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	retired, err := f.Store.GetOrCreateSource(sourceTypeGmail, "legacy-history@example.test")
-	require.NoError(err)
-	destination, err := f.Store.GetOrCreateSource(sourceTypeGmail, "legacy-current@example.test")
-	require.NoError(err)
-	_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
-		FromSourceID: retired.ID, IntoSourceID: destination.ID,
-	})
-	require.NoError(err)
-	_, err = f.Store.DB().ExecContext(
-		t.Context(),
-		f.Store.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), retired.ID,
-	)
-	require.NoError(err)
-
-	sources, retiredMatch, err := findScheduledSyncSources(t.Context(), f.Store, retired.Identifier)
-	require.NoError(err)
-	assert.Empty(sources)
-	assert.True(retiredMatch, "legacy source type still marks the account as retired")
-
-	state := &invocation{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
-	ctx := withInvocation(t.Context(), state)
-	err = runScheduledSync(ctx, config.ScheduleKey("gmail", retired.Identifier), f.Store, func(context.Context, string) (*oauth.Manager, error) {
-		return nil, errors.New("retired legacy source incorrectly reached Gmail fallback")
-	}, state)
-	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired legacy source defers without entering the Gmail fallback")
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			f := storetest.New(t)
+			retired, err := f.Store.GetOrCreateSource(sourceTypeGmail, "history@example.test")
+			require.NoError(t, err)
+			destination, err := f.Store.GetOrCreateSource(sourceTypeGmail, "current@example.test")
+			require.NoError(t, err)
+			_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: retired.ID, IntoSourceID: destination.ID})
+			require.NoError(t, err)
+			if legacy {
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), retired.ID)
+				require.NoError(t, err)
+			}
+			sources, retiredMatch, err := findScheduledSyncSources(t.Context(), f.Store, retired.Identifier)
+			require.NoError(t, err)
+			assert.Empty(t, sources)
+			assert.True(t, retiredMatch)
+			state := &invocation{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
+			ctx := withInvocation(t.Context(), state)
+			err = runScheduledSync(ctx, config.ScheduleKey("gmail", retired.Identifier), f.Store, func(context.Context, string) (*oauth.Manager, error) {
+				return nil, errors.New("retired source incorrectly reached Gmail fallback")
+			}, state)
+			assert.Same(t, scheduler.ErrDeferUntilNextTrigger, err)
+		})
+	}
 }
 
 func TestScheduledTeamsImportOptionsApplyMediaPolicy(t *testing.T) {

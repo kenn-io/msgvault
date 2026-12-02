@@ -9344,19 +9344,22 @@ func TestDaemonTextSearchScopesBeforePagination(t *testing.T) {
 }
 
 func TestHandleSourceStatusDisablesSyncForQueuedJobs(t *testing.T) {
-	for _, sourceType := range []string{"gmail", "granola"} {
-		t.Run(sourceType, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, sourceType string
+		running          bool
+	}{{"gmail queued", "gmail", false}, {"gmail running and queued", "gmail", true}, {"granola queued", "granola", false}} {
+		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			st := testutil.NewTestStore(t)
 			sched := newMockScheduler()
 			identifier := "queued@example.com"
 			queuedAt := time.Date(2026, 10, 1, 15, 4, 0, 0, time.UTC)
-			_, err := st.GetOrCreateSource(sourceType, identifier)
+			_, err := st.GetOrCreateSource(tc.sourceType, identifier)
 			require.NoError(err)
-			if sourceType == "gmail" {
+			if tc.sourceType == "gmail" {
 				sched.scheduled[config.ScheduleKey("gmail", identifier)] = true
-				sched.statuses = []AccountStatus{{Email: config.ScheduleKey("gmail", identifier), Queued: true, QueuedAt: queuedAt}}
+				sched.statuses = []AccountStatus{{Email: config.ScheduleKey("gmail", identifier), Running: tc.running, Queued: true, QueuedAt: queuedAt}}
 			} else {
 				sched.jobStatuses = []JobStatus{{Name: "granola:" + identifier, Queued: true, QueuedAt: queuedAt}}
 			}
@@ -9368,6 +9371,8 @@ func TestHandleSourceStatusDisablesSyncForQueuedJobs(t *testing.T) {
 			require.NoError(json.Unmarshal(w.Body.Bytes(), &response))
 			require.Len(response.Sources, 1)
 			assert.True(response.Sources[0].SchedulerQueued)
+			assert.False(response.Sources[0].SchedulerPending)
+			assert.Nil(response.Sources[0].SchedulerStartedAt)
 			require.NotNil(response.Sources[0].SchedulerQueuedAt)
 			assert.Equal("2026-10-01T15:04:00Z", *response.Sources[0].SchedulerQueuedAt)
 			assert.False(response.Sources[0].CanSync)
