@@ -25,11 +25,12 @@ func TestMboxKeyByHash(t *testing.T) {
 	}
 	a, d := strings.Repeat("a", 64), strings.Repeat("c", 64)
 	add(src.ID, "mbox-"+a+"-12")
+	add(src.ID, "mbox-"+strings.Repeat("a", 63)+"c-1")
 	add(other.ID, "mbox-"+d+"-1")
 	for hash, want := range map[string]string{
-		a:                       "mbox-" + a + "-12",
-		d:                       "",
-		strings.Repeat("b", 64): "",
+		a:                             "mbox-" + a + "-12",
+		d:                             "",
+		strings.Repeat("a", 63) + "b": "",
 	} {
 		got, err := st.MboxKeyByHash(t.Context(), src.ID, hash)
 		require.NoError(t, err)
