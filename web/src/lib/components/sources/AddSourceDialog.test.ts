@@ -198,8 +198,11 @@ it('does not report an unfamiliar import status as a finished sync', async () =>
   open('imap', fake);
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  await screen.findByRole('alert');
+  expect((await screen.findByRole('alert')).textContent).toContain('cancelled');
   expect(screen.queryByText(/First sync finished/)).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry sync' }));
+  await waitFor(() => expect(fake.calls.some(call => call.method === 'GET' && call.path === '/api/v1/imports/job')).toBe(true));
+  expect(fake.posts('/imports')).toHaveLength(1);
 });
 
 it('refreshes Sources when closed during the first sync', async () => {

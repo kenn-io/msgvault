@@ -101,14 +101,14 @@
     try {
       if (!job || job.status === 'failed') {
         try { job = await startImport(client, sourceID); } finally { onadded(sourceID); }
-      }
+      } else if (job.status !== 'pending' && job.status !== 'running') job = await importStatus(client, job.job_id, signal);
       stage = 'syncing';
       while (job.status === 'pending' || job.status === 'running') {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (signal.aborted) return;
         job = await importStatus(client, job.job_id, signal);
       }
-      if (job.status === 'failed') { error = job.error || 'First sync failed'; stage = 'failed'; } else stage = 'done';
+      if (job.status === 'done') stage = 'done'; else { error = job.error || (job.status === 'failed' ? 'First sync failed' : `Unexpected sync status: ${job.status}`); stage = 'failed'; }
     } catch (e) {
       if (signal.aborted) return;
       error = message(e, 'First sync failed');
