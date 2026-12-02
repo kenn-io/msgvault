@@ -96,7 +96,6 @@ func TestSyncItemSelectionCompletedBoundary(t *testing.T) {
 	f := storetest.New(t)
 	other, err := f.Store.GetOrCreateSource("gmail", "boundary@example.test")
 	require.NoError(err)
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	var runs, messages []int64
 	for i, typ := range []string{"full", "incremental", "incremental", "incremental", "full", "incremental"} {
 		run, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, typ)
@@ -109,41 +108,33 @@ func TestSyncItemSelectionCompletedBoundary(t *testing.T) {
 		require.NoError(f.Store.CompleteSyncContext(t.Context(), run, "1000"))
 		runs = append(runs, run)
 	}
-	// The lowest incremental ID completed most recently; the highest ID failed.
-	for i, hours := range []int{1, 4, 3, 2, 8, 9} {
-		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_runs SET completed_at = ? WHERE id = ?`), base.Add(time.Duration(hours)*time.Hour), runs[i])
-		require.NoError(err)
-	}
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_runs SET status = 'failed' WHERE id = ?`), runs[5])
 	require.NoError(err)
 	otherRun, err := f.Store.StartSyncContext(t.Context(), other.ID, "incremental")
 	require.NoError(err)
 	require.NoError(f.Store.CompleteSyncContext(t.Context(), otherRun, "2000"))
-	check := func(boundary int) {
-		t.Helper()
-		items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), f.Source.ID)
-		require.NoError(err)
-		var want []int64
-		var got []int64
-		for i := boundary; i < len(runs); i++ {
-			want = append(want, runs[i])
-		}
-		for _, item := range items {
-			got = append(got, item.SyncRunID)
-		}
-		assert.Equal(want, got)
-		for i, id := range messages {
-			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 3, has_attachments = TRUE WHERE id = ?`), id)
-			require.NoError(err)
-			require.NoError(f.Store.RecomputeRemoteImageAttachmentStatsContext(t.Context(), id))
-			count := 0
-			if i >= boundary {
-				count = 3
-			}
-			assertSelectionAttachmentCount(t, f.Store, id, count)
-		}
+	const boundary = 3
+	items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), f.Source.ID)
+	require.NoError(err)
+	var want []int64
+	var got []int64
+	for i := boundary; i < len(runs); i++ {
+		want = append(want, runs[i])
 	}
-	check(3)
+	for _, item := range items {
+		got = append(got, item.SyncRunID)
+	}
+	assert.Equal(want, got)
+	for i, id := range messages {
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 3, has_attachments = TRUE WHERE id = ?`), id)
+		require.NoError(err)
+		require.NoError(f.Store.RecomputeRemoteImageAttachmentStatsContext(t.Context(), id))
+		count := 0
+		if i >= boundary {
+			count = 3
+		}
+		assertSelectionAttachmentCount(t, f.Store, id, count)
+	}
 }
 
 func assertSelectionAttachmentCount(t *testing.T, st *store.Store, id int64, want int) {

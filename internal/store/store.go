@@ -2571,7 +2571,6 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		// Replaced by the index ordered by run ID.
 		_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_sync_runs_completed`)
 		return err
 	}); err != nil {
