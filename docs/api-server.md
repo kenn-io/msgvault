@@ -752,7 +752,7 @@ limit is 16 KiB, and the endpoint rejects unknown fields and extra JSON values.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `account` | Required | Exact account identifier or display name, matched case-insensitively, for one Gmail or IMAP source |
+| `account` | Yes | Exact account identifier or display name, matched case-insensitively, for one Gmail or IMAP source |
 | `source_id` | Optional | Restrict matching accounts to this Gmail or IMAP source ID |
 | `after` | No | Lower date bound in `YYYY-MM-DD` form |
 | `before` | No | Upper date bound in `YYYY-MM-DD` form; must be later than `after` when both are present |

@@ -115,59 +115,34 @@ func (s *TokenStore) replace(ctx context.Context, email string, data []byte, exp
 				return err
 			}
 		}
-		err := s.write(ctx, email, data)
-		if err != nil && beforeSave != nil && expected != nil {
-			// A failed publish may already be visible; preserve the previous grant.
-			rollbackCtx := context.WithoutCancel(ctx)
-			current, readErr := s.Read(rollbackCtx, email)
-			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				return errors.Join(err, readErr)
+		if s.commands.Enabled() {
+			if _, err := runSecretCommand(ctx, s.commands.WriteCommand, s.environment(email), data); err != nil {
+				return fmt.Errorf("write token: %w", err)
 			}
-			if bytes.Equal(current, expected.data) && (readErr == nil) == expected.exists {
-				return err
-			}
-			if readErr == nil && !bytes.Equal(current, data) {
-				return errors.Join(err, ErrTokenChanged)
-			}
-			if expected.exists {
-				return errors.Join(err, s.write(rollbackCtx, email, expected.data))
-			}
-			return errors.Join(err, s.delete(rollbackCtx, email))
+			return nil
 		}
-		return err
+		if err := fileutil.SecureReplaceFile(s.path(email), data, 0600); err != nil {
+			return fmt.Errorf("write token file: %w", err)
+		}
+		return nil
 	})
-}
-
-func (s *TokenStore) write(ctx context.Context, email string, data []byte) error {
-	if s.commands.Enabled() {
-		if _, err := runSecretCommand(ctx, s.commands.WriteCommand, s.environment(email), data); err != nil {
-			return fmt.Errorf("write token: %w", err)
-		}
-		return nil
-	}
-	if err := fileutil.SecureReplaceFile(s.path(email), data, 0600); err != nil {
-		return fmt.Errorf("write token file: %w", err)
-	}
-	return nil
-}
-
-func (s *TokenStore) delete(ctx context.Context, email string) error {
-	if s.commands.Enabled() {
-		if _, err := runSecretCommand(ctx, s.commands.DeleteCommand, s.environment(email), nil); err != nil {
-			return fmt.Errorf("delete token: %w", err)
-		}
-		return nil
-	}
-	err := os.Remove(s.path(email))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 // Delete removes the token for email. A missing token is not an error.
 func (s *TokenStore) Delete(ctx context.Context, email string) error {
-	return s.withLock(ctx, email, func() error { return s.delete(ctx, email) })
+	return s.withLock(ctx, email, func() error {
+		if s.commands.Enabled() {
+			if _, err := runSecretCommand(ctx, s.commands.DeleteCommand, s.environment(email), nil); err != nil {
+				return fmt.Errorf("delete token: %w", err)
+			}
+			return nil
+		}
+		err := os.Remove(s.path(email))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
 }
 
 // List runs the configured command to enumerate accounts in the secret store.

@@ -1042,7 +1042,7 @@ func TestAuthorize_WorkspaceAliasMismatch(t *testing.T) {
 		func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w,
-				`{"emailAddress": "primary@company.example"}`)
+				`{"emailAddress": "primary@company.com"}`)
 		}))
 	defer srv.Close()
 
@@ -1058,18 +1058,18 @@ func TestAuthorize_WorkspaceAliasMismatch(t *testing.T) {
 		}, nil
 	}
 
-	err := mgr.Authorize(t.Context(), "alias@company.example")
+	err := mgr.Authorize(t.Context(), "alias@company.com")
 	require.Error(err, "expected error for Workspace alias mismatch")
 
 	var mismatch *TokenMismatchError
 	require.ErrorAs(err, &mismatch,
 		"expected TokenMismatchError, got %T: %v", err, err)
-	assert.Equal("primary@company.example", mismatch.Actual, "Actual")
+	assert.Equal("primary@company.com", mismatch.Actual, "Actual")
 
 	// No token should exist under either address.
-	_, loadErr := mgr.loadTokenFile(t.Context(), "alias@company.example")
+	_, loadErr := mgr.loadTokenFile(t.Context(), "alias@company.com")
 	require.Error(loadErr, "token should NOT be saved under alias address")
-	_, loadErr = mgr.loadTokenFile(t.Context(), "primary@company.example")
+	_, loadErr = mgr.loadTokenFile(t.Context(), "primary@company.com")
 	assert.Error(loadErr, "token should NOT be saved under primary address")
 }
 
@@ -1096,7 +1096,7 @@ func TestAuthorize_CrossDomainReject(t *testing.T) {
 		}, nil
 	}
 
-	err := mgr.Authorize(t.Context(), "user@company.example")
+	err := mgr.Authorize(t.Context(), "user@company.com")
 	require.Error(t, err, "expected error for cross-domain mismatch")
 	assert.ErrorContains(t, err, "token mismatch")
 }
@@ -1119,9 +1119,9 @@ func TestSameGoogleAccount(t *testing.T) {
 		{"googlemail alias", "user@googlemail.com", "user@gmail.com", true},
 		{"different users", "alice@gmail.com", "bob@gmail.com", false},
 		{"different domains", "user@example.com", "user@gmail.com", false},
-		{"workspace exact", "user@company.example", "user@company.example", true},
-		{"workspace different", "alice@company.example", "bob@company.example", false},
-		{"gmail vs workspace", "user@gmail.com", "user@company.example", false},
+		{"workspace exact", "user@company.com", "user@company.com", true},
+		{"workspace different", "alice@company.com", "bob@company.com", false},
+		{"gmail vs workspace", "user@gmail.com", "user@company.com", false},
 	}
 
 	for _, tt := range tests {

@@ -61,20 +61,6 @@ func TestCommandTokenStoreRoundTrip(t *testing.T) {
 	assert.Equal(data, got)
 }
 
-func TestCommandTokenStoreRestoresPreviousTokenAfterFailedWrite(t *testing.T) {
-	commands := secretStoreFixture(t)
-	store := NewTokenStore(t.TempDir(), commands)
-	previous := []byte(`{"access_token":"old","refresh_token":"old-refresh"}`)
-	require.NoError(t, store.Write(t.Context(), "reader@example.com", previous))
-	commands.WriteCommand = []string{commands.WriteCommand[0], "write-fail-once"}
-	store = NewTokenStore(store.root, commands)
-	err := store.replace(t.Context(), "reader@example.com", []byte(`{"access_token":"new"}`), &tokenSnapshot{data: previous, exists: true}, func() error { return nil })
-	require.Error(t, err)
-	got, err := store.Read(t.Context(), "reader@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, previous, got)
-}
-
 func TestSecretCommandLiteralArgvAndStdin(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -94,8 +94,7 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
 		return
 	}
-	account := req.Account
-	sources, err := jobStore.GetSourcesByIdentifierOrDisplayName(account)
+	sources, err := jobStore.GetSourcesByIdentifierOrDisplayName(req.Account)
 	if req.SourceID != 0 {
 		filtered := sources[:0]
 		for _, source := range sources {
@@ -110,7 +109,7 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
 		return
 	}
-	source, err := resolveExactImportSource(sources, account)
+	source, err := resolveExactImportSource(sources, req.Account)
 	switch {
 	case errors.Is(err, errImportAmbiguousSource):
 		writeError(w, http.StatusConflict, "ambiguous_account", "Import account matches multiple syncable sources")

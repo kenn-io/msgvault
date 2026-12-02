@@ -117,7 +117,7 @@ func TestIsPersonalMicrosoftAccount(t *testing.T) {
 		{"user@outlook.com.au", true},
 		{"user@live.com.au", true},
 		{"user@live.jp", true},
-		{"user@company.example", false},
+		{"user@company.com", false},
 		{"user@5.life", false},
 		{"user@gmail.com", false},
 	}
@@ -129,7 +129,7 @@ func TestIsPersonalMicrosoftAccount(t *testing.T) {
 
 func TestScopesForEmail(t *testing.T) {
 	assert := assert.New(t)
-	orgScopes := scopesForEmail("user@company.example")
+	orgScopes := scopesForEmail("user@company.com")
 	assert.Equal(ScopeIMAPOrg, orgScopes[0], "org scope")
 	personalScopes := scopesForEmail("user@hotmail.com")
 	assert.Equal(ScopeIMAPPersonal, personalScopes[0], "personal scope")
@@ -404,12 +404,12 @@ func TestResolveTokenEmail_EmailClaimMismatchStillErrors(t *testing.T) {
 	}
 	idToken := makeIDToken(t, map[string]any{
 		"email":              "wrong@other.com",
-		"preferred_username": "john@company.example",
+		"preferred_username": "john@company.com",
 	})
 	token := (&oauth2.Token{AccessToken: "test-token", TokenType: "Bearer"}).
 		WithExtra(map[string]any{"id_token": idToken})
 
-	_, _, err := m.resolveTokenEmail(t.Context(), "john@company.example", token, "test-nonce")
+	_, _, err := m.resolveTokenEmail(t.Context(), "john@company.com", token, "test-nonce")
 	require.Error(t, err, "expected TokenMismatchError when email claim is wrong")
 	tokenMismatchError := &TokenMismatchError{}
 	ok := errors.As(err, &tokenMismatchError)
@@ -539,7 +539,7 @@ func TestAuthorize_PersistsTenantID(t *testing.T) {
 
 	m.browserFlowFn = func(ctx context.Context, email string, scopes []string) (*oauth2.Token, string, error) {
 		idToken := makeIDToken(t, map[string]any{
-			"email": "user@company.example",
+			"email": "user@company.com",
 			"tid":   "org-tenant-123",
 		})
 		tok := (&oauth2.Token{
@@ -550,9 +550,9 @@ func TestAuthorize_PersistsTenantID(t *testing.T) {
 		return tok, "test-nonce", nil
 	}
 
-	require.NoError(t, m.Authorize(t.Context(), "user@company.example"))
+	require.NoError(t, m.Authorize(t.Context(), "user@company.com"))
 
-	tf, err := m.loadTokenFile("user@company.example")
+	tf, err := m.loadTokenFile("user@company.com")
 	require.NoError(t, err)
 	assert.Equal(t, "org-tenant-123", tf.TenantID, "TenantID")
 }
@@ -678,8 +678,8 @@ func TestIMAPHost_OrgAccount(t *testing.T) {
 	dir := t.TempDir()
 	m := &Manager{tokensDir: dir}
 	token := &oauth2.Token{AccessToken: "access", RefreshToken: "refresh"}
-	require.NoError(t, m.saveToken("user@company.example", token, []string{ScopeIMAPOrg, "offline_access"}, "org-tenant"))
-	host, err := m.IMAPHost("user@company.example")
+	require.NoError(t, m.saveToken("user@company.com", token, []string{ScopeIMAPOrg, "offline_access"}, "org-tenant"))
+	host, err := m.IMAPHost("user@company.com")
 	require.NoError(t, err)
 	assert.Equal(t, "outlook.office365.com", host, "IMAPHost")
 }
@@ -695,8 +695,8 @@ func TestIMAPHost_NoScopesFallsBackToOrg(t *testing.T) {
 	dir := t.TempDir()
 	m := &Manager{tokensDir: dir}
 	token := &oauth2.Token{AccessToken: "access"}
-	require.NoError(t, m.saveToken("user@company.example", token, nil, "org-tenant"))
-	host, err := m.IMAPHost("user@company.example")
+	require.NoError(t, m.saveToken("user@company.com", token, nil, "org-tenant"))
+	host, err := m.IMAPHost("user@company.com")
 	require.NoError(t, err)
 	assert.Equal(t, "outlook.office365.com", host, "IMAPHost")
 }
@@ -745,7 +745,7 @@ func TestAuthorize_BrowserFlowError(t *testing.T) {
 	m.browserFlowFn = func(_ context.Context, _ string, _ []string) (*oauth2.Token, string, error) {
 		return nil, "", wantErr
 	}
-	err := m.Authorize(t.Context(), "user@company.example")
+	err := m.Authorize(t.Context(), "user@company.com")
 	assert.ErrorIs(t, err, wantErr, "Authorize error")
 }
 
@@ -762,7 +762,7 @@ func TestAuthorize_ContextCancelled(t *testing.T) {
 	m.browserFlowFn = func(ctx context.Context, _ string, _ []string) (*oauth2.Token, string, error) {
 		return nil, "", ctx.Err()
 	}
-	err := m.Authorize(ctx, "user@company.example")
+	err := m.Authorize(ctx, "user@company.com")
 	assert.ErrorIs(t, err, context.Canceled, "Authorize error")
 }
 
@@ -897,11 +897,11 @@ func TestTokenSource_PreMigrationTokenGetsTenantBinding(t *testing.T) {
 		RefreshToken: "refresh-token",
 		TokenType:    "Bearer",
 	}
-	require.NoError(t, m.saveToken("user@company.example", token, []string{ScopeIMAPOrg, "offline_access"}, ""))
+	require.NoError(t, m.saveToken("user@company.com", token, []string{ScopeIMAPOrg, "offline_access"}, ""))
 
 	// TokenSource should succeed: the tenant gets bound internally.
 	// If scope validation kicked in and found a mismatch it would error.
-	ts, err := m.TokenSource(t.Context(), "user@company.example")
+	ts, err := m.TokenSource(t.Context(), "user@company.com")
 	require.NoError(t, err)
 	require.NotNil(t, ts, "TokenSource returned nil")
 }
