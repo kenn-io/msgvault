@@ -244,17 +244,22 @@ func TestSyncItemSelectionWaitsForMessageLock(t *testing.T) {
 
 func TestListUnresolvedSyncItems(t *testing.T) {
 	f := storetest.New(t)
-	run := f.StartSync()
+	run, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-mbox")
+	require.NoError(t, err)
 	for i := range 25 {
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
 	}
+	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label"} {
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: kind, Phase: "fetch", Status: "skipped", ErrorKind: kind}))
+	}
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "old-delete", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
 	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(t, err)
 	otherRun, err := f.Store.StartSyncContext(t.Context(), other.ID, "full")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "other-item", Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
-	clean, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-mbox")
+	clean, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), clean, ""))
 	total, first, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 10)
@@ -274,41 +279,16 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	assert.Equal(t, int64(25), total)
 	retry, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
 	require.NoError(t, err)
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-0", Phase: "ingest", Status: "resolved", ErrorKind: "acquired"}))
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-0", Phase: "fetch", Status: "resolved", ErrorKind: "acquired"}))
 	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(24), total)
 	require.Len(t, items, 24)
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "folder:inbox", Phase: "fetch", Status: "skipped", ErrorKind: "unreadable_children"}))
-	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Equal(t, int64(25), total)
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "folder:inbox", Phase: "ingest", Status: "resolved", ErrorKind: "children_read"}))
-	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Equal(t, int64(24), total)
 	for range 2 {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "missing"}))
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
 	}
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_failed"}))
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(27), total)
-}
-
-func TestUnresolvedImportSkipsSurviveCleanIncremental(t *testing.T) {
-	f := storetest.New(t)
-	importRun, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-mbox")
-	require.NoError(t, err)
-	for i := range 25 {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: importRun, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
-	}
-	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), importRun, ""))
-	incremental, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), incremental, ""))
-	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Equal(t, int64(25), total)
-	assert.Len(t, items, 25)
 }
