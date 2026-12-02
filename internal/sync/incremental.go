@@ -99,10 +99,6 @@ func (s *Syncer) incrementalWithRecovery(
 	summary.SyncRunID = syncID
 
 	s.setAcquisitionReplay(syncID, pendingReplayIDs)
-	pendingReplayIDs = slices.DeleteFunc(pendingReplayIDs, func(id string) bool {
-		_, setAside := s.setAsideIDs[id]
-		return setAside
-	})
 
 	// Defer failure handling — recover from panics and return as error
 	defer func() {
@@ -256,7 +252,7 @@ func (s *Syncer) incrementalWithRecovery(
 				for _, msg := range record.MessagesAdded {
 					if _, exists := existingMap[msg.Message.ID]; exists {
 						identityDiscoverySet[msg.Message.ID] = struct{}{}
-					} else if _, setAside := s.setAsideIDs[msg.Message.ID]; !setAside {
+					} else {
 						newMsgThreads[msg.Message.ID] = msg.Message.ThreadID
 					}
 				}
@@ -270,7 +266,7 @@ func (s *Syncer) incrementalWithRecovery(
 					}
 					// Removing Spam or Trash can make a previously skipped
 					// message eligible. Its current labels decide at fetch time.
-					if _, setAside := s.setAsideIDs[item.Message.ID]; s.opts.GmailSkipSpamTrash && !exists && !setAside && hasGmailSpamOrTrash(item.LabelIDs) {
+					if s.opts.GmailSkipSpamTrash && !exists && hasGmailSpamOrTrash(item.LabelIDs) {
 						newMsgThreads[item.Message.ID] = item.Message.ThreadID
 					}
 				}
@@ -298,7 +294,7 @@ func (s *Syncer) incrementalWithRecovery(
 				if fetchErr != nil {
 					s.logger.Warn("failed to batch fetch messages", "error", fetchErr)
 					for _, id := range newMsgIDs {
-						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, fetchErr); err != nil {
+						if err := s.recordAcquisitionFailure(ctx, syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, fetchErr); err != nil {
 							s.failStoppedSync(syncID, err)
 							return nil, err
 						}
@@ -315,7 +311,7 @@ func (s *Syncer) incrementalWithRecovery(
 							}
 							errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
 							s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
-							if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
+							if err := s.recordAcquisitionFailure(ctx, syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
 								s.failStoppedSync(syncID, err)
 								return nil, err
 							}
@@ -333,7 +329,7 @@ func (s *Syncer) incrementalWithRecovery(
 						if err != nil {
 							s.logger.Warn("failed to ingest added message", "id", newMsgIDs[i], "error", err)
 						}
-						_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
+						_, acquired, recErr := s.recordIngestOutcome(ctx, syncID, newMsgIDs[i], err, checkpoint)
 						if recErr != nil {
 							s.failStoppedSync(syncID, recErr)
 							return nil, recErr
@@ -493,7 +489,7 @@ func (s *Syncer) replayAcquisitionFailures(
 				if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) {
 					return nil, err
 				}
-				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
+				if recErr := s.recordAcquisitionFailure(ctx, syncID, messageID, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
 					return nil, recErr
 				}
 				checkpoint.ErrorsCount++
@@ -521,7 +517,7 @@ func (s *Syncer) replayAcquisitionFailures(
 			}
 			s.logger.Warn("failed to batch fetch replay messages", "error", fetchErr)
 			for _, messageID := range batchIDs {
-				if err := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseFetch, syncItemKindBatchFetchError, fetchErr); err != nil {
+				if err := s.recordAcquisitionFailure(ctx, syncID, messageID, syncItemPhaseFetch, syncItemKindBatchFetchError, fetchErr); err != nil {
 					return nil, err
 				}
 			}
@@ -546,7 +542,7 @@ func (s *Syncer) replayAcquisitionFailures(
 				if fetchErr == nil {
 					fetchErr = errRawBatchMissing
 				}
-				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, fetchErr); recErr != nil {
+				if recErr := s.recordAcquisitionFailure(ctx, syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, fetchErr); recErr != nil {
 					return nil, recErr
 				}
 				checkpoint.ErrorsCount++
@@ -561,7 +557,7 @@ func (s *Syncer) replayAcquisitionFailures(
 			if err != nil && (errors.Is(err, store.ErrSyncRunSuperseded) || ctx.Err() != nil) {
 				return nil, err
 			}
-			_, acquired, recErr := s.recordIngestOutcome(syncID, messageID, err, checkpoint)
+			_, acquired, recErr := s.recordIngestOutcome(ctx, syncID, messageID, err, checkpoint)
 			if recErr != nil {
 				return nil, recErr
 			}
@@ -583,7 +579,7 @@ func (s *Syncer) replayAcquisitionFailures(
 			return nil, err
 		}
 		for _, id := range reconcileIDs {
-			if recErr := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindFetchError, err); recErr != nil {
+			if recErr := s.recordAcquisitionFailure(ctx, syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, err); recErr != nil {
 				return nil, recErr
 			}
 		}
@@ -644,7 +640,11 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 	if !exists {
 		// Message doesn't exist locally - if adding labels, we should fetch it
 		if isAdd {
-			if _, setAside := s.setAsideIDs[messageID]; setAside {
+			count, err := s.store.RecentFetchRefusals(ctx, sourceID, messageID, gmailFetchAttemptLimit)
+			if err != nil {
+				return false, false, fmt.Errorf("%w: count fetch refusals: %w", errAcquisitionFailureRecord, err)
+			}
+			if count >= gmailFetchAttemptLimit {
 				return false, false, nil
 			}
 			checkpoint.MessagesProcessed++
@@ -654,7 +654,7 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 					s.recordSyncItem(syncID, messageID, syncItemPhaseFetch, store.SyncRunItemStatusSkipped, kind, err)
 					return false, false, err
 				}
-				if recErr := s.recordAcquisitionFailure(syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, err); recErr != nil {
+				if recErr := s.recordAcquisitionFailure(ctx, syncID, messageID, syncItemPhaseFetch, syncItemKindFetchError, err); recErr != nil {
 					return false, false, recErr
 				}
 				checkpoint.ErrorsCount++
@@ -667,7 +667,7 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 			_, err = s.ingestMessage(
 				ctx, sourceID, raw, threadID, labelMap,
 			)
-			committedID, acquired, recErr := s.recordIngestOutcome(syncID, messageID, err, checkpoint)
+			committedID, acquired, recErr := s.recordIngestOutcome(ctx, syncID, messageID, err, checkpoint)
 			if committedID != 0 {
 				existingMap[messageID] = committedID
 			}

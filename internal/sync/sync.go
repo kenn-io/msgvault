@@ -107,8 +107,8 @@ type Syncer struct {
 	acquisitionSyncID        int64
 	pendingAcquisitions      map[string]struct{}
 	pendingAttachmentRepairs map[string]materializationWork
-	fetchStreaks             map[string]fetchStreak
-	setAsideIDs              map[string]string
+	acquisitionSourceID      int64
+	setAsideIDs              map[string]struct{}
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -821,7 +821,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 				if ctx.Err() != nil || errors.Is(err, store.ErrSyncRunSuperseded) {
 					return nil, err
 				}
-				if recErr := s.recordAcquisitionFailure(syncID, id, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
+				if recErr := s.recordAcquisitionFailure(ctx, syncID, id, syncItemPhaseIngest, syncItemKindIngestError, err); recErr != nil {
 					return nil, recErr
 				}
 				checkpoint.ErrorsCount++
@@ -1052,7 +1052,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 				errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
 				s.logger.Warn("failed to fetch message", "id", sourceMessageID, "error", errMsg)
 				if !alreadyExists {
-					if err := s.recordAcquisitionFailure(syncID, sourceMessageID, syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
+					if err := s.recordAcquisitionFailure(ctx, syncID, sourceMessageID, syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
 						return nil, err
 					}
 				} else {
@@ -1253,7 +1253,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 				s.logger.Warn("failed to ingest message", "id", raw.ID, "error", err)
 			}
-			_, acquired, recErr := s.recordIngestOutcome(syncID, sourceMessageID, err, checkpoint)
+			_, acquired, recErr := s.recordIngestOutcome(ctx, syncID, sourceMessageID, err, checkpoint)
 			if recErr != nil {
 				return nil, recErr
 			}

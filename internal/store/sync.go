@@ -1181,43 +1181,49 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	return scanSyncRunItems(rows)
 }
 
-// FetchFailureStreaks counts matching recent fetch failures for unresolved items.
-func (s *Store) FetchFailureStreaks(ctx context.Context, sourceID int64, items []SyncRunItem, limit int, sameFailure func(string, string) bool) (map[string]int, error) {
-	counts := make(map[string]int)
-	for _, item := range items {
-		if item.Phase != "fetch" || (item.ErrorKind != "fetch_error" && item.ErrorKind != "set_aside") {
-			continue
-		}
-		rows, err := s.db.QueryContext(ctx, `SELECT i.phase, i.status, i.error_kind, i.error_message
-			FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
-			WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase IN ('fetch', 'ingest')
-			ORDER BY i.id DESC LIMIT ?`, sourceID, item.SourceMessageID, limit)
-		if err != nil {
-			return nil, fmt.Errorf("list fetch failure streak: %w", err)
-		}
-		for rows.Next() {
-			var phase, status, kind, message string
-			if err := rows.Scan(&phase, &status, &kind, &message); err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan fetch failure streak: %w", err)
-			}
-			if phase != "fetch" || status != "error" || (kind != "fetch_error" && kind != "set_aside") || !sameFailure(message, item.ErrorMessage) {
-				break
-			}
-			counts[item.SourceMessageID]++
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("read fetch failure streak: %w", err)
-		}
-		_ = rows.Close()
+// RecentFetchRefusals counts consecutive refusal outcomes for a message.
+func (s *Store) RecentFetchRefusals(ctx context.Context, sourceID int64, messageID string, limit int) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.status, i.error_kind FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+ WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase IN ('fetch', 'ingest') ORDER BY i.id DESC LIMIT ?`, sourceID, messageID, limit)
+	if err != nil {
+		return 0, fmt.Errorf("list recent fetch refusals: %w", err)
 	}
-	return counts, nil
+	defer func() { _ = rows.Close() }()
+	count := 0
+	for rows.Next() {
+		var status, kind string
+		if err := rows.Scan(&status, &kind); err != nil {
+			return 0, fmt.Errorf("scan fetch refusal: %w", err)
+		}
+		if status != "error" || (kind != "fetch_refused" && kind != "set_aside") {
+			break
+		}
+		count++
+	}
+	return count, rows.Err()
+}
+
+// ListSetAsideSyncItemIDs returns messages whose latest acquisition was set aside.
+func (s *Store) ListSetAsideSyncItemIDs(ctx context.Context, sourceID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT source_message_id FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status = 'error' AND error_kind = 'set_aside'`, sourceID, 0)
+	if err != nil {
+		return nil, fmt.Errorf("list set-aside messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // ListUnresolvedSyncItemErrors returns the latest fetch or ingest outcome for
-// each source message, keeping errors since the latest completed incremental
-// run and older set-aside errors until a later outcome supersedes them.
+// each source message since the latest completed incremental run, keeping only
+// errors. That run supersedes older debt by recording anything still failing.
 func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
 	var lowerBound int64
 	last, err := s.getLastSuccessfulSyncContext(ctx, sourceID, "=", "incremental")
@@ -1231,9 +1237,9 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 		SELECT id, sync_run_id, source_message_id, phase, status,
 		       error_kind, error_message, created_at
 		FROM sync_run_items
-		WHERE id IN (`+latestSyncItemIDsQuery(false, false)+`) AND status = ? AND (sync_run_id >= ? OR error_kind = 'set_aside')
+		WHERE id IN (`+latestSyncItemIDsQuery(false, false)+`) AND status = ?
 		ORDER BY id
-	`, sourceID, 0, SyncRunItemStatusError, lowerBound)
+	`, sourceID, lowerBound, SyncRunItemStatusError)
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved sync item errors: %w", err)
 	}
