@@ -4797,26 +4797,21 @@ func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier st
 	if source == nil {
 		return true
 	}
-	for _, source := range []*store.Source{source} {
-		if source.SourceType == sourceTypeIMAP {
-			return false
-		}
-		switch source.SourceType {
-		case "", sourceTypeGmail, sourceTypeMSMail, sourceTypeDiscord:
-			// These scheduled sync paths execute re-derivation passes.
-		default:
-			continue
-		}
-		pending, err := rederive.Pending(context.Background(), s, source.SourceType, source.Identifier)
-		if err != nil {
-			logger.Warn("could not determine archive repair state; allowing current pass to finish", "source_id", source.ID, "error", err)
-			return false
-		}
-		if pending {
-			return false
-		}
+	if source.SourceType == sourceTypeIMAP {
+		return false
 	}
-	return true
+	switch source.SourceType {
+	case "", sourceTypeGmail, sourceTypeMSMail, sourceTypeDiscord:
+		// These scheduled sync paths execute re-derivation passes.
+	default:
+		return true
+	}
+	pending, err := rederive.Pending(context.Background(), s, source.SourceType, source.Identifier)
+	if err != nil {
+		logger.Warn("could not determine archive repair state; allowing current pass to finish", "source_id", source.ID, "error", err)
+		return false
+	}
+	return !pending
 }
 
 // newDaemonGmailClient reuses source-bound credentials without interactive reauth.

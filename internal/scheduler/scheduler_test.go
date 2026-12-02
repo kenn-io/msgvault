@@ -3801,9 +3801,12 @@ func TestAddAccountsFromConfigLastEnabledScheduleWins(t *testing.T) {
 	assert.Len(t, errs, 1)
 	assert.True(t, s.IsScheduled(config.ScheduleKey("gmail", "reader@example.test")))
 	assert.True(t, s.IsScheduled(config.ScheduleKey("teams", "reader@example.test")))
+	found := false
 	for _, status := range s.Status() {
 		if status.Email == config.ScheduleKey("gmail", "reader@example.test") {
+			found = true
 			assert.Equal(t, "0 6 * * *", status.Schedule)
 		}
 	}
+	assert.True(t, found, "Gmail schedule is registered")
 }

@@ -58,6 +58,22 @@ func TestBindAccountSchedules(t *testing.T) {
 			assert.True(t, sched.IsScheduled(config.ScheduleKey("teams", "shared@example.test")))
 		})
 	}
+	t.Run("alias", func(t *testing.T) {
+		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+		source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+		require.NoError(t, err)
+		alias := "primary-mailbox"
+		_, err = st.UpdateSourceSettingsContext(t.Context(), source.ID, store.SourceSettingsUpdate{Alias: &alias})
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"primary-mailbox\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
+		cfg, err := config.Load(path, "")
+		require.NoError(t, err)
+		require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+		require.Len(t, cfg.Accounts, 1)
+		assert.Equal(t, source.Identifier, cfg.Accounts[0].Source)
+		assert.Equal(t, "gmail", cfg.Accounts[0].SourceType)
+	})
 }
 
 func TestBindAccountSchedulesRepairsIncompleteBackup(t *testing.T) {
@@ -79,7 +95,7 @@ func TestBindAccountSchedulesRepairsIncompleteBackup(t *testing.T) {
 	require.Len(t, saved.Accounts, 1)
 	assert.Equal(t, "gmail", saved.Accounts[0].SourceType)
 	assert.Equal(t, "reader@example.test", saved.Accounts[0].Source)
-	temps, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".schedule-backup-*"))
+	temps, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".config.toml.pre-source-bound.tmp-*"))
 	require.NoError(t, err)
 	assert.Empty(t, temps)
 }
@@ -149,9 +165,14 @@ func TestBindAccountSchedulesPreservesInlineGmailRule(t *testing.T) {
 	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
 	saved, err := config.Load(path, "")
 	require.NoError(t, err)
-	skip, err := gmailSkipsSpamTrash(t.Context(), saved, st, src)
-	require.NoError(t, err)
-	assert.True(t, skip)
+	for _, current := range []*config.Config{cfg, saved} {
+		require.Len(t, current.Accounts, 2)
+		for _, account := range current.Accounts {
+			assert.Equal(t, "gmail", account.SourceType)
+			assert.Equal(t, src.Identifier, account.Source)
+			assert.True(t, account.GmailSkipSpamTrash)
+		}
+	}
 }
 
 func TestBindAccountSchedulesPrefersSpecificGmailRule(t *testing.T) {
@@ -176,9 +197,11 @@ func TestBindAccountSchedulesPrefersSpecificGmailRule(t *testing.T) {
 			saved, err := config.Load(path, "")
 			require.NoError(t, err)
 			for _, current := range []*config.Config{cfg, saved} {
-				skip, err := gmailSkipsSpamTrash(t.Context(), current, st, src)
-				require.NoError(t, err)
-				assert.Equal(t, tc.want, skip)
+				for _, account := range current.Accounts {
+					assert.Equal(t, "gmail", account.SourceType)
+					assert.Equal(t, src.Identifier, account.Source)
+				}
+				assert.Equal(t, tc.want, current.Accounts[1].GmailSkipSpamTrash)
 			}
 		})
 	}

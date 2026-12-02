@@ -79,10 +79,10 @@ describe('SourcesWorkspace', () => {
   it('refreshes source status after restarting the first schedule', async () => {
     let restarted = false;
     const fetchFn = api([source({ source_type: 'gmail', scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })], (url, request) => {
-      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ source_type: 'gmail', scheduled: restarted, can_sync: restarted, sync_unavailable_reason: restarted ? '' : 'sync_not_configured' })] });
-      if (url.pathname.endsWith('/sync-settings')) return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: !restarted }, { headers: { ETag: '"one"' } });
-      if (url.pathname.endsWith('/restart')) { restarted = true; return new Response(null, { status: 204 }); }
-      if (url.pathname.endsWith('/settings')) return Response.json({ instance_id: restarted ? 'after' : 'before' });
+      if (url.pathname === '/api/v1/sources/status' && request.method === 'GET') return Response.json({ sources: [source({ source_type: 'gmail', scheduled: restarted, can_sync: restarted, sync_unavailable_reason: restarted ? '' : 'sync_not_configured' })] });
+      if (url.pathname === '/api/v1/sources/1/sync-settings' && request.method === 'GET') return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: !restarted }, { headers: { ETag: '"one"' } });
+      if (url.pathname === '/api/v1/daemon/restart' && request.method === 'POST') { restarted = true; return new Response(null, { status: 202 }); }
+      if (url.pathname === '/api/v1/settings' && request.method === 'GET') return Response.json({ instance_id: restarted ? 'after' : 'before' });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));

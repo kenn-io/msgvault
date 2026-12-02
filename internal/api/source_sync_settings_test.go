@@ -230,10 +230,11 @@ func TestSourceSyncSettingsPendingScheduleConversion(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
 	require.NoError(t, err)
-	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"Reader\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\ngmail_skip_spam_trash = true\n")
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Reader"))
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\ngmail_skip_spam_trash = true\n")
 	srv.store = st
 	srv.cfg.Accounts = []config.AccountSchedule{
-		{Email: "Reader", SourceType: "gmail", Source: source.Identifier, Schedule: "0 2 * * *", Enabled: true},
+		{Email: "reader@example.test", SourceType: "gmail", Source: source.Identifier, Schedule: "0 2 * * *", Enabled: true},
 		{Email: "Reader", SourceType: "gmail", Source: source.Identifier, GmailSkipSpamTrash: true},
 	}
 	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
@@ -246,7 +247,7 @@ func TestSourceSyncSettingsPendingScheduleConversion(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, put.Code, put.Body.String())
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.NotContains(t, string(content), "source_type")
+	assert.Contains(t, string(content), "email = \"Reader\"")
 }
 
 func TestSourceSyncSettingsDuplicateSchedule(t *testing.T) {

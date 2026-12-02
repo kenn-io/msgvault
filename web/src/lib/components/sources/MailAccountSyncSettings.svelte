@@ -71,21 +71,17 @@
       if (!before.data) throw new Error(before.error?.message ?? "Can't load settings.");
       const result = await restartDaemon({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
       if (!result.response.ok) throw new Error(result.error?.message ?? "Couldn't restart msgvault.");
-      const deadline = Date.now() + 35 * 60_000;
-      while (!current.signal.aborted && Date.now() < deadline) {
+      while (!current.signal.aborted) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => { current.signal.removeEventListener('abort', abort); resolve(); }, 1000);
           const abort = () => { clearTimeout(timer); reject(current.signal.reason); };
           current.signal.addEventListener('abort', abort, { once: true });
         });
         try {
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) break;
-          const settings = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(Math.min(10_000, remaining))]) });
+          const settings = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
           if (settings.data && settings.data.instance_id !== before.data.instance_id) { await load(); onRestart?.(); return; }
         } catch { /* The daemon is draining or starting. */ }
       }
-      if (!current.signal.aborted) error = "msgvault didn't come back. Restart its service, then reload this page.";
     } catch (cause) { if (!current.signal.aborted) error = cause instanceof Error ? cause.message : "Couldn't restart msgvault."; }
     finally { restarting = false; }
   }

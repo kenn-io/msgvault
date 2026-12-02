@@ -1,17 +1,14 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/BurntSushi/toml"
-	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -80,45 +77,11 @@ func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Confi
 	if !slices.Equal(original, disk.Accounts) {
 		return errors.New("account schedules changed during startup")
 	}
-	if err := writeScheduleBackup(snapshot.Path+".pre-source-bound", snapshot.Content); err != nil {
-		return err
+	if err := fileutil.SecureReplaceFile(snapshot.Path+".pre-source-bound", snapshot.Content, 0600); err != nil {
+		return fmt.Errorf("write schedule backup: %w", err)
 	}
 	_, err = config.BindAccountSchedules(cfg.ConfigFilePath(), snapshot.ETag, bindings)
 	return err
-}
-
-func writeScheduleBackup(path string, content []byte) error {
-	backup, err := os.CreateTemp(filepath.Dir(path), ".schedule-backup-*")
-	if err != nil {
-		return fmt.Errorf("create schedule backup: %w", err)
-	}
-	defer func() { _ = os.Remove(backup.Name()) }()
-	_, writeErr := backup.Write(content)
-	if writeErr == nil {
-		writeErr = backup.Sync()
-	}
-	closeErr := backup.Close()
-	if writeErr != nil {
-		return fmt.Errorf("write schedule backup: %w", writeErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close schedule backup: %w", closeErr)
-	}
-	if err := os.Link(backup.Name(), path); err != nil {
-		if !os.IsExist(err) {
-			return fmt.Errorf("publish schedule backup: %w", err)
-		}
-		existing, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return fmt.Errorf("read schedule backup: %w", readErr)
-		}
-		if !bytes.Equal(existing, content) {
-			if err := atomicfile.Replace(backup.Name(), path); err != nil {
-				return fmt.Errorf("replace schedule backup: %w", err)
-			}
-		}
-	}
-	return nil
 }
 
 func boundAccounts(original []config.AccountSchedule, bindings [][]config.AccountSchedule) []config.AccountSchedule {

@@ -138,9 +138,10 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		if live.SourceType != sourceType || live.Source != source.Identifier {
 			continue
 		}
+		liveAccount = effectiveMailAccount(liveAccount, live)
 		for _, disk := range cfg.Accounts {
 			if disk.SourceType == "" && disk.Source == "" && disk.Email == live.Email {
-				liveAccount, conversionPending = effectiveMailAccount(liveAccount, live), true
+				conversionPending = true
 			}
 		}
 	}

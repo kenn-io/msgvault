@@ -13,17 +13,22 @@ it('saves IMAP folder names with commas and restarts', async () => {
   const onRestart = vi.fn();
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
-    if (request.method === 'POST') { restarted = true; return new Response(null, { status: 204 }); }
+    const path = new URL(request.url).pathname;
+    if (request.method === 'POST') { expect(path).toBe('/api/v1/daemon/restart'); restarted = true; return new Response(null, { status: 202 }); }
     if (request.method === 'PUT') {
+      expect(path).toBe('/api/v1/sources/1/sync-settings');
       expect(await request.json()).toEqual({ skip_folders: ['Junk', 'Lists, Work'] });
       expect(request.headers.get('If-Match')).toBe('"one"');
       return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: ['Junk', 'Lists, Work'], pending_restart: true }, { headers: { ETag: '"two"' } });
     }
-    if (!new URL(request.url).pathname.endsWith('/sync-settings')) {
+    if (path !== '/api/v1/sources/1/sync-settings') {
+      expect(path).toBe('/api/v1/settings');
+      expect(request.method).toBe('GET');
       if (restarted) polls++;
       if (polls === 1) { loadsAtOldResponse = loads; refreshedAtOldResponse = onRestart.mock.calls.length > 0; }
       return Response.json({ instance_id: polls < 2 ? 'old' : 'new' });
     }
+    expect(request.method).toBe('GET');
     loads++;
     return Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_folders: restarted ? ['Junk', 'Lists, Work'] : ['Junk'], pending_restart: false }, { headers: { ETag: '"one"' } });
   });
@@ -90,9 +95,12 @@ it('saves a schedule without unchanged import rules', async () => {
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
     if (request.method === 'PUT') {
+      expect(new URL(request.url).pathname).toBe('/api/v1/sources/1/sync-settings');
       sent = await request.json();
       return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: true }, { headers: { ETag: '"two"' } });
     }
+    expect(request.method).toBe('GET');
+    expect(new URL(request.url).pathname).toBe('/api/v1/sources/1/sync-settings');
     return Response.json({ enabled: false, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
   });
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
