@@ -112,8 +112,22 @@
   let pendingRestart = $state(false);
   let restarting = $state(false);
   let restartError = $state('');
+  let restartTimedOut = $state(false);
   const restartController = new AbortController();
   onDestroy(() => restartController.abort());
+
+  async function checkRestart(timeout = 10_000) {
+    try {
+      const settings = await generatedGetSettings({ ...client, signal: AbortSignal.any([restartController.signal, AbortSignal.timeout(timeout)]) });
+      if (!settings.data) return false;
+      await loadSettings(true);
+      onStatusChange();
+      restartTimedOut = false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   async function restartDaemon() {
     restarting = true;
@@ -122,22 +136,17 @@
     try {
       const result = await generatedRestartDaemon({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
       if (!result.response.ok) throw new Error(apiErrorMessage(result.error, "Couldn't restart msgvault."));
-      while (!signal.aborted) {
+      const deadline = Date.now() + 35 * 60_000;
+      while (!signal.aborted && Date.now() < deadline) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1000);
           const abort = () => { clearTimeout(timer); reject(signal.reason); };
           signal.addEventListener('abort', abort, { once: true });
         });
-        try {
-          const settings = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
-          if (!settings.data) continue;
-          await loadSettings(true);
-          onStatusChange();
-          return;
-        } catch {
-          // The daemon is draining or starting.
-        }
+        const remaining = deadline - Date.now();
+        if (remaining > 0 && await checkRestart(Math.min(10_000, remaining))) return;
       }
+      if (!signal.aborted) restartTimedOut = true;
     } catch (cause) {
       if (!signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {
@@ -672,7 +681,7 @@
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
-            <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restartError || (restarting ? 'Restarting…' : 'Restart pending.')} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
+            <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restartTimedOut ? "msgvault hasn't come back after 35 minutes. Your saved settings are kept. Start msgvault again on the computer where it runs, then select Check again." : restartError || (restarting ? 'Restarting…' : 'Restart pending.')} actions={restarting || unsaved ? undefined : [{ label: restartTimedOut ? 'Check again' : restartError ? 'Retry' : 'Restart now', onclick: restartTimedOut ? () => void checkRestart() : () => void restartDaemon() }]} /></div>
           {/if}
         </div>
 

@@ -276,6 +276,35 @@ it('keeps polling beyond two minutes while the old server is restarting', async 
   expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length).toBeGreaterThan(2);
 });
 
+it('offers a fresh check when the daemon does not return', async () => {
+  const doc = settingsDoc({ pending_restart: true });
+  let started = false;
+  let available = false;
+  const { client, operationsController, seen } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (started && path === '/api/v1/settings' && !available) return Response.json({}, { status: 503 });
+  });
+  const onStatusChange = vi.fn();
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  vi.setSystemTime(Date.now() + 35 * 60_000);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.getByText(/msgvault hasn't come back after 35 minutes/)).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+  expect(screen.getByText(/msgvault hasn't come back after 35 minutes/)).toBeDefined();
+  available = true;
+  doc.pending_restart = false;
+  await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(onStatusChange).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  expect(seen.filter(request => request.path === '/api/v1/daemon/restart')).toHaveLength(1);
+});
+
 it('shows a restart failure and allows retry', async () => {
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
     if (new URL(request.url).pathname === '/api/v1/daemon/restart') {

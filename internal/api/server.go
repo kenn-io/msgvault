@@ -305,6 +305,10 @@ type Server struct {
 	// daemon starts Serve in a goroutine while shutdown can begin from a
 	// cancelled root context, so Shutdown must not race the assignment below.
 	serverMu                  sync.RWMutex
+	handlerMu                 sync.Mutex
+	activeHandlers            int
+	handlersDraining          bool
+	handlersDone              chan struct{}
 	server                    *http.Server
 	started                   chan struct{}
 	startErr                  error
@@ -953,7 +957,7 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 	writeTimeout := writeBudget + 5*time.Second
 	server := &http.Server{
 		Addr:         ln.Addr().String(),
-		Handler:      s.router,
+		Handler:      s.trackHandlers(s.router),
 		ReadTimeout:  s.readTimeout,
 		WriteTimeout: writeTimeout,
 		IdleTimeout:  120 * time.Second,
@@ -984,6 +988,11 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	return s.ShutdownWithDrain(ctx, ctx)
+}
+
+// ShutdownWithDrain gives handlers a separate window to exit after connections close.
+func (s *Server) ShutdownWithDrain(ctx, drainCtx context.Context) error {
 	s.importMu.Lock()
 	s.importsClosed = true
 	if s.cancelImports != nil {
@@ -1026,21 +1035,62 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.closeNativeMCP()
 		return importJobsErr
 	}
-	return s.shutdownHTTP(ctx, server, importJobsErr)
+	return s.shutdownHTTP(ctx, drainCtx, server, importJobsErr)
 }
 
-func (s *Server) shutdownHTTP(ctx context.Context, server *http.Server, importJobsErr error) error {
+func (s *Server) shutdownHTTP(ctx, drainCtx context.Context, server *http.Server, importJobsErr error) error {
 	s.logger.Info("shutting down API server")
 	drainErr := server.Shutdown(ctx)
 	if errors.Is(drainErr, context.DeadlineExceeded) {
 		s.logger.Warn("API server drain timed out; closing active requests")
+		done := s.stopHandlers()
 		_ = server.Close()
-		drainErr = nil
+		select {
+		case <-done:
+			drainErr = nil
+		case <-drainCtx.Done():
+		}
 	}
 	if drainErr == nil {
 		s.closeNativeMCP()
 	}
 	return errors.Join(importJobsErr, drainErr)
+}
+
+// trackHandlers keeps shared resources alive until every HTTP handler has returned.
+func (s *Server) trackHandlers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handlerMu.Lock()
+		if s.handlersDraining {
+			s.handlerMu.Unlock()
+			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		s.activeHandlers++
+		s.handlerMu.Unlock()
+		defer func() {
+			s.handlerMu.Lock()
+			s.activeHandlers--
+			if s.handlersDraining && s.activeHandlers == 0 {
+				close(s.handlersDone)
+			}
+			s.handlerMu.Unlock()
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) stopHandlers() <-chan struct{} {
+	s.handlerMu.Lock()
+	defer s.handlerMu.Unlock()
+	if !s.handlersDraining {
+		s.handlersDraining = true
+		s.handlersDone = make(chan struct{})
+		if s.activeHandlers == 0 {
+			close(s.handlersDone)
+		}
+	}
+	return s.handlersDone
 }
 
 // Router returns the HTTP router for testing.

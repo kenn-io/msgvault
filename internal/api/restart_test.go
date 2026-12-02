@@ -70,16 +70,16 @@ func TestSettingsUnavailableAfterRestartAccepted(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 }
 
-func TestShutdownClosesHungHTTPRequests(t *testing.T) {
+func TestShutdownReportsActiveHTTPHandler(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
-	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
+	httpServer := httptest.NewUnstartedServer(srv.trackHandlers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-release
-	}))
+	})))
 	httpServer.Start()
 	defer httpServer.Close()
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
 	srv.server = httpServer.Config
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpServer.URL, nil)
 	require.NoError(t, err)
@@ -95,7 +95,44 @@ func TestShutdownClosesHungHTTPRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	err = srv.Shutdown(ctx)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	close(release)
 	<-done
-	assert.NoError(t, err)
+}
+
+func TestShutdownWaitsForHandlerAfterClosingConnection(t *testing.T) {
+	started := make(chan struct{})
+	exited := make(chan struct{})
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
+	httpServer := httptest.NewUnstartedServer(srv.trackHandlers(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(exited)
+	})))
+	httpServer.Start()
+	defer httpServer.Close()
+	srv.server = httpServer.Config
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, httpServer.URL, nil)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	drainCtx, drainCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer drainCancel()
+	err = srv.ShutdownWithDrain(ctx, drainCtx)
+	require.NoError(t, err)
+	select {
+	case <-exited:
+	default:
+		assert.Fail(t, "handler still running")
+	}
+	<-done
 }

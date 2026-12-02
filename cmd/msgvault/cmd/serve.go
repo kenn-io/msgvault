@@ -158,7 +158,7 @@ var (
 )
 
 type serveRuntimeAPIServer interface {
-	Shutdown(ctx context.Context) error
+	ShutdownWithDrain(ctx, drainCtx context.Context) error
 }
 
 type serveRuntimeScheduler interface {
@@ -1630,7 +1630,7 @@ func shutdownServeRuntime(
 	defer shutdownCancel()
 	var shutdownErr error
 	if apiServer != nil {
-		shutdownErr = apiServer.Shutdown(shutdownCtx)
+		shutdownErr = apiServer.ShutdownWithDrain(shutdownCtx, ctx)
 	}
 
 	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")

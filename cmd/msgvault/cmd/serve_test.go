@@ -792,7 +792,7 @@ type recordingServeAPIServer struct {
 	events *[]string
 }
 
-func (s recordingServeAPIServer) Shutdown(context.Context) error {
+func (s recordingServeAPIServer) ShutdownWithDrain(context.Context, context.Context) error {
 	*s.events = append(*s.events, "api-shutdown")
 	return nil
 }
