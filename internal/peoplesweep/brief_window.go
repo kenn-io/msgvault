@@ -201,7 +201,7 @@ func BuildBriefWindow(
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true, IncludeNativeOwner: true,
+		AuthoredByPerson: true,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)
@@ -219,7 +219,7 @@ func BuildBriefWindow(
 		retrieved, err = archive.SearchPersonSweepMessages(ctx, ContextRequest{
 			PersonID: request.PersonID, CandidateMessageIDs: candidates, SourceClasses: lanes,
 			SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
-			HistoricalCandidateLimit: candidateLimit, Limit: candidateLimit, IncludeNativeOwner: true,
+			HistoricalCandidateLimit: candidateLimit, Limit: candidateLimit,
 			ThroughSequence: request.ThroughSequence,
 		})
 		if err != nil {
