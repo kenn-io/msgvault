@@ -431,7 +431,6 @@ func TestImportPst_32BitPST(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "pst_subfolders_unreadable", items[0].ErrorKind)
-
 }
 
 // A cancel that lands after an existing message's header repair commits
@@ -566,9 +565,12 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	var originalSize int64
 	err = originalFile.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
 		iter, err := folder.GetMessageIterator()
-		if err != nil {
+		if errors.Is(err, pstlib.ErrMessagesNotFound) {
 			return nil
-		} //nolint:nilerr // empty folder
+		}
+		if err != nil {
+			return fmt.Errorf("get message iterator: %w", err)
+		}
 		for iter.Next() {
 			message := pstreader.ExtractMessage(iter.Value(), entry.Path)
 			if message == nil || message.Subject != subject {
@@ -578,7 +580,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 			require.NoError(t, err)
 			for _, attachment := range attachments {
 				if attachment.Filename == expected[0].Filename {
-					originalSize = int64(attachment.Size)
+					originalSize = attachment.Size
 				}
 			}
 		}
@@ -781,9 +783,12 @@ func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
 		index := folderIndex
 		folderIndex++
 		iter, err := folder.GetMessageIterator()
-		if err != nil {
+		if errors.Is(err, pstlib.ErrMessagesNotFound) {
 			return nil
-		} //nolint:nilerr // empty folder
+		}
+		if err != nil {
+			return fmt.Errorf("get message iterator: %w", err)
+		}
 		var msgIndex int64
 		for iter.Next() {
 			msgIndex++
