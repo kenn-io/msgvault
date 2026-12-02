@@ -24,6 +24,7 @@ func persistStoredMessage(
 			SourceMessageID: sourceMessageID,
 			ConversationID:  conversationID,
 			MessageType:     "whatsapp",
+			IsSent:          sql.NullBool{Bool: true, Valid: true},
 			SentAt:          sql.NullTime{Time: time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true},
 			Snippet:         body,
 			SizeEstimate:    int64(len(body.String)),
@@ -70,6 +71,7 @@ func TestStoredMessagesContext(t *testing.T) {
 	assert.Equal("body first", first.Snippet.String)
 	assert.True(first.SourceIsFromMe.Valid)
 	assert.False(first.SourceIsFromMe.Bool)
+	assert.Equal(sql.NullBool{Bool: true, Valid: true}, first.IsSent)
 	assert.Equal(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), first.SentAt.Time.UTC())
 	assert.Nil(stored["other-format"].Raw)
 	_, foreign := stored["foreign"]

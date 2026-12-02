@@ -535,6 +535,7 @@ type StoredMessage struct {
 	ConversationID int64
 	SenderID       sql.NullInt64
 	SourceIsFromMe sql.NullBool
+	IsSent         sql.NullBool
 	Subject        sql.NullString
 	MessageType    string
 	SentAt         sql.NullTime
@@ -581,7 +582,7 @@ func (s *Store) StoredMessagesContext(
 	result := make(map[string]StoredMessage, len(sourceMessageIDs))
 	err := queryInChunksContext(ctx, s.db, sourceMessageIDs, []any{rawFormat, sourceID}, `
 		SELECT m.source_message_id, m.id, m.conversation_id, m.sender_id,
-		       m.source_is_from_me, m.subject, COALESCE(m.message_type, ''), m.sent_at,
+		       m.source_is_from_me, m.is_sent, m.subject, COALESCE(m.message_type, ''), m.sent_at,
 		       m.internal_date, m.snippet, COALESCE(m.size_estimate, 0),
 		       COALESCE(m.has_attachments, FALSE), m.reply_to_message_id,
 		       m.deleted_from_source_at, r.raw_data, r.compression
@@ -595,7 +596,7 @@ func (s *Store) StoredMessagesContext(
 			var compression sql.NullString
 			if err := rows.Scan(
 				&sourceMessageID, &stored.ID, &stored.ConversationID, &stored.SenderID,
-				&stored.SourceIsFromMe, &stored.Subject, &stored.MessageType, &stored.SentAt,
+				&stored.SourceIsFromMe, &stored.IsSent, &stored.Subject, &stored.MessageType, &stored.SentAt,
 				&stored.InternalDate, &stored.Snippet, &stored.SizeEstimate,
 				&stored.HasAttachments, &stored.ReplyToMessageID,
 				&stored.DeletedFromSourceAt, &raw, &compression,
@@ -626,18 +627,24 @@ func (s *Store) StoredMessagesContext(
 // search document are what PersistMessage would write for bodyText, a NULL
 // HTML body and doc. The search check is skipped when FTS is unavailable,
 // matching PersistMessage.
-func (s *Store) MessageContentMatchesContext(
-	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
-) (bool, error) {
+func (s *Store) MessageContentMatchesContext(ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc) (bool, error) {
+	return s.messageContentMatches(ctx, messageID, bodyText, doc, false)
+}
+
+// TolerantMessageContentMatchesContext accepts omitted empty bodies and rebuilt search documents.
+func (s *Store) TolerantMessageContentMatchesContext(ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc) (bool, error) {
+	return s.messageContentMatches(ctx, messageID, bodyText, doc, true)
+}
+
+func (s *Store) messageContentMatches(ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc, tolerant bool) (bool, error) {
 	var storedText, storedHTML sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`,
-		messageID,
-	).Scan(&storedText, &storedHTML)
+	err := s.db.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, messageID).Scan(&storedText, &storedHTML)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+		if !tolerant || bodyText.String != "" {
+			return false, nil
+		}
+		storedText = bodyText
+	} else if err != nil {
 		return false, fmt.Errorf("read message body: %w", err)
 	}
 	if storedText != bodyText || storedHTML.Valid {
@@ -646,12 +653,21 @@ func (s *Store) MessageContentMatchesContext(
 	if !s.fts5Available {
 		return true, nil
 	}
+	q := boundQuerier{ctx: ctx, q: s.db}
 	doc.MessageID = messageID
-	matches, err := s.dialect.FTSMatches(boundQuerier{ctx: ctx, q: s.db}, doc)
+	match, err := s.dialect.FTSMatches(q, doc)
 	if err != nil {
 		return false, fmt.Errorf("compare search document: %w", err)
 	}
-	return matches, nil
+	if match || !tolerant {
+		return match, nil
+	}
+	derived, err := s.loadDerivedEmailText(q, messageID)
+	if err != nil {
+		return false, err
+	}
+	derived.fts.Body = bodyText.String
+	return s.dialect.FTSMatches(q, derived.fts)
 }
 
 // MessageSourceIDsInSnowflakeInterval returns canonical decimal source IDs in
