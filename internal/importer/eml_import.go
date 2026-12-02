@@ -251,6 +251,10 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
 	}
 	for _, item := range unresolved {
+		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
 		key := directoryFileKey(layout.sourceType, item.SourceMessageID)
 		pending[key] = append(pending[key], item)
 	}
