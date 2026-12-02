@@ -3,6 +3,7 @@ package importer
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"log/slog"
 	"os"
@@ -493,12 +494,38 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 
 func TestImportPst_OmittedAttachments(t *testing.T) {
 	st := openIntegrationStore(t)
-	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	// Inflate the fixture's reported attachment size in a temporary copy. The
+	// reader then omits it while the message body still fits under the limit.
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	var decoder pstlib.HeapOnNodeReader
+	alphabet := make([]byte, 256)
+	for i := range alphabet {
+		alphabet[i] = byte(i)
+	}
+	decoded := decoder.DecodeCompressibleEncryption(alphabet)
+	var inverse [256]byte
+	for encoded, plain := range decoded {
+		inverse[plain] = byte(encoded)
+	}
+	encodeSize := func(size uint32) []byte {
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], size)
+		for i := range b {
+			b[i] = inverse[b[i]]
+		}
+		return b[:]
+	}
+	original, inflated := encodeSize(3287), encodeSize(8192)
+	require.Equal(t, 2, bytes.Count(data, original))
+	data = bytes.ReplaceAll(data, original, inflated)
+	pstPath := filepath.Join(t.TempDir(), "archive.pst")
+	require.NoError(t, os.WriteFile(pstPath, data, 0600))
 	f, err := pstreader.Open(pstPath)
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
 
-	const limit int64 = 1
+	const limit int64 = 4096
 	var expected []pstreader.OmittedAttachment
 	var subject string
 	err = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
@@ -512,9 +539,12 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 			if message == nil {
 				continue
 			}
-			_, omitted, err := pstreader.ReadAttachments(msg, limit)
+			attachments, omitted, err := pstreader.ReadAttachments(msg, limit)
 			require.NoError(t, err)
 			if len(omitted) > 0 {
+				raw, err := pstreader.BuildRFC5322(message, attachments)
+				require.NoError(t, err)
+				require.LessOrEqual(t, int64(len(raw)), limit)
 				expected, subject = omitted, message.Subject
 			}
 		}
@@ -527,7 +557,8 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit,
 	})
 	require.NoError(t, err)
-	require.Positive(t, summary.Errors)
+	assert.Equal(t, int64(1), summary.Errors)
+	assert.Equal(t, int64(17), summary.MessagesAdded)
 	assert.False(t, summary.HardErrors)
 	require.NotEmpty(t, summary.FailedItems)
 	var syncID, errorsCount int64
@@ -543,6 +574,9 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, matched)
+	var archived int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ? AND subject = ?`, summary.SourceID, subject).Scan(&archived))
+	assert.Equal(t, 1, archived)
 	assert.Contains(t, summary.FailedItems, matched)
 	for _, attachment := range expected {
 		assert.Contains(t, matched, attachment.Filename)
