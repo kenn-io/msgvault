@@ -159,7 +159,7 @@ describe('SourcesWorkspace', () => {
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
     expect(screen.getByText('Archive')).toBeDefined();
-    expect(screen.getByRole('columnheader', { name: 'Last completed sync' })).toBeDefined();
+    expect(screen.getByRole('columnheader', { name: 'Sync' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sync now Archive' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
@@ -371,12 +371,16 @@ describe('SourcesWorkspace', () => {
   });
 
   it('uses Connections for idle contacts without reading statuses or address books', async () => {
-    const fetch = api([source()], () => undefined, [contact]);
+    const completed = run('completed', 3, { errors_count: 1 });
+    const failedContact = { ...contact, status: { ...contact.status, latest: { ...contact.status.latest, state: 'failed', finished_at: '2026-07-20T10:00:05Z' } } };
+    const fetch = api([source({ latest_sync: completed, last_successful_sync: completed })], () => undefined, [failedContact]);
     const view = render(SourcesWorkspace, { client: createCaptureClient(fetch, []) });
     expect(await screen.findByRole('button', { name: 'Details for user-a' })).toBeDefined();
     const table = screen.getByRole('table', { name: 'Sources' });
     expect(within(table).getByRole('rowheader', { name: 'Contacts' })).toBeDefined();
     expect(within(table).getAllByText('Contacts', { exact: true })).toHaveLength(1);
+    expect(within(screen.getByRole('row', { name: /Archive/ })).getByText(/Completed/).textContent).toContain(formatDateTime('2026-07-19T10:01:00Z'));
+    expect(within(screen.getByRole('row', { name: /user-a/ })).getByText(/Succeeded/).textContent).toContain(formatDateTime('2026-07-19T10:00:05Z'));
     expect(screen.queryByText('No sources yet')).toBeNull();
     expect((screen.getByRole('button', { name: 'Sync now Archive' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Sync now user-a' }) as HTMLButtonElement).disabled).toBe(false);
