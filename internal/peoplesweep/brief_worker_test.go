@@ -523,7 +523,7 @@ func TestPersonSweepWorkerBriefCallFailure(t *testing.T) {
 						wantErr = ErrLeaseLost
 					}
 					store.renewFailure = wantErr
-					driver.onBrief = func() { store.failNextRenewal.Store(true) }
+					driver.onBrief = func() { store.failRenewals.Store(true) }
 				}
 				sink := &workerProductionSink{}
 				worker := Worker{Config: config, Store: store, Source: source,

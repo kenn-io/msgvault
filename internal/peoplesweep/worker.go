@@ -1144,18 +1144,29 @@ var errLeaseHeartbeat = errors.New("person sweep lease heartbeat failed")
 // holdLease renews lease in the background until the returned release
 // function runs. Assembly alone can outlast a lease on a large archive, and an
 // expired lease lets another claim take the person while this one still works
-// on it. A failed renewal cancels the returned context so work under a lease
-// this worker may no longer hold stops. Renewal never outlives the person's
-// work, so a worker that dies still gives the person up when its lease ends.
+// on it. Renewal never outlives the person's work, so a worker that dies still
+// gives the person up when its lease ends.
+//
+// The returned context is canceled once this worker no longer owns the
+// person: the store reports the lease lost, or renewals keep failing until the
+// lease may have expired. Any other renewal error is retried on the next tick.
+// A renewal can wait behind this worker's own save, which locks the work row,
+// until a database timeout ends it; canceling then would roll back the save.
 func (w *Worker) holdLease(ctx context.Context, lease Lease) (context.Context, func()) {
 	leaseCtx, cancel := context.WithCancelCause(ctx)
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	interval := max(time.Millisecond, w.Config.LeaseDuration/3)
+	duration := w.Config.LeaseDuration
+	interval := max(time.Millisecond, duration/3)
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		// heldUntil is when the lease may expire. The store extends a lease
+		// from when the renewal runs, which is no earlier than when this
+		// worker sent it. Until the first renewal, it counts from the start
+		// of the person's work, which follows the claim.
+		heldUntil := time.Now().Add(duration)
 		for {
 			select {
 			case <-stop:
@@ -1163,22 +1174,26 @@ func (w *Worker) holdLease(ctx context.Context, lease Lease) (context.Context, f
 			case <-leaseCtx.Done():
 				return
 			case <-ticker.C:
-				renewed, err := w.Store.RenewPersonSweep(leaseCtx, lease, w.Config.LeaseDuration)
-				if err == nil && renewed == nil {
-					err = ErrLeaseLost
-				}
-				if err != nil {
+				sent := time.Now()
+				renewed, err := w.Store.RenewPersonSweep(leaseCtx, lease, duration)
+				switch {
+				case err == nil && renewed != nil:
+					lease, heldUntil = *renewed, sent.Add(duration)
+				case err == nil || errors.Is(err, ErrLeaseLost):
+					cancel(fmt.Errorf("%w: %w", errLeaseHeartbeat, ErrLeaseLost))
+					return
+				case !time.Now().Before(heldUntil):
 					cancel(fmt.Errorf("%w: %w", errLeaseHeartbeat, err))
 					return
 				}
-				lease = *renewed
 			}
 		}
 	}()
 	return leaseCtx, func() {
 		close(stop)
-		<-done
+		// Cancel first so a renewal waiting on the database returns now.
 		cancel(nil)
+		<-done
 	}
 }
 

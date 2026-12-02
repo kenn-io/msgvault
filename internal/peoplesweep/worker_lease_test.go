@@ -2,6 +2,7 @@ package peoplesweep
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -28,6 +29,10 @@ type leaseClockStore struct {
 	availableAt time.Time
 	claimedBy   []string
 	failures    []WorkFailure
+	// renewFailures is how many of the next renewals fail with renewErr
+	// before reaching the row, as a database timeout does.
+	renewFailures int
+	renewErr      error
 }
 
 func (s *leaseClockStore) ClaimPersonSweep(_ context.Context, request ClaimRequest) (*Lease, error) {
@@ -54,6 +59,10 @@ func (s *leaseClockStore) current(lease Lease) bool {
 func (s *leaseClockStore) RenewPersonSweep(_ context.Context, lease Lease, duration time.Duration) (*Lease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.renewFailures > 0 {
+		s.renewFailures--
+		return nil, s.renewErr
+	}
 	if !s.current(lease) {
 		return nil, ErrLeaseLost
 	}
@@ -88,6 +97,9 @@ type slowAssemblySource struct {
 
 	started chan<- struct{}
 	stall   time.Duration
+	// interrupted records that cancellation, not the stall's end, stopped
+	// the load.
+	interrupted bool
 }
 
 func (s *slowAssemblySource) LoadPersonSweepWindow(ctx context.Context, request WindowRequest) (PersonWindow, error) {
@@ -96,6 +108,7 @@ func (s *slowAssemblySource) LoadPersonSweepWindow(ctx context.Context, request 
 		s.started <- struct{}{}
 		select {
 		case <-ctx.Done():
+			s.interrupted = true
 			return PersonWindow{}, ctx.Err()
 		case <-time.After(stall):
 		}
@@ -104,7 +117,7 @@ func (s *slowAssemblySource) LoadPersonSweepWindow(ctx context.Context, request 
 }
 
 func leaseTestWorker(t *testing.T, lease time.Duration, stall time.Duration) (
-	Worker, *leaseClockStore, <-chan struct{},
+	Worker, *leaseClockStore, *slowAssemblySource, <-chan struct{},
 ) {
 	t.Helper()
 	config, catalog := workerTestConfig(t)
@@ -126,23 +139,30 @@ func leaseTestWorker(t *testing.T, lease time.Duration, stall time.Duration) (
 			ids++
 			return fmt.Sprintf("lease-fixture-%d", ids)
 		}, WorkerID: "worker-fixture"}
-	return worker, store, started
+	return worker, store, source, started
+}
+
+type leaseRunOutcome struct {
+	result RunResult
+	err    error
+}
+
+func startLeaseTestRun(t *testing.T, worker Worker) <-chan leaseRunOutcome {
+	t.Helper()
+	done := make(chan leaseRunOutcome, 1)
+	go func() {
+		result, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled,
+			Mode: RunIncremental, Brief: BriefModeAuto})
+		done <- leaseRunOutcome{result: result, err: err}
+	}()
+	return done
 }
 
 func TestPersonSweepWorkerHoldsLeaseThroughSlowAssembly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const lease = 15 * time.Minute
-		worker, store, started := leaseTestWorker(t, lease, 3*lease)
-		type outcome struct {
-			result RunResult
-			err    error
-		}
-		done := make(chan outcome, 1)
-		go func() {
-			result, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled,
-				Mode: RunIncremental, Brief: BriefModeAuto})
-			done <- outcome{result: result, err: err}
-		}()
+		worker, store, _, started := leaseTestWorker(t, lease, 3*lease)
+		done := startLeaseTestRun(t, worker)
 		<-started
 		synctest.Sleep(2 * lease)
 		competing, err := store.ClaimPersonSweep(t.Context(), ClaimRequest{
@@ -166,29 +186,74 @@ func TestPersonSweepWorkerHoldsLeaseThroughSlowAssembly(t *testing.T) {
 	})
 }
 
-func TestPersonSweepWorkerStopsAndSkipsPersonWhenLeaseIsLost(t *testing.T) {
+func TestPersonSweepWorkerKeepsWorkingThroughFailedRenewal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const lease = 15 * time.Minute
-		worker, store, started := leaseTestWorker(t, lease, 3*lease)
-		type outcome struct {
-			result RunResult
-			err    error
-		}
-		done := make(chan outcome, 1)
-		go func() {
-			result, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled,
-				Mode: RunIncremental, Brief: BriefModeAuto})
-			done <- outcome{result: result, err: err}
-		}()
+		worker, store, source, started := leaseTestWorker(t, lease, 3*lease)
+		// A renewal that waits behind the worker's own save, which locks the
+		// work row, ends in a statement timeout while the lease is still held.
+		store.renewFailures = 1
+		store.renewErr = errors.New("canceling statement due to statement timeout")
+		done := startLeaseTestRun(t, worker)
 		<-started
-		store.expireLease()
+		synctest.Sleep(2 * lease)
+		competing, err := store.ClaimPersonSweep(t.Context(), ClaimRequest{
+			WorkerID: "worker-other", LeaseDuration: lease, AvailableAt: time.Now()})
+		require.NoError(t, err)
+		assert.Nil(t, competing, "a later renewal must keep the lease")
 
 		got := <-done
-		require.ErrorIs(t, got.err, ErrLeaseLost)
-		assert.Equal(t, 1, got.result.PeopleAttempted)
-		assert.Zero(t, got.result.PeopleSucceeded)
-		assert.Equal(t, []string{"worker-fixture"}, store.claimedBy,
-			"a run must not re-claim a person whose lease it lost")
-		assert.Empty(t, store.failures, "an expired lease cannot record a retry")
+		require.NoError(t, got.err)
+		assert.Equal(t, 1, got.result.PeopleSucceeded)
+		assert.False(t, source.interrupted, "one failed renewal must not stop the work")
 	})
+}
+
+func TestPersonSweepWorkerStopsAndSkipsPersonWhenLeaseIsLost(t *testing.T) {
+	renewalTimeout := errors.New("canceling statement due to statement timeout")
+	tests := []struct {
+		name        string
+		expireLease bool
+		prepare     func(*leaseClockStore)
+		wantErr     error
+	}{
+		{
+			name:        "store reports the lease lost",
+			expireLease: true,
+			prepare:     func(*leaseClockStore) {},
+			wantErr:     ErrLeaseLost,
+		},
+		{
+			name: "renewals fail until the lease may have expired",
+			prepare: func(store *leaseClockStore) {
+				store.renewFailures = 100
+				store.renewErr = renewalTimeout
+			},
+			wantErr: renewalTimeout,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const lease = 15 * time.Minute
+				worker, store, source, started := leaseTestWorker(t, lease, 10*lease)
+				test.prepare(store)
+				done := startLeaseTestRun(t, worker)
+				<-started
+				if test.expireLease {
+					store.expireLease()
+				}
+
+				got := <-done
+				require.ErrorIs(t, got.err, test.wantErr)
+				require.ErrorIs(t, got.err, ErrLeaseLost)
+				assert.True(t, source.interrupted, "losing the lease must stop assembly")
+				assert.Equal(t, 1, got.result.PeopleAttempted)
+				assert.Zero(t, got.result.PeopleSucceeded)
+				assert.Equal(t, []string{"worker-fixture"}, store.claimedBy,
+					"a run must not re-claim a person whose lease it lost")
+				assert.Empty(t, store.failures, "an expired lease cannot record a retry")
+			})
+		})
+	}
 }
