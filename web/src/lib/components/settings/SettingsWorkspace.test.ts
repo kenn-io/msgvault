@@ -227,13 +227,30 @@ it('preserves a settings draft across restart', async () => {
   expect((field as HTMLInputElement).value).toBe('15m');
 });
 
-it('keeps polling while people inference still needs a restart', async () => {
-  let inferencePending = true;
+it('offers another restart when a new setting is saved after the daemon restarts', async () => {
+  const doc = settingsDoc({ pending_restart: true });
+  let restarted = false;
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/daemon/restart') {
+      restarted = true;
+      return new Response(null, { status: 202 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  expect(restarted).toBe(true);
+  vi.useFakeTimers();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.queryByText('Restarting…')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
+});
+
+it('offers another restart when people inference still needs one', async () => {
   const { client, operationsController } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
     if (path.endsWith('/settings/people-inference')) {
-      return Response.json({ profiles: [], configured_enabled: true, running_enabled: false, pending_restart: inferencePending }, { headers: { ETag: '"p1"' } });
+      return Response.json({ profiles: [], configured_enabled: true, running_enabled: false, pending_restart: true }, { headers: { ETag: '"p1"' } });
     }
   });
   const onStatusChange = vi.fn();
@@ -242,20 +259,18 @@ it('keeps polling while people inference still needs a restart', async () => {
   vi.useFakeTimers();
   await fireEvent.click(button);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.getByText('Restarting…')).toBeDefined();
-  expect(onStatusChange).not.toHaveBeenCalled();
-  inferencePending = false;
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(screen.queryByText('Restarting…')).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
   expect(onStatusChange).toHaveBeenCalledOnce();
 });
 
-it('keeps polling beyond two minutes while the old server reports pending changes', async () => {
+it('keeps polling beyond two minutes while the old server is restarting', async () => {
   const doc = settingsDoc({ pending_restart: true });
+  let started = false;
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
+    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (started && path === '/api/v1/settings') return Response.json({}, { status: 503 });
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Restart now' });
@@ -333,7 +348,7 @@ it('stops polling when leaving Settings after restart', async () => {
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
-    if (started && path === '/api/v1/settings') polls += 1;
+    if (started && path === '/api/v1/settings') { polls += 1; return Response.json({}, { status: 503 }); }
   });
   const { unmount } = render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Restart now' });

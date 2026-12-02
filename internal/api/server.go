@@ -364,6 +364,7 @@ type Server struct {
 	// settingsPendingRestart remains set after the first successful browser
 	// config edit for the lifetime of this daemon process.
 	settingsPendingRestart  atomic.Bool
+	restarting              atomic.Bool
 	peopleCodexLoginOnce    sync.Once
 	peopleCodexLoginInitErr error
 	peopleCodexLogins       *peopleCodexLogins
@@ -1593,6 +1594,7 @@ func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
 		return
 	}
+	s.restarting.Store(true)
 	w.WriteHeader(http.StatusAccepted)
 	go s.shutdownFunc()
 }

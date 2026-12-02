@@ -5,7 +5,6 @@
     enableLocalEmbeddings,
     getEmbeddingStatus as generatedGetEmbeddingStatus,
     getSettings as generatedGetSettings,
-    getSettingsPeopleInference as generatedGetSettingsPeopleInference,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
     restartDaemon as generatedRestartDaemon,
@@ -133,9 +132,7 @@
         });
         try {
           const settings = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
-          if (!settings.data || settings.data.pending_restart) continue;
-          const people = await generatedGetSettingsPeopleInference({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
-          if (!people.data || people.data.pending_restart) continue;
+          if (!settings.data) continue;
           await loadSettings(true);
           onStatusChange();
           return;

@@ -33682,6 +33682,12 @@ paths:
               description: Strong content hash for optimistic concurrency
               schema:
                 type: string
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
         default:
           content:
             application/json:

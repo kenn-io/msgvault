@@ -55,3 +55,16 @@ func TestDaemonRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsUnavailableAfterRestartAccepted(t *testing.T) {
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}}, Logger: testLogger(),
+		RestartFunc: func() error { return nil }, ShutdownFunc: func() {},
+	})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	headers := http.Header{"X-Api-Key": []string{testSessionAPIKey}}
+	response := performSessionRequest(t, srv, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
+	require.Equal(t, http.StatusAccepted, response.Code)
+	response = performSessionRequest(t, srv, http.MethodGet, "/api/v1/settings", nil, headers, false)
+	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+}
