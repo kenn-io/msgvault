@@ -3590,6 +3590,14 @@ func TestScheduledSyncPreemptibleRequiresResumableSources(t *testing.T) {
 	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, imap.Identifier, testDiscardLogger()), "IMAP uses a full pass with non-resumable offsets")
 	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, teams.Identifier, testDiscardLogger()), "Teams sync does not run archive repair")
 	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, "new-reader@example.test", testDiscardLogger()), "missing source rows use the resumable Gmail fallback")
+	legacy, err := st.Store.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
+	require.NoError(err)
+	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
+	require.NoError(err)
+	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, legacy.Identifier, testDiscardLogger()))
+	_, _, err = rederive.RunIfStale(t.Context(), st.Store, "", legacy.Identifier, legacy.ID, nil)
+	require.NoError(err)
+	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, legacy.Identifier, testDiscardLogger()))
 }
 
 func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
@@ -3658,4 +3666,32 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 	assert.Equal([]int64{first.ID, second.ID}, imported)
 	assert.Equal([]string{first.Identifier, second.Identifier}, rebuilt,
 		"each scheduled guild invocation rebuilds its cache exactly once")
+}
+
+func TestFindScheduledSyncSourcesTreatsLegacyEmptyTypeAsGmail(t *testing.T) {
+	st := storetest.New(t).Store
+	legacy, err := st.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), legacy.ID, "Legacy mail"))
+	imap, err := st.GetOrCreateSource(sourceTypeIMAP, legacy.Identifier)
+	require.NoError(t, err)
+	for _, selector := range []string{legacy.Identifier, "Legacy mail"} {
+		matches, _, err := findScheduledSyncSources(t.Context(), st, selector)
+		require.NoError(t, err)
+		require.NotEmpty(t, matches)
+		assert.Equal(t, legacy.ID, matches[0].ID)
+		if selector == legacy.Identifier {
+			require.Len(t, matches, 2)
+			assert.Equal(t, imap.ID, matches[1].ID)
+		}
+	}
+	typed, err := st.GetOrCreateSource(sourceTypeGmail, legacy.Identifier)
+	require.NoError(t, err)
+	matches, _, err := findScheduledSyncSources(t.Context(), st, legacy.Identifier)
+	require.NoError(t, err)
+	require.Len(t, matches, 2)
+	assert.Equal(t, typed.ID, matches[0].ID)
+	assert.Equal(t, imap.ID, matches[1].ID)
 }

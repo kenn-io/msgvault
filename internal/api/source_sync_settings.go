@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/config"
@@ -44,6 +45,38 @@ func isMailSyncSource(sourceType string) bool {
 	}
 }
 
+func sameMailSyncAccount(left, right *store.Source) bool {
+	if left.ID == right.ID {
+		return true
+	}
+	gmail := func(sourceType string) bool { return sourceType == "" || sourceType == sourceTypeGmail }
+	return gmail(left.SourceType) && gmail(right.SourceType) && strings.EqualFold(left.Identifier, right.Identifier)
+}
+
+func resolveMailSyncAccounts(ctx context.Context, st mailSyncStore, selector string) ([]*store.Source, error) {
+	matches, err := st.GetSourcesByIdentifierOrDisplayNameContext(ctx, selector)
+	if err != nil {
+		return nil, err
+	}
+	var accounts []*store.Source
+	for _, match := range matches {
+		if match.MergedIntoSourceID != 0 || !isMailSyncSource(match.SourceType) {
+			continue
+		}
+		duplicate := false
+		for _, account := range accounts {
+			if sameMailSyncAccount(account, match) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			accounts = append(accounts, match)
+		}
+	}
+	return accounts, nil
+}
+
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
 	for _, spec := range []struct{ id, method string }{{"getSourceSyncSettings", http.MethodGet}, {"putSourceSyncSettings", http.MethodPut}} {
 		op := rawAPIV1Operation(spec.id, spec.method, sourceSyncSettingsRoute, "Read or update mail account sync settings")
@@ -81,6 +114,10 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, "internal_error", "Failed to retrieve source")
 		return
 	}
+	if source.MergedIntoSourceID != 0 {
+		writeError(w, 404, "source_not_found", "Source not found")
+		return
+	}
 	if !isMailSyncSource(source.SourceType) {
 		writeError(w, 400, "source_not_mail", "Source is not a mail account")
 		return
@@ -113,24 +150,19 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	var account config.AccountSchedule
 	found := false
 	for _, entry := range cfg.Accounts {
-		matches, err := st.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), entry.Email)
+		matches, err := resolveMailSyncAccounts(r.Context(), st, entry.Email)
 		if err != nil {
 			writeError(w, 500, "internal_error", "Failed to resolve account")
 			return
 		}
 		contains := false
-		active := 0
 		for _, match := range matches {
-			if match.MergedIntoSourceID != 0 || !isMailSyncSource(match.SourceType) {
-				continue
-			}
-			active++
-			contains = contains || match.ID == source.ID
+			contains = contains || sameMailSyncAccount(match, source)
 		}
 		if !contains {
 			continue
 		}
-		if active != 1 || found {
+		if len(matches) != 1 || found {
 			writeError(w, 409, "ambiguous_account", "Account selector matches multiple sources")
 			return
 		}
@@ -144,7 +176,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		if !request.Enabled {
 			request.Schedule = account.Schedule
 		}
-		if !found && (request.Enabled || request.Schedule != "" || request.SkipSpamTrash != nil) {
+		if !found && (request.Enabled || request.Schedule != "" || (request.SkipSpamTrash != nil && *request.SkipSpamTrash)) {
 			candidates := []string{source.Identifier}
 			if source.DisplayName.Valid && source.DisplayName.String != "" {
 				candidates = append(candidates, source.DisplayName.String)
@@ -154,19 +186,13 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			}
 			unique := false
 			for _, candidate := range candidates {
-				matches, err := st.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), candidate)
+				matches, err := resolveMailSyncAccounts(r.Context(), st, candidate)
 				if err != nil {
 					writeError(w, 500, "internal_error", "Failed to resolve account")
 					return
 				}
-				active, selected := 0, false
-				for _, match := range matches {
-					if match.MergedIntoSourceID == 0 && isMailSyncSource(match.SourceType) {
-						active++
-						selected = selected || match.ID == source.ID
-					}
-				}
-				if active == 1 && selected {
+				selected := len(matches) == 1 && sameMailSyncAccount(matches[0], source)
+				if selected {
 					selector, unique = candidate, true
 					break
 				}
@@ -184,7 +210,9 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			s.writeSettingsConfigError(w, err)
 			return
 		}
-		s.settingsPendingRestart.Store(true)
+		if written.ETag != snapshot.ETag {
+			s.settingsPendingRestart.Store(true)
+		}
 		snapshot = written
 		account.Schedule, account.Enabled = request.Schedule, request.Enabled
 		if request.SkipSpamTrash != nil {

@@ -37,6 +37,10 @@ func TestEditMailAccountSync(t *testing.T) {
 			cfg, err = LoadConfigFile(written, "")
 			require.NoError(t, err)
 			assert.NotContains(t, cfg.Sync.IMAPSkipFolders, "imaps://mail.example")
+			assert.Equal(t, []string{"Old"}, cfg.Sync.IMAPSkipFolders["imaps://other.example"])
+			if tc.name == "table" {
+				assert.Contains(t, string(written.Content), "[sync.imap_skip_folders]")
+			}
 		})
 	}
 }
@@ -92,4 +96,22 @@ func TestEditMailAccountFoldersWithoutSchedule(t *testing.T) {
 			assert.NotContains(t, string(written.Content), "imap_skip_folders")
 		})
 	}
+}
+
+func TestEditMailAccountDefaultGmailRule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("# keep\n"), 0o600))
+	before, err := ReadConfigFile(path)
+	require.NoError(t, err)
+	skip := false
+	written, err := EditMailAccountSync(path, before.ETag, "reader@example.test", "reader@example.test", MailAccountSync{SkipSpamTrash: &skip})
+	require.NoError(t, err)
+	assert.Equal(t, before.Content, written.Content)
+	skip = true
+	written, err = EditMailAccountSync(path, written.ETag, "reader@example.test", "reader@example.test", MailAccountSync{SkipSpamTrash: &skip})
+	require.NoError(t, err)
+	skip = false
+	written, err = EditMailAccountSync(path, written.ETag, "reader@example.test", "reader@example.test", MailAccountSync{SkipSpamTrash: &skip})
+	require.NoError(t, err)
+	assert.Contains(t, string(written.Content), "gmail_skip_spam_trash = false")
 }

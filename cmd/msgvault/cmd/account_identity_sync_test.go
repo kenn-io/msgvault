@@ -307,3 +307,72 @@ func TestAddMicrosoftDefaultIdentityOptOut(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduledSyncRunsLegacyEmptyTypeSourceOnce(t *testing.T) {
+	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	profileCalls, historyID := 0, "100"
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch {
+		case req.Method == "POST" && req.URL.String() == "https://token.example.com/oauth2":
+			body = `{"access_token":"synthetic-token","token_type":"Bearer","expires_in":3600}`
+		case req.URL.Path == "/gmail/v1/users/me/profile":
+			profileCalls++
+			body = fmt.Sprintf(`{"emailAddress":"reader@example.test","historyId":%q}`, historyID)
+		case req.URL.Path == "/gmail/v1/users/me/labels":
+			body = `{"labels":[]}`
+		case req.URL.Path == "/gmail/v1/users/me/history":
+			body = fmt.Sprintf(`{"history":[],"historyId":%q}`, historyID)
+		default:
+			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+	home := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	keyJSON, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "service@example.test",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		"token_uri":   "https://token.example.com/oauth2",
+	})
+	require.NoError(t, err)
+	keyPath := filepath.Join(home, "service-account.json")
+	require.NoError(t, os.WriteFile(keyPath, keyJSON, 0o600))
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, OAuth: config.OAuthConfig{ServiceAccountKey: keyPath}}
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	legacy, err := st.GetOrCreateSource(sourceTypeGmail, "reader@example.test")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(ctx, legacy.ID, "Legacy mail"))
+	require.NoError(t, st.UpdateSourceSyncCursor(legacy.ID, "99"))
+	oldRebuild := rebuildCacheAfterScheduledSourceRun
+	rebuildCacheAfterScheduledSourceRun = func(context.Context, string) error { return nil }
+	t.Cleanup(func() { rebuildCacheAfterScheduledSourceRun = oldRebuild })
+	require.NoError(t, runScheduledSync(ctx, "Legacy mail", st, nil, invocationFromContext(ctx)))
+	assert.Equal(t, 1, profileCalls)
+	legacy, err = st.GetSourceByIDContext(ctx, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "100", legacy.SyncCursor.String)
+	_, err = st.GetSourceByTypeAndIdentifier(ctx, sourceTypeGmail, legacy.Identifier)
+	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+	_, err = st.GetSourceByTypeAndIdentifier(ctx, sourceTypeGmail, "Legacy mail")
+	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+	typed, err := st.GetOrCreateSource(sourceTypeGmail, legacy.Identifier)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncCursor(typed.ID, "99"))
+	historyID = "101"
+	require.NoError(t, runScheduledSync(ctx, legacy.Identifier, st, nil, invocationFromContext(ctx)))
+	assert.Equal(t, 2, profileCalls)
+	typed, err = st.GetSourceByIDContext(ctx, typed.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "101", typed.SyncCursor.String)
+	legacy, err = st.GetSourceByIDContext(ctx, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "100", legacy.SyncCursor.String)
+}

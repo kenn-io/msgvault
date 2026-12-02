@@ -593,7 +593,6 @@
     {#if isSwitch(setting)}
       <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
-      {#if setting.key === 'sync.archive_remote_images'}<small class="setting__hint">{setting.description}</small>{/if}
     {:else}
       <span class="setting__label">{text}</span>
       <div class="setting__control">
@@ -994,8 +993,6 @@
     font-size: var(--type-small-size);
     line-height: var(--type-small-line);
   }
-  /* As wide as the column's widest field, the schedule. */
-  .setting--switch .setting__hint { grid-column: 2; max-width: 30rem; }
 
   .disclosures {
     display: grid;

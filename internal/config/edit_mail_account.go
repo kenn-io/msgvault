@@ -36,7 +36,7 @@ func EditMailAccountSync(path, ifMatch, selector, sourceIdentifier string, updat
 		}
 		result := content
 		var err error
-		if hasAccount || update.Enabled || update.Schedule != "" || update.SkipSpamTrash != nil {
+		if hasAccount || update.Enabled || update.Schedule != "" || (update.SkipSpamTrash != nil && *update.SkipSpamTrash) {
 			assignments := []providerAssignment{{"email", selector}, {"schedule", update.Schedule}, {"enabled", update.Enabled}}
 			if update.SkipSpamTrash != nil {
 				assignments = append(assignments, providerAssignment{"gmail_skip_spam_trash", *update.SkipSpamTrash})

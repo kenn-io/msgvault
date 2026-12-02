@@ -4712,7 +4712,8 @@ func logScheduledDiscordIssues(identifier string, summary *discord.ImportSummary
 
 // findScheduledSyncSources resolves ALL syncable source rows for a
 // scheduler identifier. Returns at most one row per syncable type
-// (gmail, imap, msmail, teams, discord), in that stable order. Non-syncable types
+// (gmail, imap, msmail, teams, discord), in that stable order. A legacy empty
+// source type shares the Gmail slot, where a typed Gmail source takes priority. Non-syncable types
 // (mbox, apple-mail, etc.) are skipped.
 //
 // Returns an empty slice (not nil) when no active syncable source matches.
@@ -4738,7 +4739,15 @@ func findScheduledSyncSources(ctx context.Context, s *store.Store, identifier st
 			continue
 		}
 		switch src.SourceType {
-		case sourceTypeGmail, sourceTypeIMAP, sourceTypeMSMail, sourceTypeTeams:
+		case "":
+			if _, exists := seen[sourceTypeGmail]; !exists {
+				seen[sourceTypeGmail] = src
+			}
+		case sourceTypeGmail:
+			if existing, exists := seen[sourceTypeGmail]; !exists || existing.SourceType == "" {
+				seen[sourceTypeGmail] = src
+			}
+		case sourceTypeIMAP, sourceTypeMSMail, sourceTypeTeams:
 			if _, dup := seen[src.SourceType]; !dup {
 				seen[src.SourceType] = src
 			}
@@ -4779,7 +4788,7 @@ func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier st
 			return false
 		}
 		switch source.SourceType {
-		case sourceTypeGmail, sourceTypeMSMail, sourceTypeDiscord:
+		case "", sourceTypeGmail, sourceTypeMSMail, sourceTypeDiscord:
 			// These scheduled sync paths execute re-derivation passes.
 		default:
 			continue
@@ -4896,9 +4905,12 @@ func runScheduledGmailSync(ctx context.Context, email string, src *store.Source,
 	}
 	defer func() { _ = client.Close() }()
 
-	source, err := s.GetOrCreateSource(sourceTypeGmail, accountEmail)
-	if err != nil {
-		return nil, fmt.Errorf("get source: %w", err)
+	source := src
+	if source == nil || source.SourceType != "" {
+		source, err = s.GetOrCreateSource(sourceTypeGmail, accountEmail)
+		if err != nil {
+			return nil, fmt.Errorf("get source: %w", err)
+		}
 	}
 
 	opts := sync.DefaultOptions()

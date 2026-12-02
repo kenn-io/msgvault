@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,7 +22,10 @@ func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store
 		if err != nil {
 			return false, fmt.Errorf("resolve account %q: %w", account.Email, err)
 		}
-		if slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == src.ID }) {
+		if slices.ContainsFunc(matches, func(match *store.Source) bool {
+			return match.ID == src.ID || (match.SourceType == "" || match.SourceType == sourceTypeGmail) &&
+				(src.SourceType == "" || src.SourceType == sourceTypeGmail) && strings.EqualFold(match.Identifier, src.Identifier)
+		}) {
 			return true, nil
 		}
 	}

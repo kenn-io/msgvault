@@ -52,3 +52,25 @@ it('shows the Gmail import rule for the legacy empty source type', async () => {
   expect(screen.queryByRole('button', { name: 'Restart in Settings' })).toBeNull();
   expect(screen.queryByLabelText('Skip folders')).toBeNull();
 });
+
+it('shows the account conflict and Retry when settings cannot load', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ message: 'Account selector matches multiple sources' }, { status: 409 }));
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: vi.fn() });
+  expect(await screen.findByText('Account selector matches multiple sources')).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
+  expect(screen.queryByRole('switch', { name: 'Sync on a schedule' })).toBeNull();
+});
+
+it('keeps the draft and shows the account conflict when saving', async () => {
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const request = input as Request;
+    if (request.method === 'PUT') return Response.json({ message: 'Account selector matches multiple sources' }, { status: 409 });
+    return Response.json({ enabled: false, schedule: '', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
+  });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onOpenSettings: vi.fn() });
+  const toggle = await screen.findByRole('switch', { name: 'Skip Spam and Trash' });
+  await fireEvent.click(toggle);
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText('Account selector matches multiple sources')).toBeDefined();
+  expect((toggle as HTMLInputElement).checked).toBe(true);
+});

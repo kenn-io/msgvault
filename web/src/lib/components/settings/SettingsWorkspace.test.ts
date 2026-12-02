@@ -1291,7 +1291,7 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
 it('shows the remote-image privacy note next to the switch', async () => {
   const doc = settingsDoc();
   const group = doc.groups.find(group => group.id === 'sources')!;
-  Object.assign(group, { sections: [{ id: 'email', label: 'Email' }] });
+  Object.assign(group, { sections: [{ id: 'email', label: 'Email', description: 'Senders can see when their images load.' }] });
   doc.settings.push(setting('sync.archive_remote_images', 'sources', 'boolean', false, {
     section: 'email', label: 'Download remote images in email', description: 'Senders can see when their images load.'
   }));
