@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,7 +88,8 @@ func CopySubset(
 // metadata. IncludeAttributes copies current and historical attribute values —
 // person- and organization-scoped — including their value content, provenance
 // references, and actor metadata. IncludeProfiles copies current and
-// historical structured profile values, media, contact observations,
+// historical structured profile values, owner observations with selected-message
+// evidence, media, contact observations,
 // identity-review candidates and evidence, relationship types and edges
 // between copied persons with their decision ledger, their provenance
 // dependencies, and employment history: employments of copied people together
@@ -633,6 +635,9 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 	}
 
 	if options.IncludeProfiles {
+		if err := copySubsetOwnerObservations(ctx, tx); err != nil {
+			return nil, fmt.Errorf("copy owner observations: %w", err)
+		}
 		extraSources, err := copyStructuredProfiles(ctx, tx)
 		if err != nil {
 			return nil, err
@@ -1474,8 +1479,11 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 	if err != nil {
 		return false, fmt.Errorf("verify person merge packet %d snapshot: %w", mergeID, err)
 	}
+	if slices.ContainsFunc(snapshot.Rows, subsetObservationSnapshotNeedsLedger) {
+		return false, nil
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT table_name, current_row_id, current_row_key,
-		action, provenance_kind, split_id, snapshot_path
+		action, provenance_kind, split_id, snapshot_path, post_merge_row_json
 		FROM src.person_merge_rows WHERE merge_id = ?
 		ORDER BY table_name, original_row_key`, mergeID)
 	if err != nil {
@@ -1485,12 +1493,22 @@ func personMergePacketRowsComplete(ctx context.Context, tx *sql.Tx, mergeID int6
 	packetRows := []personMergePacketRow{}
 	for rows.Next() {
 		var row personMergePacketRow
+		var postJSON sql.NullString
 		if err := rows.Scan(
 			&row.table, &row.currentID, &row.currentKey,
-			&row.action, &row.provenance, &row.splitID, &row.snapshotPath,
+			&row.action, &row.provenance, &row.splitID, &row.snapshotPath, &postJSON,
 		); err != nil {
 			_ = rows.Close()
 			return false, fmt.Errorf("scan person merge packet row: %w", err)
+		}
+		if postJSON.Valid && strings.HasPrefix(row.table, "person_observation") {
+			var post personMergeSnapshotRow
+			if err := json.Unmarshal([]byte(postJSON.String), &post); err != nil {
+				return false, fmt.Errorf("decode observation packet row: %w", err)
+			}
+			if subsetObservationSnapshotNeedsLedger(post) {
+				return false, nil
+			}
 		}
 		packetRows = append(packetRows, row)
 	}

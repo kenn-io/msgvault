@@ -57,6 +57,7 @@ nav = [
     {"Conversation Briefs" = "usage/people-briefs.md"},
     {"Open Loops" = "usage/open-loops.md"},
     {"Profile Automation" = "usage/people-automation.md"},
+    {"Person Observations" = "usage/people-observations.md"},
     {"External Enrichment" = "usage/people-enrichment.md"},
     {"CardDAV Contacts" = "usage/people-carddav.md"},
     {"Kata Issues" = "usage/kata-issues.md"},

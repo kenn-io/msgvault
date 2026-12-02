@@ -3735,7 +3735,7 @@ MSGVAULT_HOME=./subset-vault msgvault tui
 | `--rows <count>` | Number of most recent messages to copy; must be positive (required) |
 | `--include-identity` | Copy complete identity clusters for included participants and every confirmed address of each included account |
 | `--include-attributes` | Copy current and historical person and organization attribute values |
-| `--include-profiles` | Copy profiles, profile history and media, relationships, employment history, and referenced organizations |
+| `--include-profiles` | Copy profiles, owner observations, profile history and media, relationships, employment history, and referenced organizations |
 | `--include-vcard-resources` | Copy complete native vCards and retired UID aliases; requires `--include-profiles` |
 
 This command works on SQLite archives only. Without `--include-identity`, it
@@ -4148,6 +4148,45 @@ For setup, privacy controls, budgets, and recovery, see
 [profile automation](/docs/usage/people-automation/). See
 [provider status](#person-provider-status), [reverify](#person-provider-reverify),
 [set](#person-provider-set), and [briefs](#person-brief) below for more details.
+
+### person observations
+
+Record and curate statements about saved people. These statements do not change
+profile fields. Observation references accept a bare ID or `observation:<id>`.
+All subcommands accept `--json`.
+
+| Command | Purpose |
+|---|---|
+| `person observations list <person-id>` | List statements; filter by `--level`, `--status`, `--kind`, or `--as-of` |
+| `person observations show <observation:id>` | Read citations, premises, dependents, and history |
+| `person observations add <person-id> <content>` | Add an owner statement containing `[PERSON]` |
+| `person observations decide <observation:id> <action>` | `confirm`, `unsure`, `clear`, `reject`, `pin`, `unpin`, `end`, or `forget` |
+| `person observations suppressions <person-id>` | List active hash-only suppressions |
+| `person observations suppressions clear <person-id> <content-key>` | Allow the key to be proposed again |
+
+List and show hide sensitive statements unless `--include-sensitive` is set.
+The human `decide` output prints only the observation reference and action;
+`decide --json` returns only `id`, `updated_at`, and `action`. Use `show` to read
+the statement. Lists accept `--limit` (1–500, default 100) and
+`--offset` (default 0). Filter values accept comma-separated alternatives.
+`--as-of` is an RFC3339 timestamp.
+
+Add accepts `--kind` (default `state`), `--subject-ref`, `--stability`, repeatable
+`--category`, `--valid-from`, `--valid-until`, and `--occurs-on` (`YYYY`,
+`YYYY-MM`, or `YYYY-MM-DD`). Decisions accept `--expected-updated-at`.
+`reject` accepts `--reason` (`wrong`, `not_useful`, `outdated`, `owner-rejected`);
+`end` accepts `--end-at` and preserves an earlier end. Dates other than
+`--occurs-on` use RFC3339. Owner decisions can target any saved row, including
+unsupported, superseded, and rejected rows; `confirm`, `unsure`, `clear`,
+`pin`, and `unpin` update owner state without restoring a non-active row.
+Without `--expected-updated-at`, the CLI fetches the latest revision
+immediately before submitting the decision. It detects changes only between
+that read and the write. To detect changes since an earlier inspection, pass
+the inspected `updated_at` value with `--expected-updated-at`.
+
+See [person observations](usage/people-observations.md) for action semantics,
+category handling, and suppression behavior. These commands need API schema
+5.35.0 or newer.
 
 ### person enrichment
 

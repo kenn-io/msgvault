@@ -298,6 +298,10 @@ func resolvePersonSweepScope(ctx context.Context, s *Store, personID int64) (per
 	if err != nil {
 		return personscope.Scope{}, fmt.Errorf("resolve durable person %d: %w", personID, err)
 	}
+	return personSweepScopeForPerson(person)
+}
+
+func personSweepScopeForPerson(person *Person) (personscope.Scope, error) {
 	if len(person.ParticipantIDs) == 0 {
 		return personscope.Scope{}, errors.New("person has no resolved identities")
 	}
@@ -337,6 +341,37 @@ func (s *Store) hydratePersonSweepMessageSet(
 	ctx context.Context, personID int64, lane peoplesweep.SourceClass, ids []int64,
 	throughSequence int64,
 ) ([]peoplesweep.EvidenceItem, map[int64]bool, error) {
+	resolution, err := resolvePersonSweepScope(ctx, s, personID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.hydratePersonSweepMessageSetWithScope(
+		ctx, s.db, personID, lane, ids, throughSequence, resolution,
+	)
+}
+
+func (s *Store) hydratePersonSweepMessageSetTx(
+	ctx context.Context, tx *loggedTx, personID int64, lane peoplesweep.SourceClass, ids []int64,
+) ([]peoplesweep.EvidenceItem, error) {
+	person, err := s.getPersonTx(ctx, tx, personID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve durable person %d: %w", personID, err)
+	}
+	resolution, err := personSweepScopeForPerson(person)
+	if err != nil {
+		return nil, err
+	}
+	items, _, err := s.hydratePersonSweepMessageSetWithScope(
+		ctx, tx, personID, lane, ids, 0, resolution,
+	)
+	return items, err
+}
+
+func (s *Store) hydratePersonSweepMessageSetWithScope(
+	ctx context.Context, queryer contextRowsQuerier, personID int64,
+	lane peoplesweep.SourceClass, ids []int64, throughSequence int64,
+	resolution personscope.Scope,
+) ([]peoplesweep.EvidenceItem, map[int64]bool, error) {
 	found := make(map[int64]bool)
 	if len(ids) == 0 {
 		return []peoplesweep.EvidenceItem{}, found, nil
@@ -350,10 +385,6 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	queryIDs := slices.Clone(requestedIDs)
 	slices.Sort(queryIDs)
-	resolution, err := resolvePersonSweepScope(ctx, s, personID)
-	if err != nil {
-		return nil, nil, err
-	}
 	predicate, scopeArgs := personscope.MessagePredicate(resolution, "m", "c")
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(queryIDs)), ",")
 	laneSQL := "m.message_type <> 'meeting_transcript'"
@@ -367,7 +398,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	args = append(args, scopeArgs...)
 	args = append(args, boundArgs...)
-	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
+	rows, err := queryer.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
 		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
 		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at
@@ -401,7 +432,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	provenance, err := s.PersonProvenanceForMessages(ctx, messageIDs, resolution)
+	provenance, err := s.personProvenanceForMessages(ctx, queryer, messageIDs, resolution)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -714,6 +745,36 @@ func sweepDateBounds(since, until string) (*time.Time, *time.Time, error) {
 type PersonSweepEvidenceAligner struct{ Store *Store }
 
 func (a PersonSweepEvidenceAligner) Align(ctx context.Context, input personfacts.EvidenceInput) (personfacts.AlignmentResult, error) {
+	return a.align(ctx, input, func(ctx context.Context, input personfacts.EvidenceInput, ref peoplesweep.EvidenceRef) (peoplesweep.EvidenceItem, error) {
+		items, _, err := a.Store.hydratePersonSweepMessageSet(ctx, input.PersonID, ref.SourceLane, []int64{ref.MessageID}, 0)
+		if err != nil {
+			return peoplesweep.EvidenceItem{}, err
+		}
+		if len(items) != 1 {
+			return peoplesweep.EvidenceItem{}, sql.ErrNoRows
+		}
+		return items[0], nil
+	})
+}
+
+func (a PersonSweepEvidenceAligner) alignTx(ctx context.Context, tx *loggedTx, input personfacts.EvidenceInput) (personfacts.AlignmentResult, error) {
+	return a.align(ctx, input, func(ctx context.Context, input personfacts.EvidenceInput, ref peoplesweep.EvidenceRef) (peoplesweep.EvidenceItem, error) {
+		items, err := a.Store.hydratePersonSweepMessageSetTx(ctx, tx, input.PersonID, ref.SourceLane, []int64{ref.MessageID})
+		if err != nil {
+			return peoplesweep.EvidenceItem{}, err
+		}
+		if len(items) != 1 {
+			return peoplesweep.EvidenceItem{}, sql.ErrNoRows
+		}
+		return items[0], nil
+	})
+}
+
+func (a PersonSweepEvidenceAligner) align(
+	ctx context.Context,
+	input personfacts.EvidenceInput,
+	readCurrent func(context.Context, personfacts.EvidenceInput, peoplesweep.EvidenceRef) (peoplesweep.EvidenceItem, error),
+) (personfacts.AlignmentResult, error) {
 	reject := func(reason personfacts.DecisionReason, detail string) personfacts.AlignmentResult {
 		action := personfacts.DecisionIdentityRejected
 		if reason == personfacts.ReasonUnalignedEvidence {
@@ -734,17 +795,7 @@ func (a PersonSweepEvidenceAligner) Align(ctx context.Context, input personfacts
 	if a.Store == nil {
 		return personfacts.AlignmentResult{}, errors.New("person sweep evidence aligner has no store")
 	}
-	var err error
-	var current peoplesweep.EvidenceItem
-	{
-		items, _, loadErr := a.Store.hydratePersonSweepMessageSet(ctx, input.PersonID, ref.SourceLane, []int64{ref.MessageID}, 0)
-		err = loadErr
-		if err == nil && len(items) == 1 {
-			current = items[0]
-		} else if err == nil {
-			err = sql.ErrNoRows
-		}
-	}
+	current, err := readCurrent(ctx, input, ref)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reject(personfacts.ReasonUnalignedEvidence, "person sweep source is unavailable"), nil
 	}
