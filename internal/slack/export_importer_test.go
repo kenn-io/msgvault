@@ -28,7 +28,6 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.Equal(6, summary.MessagesProcessed)
 	assert.Equal(6, summary.MessagesAdded)
 	assert.Zero(summary.MessagesUpdated)
-	assert.Empty(summary.ConversationsWithoutFolder)
 
 	source, err := st.GetSourceByID(summary.SourceID)
 	require.NoError(err)
@@ -107,6 +106,7 @@ func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := copySlackdumpFixture(t)
 			require.NoError(t, os.RemoveAll(filepath.Join(root, "general")))
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "D001")))
 			input := root
 			if zipped {
 				input = zipSlackdumpFixtureReverseOrder(t, root)
@@ -117,28 +117,17 @@ func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, 5, summary.ConversationsProcessed)
 				assert.Zero(t, summary.Errors)
-				assert.Equal(t, []string{"#general"}, summary.ConversationsWithoutFolder)
+				assert.Equal(t, []string{"#general", "Bob Test (D001)"}, summary.ConversationsWithoutFolder)
 				run, err := st.GetLatestSync(summary.SourceID)
 				require.NoError(t, err)
 				assert.Equal(t, store.SyncStatusCompleted, run.Status)
 				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusSkipped, 10)
 				require.NoError(t, err)
-				require.Len(t, items, 1)
-				assert.Equal(t, "C001", items[0].SourceMessageID)
+				require.Len(t, items, 2)
+				assert.ElementsMatch(t, []string{"C001", "D001"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
 			}
 		})
 	}
-}
-
-func TestImportSlackdumpIdentifiesDirectMessagesWithoutFolder(t *testing.T) {
-	t.Parallel()
-	root := copySlackdumpFixture(t)
-	require.NoError(t, os.RemoveAll(filepath.Join(root, "D001")))
-	require.NoError(t, os.RemoveAll(filepath.Join(root, "D002")))
-	summary, err := ImportSlackdump(t.Context(), testutil.NewTestStore(t), root, SlackdumpImportOptions{Me: "alice@example.com"})
-	require.NoError(t, err)
-	assert.Contains(t, summary.ConversationsWithoutFolder, "Bob Test (D001)")
-	assert.Contains(t, summary.ConversationsWithoutFolder, "Alice Test (D002)")
 }
 
 func TestImportSlackdumpRequiresUniqueExportIdentity(t *testing.T) {

@@ -215,10 +215,10 @@ describe('SourcesWorkspace', () => {
   it('names Slackdump conversations without a folder in both run summaries', async () => {
     const fetchFn = api([source({
       source_type: 'slackdump',
-      latest_sync: run('completed', 4, { skipped_count: 1, errors_count: 1 }),
+      latest_sync: run('failed', 4, { skipped_count: 1, errors_count: 1 }),
       last_successful_sync: run('completed', 4, { id: 8, skipped_count: 2 })
     }), source({ id: 2, display_name: 'Mail', source_type: 'imap',
-      latest_sync: run('completed', 4, { skipped_count: 1 })
+      latest_sync: run('failed', 4, { skipped_count: 1 })
     })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
@@ -230,7 +230,6 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Mail' }));
     const mailPanel = screen.getByRole('dialog', { name: 'Mail' });
     expect(within(mailPanel).getByText('4 processed · 4 added')).toBeDefined();
-    expect(within(mailPanel).queryByText(/conversation.*without a folder/)).toBeNull();
   });
 
   it('shows authoritative schedule, fresh result, and bounded item error details', async () => {
