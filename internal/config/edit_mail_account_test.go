@@ -114,6 +114,20 @@ func TestEditMailAccountDefaultGmailRule(t *testing.T) {
 	written, err = EditMailAccountSync(path, written.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
 	require.NoError(t, err)
 	assert.Contains(t, string(written.Content), "gmail_skip_spam_trash = false")
+	t.Run("duplicate bound accounts", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		input := "[[accounts]]\nemail = \"Mail\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n"
+		require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+		snapshot, err := ReadConfigFile(path)
+		require.NoError(t, err)
+		skip := false
+		written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
+		require.NoError(t, err)
+		loaded, err := LoadConfigFile(written, "")
+		require.NoError(t, err)
+		require.Len(t, loaded.Accounts, 2)
+		assert.False(t, loaded.Accounts[1].GmailSkipSpamTrash)
+	})
 }
 
 func TestEditMailAccountFoldersInInlineSync(t *testing.T) {

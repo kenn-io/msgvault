@@ -123,63 +123,12 @@ func TestBindAccountSchedulesDoesNotScheduleSourcesAddedLater(t *testing.T) {
 }
 
 func TestBindAccountSchedulesPreservesGmailRuleAcrossDuplicates(t *testing.T) {
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
-	src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Mail"))
-	path := filepath.Join(t.TempDir(), "config.toml")
-	input := "[[accounts]]\nemail = \"Mail\"\ngmail_skip_spam_trash = true\n\n[[accounts]]\nemail = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"
-	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
-	cfg, err := config.Load(path, "")
-	require.NoError(t, err)
-	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
-	saved, err := config.Load(path, "")
-	require.NoError(t, err)
-	for _, current := range []*config.Config{cfg, saved} {
-		skip, err := gmailSkipsSpamTrash(t.Context(), current, st, src)
-		require.NoError(t, err)
-		assert.True(t, skip)
-	}
-	snapshot, err := config.ReadConfigFile(path)
-	require.NoError(t, err)
-	disable := false
-	_, err = config.EditMailAccountSync(path, snapshot.ETag, "gmail", src.Identifier, config.MailAccountSync{KeepSchedule: true, SkipSpamTrash: &disable})
-	require.NoError(t, err)
-	saved, err = config.Load(path, "")
-	require.NoError(t, err)
-	skip, err := gmailSkipsSpamTrash(t.Context(), saved, st, src)
-	require.NoError(t, err)
-	assert.False(t, skip)
-}
-
-func TestBindAccountSchedulesPreservesInlineGmailRule(t *testing.T) {
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
-	src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Mail"))
-	path := filepath.Join(t.TempDir(), "config.toml")
-	input := "accounts = [{email = \"Mail\", gmail_skip_spam_trash = true}, {email = \"reader@example.test\", schedule = \"0 2 * * *\", enabled = true}]\n"
-	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
-	cfg, err := config.Load(path, "")
-	require.NoError(t, err)
-	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
-	saved, err := config.Load(path, "")
-	require.NoError(t, err)
-	for _, current := range []*config.Config{cfg, saved} {
-		require.Len(t, current.Accounts, 2)
-		for _, account := range current.Accounts {
-			assert.Equal(t, "gmail", account.SourceType)
-			assert.Equal(t, src.Identifier, account.Source)
-			assert.True(t, account.GmailSkipSpamTrash)
-		}
-	}
-}
-
-func TestBindAccountSchedulesPrefersSpecificGmailRule(t *testing.T) {
 	for _, tc := range []struct {
 		name, input string
 		want        bool
 	}{
+		{"table legacy", "[[accounts]]\nemail = \"Mail\"\ngmail_skip_spam_trash = true\n\n[[accounts]]\nemail = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n", true},
+		{"inline legacy", "accounts = [{email = \"Mail\", gmail_skip_spam_trash = true}, {email = \"reader@example.test\", schedule = \"0 2 * * *\", enabled = true}]\n", true},
 		{"table false", "[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = false\n\n[[accounts]]\nemail = \"reader@example.test\"\ngmail_skip_spam_trash = true\n", false},
 		{"inline false", "accounts = [{email = \"reader@example.test\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = false}, {email = \"reader@example.test\", gmail_skip_spam_trash = true}]\n", false},
 		{"inline true", "accounts = [{email = \"reader@example.test\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = true}, {email = \"reader@example.test\", gmail_skip_spam_trash = false}]\n", true},
@@ -189,6 +138,7 @@ func TestBindAccountSchedulesPrefersSpecificGmailRule(t *testing.T) {
 			st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 			src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
 			require.NoError(t, err)
+			require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Mail"))
 			path := filepath.Join(t.TempDir(), "config.toml")
 			require.NoError(t, os.WriteFile(path, []byte(tc.input), 0600))
 			cfg, err := config.Load(path, "")
@@ -197,6 +147,7 @@ func TestBindAccountSchedulesPrefersSpecificGmailRule(t *testing.T) {
 			saved, err := config.Load(path, "")
 			require.NoError(t, err)
 			for _, current := range []*config.Config{cfg, saved} {
+				require.GreaterOrEqual(t, len(current.Accounts), 2)
 				for _, account := range current.Accounts {
 					assert.Equal(t, "gmail", account.SourceType)
 					assert.Equal(t, src.Identifier, account.Source)
