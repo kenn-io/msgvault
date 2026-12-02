@@ -43,105 +43,102 @@ func TestEditMailAccountSync(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestEditMailAccountInlineArray(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	original := `accounts = [
-  { email = "reader@example.test", source_type = "gmail", source = "reader@example.test", enabled = false, extra = "keep" }, # first account
-  { email = "other@example.test", schedule = "0 4 * * *" }, # other account
-] # retain` + "\n"
-	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
-	snapshot, err := ReadConfigFile(path)
-	require.NoError(t, err)
-	written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{Enabled: true, Schedule: "0 2 * * *"})
-	require.NoError(t, err)
-	var result struct {
-		Accounts []map[string]any `toml:"accounts"`
-	}
-	_, err = toml.Decode(string(written.Content), &result)
-	require.NoError(t, err)
-	require.Len(t, result.Accounts, 2)
-	assert.Equal(t, "keep", result.Accounts[0]["extra"])
-	assert.Equal(t, "0 2 * * *", result.Accounts[0]["schedule"])
-	assert.Equal(t, "0 4 * * *", result.Accounts[1]["schedule"])
-	assert.Contains(t, string(written.Content), "# retain")
-	assert.Contains(t, string(written.Content), "# first account")
-	assert.Contains(t, string(written.Content), "# other account")
-	written, err = EditMailAccountSync(path, written.ETag, "gmail", "new@example.test", MailAccountSync{Enabled: true, Schedule: "0 5 * * *"})
-	require.NoError(t, err)
-	_, err = toml.Decode(string(written.Content), &result)
-	require.NoError(t, err)
-	assert.Len(t, result.Accounts, 3)
-	assert.Contains(t, string(written.Content), "# other account")
-}
-
-func TestEditMailAccountFoldersWithoutSchedule(t *testing.T) {
-	for _, initial := range []string{"", "[sync]\n", "[sync.imap_skip_folders]\n"} {
-		t.Run(initial, func(t *testing.T) {
+	t.Run("inline account array", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		original := `accounts = [
+	  { email = "reader@example.test", source_type = "gmail", source = "reader@example.test", enabled = false, extra = "keep" }, # first account
+	  { email = "other@example.test", schedule = "0 4 * * *" }, # other account
+	] # retain` + "\n"
+		require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+		snapshot, err := ReadConfigFile(path)
+		require.NoError(t, err)
+		written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{Enabled: true, Schedule: "0 2 * * *"})
+		require.NoError(t, err)
+		var result struct {
+			Accounts []map[string]any `toml:"accounts"`
+		}
+		_, err = toml.Decode(string(written.Content), &result)
+		require.NoError(t, err)
+		require.Len(t, result.Accounts, 2)
+		assert.Equal(t, "keep", result.Accounts[0]["extra"])
+		assert.Equal(t, "0 2 * * *", result.Accounts[0]["schedule"])
+		assert.Equal(t, "0 4 * * *", result.Accounts[1]["schedule"])
+		assert.Contains(t, string(written.Content), "# retain")
+		assert.Contains(t, string(written.Content), "# first account")
+		assert.Contains(t, string(written.Content), "# other account")
+		written, err = EditMailAccountSync(path, written.ETag, "gmail", "new@example.test", MailAccountSync{Enabled: true, Schedule: "0 5 * * *"})
+		require.NoError(t, err)
+		_, err = toml.Decode(string(written.Content), &result)
+		require.NoError(t, err)
+		assert.Len(t, result.Accounts, 3)
+		assert.Contains(t, string(written.Content), "# other account")
+	})
+	t.Run("folders without schedule", func(t *testing.T) {
+		for _, initial := range []string{"", "[sync]\n", "[sync.imap_skip_folders]\n"} {
+			t.Run(initial, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+				snapshot, err := ReadConfigFile(path)
+				require.NoError(t, err)
+				folders := []string{"Junk"}
+				written, err := EditMailAccountSync(path, snapshot.ETag, "imap", "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
+				require.NoError(t, err)
+				loaded, err := LoadConfigFile(written, "")
+				require.NoError(t, err)
+				assert.Empty(t, loaded.Accounts)
+				assert.Equal(t, folders, loaded.Sync.IMAPSkipFolders["imap://example.test"])
+				folders = []string{}
+				written, err = EditMailAccountSync(path, written.ETag, "imap", "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
+				require.NoError(t, err)
+				assert.NotContains(t, string(written.Content), "imap_skip_folders")
+			})
+		}
+	})
+	t.Run("default Gmail rule", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte("# keep\n"), 0o600))
+		before, err := ReadConfigFile(path)
+		require.NoError(t, err)
+		skip := false
+		written, err := EditMailAccountSync(path, before.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
+		require.NoError(t, err)
+		assert.Equal(t, before.Content, written.Content)
+		skip = true
+		written, err = EditMailAccountSync(path, written.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
+		require.NoError(t, err)
+		skip = false
+		written, err = EditMailAccountSync(path, written.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
+		require.NoError(t, err)
+		assert.Contains(t, string(written.Content), "gmail_skip_spam_trash = false")
+		t.Run("duplicate bound accounts", func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
-			require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+			input := "[[accounts]]\nemail = \"Mail\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n"
+			require.NoError(t, os.WriteFile(path, []byte(input), 0600))
 			snapshot, err := ReadConfigFile(path)
 			require.NoError(t, err)
-			folders := []string{"Junk"}
-			written, err := EditMailAccountSync(path, snapshot.ETag, "imap", "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
+			skip := false
+			written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
 			require.NoError(t, err)
 			loaded, err := LoadConfigFile(written, "")
 			require.NoError(t, err)
-			assert.Empty(t, loaded.Accounts)
-			assert.Equal(t, folders, loaded.Sync.IMAPSkipFolders["imap://example.test"])
-			folders = []string{}
-			written, err = EditMailAccountSync(path, written.ETag, "imap", "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
-			require.NoError(t, err)
-			assert.NotContains(t, string(written.Content), "imap_skip_folders")
+			require.Len(t, loaded.Accounts, 2)
+			assert.False(t, loaded.Accounts[1].GmailSkipSpamTrash)
 		})
-	}
-}
-
-func TestEditMailAccountDefaultGmailRule(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("# keep\n"), 0o600))
-	before, err := ReadConfigFile(path)
-	require.NoError(t, err)
-	skip := false
-	written, err := EditMailAccountSync(path, before.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
-	require.NoError(t, err)
-	assert.Equal(t, before.Content, written.Content)
-	skip = true
-	written, err = EditMailAccountSync(path, written.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
-	require.NoError(t, err)
-	skip = false
-	written, err = EditMailAccountSync(path, written.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
-	require.NoError(t, err)
-	assert.Contains(t, string(written.Content), "gmail_skip_spam_trash = false")
-	t.Run("duplicate bound accounts", func(t *testing.T) {
+	})
+	t.Run("inline sync", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.toml")
-		input := "[[accounts]]\nemail = \"Mail\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"reader@example.test\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n"
+		input := "sync = { rate_limit_qps = 5, imap_skip_folders = { \"other\" = [\"Old\"] } } # keep\n"
 		require.NoError(t, os.WriteFile(path, []byte(input), 0600))
 		snapshot, err := ReadConfigFile(path)
 		require.NoError(t, err)
-		skip := false
-		written, err := EditMailAccountSync(path, snapshot.ETag, "gmail", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipSpamTrash: &skip})
+		folders := []string{"Junk"}
+		written, err := EditMailAccountSync(path, snapshot.ETag, "imap", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
 		require.NoError(t, err)
 		loaded, err := LoadConfigFile(written, "")
 		require.NoError(t, err)
-		require.Len(t, loaded.Accounts, 2)
-		assert.False(t, loaded.Accounts[1].GmailSkipSpamTrash)
+		assert.Equal(t, []string{"Junk"}, loaded.Sync.IMAPSkipFolders["reader@example.test"])
+		assert.Equal(t, []string{"Old"}, loaded.Sync.IMAPSkipFolders["other"])
+		assert.Contains(t, string(written.Content), "# keep")
 	})
-}
 
-func TestEditMailAccountFoldersInInlineSync(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	input := "sync = { rate_limit_qps = 5, imap_skip_folders = { \"other\" = [\"Old\"] } } # keep\n"
-	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
-	snapshot, err := ReadConfigFile(path)
-	require.NoError(t, err)
-	folders := []string{"Junk"}
-	written, err := EditMailAccountSync(path, snapshot.ETag, "imap", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
-	require.NoError(t, err)
-	loaded, err := LoadConfigFile(written, "")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"Junk"}, loaded.Sync.IMAPSkipFolders["reader@example.test"])
-	assert.Equal(t, []string{"Old"}, loaded.Sync.IMAPSkipFolders["other"])
-	assert.Contains(t, string(written.Content), "# keep")
 }
