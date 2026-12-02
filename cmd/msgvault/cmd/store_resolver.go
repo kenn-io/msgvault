@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -305,7 +306,20 @@ func reportDaemonBusyWait(message string) {
 func newDaemonCLIClient(ctx context.Context, clientConfig daemonclient.Config) (*daemonclient.Client, error) {
 	clientConfig.Context = ctx
 	clientConfig.RequestMode = daemonclient.RequestModeCLI
-	return daemonclient.New(clientConfig)
+	client, err := daemonclient.New(clientConfig)
+	if err != nil {
+		return nil, err
+	}
+	once := &sync.Once{}
+	if inv := invocationFromContext(ctx); inv != nil && inv.archiveUpgradeWarning != nil {
+		once = inv.archiveUpgradeWarning
+	}
+	client.SetArchiveUpgradeNotifier(func() {
+		once.Do(func() {
+			_, _ = fmt.Fprintln(os.Stderr, "Saved results may be out of date until the archive upgrade finishes.")
+		})
+	})
+	return client, nil
 }
 
 func openRemoteStore(ctx context.Context, state *invocation) (*daemonclient.Client, error) {

@@ -24,9 +24,10 @@ const DefaultChatDiscoveryLimit = 20
 // query token. Limit 0 selects DefaultChatDiscoveryLimit; SourceID 0 searches
 // every source.
 type ChatDiscoveryQuery struct {
-	Query    string
-	Limit    int
-	SourceID int64
+	Query          string
+	Limit          int
+	SourceID       int64
+	LiveMembership bool // Read message membership while the projection is incomplete.
 }
 
 // ChatDiscoveryResult is one ranked chat with the names that matched it.
@@ -188,14 +189,23 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 	if s.IsPostgreSQL() {
 		sentKey = "m.sent_at"
 	}
+	anchor := `(SELECT a.id FROM chat_anchors ca JOIN messages a ON a.id = ca.message_id
+			WHERE ca.conversation_id = c.id AND a.conversation_id = c.id AND ` + LiveMessagesWhere("a", false) + `)`
+	members := `SELECT cp.conversation_id, cp.participant_id FROM conversation_participants cp JOIN eligible e ON e.id = cp.conversation_id
+		UNION SELECT cm.conversation_id, cm.participant_id FROM chat_members cm JOIN eligible e ON e.id = cm.conversation_id`
+	aliases := `SELECT b.conversation_id, cm.alias FROM members b JOIN chat_members cm ON cm.conversation_id = b.conversation_id AND cm.participant_id = b.participant_id WHERE cm.alias <> ''`
+	if q.LiveMembership {
+		anchor = `NULL`
+		members = `SELECT cp.conversation_id, cp.participant_id FROM conversation_participants cp JOIN eligible e ON e.id = cp.conversation_id
+		UNION SELECT m.conversation_id, m.sender_id FROM messages m JOIN eligible e ON e.id = m.conversation_id WHERE m.sender_id IS NOT NULL AND ` + LiveMessagesWhere("m", false) + `
+		UNION SELECT m.conversation_id, r.participant_id FROM messages m JOIN eligible e ON e.id = m.conversation_id JOIN message_recipients r ON r.message_id = m.id WHERE r.recipient_type <> 'mention' AND ` + LiveMessagesWhere("m", false)
+		aliases = `SELECT b.conversation_id, r.display_name FROM members b JOIN messages m ON m.conversation_id = b.conversation_id JOIN message_recipients r ON r.message_id = m.id AND r.participant_id = b.participant_id WHERE r.recipient_type <> 'mention' AND COALESCE(r.display_name, '') <> '' AND ` + LiveMessagesWhere("m", false)
+	}
 	statement := `WITH eligible AS MATERIALIZED (
 		SELECT c.id, c.source_id, c.source_conversation_id, c.title,
 			c.conversation_type, anchor.id AS message_id, anchor.sent_at AS last_at
 		FROM conversations c
-		JOIN messages anchor ON anchor.id = COALESCE((
-			SELECT a.id FROM chat_anchors ca JOIN messages a ON a.id = ca.message_id
-			WHERE ca.conversation_id = c.id AND a.conversation_id = c.id AND ` + LiveMessagesWhere("a", false) + `
-		), (
+		JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
 			SELECT m.id FROM messages m WHERE m.conversation_id = c.id AND ` + LiveMessagesWhere("m", false) + `
 			ORDER BY ` + sentKey + ` DESC NULLS LAST, m.id DESC LIMIT 1
 		))
@@ -205,13 +215,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		statement += ` AND c.source_id = ?`
 		args = append(args, q.SourceID)
 	}
-	statement += `), raw_members AS (
-		SELECT cp.conversation_id, cp.participant_id
-		FROM conversation_participants cp JOIN eligible e ON e.id = cp.conversation_id
-		UNION
-		SELECT cm.conversation_id, cm.participant_id
-		FROM chat_members cm JOIN eligible e ON e.id = cm.conversation_id
-	), members AS MATERIALIZED (
+	statement += `), raw_members AS (` + members + `), members AS MATERIALIZED (
 		SELECT b.conversation_id, b.participant_id, e.source_id FROM raw_members b
 		JOIN eligible e ON e.id = b.conversation_id
 		WHERE NOT (` + senderOwnerFallback("b.participant_id", "e.source_id") + `)
@@ -270,9 +274,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		JOIN person_names n ON n.person_id = pp.person_id
 		WHERE n.active_until IS NULL AND n.superseded_at IS NULL
 		UNION ALL
-		SELECT b.conversation_id, cm.alias FROM members b
-		JOIN chat_members cm ON cm.conversation_id = b.conversation_id AND cm.participant_id = b.participant_id
-		WHERE cm.alias <> ''
+		` + aliases + `
 	)
 	SELECT e.id, e.message_id, e.source_id, COALESCE(e.source_conversation_id, ''),
 		COALESCE(e.title, ''), e.conversation_type, e.last_at,

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
 import type { FileMetadata, FileSearchRow } from './models';
-import { createExploreAPI } from './api';
+import { createExploreAPI, ExploreAPIError } from './api';
 import { sourceGroup } from './fixtures.test-support';
 
 type RequiredNonNullableString<T, K extends keyof T> =
@@ -15,6 +15,67 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
+  it('cancels an archive upgrade retry while waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(Response.json(
+        { error: 'query_timeout', message: 'Timed out' },
+        { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }
+      ));
+      const controller = new AbortController();
+      const api = createExploreAPI(createAPIClient(fetchFn));
+      const result = api.explore({ filters: [], presentation: 'table' }, controller.signal);
+      const reason = new DOMException('Cancelled', 'AbortError');
+      const rejected = expect(result).rejects.toBe(reason);
+      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      controller.abort(reason);
+      await rejected;
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { header: 'pending', outcome: 'retry' },
+    { header: '', outcome: 'error' },
+    { header: 'pending', outcome: 'timeout' }
+  ])('handles a query timeout for upgrade header $header with $outcome', async ({ header, outcome }) => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: header ? { 'X-Msgvault-Archive-Upgrade': header } : {} }))
+        .mockImplementation(async () => outcome === 'timeout'
+          ? Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } })
+          : Response.json({ rows: [], total_count: 0, cache_revision: 'cache-1', search_provenance: {} }));
+      const api = createExploreAPI(createAPIClient(fetchFn));
+      const result = api.explore({ filters: [], presentation: 'table' });
+      if (outcome === 'timeout') {
+        let failure: unknown;
+        const caught = result.catch(error => { failure = error; });
+        await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(10000);
+        await caught;
+        expect(failure).toBeInstanceOf(ExploreAPIError);
+        expect(fetchFn).toHaveBeenCalledTimes(10);
+      } else if (outcome === 'retry') {
+        await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(result).resolves.toMatchObject({ status: 'ready' });
+        expect(fetchFn).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(result).rejects.toThrow();
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps public TypeScript file metadata strings required and non-nullable', () => {
     expect(generatedFileStringContract).toEqual([true, true, true, true]);
   });

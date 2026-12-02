@@ -5,6 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"sync/atomic"
+
+	"go.kenn.io/msgvault/internal/daemonclient"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,6 +16,21 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 )
+
+func archiveUpgradeMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
+		}
+		var pending atomic.Bool
+		ctx = daemonclient.WithArchiveUpgradeObserver(ctx, func() { pending.Store(true) })
+		result, err := next(ctx, method, req)
+		if typed, ok := result.(*sdkmcp.CallToolResult); ok && pending.Load() {
+			typed.Content = append(typed.Content, &sdkmcp.TextContent{Text: "Saved results may be out of date until the archive upgrade finishes."})
+		}
+		return result, err
+	}
+}
 
 const (
 	httpToolCallsPerSecond      = 20

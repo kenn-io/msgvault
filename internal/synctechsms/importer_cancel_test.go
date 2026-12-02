@@ -46,6 +46,12 @@ func TestImportPathCancelAfterMessageCommitRecomputesStats(t *testing.T) {
 	var status string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs`).Scan(&status))
 	assert.Equal(store.SyncStatusFailed, status)
+	var rawCount int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&rawCount))
+	require.Zero(rawCount)
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(err)
+	assert.Zero(summary.SMSImported)
 }
 
 // Ctrl-C right after an SMS's last recipient row commits must not leave

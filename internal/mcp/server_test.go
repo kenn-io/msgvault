@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -48,6 +49,41 @@ type stubEmbedder struct{}
 
 func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
 	return nil, errors.New("stubEmbedder.Embed should not be called in this test")
+}
+
+func TestToolWarningTracksArchiveUpgrade(t *testing.T) {
+	requirements := require.New(t)
+	var pending atomic.Bool
+	pending.Store(true)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/messages/42" {
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if pending.Swap(false) {
+			w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+		}
+		_, _ = w.Write([]byte(`{"id":42,"body":"Message","body_text":"Message","from":"","sent_at":"","snippet":"","subject":"","labels":[]}`))
+	}))
+	t.Cleanup(backend.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: backend.URL, AllowInsecure: true})
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	session := task5ConnectClient(t, ServeOptions{Engine: daemonclient.NewEngineAdapter(client)}, false)
+	call := func() *sdkmcp.CallToolResult {
+		result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolGetMessage, Arguments: map[string]any{"id": 42}})
+		requirements.NoError(err)
+		requirements.False(result.IsError)
+		requirements.NotNil(result.StructuredContent)
+		return result
+	}
+	result := call()
+	requirements.Len(result.Content, 2)
+	warning, ok := result.Content[1].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assert.Contains(t, warning.Text, "archive upgrade finishes")
+	requirements.Len(call().Content, 1)
 }
 
 type attachmentReaderFunc func(context.Context, string) ([]byte, error)
