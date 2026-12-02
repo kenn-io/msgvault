@@ -61,12 +61,15 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	if c.microsoftAuthorizations == nil {
 		c.microsoftAuthorizations = make(map[string]*cardDAVMicrosoftAuthorization)
 	}
+	active := 0
 	for key, old := range c.microsoftAuthorizations {
 		if time.Now().After(old.expires) {
 			delete(c.microsoftAuthorizations, key)
+		} else if old.status.Status == "pending" {
+			active++
 		}
 	}
-	if len(c.microsoftAuthorizations) >= 16 {
+	if active >= 16 {
 		c.microsoftAuthMu.Unlock()
 		cancel()
 		writeError(w, http.StatusServiceUnavailable, "oauth_busy", "Too many pending sign-ins. Wait fifteen minutes and try again")
@@ -78,6 +81,9 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	done := make(chan error, 1)
 	mgr := microsoft.NewGraphContactsManager(c.cfg.Microsoft.ClientID, c.cfg.Microsoft.EffectiveTenantID(), c.cfg.Microsoft.EffectiveRedirectURI(), c.cfg.TokensDir(), s.logger)
 	present := func(uri, code string, expiry time.Time) {
+		c.microsoftAuthMu.Lock()
+		pending.expires = expiry
+		c.microsoftAuthMu.Unlock()
 		ready <- CardDAVMicrosoftAuthorizeResponse{State: state, VerificationURI: uri, UserCode: code, ExpiresAt: expiry}
 	}
 	mgr.UseDeviceCodePresenter(present)
@@ -89,7 +95,6 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		err := authorize(ctx, req.Email)
 		c.microsoftAuthMu.Lock()
 		if c.microsoftAuthorizations[state] == pending {
-			pending.expires = time.Now().Add(time.Minute)
 			if err == nil {
 				pending.status = CardDAVMicrosoftAuthorizationStatus{Status: "authorized"}
 			} else {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -126,10 +127,6 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 				defer controller.microsoftAuthMu.Unlock()
 				return controller.microsoftAuthorizations[response.State].status.Status == tc.want
 			}, time.Second, time.Millisecond)
-			controller.microsoftAuthMu.Lock()
-			expires := controller.microsoftAuthorizations[response.State].expires
-			controller.microsoftAuthMu.Unlock()
-			assert.WithinDuration(t, time.Now().Add(time.Minute), expires, 5*time.Second)
 			req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://archive.example/api/v1/carddav/microsoft/authorize/"+response.State, nil)
 			rec = httptest.NewRecorder()
 			srv.Router().ServeHTTP(rec, req)
@@ -141,4 +138,65 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			assert.NotContains(t, rec.Body.String(), "authorize-microsoft")
 		})
 	}
+}
+
+func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.NewDefaultConfig()
+		cfg.Microsoft.ClientID = "synthetic-client"
+		finish := make(chan error)
+		controller := &CardDAVController{cfg: cfg}
+		controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
+			present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(10*time.Minute))
+			return <-finish
+		}
+		srv := &Server{cardDAV: controller, importContext: t.Context(), logger: testLogger()}
+		request := func(method, state string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(t.Context(), method, "/", strings.NewReader(`{"email":"person@example.com"}`))
+			req.SetPathValue("state", state)
+			rec := httptest.NewRecorder()
+			if method == http.MethodPost {
+				srv.handleMicrosoftCardDAVAuthorize(rec, req)
+			} else {
+				srv.handleMicrosoftCardDAVAuthorization(rec, req)
+			}
+			return rec
+		}
+		var states []string
+		for i := range 17 {
+			rec := request(http.MethodPost, "")
+			if !assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String()) {
+				continue
+			}
+			var response CardDAVMicrosoftAuthorizeResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			states = append(states, response.State)
+			if i%2 == 0 {
+				finish <- nil
+			} else {
+				finish <- &oauth2.RetrieveError{ErrorCode: "access_denied"}
+			}
+			synctest.Wait()
+		}
+		synctest.Sleep(10*time.Minute - time.Second)
+		for i, state := range states {
+			rec := request(http.MethodGet, state)
+			if !assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String()) {
+				continue
+			}
+			if i%2 == 0 {
+				assert.Contains(t, rec.Body.String(), `"status":"authorized"`)
+			} else {
+				assert.Contains(t, rec.Body.String(), `"status":"failed"`)
+				assert.Contains(t, rec.Body.String(), "accept the requested permissions")
+			}
+			if i > 0 {
+				assert.Equal(t, http.StatusOK, request(http.MethodDelete, state).Code)
+				assert.Equal(t, http.StatusNotFound, request(http.MethodGet, state).Code)
+			}
+		}
+		synctest.Sleep(2 * time.Second)
+		require.NotEmpty(t, states)
+		assert.Equal(t, http.StatusNotFound, request(http.MethodGet, states[0]).Code)
+	})
 }
