@@ -161,26 +161,15 @@ func walkFoldersRecursive(folder *pstlib.Folder, parentPath string, fn WalkFolde
 		return err
 	}
 
-	if !folder.HasSubFolders {
-		if onUnreadable != nil {
-			onUnreadable(entry, nil)
-		}
-		return nil
-	}
-
 	subFolders, err := folder.GetSubFolders()
-	if err != nil {
-		if onUnreadable != nil {
-			if eris.Is(err, pstlib.ErrTableContextNoRows) {
-				onUnreadable(entry, nil)
-			} else {
-				onUnreadable(entry, err)
-			}
-		}
-		return nil // Keep walking sibling folders.
+	if eris.Is(err, pstlib.ErrTableContextNoRows) {
+		err = nil
 	}
 	if onUnreadable != nil {
-		onUnreadable(entry, nil)
+		onUnreadable(entry, err)
+	}
+	if err != nil {
+		return nil //nolint:nilerr // intentional: keep walking sibling folders
 	}
 	for i := range subFolders {
 		if err := walkFoldersRecursive(&subFolders[i], path, fn, onUnreadable); err != nil {

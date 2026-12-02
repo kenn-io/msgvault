@@ -1717,6 +1717,16 @@ func (s *Store) GetLatestSyncContext(ctx context.Context, sourceID, excludeID in
 	return run, err
 }
 
+// GetSyncRunCursorContext returns the checkpoint saved by a sync run, or an
+// empty string when the run saved none.
+func (s *Store) GetSyncRunCursorContext(ctx context.Context, syncID int64) (string, error) {
+	var cursor sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT cursor_before FROM sync_runs WHERE id = ?`, syncID).Scan(&cursor); err != nil {
+		return "", fmt.Errorf("get sync run %d cursor: %w", syncID, err)
+	}
+	return cursor.String, nil
+}
+
 // GetLatestSyncExcludingTypeContext returns the most recent sync run for a
 // source whose sync_type is not syncType.
 func (s *Store) GetLatestSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {

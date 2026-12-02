@@ -12,6 +12,7 @@ import (
 	stdmime "mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -270,7 +271,7 @@ func importPstWithBatchSize(
 		}
 	}
 
-	unresolvedItems, err := st.ListUnresolvedSyncItemErrors(context.WithoutCancel(ctx), src.ID) // Preserve the interrupted import's summary.
+	unresolvedItems, err := listPstUnresolved(context.WithoutCancel(ctx), st, src.ID, syncID, archiveID, folderArchiveID) // Preserve the interrupted import's summary.
 	if err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("list unresolved import items: %w", err)
@@ -392,14 +393,6 @@ func importPstWithBatchSize(
 	const batchBytes = 32 << 20 // 32 MiB
 
 	type note struct{ key, kind, text, filename string }
-	hasUnreadableAttachments := func(notes []note) bool {
-		for _, n := range notes {
-			if n.kind == "pst_attachments_unreadable" {
-				return true
-			}
-		}
-		return false
-	}
 	type pendingPstMessage struct {
 		Raw          []byte
 		RawHash      string
@@ -522,7 +515,7 @@ func importPstWithBatchSize(
 					continue
 				}
 				for _, item := range heldAttachments[p.SourceMsgID] {
-					if item.ErrorKind == "pst_attachments_unreadable" && !hasUnreadableAttachments(p.Notes) {
+					if item.ErrorKind == "pst_attachments_unreadable" && !slices.ContainsFunc(p.Notes, func(n note) bool { return n.kind == item.ErrorKind }) {
 						_ = resolve(item.SourceMessageID)
 						continue
 					}
@@ -843,6 +836,43 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 		return fmt.Errorf("reconcile PST email threads: %w", err)
 	}
 	return nil
+}
+
+// listPstUnresolved lists unresolved items, first moving folder warnings that
+// this unchanged PST recorded at another path to its current path.
+func listPstUnresolved(ctx context.Context, st *store.Store, sourceID, syncID int64, archiveID, folderArchiveID string) ([]store.SyncRunItem, error) {
+	items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	prefixes := map[string]string{"pst_subfolders_unreadable": "pst-folder-", "pst_messages_unreadable": "pst-folder-messages-"}
+	for i, item := range items {
+		prefix := prefixes[item.ErrorKind]
+		rest, ok := strings.CutPrefix(item.SourceMessageID, prefix)
+		oldID, path, _ := strings.Cut(rest, "-")
+		if prefix == "" || !ok || oldID == folderArchiveID {
+			continue
+		}
+		cursor, err := st.GetSyncRunCursorContext(ctx, item.SyncRunID)
+		if err != nil {
+			return nil, err
+		}
+		var saved pstCheckpoint
+		if json.Unmarshal([]byte(cursor), &saved) != nil || saved.ArchiveID != archiveID {
+			continue
+		}
+		moved := item
+		moved.SyncRunID, moved.SourceMessageID = syncID, prefix+folderArchiveID+"-"+path
+		// Record the new key first so a failed write never drops the warning.
+		if err := st.RecordSyncRunItemContext(ctx, moved); err != nil {
+			return nil, err
+		}
+		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: item.SourceMessageID, Phase: item.Phase, Status: store.SyncRunItemStatusResolved}); err != nil {
+			return nil, err
+		}
+		items[i] = moved
+	}
+	return items, nil
 }
 
 // pstFolderArchiveID keeps folder warnings tied to a path as the PST changes.
