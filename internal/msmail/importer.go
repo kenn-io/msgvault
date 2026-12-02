@@ -94,7 +94,10 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		mergeCursors(cursors, prev.CursorAfter.String)
 	}
 	if cp, cerr := st.GetLatestCheckpointedSync(src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
-		mergeCursors(cursors, cp.CursorBefore.String)
+		var saved map[string]string
+		if json.Unmarshal([]byte(cp.CursorBefore.String), &saved) == nil && saved != nil {
+			cursors = saved
+		}
 	}
 
 	rederive.Heal(ctx, log, st, src)
@@ -182,7 +185,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 				return sum, fmt.Errorf("folder %s: %w", f.Path, err)
 			}
 			if page.NextLink == "" && seen != nil {
-				if err = s.reconcileWalk(ctx, s.labels[f.ID], seen); err != nil {
+				if err = s.reconcileWalk(ctx, f.ID, s.labels[f.ID], seen); err != nil {
 					return sum, fmt.Errorf("folder %s: %w", f.Path, err)
 				}
 			}
@@ -350,6 +353,9 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	}
 	var todo []DeltaMessage
 	for _, m := range live {
+		if seen == nil && s.refusalCount(m.ID) >= refusalLimit {
+			s.cursors[refusedPrefix+m.ID] = "0"
+		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
 			if err := s.st.ClearMessageDeletedFromSourceContext(ctx, s.sourceID, m.ID); err != nil {
@@ -374,7 +380,7 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 
 	removed := map[string]int64{}
 	for _, id := range removedIDs {
-		if msgID, ok := known[id]; ok {
+		if msgID, ok := known[id]; ok || s.refusalCount(id) >= refusalLimit {
 			removed[id] = msgID
 		}
 	}
@@ -454,6 +460,9 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 	// leaves it in the checkpoint for the next sync.
 	for _, id := range ids {
 		key := retryPrefix + id
+		if s.refusalCount(id) >= refusalLimit {
+			continue
+		}
 		known, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, []string{id})
 		if err != nil {
 			return err
@@ -478,9 +487,6 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			}
 			s.log.Warn("message lookup failed, retrying on the next sync", "id", id, "error", err)
 			s.sum.Errors++
-			continue
-		}
-		if s.refusalCount(id) >= refusalLimit && known[id] == 0 {
 			continue
 		}
 		if _, ok := s.labels[parent]; !ok {
@@ -512,16 +518,23 @@ func (s *syncer) retireFolder(ctx context.Context, folderID string) error {
 	if err != nil {
 		return err
 	}
-	return s.reconcileWalk(ctx, labelID, nil)
+	return s.reconcileWalk(ctx, folderID, labelID, nil)
 }
 
 // reconcileWalk looks up the archived messages of a folder that a complete
 // walk did not return. They left the folder while no delta cursor covered it,
 // for example after the cursor expired.
-func (s *syncer) reconcileWalk(ctx context.Context, folderLabel int64, seen map[string]bool) error {
+func (s *syncer) reconcileWalk(ctx context.Context, folderID string, folderLabel int64, seen map[string]bool) error {
 	missing, err := s.st.MessageIDsWithLabelContext(ctx, s.sourceID, folderLabel)
 	if err != nil {
 		return err
+	}
+	for key, folder := range s.cursors {
+		if id, ok := strings.CutPrefix(key, retryPrefix); ok && folder == folderID && s.refusalCount(id) >= refusalLimit && !seen[id] {
+			if _, exists := missing[id]; !exists {
+				missing[id] = 0
+			}
+		}
 	}
 	for sourceMsgID := range missing {
 		if seen[sourceMsgID] {
@@ -540,11 +553,22 @@ func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 		info, err := s.c.LookupMessage(ctx, id)
 		parent := info.ParentFolderID
 		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
-			gone = append(gone, id)
+			if err := s.settle(ctx, id, "message_gone"); err != nil {
+				return err
+			}
+			if msgID != 0 {
+				gone = append(gone, id)
+			}
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("look up removed message: %w", err)
+		}
+		if s.refusalCount(id) >= refusalLimit {
+			s.cursors[retryPrefix+id] = parent
+		}
+		if msgID == 0 {
+			continue
 		}
 		// A folder this run did not list is picked up on the next sync.
 		if label, ok := s.labels[parent]; ok {
