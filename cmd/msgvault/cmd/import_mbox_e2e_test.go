@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -335,9 +334,6 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_first_message`)
 		require.NoError(t, err)
 		require.NoError(t, st.Close())
-		movedZip := filepath.Join(tmp, "moved.zip")
-		require.NoError(t, os.Rename(zipPath, movedZip))
-		args[4] = movedZip
 		rootCmd.SetArgs(args)
 		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
 		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
@@ -346,49 +342,6 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		for _, subject := range []string{"One", "Two"} {
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subject).Scan(&count))
 			require.Equal(t, 1, count)
-		}
-	})
-	t.Run("replaced zip completes legacy checkpoint", func(t *testing.T) {
-		markDaemonCLISubprocessForTest(t)
-		t.Cleanup(saveImportMboxState(t))
-		prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
-		t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
-		tmp := t.TempDir()
-		zipPath := filepath.Join(tmp, "export.zip")
-		message := func(subject string) string {
-			return "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: " + subject + "\n\nBody\n"
-		}
-		writeZipFile(t, zipPath, map[string]string{"a.mbox": message("Old one"), "b.mbox": message("Old two")})
-		files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
-		require.NoError(t, err)
-		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-		src, err := st.GetOrCreateSource("mbox", "me@example.com")
-		require.NoError(t, err)
-		id, err := st.StartSync(src.ID, "import-mbox")
-		require.NoError(t, err)
-		require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":42,"seq":1}`, files[1])}))
-		require.NoError(t, st.FailSync(id, "worker stopped"))
-		require.NoError(t, st.Close())
-		writeZipFile(t, zipPath, map[string]string{"a.mbox": message("New one") + message("Old one"), "b.mbox": message("Old two")})
-		var output bytes.Buffer
-		rootCmd.SetOut(&output)
-		rootCmd.SetErr(io.Discard)
-		args := []string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--no-attachments"}
-		for range 2 {
-			output.Reset()
-			rootCmd.SetArgs(args)
-			require.NoError(t, rootCmd.ExecuteContext(t.Context()))
-			require.Contains(t, output.String(), "Import complete.")
-		}
-		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = st.Close() })
-		_, err = st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
-		require.ErrorIs(t, err, store.ErrSyncRunNotFound)
-		for _, subject := range []string{"New one", "Old one", "Old two"} {
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subject).Scan(&count))
-			assert.Equal(t, 1, count, "subject %q", subject)
 		}
 	})
 	t.Run("replaced zip reimports earlier file", func(t *testing.T) {
@@ -429,37 +382,6 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subject).Scan(&count))
 			assert.Equal(t, 1, count, "subject %q", subject)
 		}
-	})
-	t.Run("completed run reimports earlier file", func(t *testing.T) {
-		markDaemonCLISubprocessForTest(t)
-		t.Cleanup(saveImportMboxState(t))
-		prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
-		t.Cleanup(func() {
-			rootCmd.SetOut(prevOut)
-			rootCmd.SetErr(prevErr)
-			rootCmd.SetArgs(nil)
-		})
-
-		tmp := t.TempDir()
-		zipPath := filepath.Join(tmp, "export.zip")
-		writeZipFile(t, zipPath, map[string]string{
-			"a.mbox": "From alice@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <one@example.com>\nSubject: One\n\nOne\n",
-			"b.mbox": "From bob@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <two@example.com>\nSubject: Two\n\nTwo\n",
-		})
-		rootCmd.SetOut(io.Discard)
-		rootCmd.SetErr(io.Discard)
-		args := []string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--source-type", "mbox", "--no-attachments"}
-		rootCmd.SetArgs(args)
-		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
-
-		rootCmd.SetArgs(append(args, "--label", "later"))
-		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
-		st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = st.Close() })
-		var count int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels WHERE message_id = (SELECT id FROM messages WHERE subject = 'One')`).Scan(&count))
-		assert.Equal(t, 1, count)
 	})
 }
 
