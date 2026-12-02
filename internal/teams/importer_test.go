@@ -3502,9 +3502,12 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		failMark    bool
 		failRoot    bool
 		failPrime   bool
+		deletedRoot bool
 	}{
 		{name: "complete"},
 		{name: "reply refused", refuseReply: true},
+		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true},
+		{name: "deleted root and reply refused without link", refuseReply: true, noLink: true, deletedRoot: true},
 		{name: "no saved link", refuseReply: true, noLink: true},
 		{name: "deletion write fails", failMark: true},
 		{name: "root refused", failRoot: true},
@@ -3568,6 +3571,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						return
 					}
 					message := `{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"one"}}`
+					if stage == 1 && tc.deletedRoot && strings.Contains(r.URL.Path, "chanA") {
+						message = `{"id":"c1","deletedDateTime":"2025-02-02T00:00:00Z"}`
+					}
 					if strings.Contains(r.URL.Path, "chanB") {
 						message = `{"id":"other","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"other"}}`
 					} else if stage == 0 {
