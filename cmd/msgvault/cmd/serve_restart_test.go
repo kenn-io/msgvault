@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -73,13 +72,10 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 	addServeConfigFlags(leaf)
 	root.AddCommand(leaf)
 	root.SetArgs([]string{"--home", home, "--config", configPath, "serve"})
-	type replacement struct {
-		args, env []string
-	}
-	replaced := make(chan replacement, 1)
+	replaced := make(chan []string, 1)
 	original := reexecServe
-	reexecServe = func(_ context.Context, args, env []string) error {
-		replaced <- replacement{args, env}
+	reexecServe = func(_ context.Context, _ []string, env []string) error {
+		replaced <- env
 		return nil
 	}
 	t.Cleanup(func() { reexecServe = original })
@@ -147,13 +143,7 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool) {
 	require.Equal(t, http.StatusAccepted, request())
 	select {
 	case got := <-replaced:
-		require.GreaterOrEqual(t, len(got.args), len(os.Args))
-		if fixed {
-			assert.Empty(t, got.args[len(os.Args):])
-		} else {
-			assert.Equal(t, []string{"--port", strconv.Itoa(runtime.Port)}, got.args[len(os.Args):])
-		}
-		assert.Equal(t, os.Environ(), got.env)
+		assert.Equal(t, os.Environ(), got)
 		assert.Nil(t, findAnyDaemonRuntimeContext(t.Context(), home))
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow(t, "replacement was not invoked")

@@ -49,6 +49,8 @@ func TestDaemonRestart(t *testing.T) {
 			if tc.shutdown {
 				assert.Empty(t, response.Body.String())
 				require.Eventually(t, func() bool { return len(stopped) > 0 }, 5*time.Second, 10*time.Millisecond)
+			} else {
+				assert.Never(t, func() bool { return len(stopped) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
 			}
 		})
 	}
