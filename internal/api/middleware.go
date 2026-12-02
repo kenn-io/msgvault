@@ -58,14 +58,15 @@ func defaultCORSAllowedHeaders() []string {
 
 // corsExposedHeaders is the Access-Control-Expose-Headers value. ETag carries
 // the primary resource concurrency token; X-New-Person-ETag carries the second
-// token created by a person split.
+// token created by a person split; the upgrade header marks saved results.
 const (
-	corsExposedHeaders  = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName
-	etagHeaderName      = "ETag"
-	ifMatchHeaderName   = "If-Match"
-	headerParamLocation = "header"
-	pathKey             = "path"
-	nameKey             = "name"
+	corsExposedHeaders       = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName
+	archiveUpgradeHeaderName = "X-Msgvault-Archive-Upgrade"
+	etagHeaderName           = "ETag"
+	ifMatchHeaderName        = "If-Match"
+	headerParamLocation      = "header"
+	pathKey                  = "path"
+	nameKey                  = "name"
 
 	// formatInt64 is the OpenAPI schema format for 64-bit identifiers.
 	formatInt64 = "int64"

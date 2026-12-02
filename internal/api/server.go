@@ -821,7 +821,7 @@ func (s *Server) setupRouter() http.Handler {
 	next := h
 	h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.archiveUpgradePending() {
-			w.Header().Set("X-Msgvault-Archive-Upgrade", "pending")
+			w.Header().Set(archiveUpgradeHeaderName, "pending")
 		}
 		next.ServeHTTP(w, r)
 	})

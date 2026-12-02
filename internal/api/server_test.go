@@ -775,15 +775,19 @@ func TestHealthEndpoint(t *testing.T) {
 }
 
 func TestArchiveUpgradeHeader(t *testing.T) {
-	srv := NewServer(&config.Config{}, nil, newMockScheduler(), testLogger())
+	srv := NewServer(&config.Config{Server: config.ServerConfig{CORSOrigins: []string{"http://dashboard.example"}}}, nil, newMockScheduler(), testLogger())
 	for _, tc := range []struct {
 		pending bool
 		want    string
 	}{{true, "pending"}, {false, ""}} {
 		srv.archiveUpgradePendingFunc = func() bool { return tc.pending }
 		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil)
+		req.Header.Set("Origin", "http://dashboard.example")
+		srv.Router().ServeHTTP(w, req)
 		assert.Equal(t, tc.want, w.Header().Get("X-Msgvault-Archive-Upgrade"))
+		assert.Equal(t, "http://dashboard.example", w.Header().Get("Access-Control-Allow-Origin"))
+		assert.Contains(t, w.Header().Get("Access-Control-Expose-Headers"), "X-Msgvault-Archive-Upgrade")
 	}
 }
 
