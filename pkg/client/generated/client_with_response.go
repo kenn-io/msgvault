@@ -31846,11 +31846,12 @@ func (c *Client) PatchSettingsWithResponse(ctx context.Context, options *PatchSe
 }
 
 // GetSettingsPeopleInference Get people inference provider status
-func (c *Client) GetSettingsPeopleInferenceWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResp, error) {
+func (c *Client) GetSettingsPeopleInferenceWithResponse(ctx context.Context, options *GetSettingsPeopleInferenceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/settings/people-inference",
 		Method:     "GET",
+		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)

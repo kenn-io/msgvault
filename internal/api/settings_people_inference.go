@@ -28,8 +28,8 @@ type PeopleInferenceProfileSetting struct {
 	Model                string   `json:"model"`
 	CredentialSource     string   `json:"credential_source"`
 	CredentialEnv        string   `json:"credential_env,omitempty"`
-	CredentialConfigured bool     `json:"credential_configured"`
-	CredentialRevision   string   `json:"credential_revision,omitempty"`
+	CredentialConfigured bool     `json:"credential_configured" doc:"Whether the profile's credential is present. Always false when the read set omit_credential_status, and then says nothing about keys."`
+	CredentialRevision   string   `json:"credential_revision,omitempty" doc:"Revision of the stored key, used for conditional key edits. Absent when the read set omit_credential_status."`
 	Checked              bool     `json:"checked"`
 	ConsentActive        bool     `json:"consent_active"`
 	OutputMode           string   `json:"output_mode"`
@@ -139,6 +139,8 @@ type peopleInferenceCredentialAuthorityStore interface {
 func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 	operation := rawAPIV1Operation("getSettingsPeopleInference", http.MethodGet,
 		"/settings/people-inference", "Get people inference provider status")
+	operation.Parameters = append(operation.Parameters, queryBooleanParam("omit_credential_status",
+		"Skip credential checks, which can migrate legacy key files. Every profile then reports credential_configured=false and no credential_revision; these values say nothing about keys."))
 	operation.Responses = jsonResponsesFor[PeopleInferenceSettingsResponse](api)
 	addSettingsETagHeader(operation.Responses[httpStatusKey(http.StatusOK)])
 	registerRawHumaRoute(api, operation, s.handleGetPeopleInferenceSettings)
@@ -340,12 +342,17 @@ func (s *Server) registerPeopleInferenceSettingsRoute(api huma.API) {
 }
 
 func (s *Server) handleGetPeopleInferenceSettings(w http.ResponseWriter, r *http.Request) {
+	omitCredentialStatus, _, err := queryBool(r, "omit_credential_status")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
 	snapshot, configured, err := s.readPersistedSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	response, err := s.buildPeopleInferenceSettingsResponse(r.Context(), configured)
+	response, err := s.peopleInferenceSettingsStatus(r.Context(), configured, !omitCredentialStatus)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read people provider status")
 		return
@@ -983,28 +990,15 @@ func (s *Server) handleRemovePeopleInferenceProvider(w http.ResponseWriter, r *h
 }
 
 func (s *Server) buildPeopleInferenceSettingsResponse(ctx context.Context, configured *config.Config) (PeopleInferenceSettingsResponse, error) {
+	return s.peopleInferenceSettingsStatus(ctx, configured, true)
+}
+
+func (s *Server) peopleInferenceSettingsStatus(ctx context.Context, configured *config.Config, credentialStatus bool) (PeopleInferenceSettingsResponse, error) {
 	response := peopleInferenceSettingsResponse(configured.People.Sweep, s.cfg.People.Sweep)
-	credentials := peoplesweep.NewStoredCredentials(configured.TokensDir())
-	for index := range response.Profiles {
-		profile := &response.Profiles[index]
-		if profile.Protocol == string(peoplesweep.ProtocolCodexAppServer) {
-			profile.CredentialConfigured = codexAuthFileConfigured(configured.TokensDir())
-			continue
-		}
-		if profile.CredentialSource == string(peoplesweep.CredentialEnv) {
-			value, exists := os.LookupEnv(profile.CredentialEnv)
-			profile.CredentialConfigured = exists && value != ""
-			continue
-		}
-		if profile.CredentialSource != string(peoplesweep.CredentialStored) {
-			continue
-		}
-		revision, exists, err := credentials.Revision(profile.Name, profile.Endpoint)
-		if err != nil {
+	if credentialStatus {
+		if err := addPeopleInferenceCredentialStatus(response.Profiles, configured.TokensDir()); err != nil {
 			return PeopleInferenceSettingsResponse{}, err
 		}
-		profile.CredentialRevision = revision
-		profile.CredentialConfigured = exists
 	}
 	if authority, ok := s.store.(peoplesweep.ProviderAuthority); ok {
 		for index := range response.Profiles {
@@ -1026,6 +1020,34 @@ func (s *Server) buildPeopleInferenceSettingsResponse(ctx context.Context, confi
 	}
 	response.PendingRestart = response.PendingRestart || s.settingsPendingRestart.Load()
 	return response, nil
+}
+
+// addPeopleInferenceCredentialStatus reports credential presence. Reading a
+// stored key's revision imports and retires a legacy key file.
+func addPeopleInferenceCredentialStatus(profiles []PeopleInferenceProfileSetting, tokensDir string) error {
+	credentials := peoplesweep.NewStoredCredentials(tokensDir)
+	for index := range profiles {
+		profile := &profiles[index]
+		if profile.Protocol == string(peoplesweep.ProtocolCodexAppServer) {
+			profile.CredentialConfigured = codexAuthFileConfigured(tokensDir)
+			continue
+		}
+		if profile.CredentialSource == string(peoplesweep.CredentialEnv) {
+			value, exists := os.LookupEnv(profile.CredentialEnv)
+			profile.CredentialConfigured = exists && value != ""
+			continue
+		}
+		if profile.CredentialSource != string(peoplesweep.CredentialStored) {
+			continue
+		}
+		revision, exists, err := credentials.Revision(profile.Name, profile.Endpoint)
+		if err != nil {
+			return err
+		}
+		profile.CredentialRevision = revision
+		profile.CredentialConfigured = exists
+	}
+	return nil
 }
 
 func codexAuthFileConfigured(tokensDir string) bool {

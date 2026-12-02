@@ -164,6 +164,21 @@ func TestLoopCatalogGatesSchemasAndAnnotations(t *testing.T) {
 	assertions.Empty(operationalCatalog(opts, true))
 }
 
+func TestPeopleProviderCatalogRequiresProviderWriteOptIn(t *testing.T) {
+	requirements, assertions := require.New(t), assert.New(t)
+	providerNames := []string{"get_people_provider_settings", "select_people_provider", "disable_people_inference"}
+	providers := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: providerNames}
+	requirements.Len(operationalCatalog(providers, true), 1)
+	providers.OperationWriteFamilies = []OperationFamily{OperationFamilyProviders}
+	definitions := operationalCatalog(providers, true)
+	requirements.Len(definitions, 3)
+	for i, definition := range definitions {
+		assertions.Equal(providerNames[i], definition.definition.name)
+		requirements.NotNil(definition.definition.annotations.DestructiveHint)
+		assertions.Equal(providerNames[i] == "disable_people_inference", *definition.definition.annotations.DestructiveHint)
+	}
+}
+
 func TestPersonRecordCatalogRequiresCuratedWriteOptIn(t *testing.T) {
 	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: []string{"get_person_record", "get_person_record_history", "get_person_record_media", "patch_person_record"}}
 	names := func(opts ServeOptions, allowWrites bool) []string {

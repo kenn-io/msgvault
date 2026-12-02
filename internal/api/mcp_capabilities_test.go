@@ -109,4 +109,5 @@ func TestMCPCapabilitiesDescribeRealOperationRoutes(t *testing.T) {
 	assertions.Contains(routes["snoozeLoop"].RequestProperties, "until")
 	assertions.Contains(routes["markLoopDone"].QueryParameters, "question_message_ids")
 	assertions.Contains(routes["snoozeLoop"].QueryParameters, "question_message_ids")
+	assertions.Contains(routes["getSettingsPeopleInference"].QueryParameters, "omit_credential_status")
 }

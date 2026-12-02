@@ -1212,8 +1212,8 @@ type ClientInterface interface {
 	PatchSettingsWithResponse(ctx context.Context, options *PatchSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PatchSettingsResp, error)
 
 	// GetSettingsPeopleInference Get people inference provider status
-	GetSettingsPeopleInference(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResponse, error)
-	GetSettingsPeopleInferenceWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResp, error)
+	GetSettingsPeopleInference(ctx context.Context, options *GetSettingsPeopleInferenceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResponse, error)
+	GetSettingsPeopleInferenceWithResponse(ctx context.Context, options *GetSettingsPeopleInferenceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResp, error)
 
 	// StartSettingsPeopleCodexLogin Start a private Codex device login
 	StartSettingsPeopleCodexLogin(ctx context.Context, options *StartSettingsPeopleCodexLoginRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartSettingsPeopleCodexLoginResponse, error)
@@ -19540,11 +19540,12 @@ func (c *Client) PatchSettings(ctx context.Context, options *PatchSettingsReques
 }
 
 // GetSettingsPeopleInference Get people inference provider status
-func (c *Client) GetSettingsPeopleInference(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResponse, error) {
+func (c *Client) GetSettingsPeopleInference(ctx context.Context, options *GetSettingsPeopleInferenceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSettingsPeopleInferenceResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/settings/people-inference",
 		Method:     "GET",
+		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)

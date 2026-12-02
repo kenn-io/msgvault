@@ -1553,6 +1553,11 @@ type FindSimilarMessagesQuery struct {
 	HasAttachment *bool `json:"has_attachment,omitempty"`
 }
 
+type GetSettingsPeopleInferenceQuery struct {
+	// OmitCredentialStatus Skip credential checks, which can migrate legacy key files. Every profile then reports credential_configured=false and no credential_revision; these values say nothing about keys.
+	OmitCredentialStatus *bool `json:"omit_credential_status,omitempty"`
+}
+
 type ListSourceStatusQuery struct {
 	// SourceType Restrict to one source type
 	SourceType *string `json:"source_type,omitempty"`

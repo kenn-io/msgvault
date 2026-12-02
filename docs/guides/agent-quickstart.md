@@ -270,6 +270,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `set_person_contact_list` | profile_write | `--allow-profile-writes` | owner-only |
 | `set_person_display_name` | profile_write | `--allow-profile-writes` | owner-only |
 | `update_person_notes` | profile_write | `--allow-profile-writes` | owner-only |
+| `disable_people_inference` | provider_write | `--allow-provider-writes` | owner-only |
+| `select_people_provider` | provider_write | `--allow-provider-writes` | owner-only |
 | `aggregate` | read | — | search.read |
 | `calendar_conflicts` | read | — | backend-dependent |
 | `calendar_freebusy` | read | — | backend-dependent |
@@ -303,6 +305,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_operation_run` | read | — | owner-only |
 | `get_operation_status` | read | — | owner-only |
 | `get_participant_identity` | read | — | owner-only |
+| `get_people_provider_settings` | read | — | owner-only |
 | `get_person_agenda` | read | — | owner-only |
 | `get_person_edit_context` | read | — | owner-only |
 | `get_person_merge_context` | read | — | owner-only |
