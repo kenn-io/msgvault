@@ -174,12 +174,19 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	 INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT n,1,'page-' || n,1,'email','2026-07-01T00:00:00Z' FROM ids`)
 	require.NoError(t, err)
 	srv.archiveUpgradePendingFunc = func() bool { return true }
+	gate := NewSerialOperationGate()
+	srv.operationGate = gate
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(t, ok)
+	t.Cleanup(release)
 	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
 	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
 	var page ExploreHTTPResponse
 	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
 	require.Len(t, page.Rows, 50)
 	require.NotEmpty(t, page.NextCursor)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET hidden_text_present = TRUE WHERE id = 1`)
+	require.NoError(t, err)
 	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
 	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
 	var second ExploreHTTPResponse
@@ -197,6 +204,17 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 		keys[row.Key] = struct{}{}
 	}
 	assert.Len(t, keys, 122)
+	release()
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at = '2026-07-03' WHERE id = 1`)
+	require.NoError(t, err)
+	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	retryRelease, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(t, ok)
+	defer retryRelease()
+	changed = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	retryRelease()
 	srv.archiveUpgradePendingFunc = func() bool { return false }
 	normal := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
 	require.Equal(t, http.StatusOK, normal.Code, normal.Body.String())

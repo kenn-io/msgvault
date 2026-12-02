@@ -282,6 +282,16 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 	s.handleExploreWithScope(w, r, nil)
 }
 
+// Upgrade work changes SQLite's data version without changing unsearched page keys.
+// The gate's hold time identifies one attempt; writes can resume between attempts.
+func (s *Server) archiveUpgradeExploreRevision() string {
+	label, since, held := s.operationGateHolder()
+	if !held || label != "archive upgrade" || !s.archiveUpgradePending() {
+		return ""
+	}
+	return "upgrade-" + since.UTC().Format(time.RFC3339Nano)
+}
+
 func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, scope *ExploreFilter) {
 	var request ExploreHTTPRequest
 	if !decodeExploreJSON(w, r, &request) {
@@ -292,6 +302,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	explorer, _ := engine.(query.Explorer)
 	var entries query.EntryExplorer = explorer
 	reader, live := engine.(*query.LiveExploreEngine)
+	upgradeRevision := s.archiveUpgradeExploreRevision()
 	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
@@ -361,6 +372,9 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		s.writeExploreError(r.Context(), w, err)
 		return
+	}
+	if live && searchSpec.Mode == query.SearchNone && upgradeRevision != "" && upgradeRevision == s.archiveUpgradeExploreRevision() {
+		result.CacheRevision = upgradeRevision
 	}
 	if snapshotID != "" {
 		s.enrichExploreSemanticRows(result.Rows, prepared.request, snapshotID)
