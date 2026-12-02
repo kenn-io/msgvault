@@ -117,6 +117,8 @@ type Syncer struct {
 
 	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
+	recovering          bool
+	recoveryPredecessor int64
 }
 
 // SuccessfulSyncHook runs after the durable sync run is marked complete.
@@ -808,7 +810,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 		if _, exists := existingMap[id]; !exists {
 			_, archived := refreshArchived[id]
 			_, pending := s.pendingAcquisitions[id]
-			if s.opts.RefreshLabels && !archived && !pending {
+			if s.opts.RefreshLabels && !archived && !pending || s.skipRecoverySetAside(id) {
 				continue
 			}
 			fetchIDs = append(fetchIDs, id)
@@ -1551,7 +1553,7 @@ func (s *Syncer) full(
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, state.syncID)
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
-	scoped.requireLabelRefresh = reconcilePresence || s.opts.RefreshLabels
+	scoped.requireLabelRefresh, scoped.recovering = reconcilePresence || s.opts.RefreshLabels, reconcilePresence
 	s = &scoped
 	summary.SyncRunID = state.syncID
 

@@ -15,6 +15,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 	require.NoError(t, err)
 	run, err := st.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(run, ""))
 	const refusal = "request failed (400): invalid message"
 	refused := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: refusal}
 	setAside := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "set_aside", ErrorMessage: "set aside after 5 refusals: " + refusal}
@@ -34,12 +35,32 @@ func TestRecentFetchRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, item := range tc.items {
-				item.SyncRunID, item.SourceMessageID = run, tc.name
+				item.SyncRunID, err = st.StartSync(source.ID, "incremental")
+				require.NoError(t, err)
+				item.SourceMessageID = tc.name
 				require.NoError(t, st.RecordSyncRunItem(item))
+				require.NoError(t, st.CompleteSync(item.SyncRunID, ""))
 			}
-			count, err := st.RecentFetchRefusals(t.Context(), run, tc.name, refusal, tc.limit)
+			count, err := st.RecentFetchRefusals(t.Context(), run, 0, tc.name, refusal, tc.limit)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, count)
 		})
 	}
+	t.Run("recovery predecessor resets streak", func(t *testing.T) {
+		earlier, err := st.StartSync(source.ID, "incremental")
+		require.NoError(t, err)
+		refused.SyncRunID, refused.SourceMessageID = earlier, "recovery"
+		require.NoError(t, st.RecordSyncRunItem(refused))
+		require.NoError(t, st.CompleteSync(earlier, ""))
+		prior, err := st.StartSync(source.ID, "full")
+		require.NoError(t, err)
+		transient.SyncRunID, transient.SourceMessageID = prior, "recovery"
+		require.NoError(t, st.RecordSyncRunItem(transient))
+		require.NoError(t, st.CompleteSync(prior, ""))
+		current, err := st.StartSync(source.ID, "incremental")
+		require.NoError(t, err)
+		count, err := st.RecentFetchRefusals(t.Context(), current, prior, "recovery", refusal, 4)
+		require.NoError(t, err)
+		assert.Zero(t, count)
+	})
 }
