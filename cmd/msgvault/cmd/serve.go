@@ -4845,6 +4845,8 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return nil, errors.New("configuration is unavailable")
 	}
+	state = liveMailInvocation(state)
+	ctx = withInvocation(ctx, state)
 	cfg := state.cfg
 	logger := state.logger
 	imapOpts := imapFolderStateOptions(s, src, false, cfg, logger)

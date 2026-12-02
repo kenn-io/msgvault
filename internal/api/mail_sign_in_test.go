@@ -138,6 +138,7 @@ func TestMailSignInSelectsLiveExactGmailAccount(t *testing.T) {
 	st.sourcesByLookup["reader@example.com"] = []*store.Source{
 		{SourceType: "gmail", Identifier: "reader@example.com", MergedIntoSourceID: 9, OAuthApp: sql.NullString{String: "old", Valid: true}},
 		{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "alternate", Valid: true}},
+		{SourceType: "gmail", Identifier: "READER@example.com", OAuthApp: sql.NullString{String: "another", Valid: true}},
 		{SourceType: "gmail", Identifier: "reader@example.com", OAuthApp: sql.NullString{String: "live", Valid: true}},
 	}
 	srv.store = st
@@ -145,6 +146,19 @@ func TestMailSignInSelectsLiveExactGmailAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "live", app)
 	assert.Equal(t, "reader@example.com", email)
+}
+
+func TestMailSignInRejectsAmbiguousGmailAccounts(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "")
+	st := newImportJobTestStore()
+	st.sourcesByLookup["reader@example.com"] = []*store.Source{
+		{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "first", Valid: true}},
+		{SourceType: "gmail", Identifier: "READER@example.com", OAuthApp: sql.NullString{String: "second", Valid: true}},
+	}
+	srv.store = st
+	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
+	assert.Equal(t, http.StatusInternalServerError, response.Code)
+	assert.Contains(t, response.Body.String(), "multiple")
 }
 func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")

@@ -204,16 +204,19 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 			return "", "", err
 		}
 		var match *store.Source
+		ambiguous := false
 		for _, source := range sources {
 			if source.SourceType != sourceTypeGmail || source.MergedIntoSourceID != 0 || !strings.EqualFold(source.Identifier, email) {
 				continue
 			}
-			if match == nil || source.Identifier == email {
-				match = source
-			}
 			if source.Identifier == email {
-				break
+				return source.OAuthApp.String, source.Identifier, nil
 			}
+			ambiguous = match != nil
+			match = source
+		}
+		if ambiguous {
+			return "", "", fmt.Errorf("multiple Gmail mail sources match %s", email)
 		}
 		if match != nil {
 			return match.OAuthApp.String, match.Identifier, nil
