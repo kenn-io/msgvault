@@ -847,6 +847,33 @@ func TestImportPst_FolderWarningAfterHeaderChange(t *testing.T) {
 	assert.Empty(t, items)
 }
 
+func TestImportPst_FolderWarningAfterMove(t *testing.T) {
+	st := openIntegrationStore(t)
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "support.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	src, err := st.GetOrCreateSource("pst", "folder@example.test")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	archiveID, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	cp := store.Checkpoint{}
+	require.NoError(t, savePstCheckpoint(st, syncID, path, archiveID, 0, "", 0, &cp))
+	key := "pst-folder-" + pstFolderArchiveID(path) + "-ROOT_FOLDER"
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "unreadable"}))
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	moved := filepath.Join(dir, "moved.pst")
+	require.NoError(t, os.Rename(path, moved))
+	_, err = ImportPst(t.Context(), st, moved, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
 func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
 	for _, status := range []string{"error", "resolved"} {
 		t.Run(status, func(t *testing.T) {
