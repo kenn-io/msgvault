@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/BurntSushi/toml"
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -91,7 +92,7 @@ func writeScheduleBackup(path string, content []byte) error {
 	if err != nil {
 		return fmt.Errorf("create schedule backup: %w", err)
 	}
-	defer os.Remove(backup.Name())
+	defer func() { _ = os.Remove(backup.Name()) }()
 	_, writeErr := backup.Write(content)
 	if writeErr == nil {
 		writeErr = backup.Sync()
@@ -112,7 +113,7 @@ func writeScheduleBackup(path string, content []byte) error {
 			return fmt.Errorf("read schedule backup: %w", readErr)
 		}
 		if !bytes.Equal(existing, content) {
-			if err := os.Rename(backup.Name(), path); err != nil {
+			if err := atomicfile.Replace(backup.Name(), path); err != nil {
 				return fmt.Errorf("replace schedule backup: %w", err)
 			}
 		}
