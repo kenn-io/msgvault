@@ -42,8 +42,6 @@ const retryPrefix = "retry:"
 
 const refusedPrefix = "refused:"
 
-// recoveredPrefix marks a refused message that has used its one recovery.
-const recoveredPrefix = "recovered:"
 const refusalLimit = 3
 
 // fetchWorkers is the number of parallel $value downloads. Microsoft documents
@@ -71,15 +69,15 @@ type Options struct {
 
 // Summary reports what one sync did.
 type Summary struct {
-	SourceID int64
-	Folders  int
-	Added    int
-	Updated  int
-	Moved    int
-	Deleted  int
-	Errors   int
-	Refused  []string
-	Duration time.Duration
+	SourceID   int64
+	Folders    int
+	Added      int
+	Updated    int
+	Moved      int
+	Deleted    int
+	Errors     int
+	Unresolved []string
+	Duration   time.Duration
 }
 
 // Import syncs every folder of the mailbox. A folder with no saved cursor is
@@ -144,7 +142,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	for id := range cursors {
-		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) || strings.HasPrefix(id, recoveredPrefix) {
+		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) {
 			continue
 		}
 		if err = s.retireFolder(ctx, id); err != nil {
@@ -238,7 +236,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}
 
-	if err = s.summarizeRefused(ctx); err != nil {
+	if err = s.summarizeUnresolved(ctx); err != nil {
 		return sum, err
 	}
 	if err = st.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
@@ -268,7 +266,7 @@ func mergeCursors(dst map[string]string, blob string) {
 
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
-	// retryPrefix + message ID -> folder ID, and refusal and recovery markers.
+	// retryPrefix + message ID -> folder ID, and refusal markers.
 	cursors        map[string]string
 	refusedThisRun map[string]bool // presence means counted; true means MIME refused
 	unresolved     map[string]string
@@ -368,12 +366,6 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	}
 	var todo []DeltaMessage
 	for _, m := range live {
-		// One incremental change may reopen one attempt, once. A walk may not.
-		if seen == nil && !s.refusedThisRun[m.ID] && s.refusalCount(m.ID) >= refusalLimit && s.cursors[recoveredPrefix+m.ID] == "" {
-			s.cursors[recoveredPrefix+m.ID] = "1"
-			s.cursors[refusedPrefix+m.ID] = strconv.Itoa(refusalLimit - 1)
-			delete(s.refusedThisRun, m.ID)
-		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
 			if err := s.st.ClearMessageDeletedFromSourceContext(ctx, s.sourceID, m.ID); err != nil {
@@ -398,7 +390,8 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 
 	removed := map[string]int64{}
 	for _, id := range removedIDs {
-		if msgID, ok := known[id]; ok || s.refusalCount(id) >= refusalLimit {
+		_, retry := s.cursors[retryPrefix+id]
+		if msgID, ok := known[id]; ok || retry {
 			removed[id] = msgID
 		}
 	}
@@ -607,7 +600,7 @@ func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]
 			}
 			return fmt.Errorf("look up removed message: %w", err)
 		}
-		if s.refusalCount(id) >= refusalLimit {
+		if _, retry := s.cursors[retryPrefix+id]; retry {
 			s.cursors[retryPrefix+id] = parent
 		}
 		if msgID == 0 {
@@ -681,15 +674,13 @@ func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *ms
 	return nil
 }
 
-func (s *syncer) summarizeRefused(ctx context.Context) error {
+func (s *syncer) summarizeUnresolved(ctx context.Context) error {
 	_, items, err := s.st.ListUnresolvedSyncItems(ctx, s.sourceID, 0, math.MaxInt32)
 	if err != nil {
 		return err
 	}
 	for _, item := range items {
-		if item.ErrorKind == "msmail_refused" {
-			s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
-		}
+		s.sum.Unresolved = append(s.sum.Unresolved, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
 	}
 	return nil
 }
@@ -703,13 +694,12 @@ func (s *syncer) settle(ctx context.Context, id, kind string) error {
 	delete(s.unresolved, id)
 	delete(s.cursors, retryPrefix+id)
 	delete(s.cursors, refusedPrefix+id)
-	delete(s.cursors, recoveredPrefix+id)
 	return nil
 }
 
 // download fetches messages with fetchWorkers parallel requests and stores
 // them one at a time. A message that disappears before its download is
-// skipped. Other download failures are saved for retry while the page advances.
+// looked up. Other download failures are saved for retry while the page advances.
 func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMessage) error {
 	folderLabel := s.labels[folderID]
 	msgs = slices.DeleteFunc(msgs, func(m DeltaMessage) bool {
@@ -767,12 +757,8 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		if errors.Is(r.err, msgraph.ErrNotFound) {
-			if storeErr = s.settle(ctx, r.msg.ID, "message_gone"); storeErr != nil {
-				cancel()
-			}
-			if r.msg.archiveID != 0 {
-				vanished[r.msg.ID] = r.msg.archiveID
-			}
+			s.cursors[retryPrefix+r.msg.ID] = folderID
+			vanished[r.msg.ID] = r.msg.archiveID
 			continue
 		}
 		if r.err != nil {
@@ -837,7 +823,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 	if fetchErr != nil {
 		return fmt.Errorf("download messages: %w", fetchErr)
 	}
-	// A known message that delta reported but $value no longer finds moved or
-	// is gone since the page was read.
+	// A message that $value no longer finds may have moved or been deleted.
 	return s.relocate(ctx, folderID, vanished)
 }
