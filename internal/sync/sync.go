@@ -107,6 +107,8 @@ type Syncer struct {
 	acquisitionSyncID        int64
 	pendingAcquisitions      map[string]struct{}
 	pendingAttachmentRepairs map[string]materializationWork
+	fetchStreaks             map[string]fetchStreak
+	setAsideIDs              map[string]string
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -1775,6 +1777,15 @@ func (s *Syncer) full(
 		if err != nil {
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
+		}
+		for id := range s.setAsideIDs {
+			if _, exists := present[id]; !exists {
+				if err := s.settleAcquisition(id); err != nil {
+					s.failStoppedSync(state.syncID, err)
+					return nil, fmt.Errorf("resolve absent set-aside message: %w", err)
+				}
+				delete(s.setAsideIDs, id)
+			}
 		}
 		reconciled, err := s.store.ReconcileSourceMessageSnapshot(ctx, source.ID, present)
 		if err != nil {

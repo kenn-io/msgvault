@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 
 	"go.kenn.io/msgvault/internal/gmail"
@@ -17,6 +18,8 @@ const (
 
 	syncItemKindBatchFetchError               = "batch_fetch_error"
 	syncItemKindFetchError                    = "fetch_error"
+	syncItemKindSetAside                      = "set_aside"
+	gmailFetchAttemptLimit                    = 5
 	syncItemKindGmailNotFound                 = "gmail_not_found"
 	syncItemKindMessageGone                   = "message_gone"
 	syncItemKindIngestError                   = "ingest_error"
@@ -33,6 +36,8 @@ func AcquisitionFailureDescription(kind string) string {
 	switch kind {
 	case syncItemKindFetchError, syncItemKindBatchFetchError:
 		return "message download failed"
+	case syncItemKindSetAside:
+		return "message set aside"
 	case syncItemKindIngestError:
 		return "message processing failed"
 	case syncItemKindAttachmentError:
@@ -50,7 +55,7 @@ func AcquisitionFailureDescription(kind string) string {
 // a usable Gmail message ID.
 func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
 	return ((item.Phase == syncItemPhaseFetch &&
-		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError)) ||
+		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindSetAside || item.ErrorKind == syncItemKindBatchFetchError)) ||
 		(item.Phase == syncItemPhaseIngest && (item.ErrorKind == syncItemKindIngestError || materializationFromKind(item.ErrorKind) != 0))) &&
 		item.SourceMessageID != "" && item.SourceMessageID != "(unknown)"
 }
@@ -151,6 +156,20 @@ func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64
 		return nil, fmt.Errorf("list unresolved acquisition errors: %w", err)
 	}
 
+	counts, err := s.store.FetchFailureStreaks(ctx, sourceID, items, gmailFetchAttemptLimit)
+	if err != nil {
+		return nil, err
+	}
+	s.fetchStreaks = make(map[string]fetchStreak)
+	s.setAsideIDs = make(map[string]string)
+	for _, item := range items {
+		if count := counts[item.SourceMessageID]; count > 0 {
+			s.fetchStreaks[item.SourceMessageID] = fetchStreak{message: item.ErrorMessage, count: count}
+		}
+		if item.ErrorKind == syncItemKindSetAside {
+			s.setAsideIDs[item.SourceMessageID] = item.ErrorMessage
+		}
+	}
 	s.pendingAttachmentRepairs = make(map[string]materializationWork)
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
@@ -164,6 +183,11 @@ func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+type fetchStreak struct {
+	message string
+	count   int
 }
 
 // initAcquisitionReplay snapshots earlier failures for this run.
@@ -264,8 +288,35 @@ func (s *Syncer) recordAcquisitionFailure(syncID int64, sourceMessageID, phase, 
 		s.recordSyncItem(syncID, sourceMessageID, phase, store.SyncRunItemStatusError, kind, acquisitionErr)
 		return nil
 	}
+	var statusErr *gmail.StatusError
+	if phase == syncItemPhaseFetch && kind == syncItemKindFetchError {
+		streak := s.fetchStreaks[sourceMessageID]
+		if errors.As(acquisitionErr, &statusErr) && statusErr.StatusCode >= 400 && statusErr.StatusCode < 500 && statusErr.StatusCode != http.StatusUnauthorized && !gmail.IsInsufficientScopeError(acquisitionErr.Error()) {
+			if streak.message != acquisitionErr.Error() {
+				streak = fetchStreak{message: acquisitionErr.Error()}
+			}
+			streak.count++
+			if streak.count >= gmailFetchAttemptLimit {
+				kind = syncItemKindSetAside
+			}
+		} else {
+			streak = fetchStreak{}
+		}
+		if s.fetchStreaks == nil {
+			s.fetchStreaks = make(map[string]fetchStreak)
+		}
+		s.fetchStreaks[sourceMessageID] = streak
+	} else if phase == syncItemPhaseFetch {
+		delete(s.fetchStreaks, sourceMessageID)
+	}
 	if err := s.writeSyncItem(syncID, sourceMessageID, phase, store.SyncRunItemStatusError, kind, acquisitionErr); err != nil {
 		return fmt.Errorf("%w for Gmail message %q (%s): %w", errAcquisitionFailureRecord, sourceMessageID, phase, err)
+	}
+	if kind == syncItemKindSetAside {
+		if s.setAsideIDs == nil {
+			s.setAsideIDs = make(map[string]string)
+		}
+		s.setAsideIDs[sourceMessageID] = acquisitionErr.Error()
 	}
 	return nil
 }

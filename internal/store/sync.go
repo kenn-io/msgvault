@@ -1181,6 +1181,40 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	return scanSyncRunItems(rows)
 }
 
+// FetchFailureStreaks counts matching recent fetch failures for unresolved items.
+func (s *Store) FetchFailureStreaks(ctx context.Context, sourceID int64, items []SyncRunItem, limit int) (map[string]int, error) {
+	counts := make(map[string]int)
+	for _, item := range items {
+		if item.Phase != "fetch" || (item.ErrorKind != "fetch_error" && item.ErrorKind != "set_aside") {
+			continue
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT i.phase, i.status, i.error_kind, i.error_message
+			FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+			WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase IN ('fetch', 'ingest')
+			ORDER BY i.id DESC LIMIT ?`, sourceID, item.SourceMessageID, limit)
+		if err != nil {
+			return nil, fmt.Errorf("list fetch failure streak: %w", err)
+		}
+		for rows.Next() {
+			var phase, status, kind, message string
+			if err := rows.Scan(&phase, &status, &kind, &message); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan fetch failure streak: %w", err)
+			}
+			if phase != "fetch" || status != "error" || (kind != "fetch_error" && kind != "set_aside") || message != item.ErrorMessage {
+				break
+			}
+			counts[item.SourceMessageID]++
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("read fetch failure streak: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return counts, nil
+}
+
 // ListUnresolvedSyncItemErrors returns the latest fetch or ingest outcome for
 // each source message since the latest completed incremental run, keeping only
 // errors. That run supersedes older debt by recording anything still failing.
