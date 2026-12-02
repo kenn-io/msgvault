@@ -1110,14 +1110,14 @@ it('refreshes linked identities after a pending attribute save fails and keeps i
 it('builds the missing people cache, reports failures, and reloads after retry', async () => {
   let built = false;
   let builds = 0;
-  let finishBuild!: (response: Response) => void;
   const client = clientFor({
     '/api/v1/relationships': () => built ? Response.json({ rows: [], total_count: 0 }) : Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 }),
     '/api/v1/cli/build-cache': request => {
       expect(new URL(request.url).searchParams.get('full_rebuild')).toBe('true');
       builds++;
       if (builds === 1) return new Response('');
-      return new Promise<Response>(resolve => { finishBuild = resolve; });
+      built = true;
+      return new Response('{"type":"complete"}\n');
     },
   });
   const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);
@@ -1126,12 +1126,8 @@ it('builds the missing people cache, reports failures, and reloads after retry',
     await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('The operation did not complete.');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await screen.findByText('Preparing the people list…');
-    expect(screen.queryByRole('button', { name: 'Build the people list' })).toBeNull();
-    built = true;
-    finishBuild(new Response('{"type":"complete"}\n'));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build the people list' }));
     await screen.findByText('No people yet');
-    expect(builds).toBe(2);
   } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 

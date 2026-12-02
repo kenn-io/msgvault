@@ -235,8 +235,8 @@
         canDelete={selectedSaved.length > 0 && [...selection.explicitKeys].every(key => key.startsWith('person:'))} onDelete={() => confirmDelete = true}
         canMerge={selection.count >= 2 && [...selection.explicitKeys].every((key) => key.startsWith('cluster:'))}
         onFacetChange={(value) => onNavigate({ relationshipFacet: value, directoryPersonID: null, relationshipTarget: null, relationshipFiles: false })} onSortChange={(value) => onNavigate({ relationshipSort: value as ExploreURLState['relationshipSort'] })} onOpen={(key) => void open(key)}
-        buildingCache={!directoryMode && controller.buildingCache} onBuildCache={() => void controller.buildPeopleList()}
-        onLoadMore={loadMore} onRetry={() => directoryMode ? void directory.reloadFirstPage() : controller.cacheBuildFailed ? void controller.buildPeopleList() : void controller.loadList(page.predicate)} onMerge={() => void startBulk()} />
+        buildingCache={controller.buildingCache} onBuildCache={() => void controller.buildPeopleList()}
+        onLoadMore={loadMore} onRetry={() => directoryMode ? void directory.reloadFirstPage() : void controller.loadList(page.predicate)} onMerge={() => void startBulk()} />
     </div>
     {#if bulkMessage}<p role="status">{bulkMessage}</p>{/if}
   </div>

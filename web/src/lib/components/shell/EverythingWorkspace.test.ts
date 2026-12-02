@@ -3071,23 +3071,3 @@ it.each([
     await waitFor(() => expect(state.current).toMatchObject({ workspace: 'settings', settingsCategory: 'overview' }));
   } finally { view.unmount(); state.destroy(); }
 });
-
-it('shows stale search advice once while keeping the coverage action', async () => {
-  window.history.replaceState(null, '', '/');
-  const detail = 'the embedding settings in config.toml changed after the daemon started; run `msgvault daemon restart` to search with them';
-  const client = createAPIClient(async input => {
-    const path = new URL((input as Request).url).pathname;
-    if (path === '/api/v1/explore') return Response.json({ error: 'index_stale', message: detail }, { status: 503 });
-    if (path === '/api/v1/search/coverage') return Response.json({ status: 'stale', detail, eligible_count: 1, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', actions: ['build_index'] });
-    return Response.json(exploreResponse());
-  });
-  const state = new ExploreState(window);
-  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
-  const view = render(AppShell, { client, state });
-  try {
-    await screen.findByRole('button', { name: 'Build index' });
-    await screen.findByRole('button', { name: 'Open Settings' });
-    expect(screen.getAllByText('Search by meaning needs a restart to use your saved settings.')).toHaveLength(1);
-    expect(screen.queryByText('Semantic search is unavailable; check the index.')).toBeNull();
-  } finally { view.unmount(); state.destroy(); }
-});

@@ -853,9 +853,7 @@
   .request-error {
     display: grid;
     min-height: 200px;
-    gap: var(--space-6);
     place-content: center;
-    justify-items: center;
     padding: var(--space-7);
     border: 1px solid var(--accent-red);
     border-radius: var(--radius-md);
