@@ -219,7 +219,10 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.Duration = time.Since(started)
 		summary.Errors = 0
 		summary.Failures = nil
-		for _, items := range pending {
+		for key, items := range pending {
+			if opts.NoResume && len(failedByKey[key]) == 0 {
+				continue
+			}
 			for _, item := range items {
 				summary.Errors++
 				summary.Failures = append(summary.Failures, item.ErrorMessage)

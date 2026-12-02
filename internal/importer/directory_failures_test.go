@@ -94,9 +94,9 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	recovered, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), recovered.MessagesAdded)
-	assert.Equal(t, int64(1), recovered.Errors)
-	assert.True(t, recovered.HardErrors)
-	assert.Equal(t, []string{second + ": message exceeds 1-byte limit"}, recovered.Failures)
+	assert.Zero(t, recovered.Errors)
+	assert.False(t, recovered.HardErrors)
+	assert.Empty(t, recovered.Failures)
 	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), failed.SourceID, "eml")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
@@ -117,6 +117,53 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	var messages int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
 	assert.Equal(t, 1, messages)
+}
+
+func TestImportFreshRunKeepsUnvisitedFailureOutOfSummary(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root := filepath.Join(t.TempDir(), "mail")
+			message := filepath.Join(root, "Inbox.mailbox", "failed.eml")
+			other := filepath.Join(root, "Inbox.mailbox", "other.eml")
+			importDir := ImportEMLDir
+			if format == "maildir" {
+				email.Maildir(t, root)
+				message = filepath.Join(root, "new", "failed")
+				other = filepath.Join(root, "new", "other")
+				importDir = ImportMaildir
+			} else {
+				require.NoError(t, os.MkdirAll(filepath.Dir(message), 0700))
+			}
+			raw := []byte("Subject: test\r\n\r\nbody")
+			require.NoError(t, os.WriteFile(message, raw, 0600))
+			opts := EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
+			first, err := importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			require.True(t, first.HardErrors)
+			require.NoError(t, os.Remove(message))
+			require.NoError(t, os.WriteFile(other, raw, 0600))
+			opts.NoResume, opts.MaxMessageBytes = true, 200
+			fresh, err := importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			assert.False(t, fresh.HardErrors)
+			assert.Zero(t, fresh.Errors)
+			assert.Empty(t, fresh.Failures)
+			latest, err := st.GetLatestSync(first.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusCompleted, latest.Status)
+			items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, format)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, message, items[0].SourceMessageID)
+			require.NoError(t, os.WriteFile(message, raw, 0600))
+			_, err = importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, format)
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
+	}
 }
 
 func TestImportMaildirRetryRenamedFailure(t *testing.T) {
