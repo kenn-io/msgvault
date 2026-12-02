@@ -190,7 +190,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--control-gap);
+    gap: var(--label-gap) var(--control-gap);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
   }
