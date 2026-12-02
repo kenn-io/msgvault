@@ -240,6 +240,7 @@ func importPstWithBatchSize(
 						summary.WasResumed = false
 					} else if sameFile {
 						resume = saved
+						cp.PageToken = active.CursorBefore.String
 						summary.WasResumed = true
 						log.Info("resuming pst import",
 							"file", absPath,
@@ -272,28 +273,41 @@ func importPstWithBatchSize(
 		return nil, fmt.Errorf("list unresolved import items: %w", err)
 	}
 	unresolved := make(map[string]bool, len(unresolvedItems))
+	heldAttachments := make(map[string][]store.SyncRunItem)
 	for _, item := range unresolvedItems {
 		unresolved[item.SourceMessageID] = true
+		if messageID, _, ok := strings.Cut(item.SourceMessageID, "#"); ok {
+			heldAttachments[messageID] = append(heldAttachments[messageID], item)
+		}
 	}
-	recordItem := func(key, kind, message string) {
+	var checkpointBlocked, hardErrors bool
+	var ledgerErr error
+	recordItem := func(key, kind, message string) error {
 		cp.ErrorsCount++
 		summary.Errors++
 		summary.FailedItems = append(summary.FailedItems, message)
-		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 			SyncRunID: syncID, SourceMessageID: key, Phase: "ingest",
 			Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: message,
-		}); err != nil {
-			log.Warn("failed to record import item", "error", err)
+		})
+		if err != nil {
+			checkpointBlocked, hardErrors = true, true
+			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("record import item %s: %w", key, err))
 		}
+		return err
 	}
-	resolve := func(key string) {
+	resolve := func(key string) error {
 		if !unresolved[key] {
-			return
+			return nil
 		}
-		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusResolved}); err != nil {
-			log.Warn("failed to resolve import item", "error", err)
+		err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusResolved})
+		if err != nil {
+			checkpointBlocked, hardErrors = true, true
+			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("resolve import item %s: %w", key, err))
 		}
+		return err
 	}
+	var folderResolutions []string
 
 	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
 	if !summary.WasResumed {
@@ -327,13 +341,13 @@ func importPstWithBatchSize(
 			f := *folder // copy value
 			folders = append(folders, folderRecord{Entry: entry, Folder: &f})
 		} else {
-			resolve("pst-folder-messages-" + archiveID + "-" + entry.Path)
+			folderResolutions = append(folderResolutions, "pst-folder-messages-"+archiveID+"-"+entry.Path)
 		}
 		return nil
 	}, func(entry pstreader.FolderEntry, err error) {
 		folderID := "pst-folder-" + archiveID + "-" + entry.Path
 		if err == nil {
-			resolve(folderID)
+			folderResolutions = append(folderResolutions, folderID)
 			return
 		}
 		message := fmt.Sprintf("Folder %q: its subfolders couldn't be read, so no folders under it were imported: %v", entry.Path, err)
@@ -383,11 +397,9 @@ func importPstWithBatchSize(
 	}
 
 	var (
-		pending           []pendingPstMessage
-		pendingBytes      int64
-		checkpointBlocked bool
-		hardErrors        bool
-		currentMsgIdx     int64
+		pending       []pendingPstMessage
+		pendingBytes  int64
+		currentMsgIdx int64
 	)
 
 	saveCp := func(fi int, fp string, mi int64) {
@@ -455,9 +467,13 @@ func importPstWithBatchSize(
 					log.Warn("repair PST message headers", "error", err)
 					continue
 				}
-				resolve(p.SourceMsgID)
-				for _, n := range p.Notes {
-					recordItem(n.key, n.kind, n.text)
+				if resolve(p.SourceMsgID) != nil {
+					continue
+				}
+				for _, item := range heldAttachments[p.SourceMsgID] {
+					if recordItem(item.SourceMessageID, item.ErrorKind, item.ErrorMessage) != nil {
+						break
+					}
 				}
 				summary.MessagesSkipped++
 				if p.LabelID != 0 {
@@ -484,6 +500,17 @@ func importPstWithBatchSize(
 				lblIDs = []int64{p.LabelID}
 			}
 
+			omittedKeys := make(map[string]bool, len(p.Notes))
+			for _, n := range p.Notes {
+				omittedKeys[n.key] = true
+				if recordItem(n.key, n.kind, n.text) != nil {
+					break
+				}
+			}
+			if ledgerErr != nil {
+				continue
+			}
+
 			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,
 				lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log,
 			); err != nil {
@@ -495,8 +522,10 @@ func importPstWithBatchSize(
 			}
 
 			resolve(p.SourceMsgID)
-			for _, n := range p.Notes {
-				recordItem(n.key, n.kind, n.text)
+			for _, item := range heldAttachments[p.SourceMsgID] {
+				if !omittedKeys[item.SourceMessageID] {
+					resolve(item.SourceMessageID)
+				}
 			}
 
 			if alreadyExists {
@@ -553,7 +582,7 @@ func importPstWithBatchSize(
 		if err != nil {
 			// ErrMessagesNotFound is expected for empty folders.
 			if errors.Is(err, pstlib.ErrMessagesNotFound) {
-				resolve("pst-folder-messages-" + archiveID + "-" + entry.Path)
+				folderResolutions = append(folderResolutions, "pst-folder-messages-"+archiveID+"-"+entry.Path)
 				continue
 			}
 			recordItem("pst-folder-messages-"+archiveID+"-"+entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", entry.Path, err))
@@ -580,8 +609,20 @@ func importPstWithBatchSize(
 
 			// EntryIDs are unique only within one PST archive.
 			sourceMsgID := fmt.Sprintf("pst-%s-%s", archiveID, entry.EntryID)
-			// Revisit unresolved messages even if the checkpoint passed them.
-			if summary.WasResumed && (fi < resume.FolderIndex || (fi == resume.FolderIndex && currentMsgIdx <= resume.MsgIndex)) && !unresolved[sourceMsgID] {
+			// Revisit messages in recovered folders and messages with unresolved items.
+			recoveredFolder := false
+			for path := fr.Entry.Path; path != ""; {
+				if unresolved["pst-folder-"+archiveID+"-"+path] || unresolved["pst-folder-messages-"+archiveID+"-"+path] {
+					recoveredFolder = true
+					break
+				}
+				parent, _, ok := strings.CutLast(path, "/")
+				if !ok {
+					break
+				}
+				path = parent
+			}
+			if summary.WasResumed && (fi < resume.FolderIndex || (fi == resume.FolderIndex && currentMsgIdx <= resume.MsgIndex)) && !unresolved[sourceMsgID] && len(heldAttachments[sourceMsgID]) == 0 && !recoveredFolder {
 				continue
 			}
 			attachments, omitted, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
@@ -657,7 +698,7 @@ func importPstWithBatchSize(
 			recordItem("pst-folder-messages-"+archiveID+"-"+fr.Entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", fr.Entry.Path, err))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		} else if ctx.Err() == nil {
-			resolve("pst-folder-messages-" + archiveID + "-" + fr.Entry.Path)
+			folderResolutions = append(folderResolutions, "pst-folder-messages-"+archiveID+"-"+fr.Entry.Path)
 		}
 	}
 
@@ -667,6 +708,13 @@ func importPstWithBatchSize(
 		return summary, nil
 	}
 
+	if ctx.Err() == nil && !hardErrors {
+		for _, key := range folderResolutions {
+			if resolve(key) != nil {
+				break
+			}
+		}
+	}
 	summary.Duration = time.Since(start)
 	summary.HardErrors = hardErrors
 
@@ -683,7 +731,7 @@ func importPstWithBatchSize(
 		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
 			return summary, fmt.Errorf("fail sync: %w", err)
 		}
-		return summary, nil
+		return summary, ledgerErr
 	}
 
 	if err := finishPstThreads(ctx, st, src.ID); err != nil {
