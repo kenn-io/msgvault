@@ -207,6 +207,7 @@ import type {
   GetSavedViewPathParameters,
   GetSettingsPeopleCodexLoginPathParameters,
   GetSettingsPeopleCodexModelsPathParameters,
+  GetSourceSyncSettingsPathParameters,
   GetSubAggregatesParams,
   GetTextAggregatesParams,
   GetTextStatsParams,
@@ -293,6 +294,8 @@ import type {
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
+  MailSyncSettings,
+  MailSyncUpdate,
   Manifest,
   MarkLoopDoneParams,
   MarkLoopDonePathParameters,
@@ -411,6 +414,7 @@ import type {
   PutSettingsPeopleInferencePresetPathParameters,
   PutSettingsPersonEnrichmentProviderPathParameters,
   PutSettingsProviderCredentialPathParameters,
+  PutSourceSyncSettingsPathParameters,
   QueryRequest,
   QueryResult,
   RejectPersonBriefPathParameters,
@@ -4627,6 +4631,39 @@ export const listSourceIdentities = (
     {
       url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/identities`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read or update mail account sync settings
+ */
+export const getSourceSyncSettings = (
+  { sourceId }: GetSourceSyncSettingsPathParameters,
+  options?: SecondParameter<typeof orvalFetch<MailSyncSettings>>,
+) => {
+  return orvalFetch<MailSyncSettings>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/sync-settings`,
+      method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read or update mail account sync settings
+ */
+export const putSourceSyncSettings = (
+  { sourceId }: PutSourceSyncSettingsPathParameters,
+  mailSyncUpdate: MailSyncUpdate,
+  options?: SecondParameter<typeof orvalFetch<MailSyncSettings>>,
+) => {
+  return orvalFetch<MailSyncSettings>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/sync-settings`,
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      data: mailSyncUpdate,
     },
     options,
   );

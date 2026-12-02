@@ -95,4 +95,18 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+	t.Run("saved from account settings", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"work mail\"\n"), 0o600))
+		snapshot, err := config.ReadConfigFile(path)
+		require.NoError(t, err)
+		skip := true
+		written, err := config.EditMailAccountSync(path, snapshot.ETag, "work mail", src.Identifier, config.MailAccountSync{SkipSpamTrash: &skip})
+		require.NoError(t, err)
+		cfg, err := config.LoadConfigFile(written, "")
+		require.NoError(t, err)
+		got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
 }

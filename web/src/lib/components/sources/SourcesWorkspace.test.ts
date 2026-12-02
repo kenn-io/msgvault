@@ -150,11 +150,11 @@ describe('SourcesWorkspace', () => {
   });
 
   it('shows status and only exposes Sync now from server capability truth', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
+    const fetchFn = api([
       source(),
       source({ id: 2, source_type: 'imap', identifier: 'readonly@example.com', display_name: null,
         scheduled: false })
-    ] }));
+    ], url => url.pathname.endsWith('/sync-settings') ? Response.json({ enabled: false, schedule: '', skip_folders: [], pending_restart: false }, { headers: { ETag: '"one"' } }) : undefined);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
@@ -164,7 +164,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
-    expect(screen.getByText('Not scheduled')).toBeDefined();
+    expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
   });
 
@@ -240,18 +240,17 @@ describe('SourcesWorkspace', () => {
         error_message: 'Malformed MIME header', created_at: '2026-07-19T11:30:00Z'
       }]
     });
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
+    const fetchFn = api([source({
       scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
-    })] }));
+    })], url => url.pathname.endsWith('/sync-settings') ? Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } }) : undefined);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const summary = await screen.findByText('At :00 past every 6th hour');
-    expect(summary.getAttribute('title')).toBe('0 */6 * * *');
-    expect(screen.queryByText('0 */6 * * *')).toBeNull();
+    expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
+    expect(screen.getByText('At :00 past every 6th hour', { selector: 'span' })).toBeDefined();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
+    expect(screen.getByText(formatDateTime('2026-07-19T18:00:00Z'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();

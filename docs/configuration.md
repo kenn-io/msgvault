@@ -971,7 +971,9 @@ To view and tail logs from the selected local or remote daemon, run
 | `imap_skip_folders` | `{}` | Per-IMAP-account folders excluded from scheduled syncs and manual syncs without folder flags |
 | `trusted_imap_sent_mailboxes` | `{}` | Per-IMAP-account Sent-folder names (keyed by the ACCOUNT identifier from `msgvault list-accounts`) that enable edited-copy snapshot refresh for servers without advertised special-use roles |
 
-To skip folders on every sync, key `imap_skip_folders` by the exact `ACCOUNT`
+Set remote image downloads in **Settings > Sources**. A mail account's Sources panel can set its IMAP folder exclusions.
+
+To skip folders on every sync through the config file, key `imap_skip_folders` by the exact `ACCOUNT`
 identifier printed by `msgvault list-accounts`:
 
 ```toml
@@ -1503,6 +1505,7 @@ for how the helper works.
 ### `[[accounts]]`
 
 Use `[[accounts]]` entries to configure sync for individual accounts. You can
+also set mail schedules and import rules in the account's Sources panel, then restart the daemon to apply them. You can
 schedule automatic background syncs for Gmail, IMAP, Microsoft Teams, and
 Discord sources. For IMAP or Teams, use the account
 display name or email when available instead of a raw provider identifier. For

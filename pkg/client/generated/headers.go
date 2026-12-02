@@ -371,3 +371,11 @@ type PutSettingsProviderCredentialHeaders struct {
 func (p PutSettingsProviderCredentialHeaders) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(p))
 }
+
+type PutSourceSyncSettingsHeaders struct {
+	IfMatch string `json:"If-Match" validate:"required"`
+}
+
+func (p PutSourceSyncSettingsHeaders) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}

@@ -18,6 +18,8 @@ type OperationPolicy struct {
 // grant read has a source filter or object-source check. SQL, export,
 // administrative reads, and unsupported analytics remain owner-only.
 var operationPolicies = map[string]OperationPolicy{
+	"getSourceSyncSettings":      {},
+	"putSourceSyncSettings":      {},
 	"restartDaemon":              {},
 	"backfillDocbankAttachments": {},
 	"enableLocalEmbeddings":      {},

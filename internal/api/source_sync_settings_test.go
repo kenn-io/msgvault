@@ -1,0 +1,101 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestSourceSyncSettings(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "person@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Mail Alias"))
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"mail alias\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv.store = st
+	sched := newMockScheduler()
+	sched.statuses = []AccountStatus{{Email: "mail alias", NextRun: time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC)}}
+	srv.scheduler = sched
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, 200, get.Code, get.Body.String())
+	var settings MailSyncSettings
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &settings))
+	assert.Equal(t, "0 2 * * *", settings.Schedule)
+	require.NotNil(t, settings.NextSyncAt)
+	assert.Equal(t, "2026-01-01T02:00:00Z", *settings.NextSyncAt)
+	etag := get.Header().Get("ETag")
+	for _, tc := range []struct {
+		name, body, etag string
+		status           int
+	}{
+		{"missing etag", `{"enabled":true,"schedule":"0 3 * * *"}`, "", 428},
+		{"stale", `{"enabled":true,"schedule":"0 3 * * *"}`, `"old"`, 412},
+		{"invalid schedule", `{"enabled":true,"schedule":"bad"}`, etag, 422},
+		{"wrong rule", `{"enabled":true,"schedule":"0 3 * * *","skip_folders":["Junk"]}`, etag, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			response := performSettingsRequest(t, srv, http.MethodPut, route, []byte(tc.body), tc.etag, "")
+			assert.Equal(t, tc.status, response.Code, response.Body.String())
+			after, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			assert.Equal(t, before, after)
+		})
+	}
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_spam_trash":true}`), etag, "")
+	require.Equal(t, 200, put.Code, put.Body.String())
+	assert.Contains(t, put.Body.String(), `"pending_restart":true`)
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(written), `email = "mail alias"`)
+	assert.Contains(t, string(written), `gmail_skip_spam_trash = true`)
+}
+
+func TestSourceSyncSettingsIMAPAndAmbiguousSelector(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Shared name"))
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"Shared name\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, 200, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"ignored","skip_folders":["Junk","Lists, Work"]}`), get.Header().Get("ETag"), "")
+	require.Equal(t, 200, put.Code, put.Body.String())
+	assert.Contains(t, put.Body.String(), `"schedule":"0 2 * * *"`)
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Junk", "Lists, Work"}, cfg.Sync.IMAPSkipFolders[source.Identifier])
+	other, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://other@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), other.ID, "Shared name"))
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	assert.Equal(t, 409, get.Code, get.Body.String())
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestSourceSyncSettingsRejectsNonMail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "slack", "workspace-example")
+	require.NoError(t, err)
+	srv, _ := newSettingsTestServer(t, "")
+	srv.store = st
+	response := performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID), nil, "", "")
+	assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "source_not_mail")
+}

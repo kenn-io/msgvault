@@ -67,9 +67,10 @@ var settingsGroups = []SettingGroup{
 	},
 	{
 		ID: settingsGroupSources, Label: "Sources",
-		Description: "Sync schedules and filters for chat, feed and contact sources.",
+		Description: "Sync schedules and filters for mail, chat, feed and contact sources.",
 		Sections: []SettingSection{
 			{ID: "shared", Label: "All sources"},
+			{ID: "email", Label: "Email"},
 			{ID: sourceTypeBeeper, Label: "Beeper"},
 			{ID: sourceTypeSlack, Label: "Slack"},
 			{ID: sourceTypeInline, Label: "Inline"},
@@ -198,6 +199,7 @@ var settingsMetadata = map[string]settingMetadata{
 	"vector.preprocess.collapse_whitespace": {"Collapse whitespace", "Squeeze repeated spaces and blank lines before embedding.", "preprocess"},
 
 	"sync.rate_limit_qps":           {"Requests per second", "Request rate limit shared by all source syncs.", "shared"},
+	"sync.archive_remote_images":    {"Download remote images in email", "Senders can see when their images load and learn this computer's address. Applies to mail synced after a restart.", "email"},
 	"beeper.enabled":                {"Scheduled Beeper sync", "Sync Beeper accounts on the schedule below.", sourceTypeBeeper},
 	"beeper.schedule":               {"Beeper schedule", "When Beeper sync runs.", sourceTypeBeeper},
 	"beeper.accounts":               {"Included Beeper accounts", "Beeper account IDs to sync. Empty means all that are not excluded.", sourceTypeBeeper},

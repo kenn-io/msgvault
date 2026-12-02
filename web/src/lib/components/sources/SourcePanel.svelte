@@ -6,11 +6,11 @@
   import type { SourceStatus, Setting } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { isOnDemandSourceType, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
-  import CommandLine from './CommandLine.svelte';
+  import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
   let { client, source, syncing = false, starting = false, notice, onSync, onclose, onOpenSettings }: {
     client: APIClient;
@@ -31,6 +31,7 @@
   let error = $state('');
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
+  const mail = $derived(['', 'gmail', 'imap', 'msmail'].includes(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -80,17 +81,19 @@
     {@render notice()}
     {#if failure}<section class="block" aria-label="Failure"><p class="failure">{failure}</p>{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
-      {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">
         <span class="muted">{source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-        {#if command}<CommandLine {command} />{/if}
       </section>
     {/if}
+    {#if mail}
+      {#key source.id}<MailAccountSyncSettings {client} sourceID={source.id} sourceType={source.source_type} {onOpenSettings} />{/key}
+    {:else}
     <section class="block" aria-label="Schedule">
       <h3>Schedule</h3>
       <span class="muted" title={source.scheduled ? source.schedule : undefined}>{source.scheduled ? source.schedule ? scheduleSummary(source.schedule) : 'Schedule unavailable' : isOnDemandSourceType(source.source_type) ? 'On demand' : 'Not scheduled'}</span>
       {#if source.scheduled && source.next_sync_at}<span class="muted">Next sync <time datetime={source.next_sync_at} title={formatDateTime(source.next_sync_at, 'long')}>{formatDateTime(source.next_sync_at)}</time></span>{/if}
     </section>
+    {/if}
     {#if prefix}
       <section class="block" aria-label="Attachments">
         <h3>Attachment rules</h3>

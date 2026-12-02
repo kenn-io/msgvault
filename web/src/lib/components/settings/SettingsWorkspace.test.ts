@@ -1287,3 +1287,16 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
   expect(screen.queryByRole('status', { name: 'Search by meaning setup' })).toBeNull();
   expect(screen.getByText('1 unsaved change')).toBeDefined();
 });
+
+it('shows the remote-image privacy note next to the switch', async () => {
+  const doc = settingsDoc();
+  const group = doc.groups.find(group => group.id === 'sources')!;
+  Object.assign(group, { sections: [{ id: 'email', label: 'Email' }] });
+  doc.settings.push(setting('sync.archive_remote_images', 'sources', 'boolean', false, {
+    section: 'email', label: 'Download remote images in email', description: 'Senders can see when their images load.'
+  }));
+  const { client, operationsController } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, category: 'sources' });
+  expect(await screen.findByRole('switch', { name: 'Download remote images in email' })).toBeDefined();
+  expect(screen.getByText('Senders can see when their images load.')).toBeDefined();
+});

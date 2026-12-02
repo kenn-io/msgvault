@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,7 +82,16 @@ func TestRunScheduledIMAPSync_SavedFolderExclusions(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1, "Junk": 1})
 	st, src, cfg, ctx := scheduledIMAPTestSetup(t, addr)
-	cfg.Sync.IMAPSkipFolders = map[string][]string{src.Identifier: {"Trash", "Junk"}, "user@example.com": {"Trash"}}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(path, []byte("[sync]\nimap_skip_folders = { \"user@example.com\" = [\"Trash\"] }\n"), 0o600))
+	snapshot, err := config.ReadConfigFile(path)
+	require.NoError(err)
+	folders := []string{"Trash", "Junk"}
+	written, err := config.EditMailAccountSync(path, snapshot.ETag, src.Identifier, src.Identifier, config.MailAccountSync{SkipFolders: &folders})
+	require.NoError(err)
+	saved, err := config.LoadConfigFile(written, "")
+	require.NoError(err)
+	cfg.Sync.IMAPSkipFolders = saved.Sync.IMAPSkipFolders
 	var logs bytes.Buffer
 	invocationFromContext(ctx).logger = slog.New(slog.NewTextHandler(&logs, nil))
 	summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))

@@ -7579,6 +7579,30 @@ func (m MailSignInStatus) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 
+type MailSyncSettings struct {
+	Enabled        bool     `json:"enabled"`
+	NextSyncAt     *string  `json:"next_sync_at,omitzero"`
+	PendingRestart bool     `json:"pending_restart"`
+	Schedule       string   `json:"schedule" validate:"required"`
+	SkipFolders    []string `json:"skip_folders,omitempty"`
+	SkipSpamTrash  *bool    `json:"skip_spam_trash,omitempty"`
+}
+
+func (m MailSyncSettings) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailSyncUpdate struct {
+	Enabled       bool     `json:"enabled"`
+	Schedule      string   `json:"schedule" validate:"required"`
+	SkipFolders   []string `json:"skip_folders,omitempty"`
+	SkipSpamTrash *bool    `json:"skip_spam_trash,omitempty"`
+}
+
+func (m MailSyncUpdate) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
 type Manifest struct {
 	CreatedAt   time.Time        `json:"created_at" validate:"required"`
 	CreatedBy   string           `json:"created_by" validate:"required"`
