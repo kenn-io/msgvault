@@ -36,13 +36,12 @@ export async function authorizeMicrosoftContacts(client: APIClient, email: strin
         const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 2000);
         const abort = () => { clearTimeout(timer); reject(new Error('Microsoft sign-in cancelled.')); };
         signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) abort();
       });
       let result: Awaited<ReturnType<typeof getMicrosoftCardDAVAuthorization>>;
       try {
         result = await getMicrosoftCardDAVAuthorization({ state }, { ...client, signal });
-      } catch (error) {
-        if (signal.aborted) throw error;
+      } catch {
+        if (signal.aborted) break;
         if (++failures >= 30) throw new Error('Lost contact with the daemon. Try connecting again.');
         continue;
       }

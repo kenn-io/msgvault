@@ -226,9 +226,6 @@ func (m *GraphManager) Authorize(ctx context.Context, email string) error {
 	if claims != nil {
 		tenantID = claims.TenantID
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	return m.saveToken(email, token, scopes, tenantID)
 }
 
