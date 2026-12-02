@@ -163,6 +163,14 @@ func TestReadAttachments_SupportPST(t *testing.T) {
 				assert.Equal(t, att.Size, omitted[i].Size)
 				assert.Equal(t, i+1, omitted[i].Index)
 			}
+			// Once the budget is exceeded, later attachments are omitted too.
+			limited, skipped, err := pstreader.ReadAttachments(msg, int64(atts[1].Size))
+			require.NoError(t, err)
+			require.Empty(t, limited)
+			require.Len(t, skipped, 2)
+			assert.Equal(t, 1, skipped[0].Index)
+			assert.Equal(t, 2, skipped[1].Index)
+			assert.NoError(t, skipped[0].Error)
 		}
 		return nil
 	}, nil)

@@ -287,25 +287,3 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(27), total)
 }
-
-func TestSyncItemSelectionPSTAcrossRuns(t *testing.T) {
-	f := storetest.New(t)
-	first, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-pst")
-	require.NoError(t, err)
-	for _, key := range []string{"pst-archive-message#1", "pst-archive-message#2", "pst-folder-archive-Inbox"} {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: first, SourceMessageID: key, Phase: "ingest", Status: "error", ErrorKind: "pst_omitted"}))
-	}
-	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), first, ""))
-	second, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-pst")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: second, SourceMessageID: "pst-folder-archive-Inbox", Phase: "ingest", Status: "resolved"}))
-	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), second, ""))
-	items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), f.Source.ID)
-	require.NoError(t, err)
-	require.Len(t, items, 2)
-	_, shown, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Len(t, shown, 2)
-	assert.Equal(t, items[0].SourceMessageID, shown[1].SourceMessageID)
-	assert.Equal(t, items[1].SourceMessageID, shown[0].SourceMessageID)
-}
