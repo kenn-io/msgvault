@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -95,10 +96,8 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		mergeCursors(cursors, prev.CursorAfter.String)
 	}
 	if cp, cerr := st.GetLatestCheckpointedSync(src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
-		var saved map[string]string
-		if json.Unmarshal([]byte(cp.CursorBefore.String), &saved) == nil && saved != nil {
-			cursors = saved
-		}
+		clear(cursors)
+		mergeCursors(cursors, cp.CursorBefore.String)
 	}
 
 	rederive.Heal(ctx, log, st, src)
@@ -533,7 +532,7 @@ func (s *syncer) reconcileWalk(ctx context.Context, folderID string, folderLabel
 		return err
 	}
 	for key, folder := range s.cursors {
-		if id, ok := strings.CutPrefix(key, retryPrefix); ok && folder == folderID && s.refusalCount(id) >= refusalLimit && !seen[id] {
+		if id, ok := strings.CutPrefix(key, retryPrefix); ok && folder == folderID && s.refusalCount(id) >= refusalLimit {
 			if _, exists := missing[id]; !exists {
 				missing[id] = 0
 			}
@@ -611,9 +610,6 @@ func (s *syncer) refusalCount(id string) int {
 func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *msgraph.StatusError) error {
 	n := s.refusalCount(msg.ID) + 1
 	message := fmt.Sprintf("Received %s: Graph %d %s (attempt %d of %d)", msg.ReceivedDateTime.Format(time.RFC3339), status.StatusCode, status.Reason, n, refusalLimit)
-	if n >= refusalLimit {
-		message += "; set aside"
-	}
 	if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_refused", ErrorMessage: message}); err != nil {
 		return err
 	}
@@ -623,22 +619,16 @@ func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *ms
 }
 
 func (s *syncer) summarizeRefused(ctx context.Context) error {
-	var before int64
-	for {
-		_, items, err := s.st.ListUnresolvedSyncItems(ctx, s.sourceID, before, 100)
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if item.ErrorKind == "msmail_refused" {
-				s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
-			}
-		}
-		if len(items) <= 100 {
-			return nil
-		}
-		before = items[len(items)-1].ID
+	_, items, err := s.st.ListUnresolvedSyncItems(ctx, s.sourceID, 0, math.MaxInt32)
+	if err != nil {
+		return err
 	}
+	for _, item := range items {
+		if item.ErrorKind == "msmail_refused" {
+			s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
+		}
+	}
+	return nil
 }
 
 func (s *syncer) settle(ctx context.Context, id, kind string) error {

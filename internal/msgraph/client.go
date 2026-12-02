@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/httpretry"
+	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/time/rate"
 )
 
@@ -263,8 +264,8 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			reason := strings.TrimSpace(string(body))
 			if graphError.Error.Code != "" && graphError.Error.Message != "" {
 				reason = graphError.Error.Code + ": " + graphError.Error.Message
-			} else if len(reason) > 200 {
-				reason = reason[:200]
+			} else {
+				reason = textutil.PrefixRunes(reason, 200)
 			}
 			if reason == "" {
 				reason = http.StatusText(resp.StatusCode)

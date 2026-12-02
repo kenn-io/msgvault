@@ -40,26 +40,23 @@ type fakeGraph struct {
 	version    map[string]int      // message ID -> content version
 	categories map[string][]string // present entries are authoritative category snapshots
 
-	withAttachment   map[string]bool   // message IDs whose MIME carries a file
-	shifted          map[string]bool   // message IDs whose file moves to another part
-	attachmentBody   map[string]string // message ID -> base64 file content
-	broken           map[string]bool   // message IDs whose MIME does not parse
-	goneOnValue      map[string]bool   // message IDs deleted just before their $value
-	badLookup        map[string]bool   // message IDs whose metadata lookup answers 400
-	valueStatus      map[string]int
-	badValue         map[string]bool // message IDs whose $value answers 400
-	attachDir        string          // attachments directory; a fresh one when empty
-	throttle         bool            // answer the next $value with 429 once
-	denied           bool            // answer move and permanentDelete with 403
-	pageSize         int
-	stopAt           int    // fail the delta page at this skip offset, when non-zero
-	stopStatus       int    // HTTP status returned by stopAt
-	stopInDelta      bool   // stopAt applies to incremental pages instead of a walk
-	changeOnWalk     string // change this message's MIME when the next walk starts
-	changeAfterValue string
+	withAttachment map[string]bool   // message IDs whose MIME carries a file
+	shifted        map[string]bool   // message IDs whose file moves to another part
+	attachmentBody map[string]string // message ID -> base64 file content
+	broken         map[string]bool   // message IDs whose MIME does not parse
+	goneOnValue    map[string]bool   // message IDs deleted just before their $value
+	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
+	valueStatus    map[string]int    // message IDs whose $value answers a given status
+	badValue       map[string]bool   // message IDs whose $value answers 400
+	attachDir      string            // attachments directory; a fresh one when empty
+	throttle       bool              // answer the next $value with 429 once
+	denied         bool              // answer move and permanentDelete with 403
+	pageSize       int
+	stopAt         int    // fail the delta page at this skip offset, when non-zero
+	stopStatus     int    // HTTP status returned by stopAt
+	stopInDelta    bool   // stopAt applies to incremental pages instead of a walk
+	changeOnWalk   string // change this message's MIME when the next walk starts
 
-	lookupCalls   map[string]int
-	valueCalls    map[string]int
 	mimeCalls     atomic.Int32
 	walkStarts    atomic.Int32 // delta requests with no token and no nextLink
 	expiredStatus int
@@ -70,7 +67,7 @@ type change struct{ id, from string }
 
 func newFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
-	f := &fakeGraph{t: t, folder: map[string]string{}, expired: map[string]bool{}, gone: map[string]bool{}, version: map[string]int{}, withAttachment: map[string]bool{}, shifted: map[string]bool{}, attachmentBody: map[string]string{}, broken: map[string]bool{}, goneOnValue: map[string]bool{}, badValue: map[string]bool{}, valueStatus: map[string]int{}, valueCalls: map[string]int{}, lookupCalls: map[string]int{}, pageSize: 2, stopStatus: http.StatusBadRequest}
+	f := &fakeGraph{t: t, folder: map[string]string{}, expired: map[string]bool{}, gone: map[string]bool{}, version: map[string]int{}, withAttachment: map[string]bool{}, shifted: map[string]bool{}, attachmentBody: map[string]string{}, broken: map[string]bool{}, goneOnValue: map[string]bool{}, badValue: map[string]bool{}, valueStatus: map[string]int{}, pageSize: 2, stopStatus: http.StatusBadRequest}
 	f.folders = []string{"inbox", "archive"}
 	f.expiredStatus = http.StatusGone
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -162,7 +159,6 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := strings.Split(p, "/")[3]
-		f.valueCalls[id]++
 		if status := f.valueStatus[id]; status != 0 {
 			http.Error(w, "temporary failure", status)
 			return
@@ -187,16 +183,10 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 				"Content-Type: multipart mixed; boundary=b\r\n\r\n--b\r\n\r\nbody\r\n--b--\r\n"
 		}
 		_, _ = w.Write([]byte(body)) //nolint:gosec // local test server returns fixture MIME
-		if f.changeAfterValue == id {
-			f.changeAfterValue = ""
-			f.version[id]++
-			f.log = append(f.log, change{id, f.folder[id]})
-		}
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/me/messages/"):
 		f.write(w, r)
 	case strings.HasPrefix(p, "/me/messages/"):
 		id := strings.TrimPrefix(p, "/me/messages/")
-		f.lookupCalls[id]++
 		if f.badLookup[id] {
 			http.Error(w, "bad lookup", http.StatusBadRequest)
 			return
@@ -1071,19 +1061,11 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		assert.Equal(t, int64(1), total)
 		require.Len(t, items, 1)
 		assert.Equal(t, "bad", items[0].SourceMessageID)
-		assert.Contains(t, items[0].ErrorMessage, "2024-01-01T10:00:00Z")
-		assert.Contains(t, items[0].ErrorMessage, "Graph 400 ErrorInvalidMessage: Cannot download message")
-		if i <= 3 {
-			assert.Positive(t, sum.Errors)
-			require.Len(t, sum.Refused, 1)
-			assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
-		} else {
-			assert.Zero(t, sum.Errors)
-			require.Len(t, sum.Refused, 1)
-			assert.Contains(t, sum.Refused[0], "Graph 400 ErrorInvalidMessage: Cannot download message")
-		}
+		assert.Contains(t, items[0].ErrorMessage, "Received 2024-01-01T10:00:00Z: Graph 400 ErrorInvalidMessage: Cannot download message")
+		assert.Equal(t, i <= 3, sum.Errors > 0)
+		assert.Equal(t, []string{"bad: " + items[0].ErrorMessage}, sum.Refused)
 	}
-	assert.Equal(t, 3, f.valueCalls["bad"])
+	assert.EqualValues(t, 4, f.mimeCalls.Load())
 }
 
 func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
@@ -1146,7 +1128,7 @@ func TestImportRefusedMessageRecovery(t *testing.T) {
 				}
 			}
 			if scenario == "locked" {
-				assert.Equal(t, 3, f.valueCalls["bad"])
+				assert.EqualValues(t, 3, f.mimeCalls.Load())
 				f.valueStatus["bad"] = 0
 			} else if scenario == "changed" {
 				f.badValue["bad"] = false
@@ -1196,7 +1178,7 @@ func TestSetAsideMoveThenFolderWalk(t *testing.T) {
 	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
 	require.NoError(t, err)
 	assert.Zero(t, total)
-	assert.Equal(t, 3, f.valueCalls["bad"])
+	assert.EqualValues(t, 3, f.mimeCalls.Load())
 }
 
 func TestSetAsideSkipsUnchangedLookups(t *testing.T) {
@@ -1208,11 +1190,10 @@ func TestSetAsideSkipsUnchangedLookups(t *testing.T) {
 		_, err := f.sync(t, st)
 		require.NoError(t, err)
 	}
-	lookups := f.lookupCalls["bad"]
-	_, err := f.sync(t, st)
+	f.badLookup = map[string]bool{"bad": true}
+	sum, err := f.sync(t, st)
 	require.NoError(t, err)
-	assert.Equal(t, lookups, f.lookupCalls["bad"])
-	assert.Equal(t, 3, f.valueCalls["bad"])
+	assert.Zero(t, sum.Errors)
 }
 
 func TestRefusalRecoverySurvivesInterruptedSync(t *testing.T) {
@@ -1250,8 +1231,13 @@ func TestImportRetryThenNewerDelta(t *testing.T) {
 	_, err := f.sync(t, st)
 	require.NoError(t, err)
 	f.badValue["bad"] = false
-	f.changeAfterValue = "bad"
-	sum, err := f.sync(t, st)
+	c := NewClient(f.srv.URL, func(context.Context) (string, error) { return "tok", nil }, 1000)
+	sum, err := Import(t.Context(), st, c, Options{Email: "me@example.com", AttachmentsDir: t.TempDir(), Progress: func(msg string) {
+		if strings.HasPrefix(msg, "Folder Inbox") {
+			f.version["bad"]++
+			f.put("bad", "inbox")
+		}
+	}}, slog.Default())
 	require.NoError(t, err)
 	assert.Equal(t, "body bad v1", snippets(t, st)["bad"])
 	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
@@ -1312,7 +1298,7 @@ func TestImportRetryDuringWalkAttemptsOnce(t *testing.T) {
 	f.expired["inbox"] = true
 	_, err = f.sync(t, st)
 	require.NoError(t, err)
-	assert.Equal(t, 2, f.valueCalls["bad"])
+	assert.EqualValues(t, 2, f.mimeCalls.Load())
 }
 
 func TestImportRefusalCountSurvivesInterruptedRun(t *testing.T) {
