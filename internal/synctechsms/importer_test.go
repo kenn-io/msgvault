@@ -301,6 +301,26 @@ func TestImporterReadStatusDoesNotCountAsNew(t *testing.T) {
 	assert.Equal(t, 1, added)
 }
 
+func TestImporterRestoresMMSSubjectAfterPartialUpdate(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1" sub="original"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	first, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, first.MessageIDs, 1)
+	id := first.MessageIDs[0]
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject = ? WHERE id = ?`), "changed", id)
+	require.NoError(t, err)
+
+	repeated, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, repeated.MMSImported)
+	var subject sql.NullString
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT subject FROM messages WHERE id = ?`), id).Scan(&subject))
+	assert.Equal(t, sql.NullString{String: "original", Valid: true}, subject)
+}
+
 func TestImporterClearsRemovedMMSText(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
