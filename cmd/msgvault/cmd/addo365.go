@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/microsoft"
+	"go.kenn.io/msgvault/internal/microsoftmail"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -110,7 +110,7 @@ func preflightAddO365Authorize(cmd *cobra.Command, email string) (string, error)
 
 func selectO365AccountForCommand(cmd *cobra.Command, accounts []daemonclient.CLIAccount, email string, graph bool) (*daemonclient.CLIAccount, bool, error) {
 	if !cmd.Flags().Changed("source-id") {
-		return selectO365Account(accounts, email, graph)
+		return microsoftmail.SelectAccount(accounts, email, graph)
 	}
 	id, err := cmd.Flags().GetInt64("source-id")
 	if err != nil {
@@ -123,44 +123,13 @@ func selectO365AccountForCommand(cmd *cobra.Command, accounts []daemonclient.CLI
 		if account.ID != id {
 			continue
 		}
-		match, unknown := matchesO365Account(account, email, graph)
-		if !match && !unknown && (graph || !isO365PasswordConflict(account, email)) {
+		match, unknown := microsoftmail.MatchesAccount(account, email, graph)
+		if !match && !unknown && (graph || !microsoftmail.IsPasswordConflict(account, email)) {
 			return nil, false, fmt.Errorf("source %d does not match Microsoft mail account %s", id, email)
 		}
-		return selectO365Account([]daemonclient.CLIAccount{account}, email, graph)
+		return microsoftmail.SelectAccount([]daemonclient.CLIAccount{account}, email, graph)
 	}
 	return nil, false, fmt.Errorf("source %d does not match Microsoft mail account %s", id, email)
-}
-
-func preferExactO365Accounts(accounts []daemonclient.CLIAccount, email string, graph bool) []daemonclient.CLIAccount {
-	var exact bool
-	for _, account := range accounts {
-		match, _ := matchesO365Account(account, email, graph)
-		if account.MergedIntoSourceID == 0 && match && o365AccountMailbox(account, graph) == email {
-			exact = true
-			break
-		}
-	}
-	if !exact {
-		return accounts
-	}
-	filtered := make([]daemonclient.CLIAccount, 0, len(accounts))
-	for _, account := range accounts {
-		match, _ := matchesO365Account(account, email, graph)
-		if match && o365AccountMailbox(account, graph) != email {
-			continue
-		}
-		filtered = append(filtered, account)
-	}
-	return filtered
-}
-
-func o365AccountMailbox(account daemonclient.CLIAccount, graph bool) string {
-	if graph {
-		return account.Identifier
-	}
-	cfg, _ := imapclient.ParseIdentifier(account.Identifier)
-	return cfg.Username
 }
 
 func o365IMAPRegistration(host, email string, source *store.Source, sources []*store.Source) (string, string, error) {
@@ -176,56 +145,6 @@ func o365IMAPRegistration(host, email string, source *store.Source, sources []*s
 		return "", "", fmt.Errorf("serialize config: %w", err)
 	}
 	return identifier, configJSON, nil
-}
-
-func selectO365Account(accounts []daemonclient.CLIAccount, email string, graph bool) (*daemonclient.CLIAccount, bool, error) {
-	var selected *daemonclient.CLIAccount
-	unknown := false
-	retired := false
-	for _, account := range preferExactO365Accounts(accounts, email, graph) {
-		if account.MergedIntoSourceID != 0 {
-			match, undetermined := matchesO365Account(account, email, graph)
-			retired = retired || match || undetermined || (!graph && isO365PasswordConflict(account, email))
-			continue
-		}
-		if !graph && isO365PasswordConflict(account, email) {
-			return nil, false, fmt.Errorf("an Outlook IMAP account for %s already uses password authentication; remove or change that account before adding Microsoft OAuth", email)
-		}
-		match, undetermined := matchesO365Account(account, email, graph)
-		if match {
-			if selected != nil {
-				return nil, false, fmt.Errorf("multiple Microsoft mail sources match %s; find its ID with list-accounts --json and choose it with --source-id", email)
-			}
-			selected = &account
-		}
-		unknown = unknown || undetermined
-	}
-	if selected == nil && retired {
-		return nil, false, fmt.Errorf("microsoft mail source for %s: %w", email, store.ErrSourceRetired)
-	}
-	return selected, unknown, nil
-}
-
-func matchesO365Account(account daemonclient.CLIAccount, email string, graph bool) (bool, bool) {
-	if graph {
-		return account.Type == sourceTypeMSMail && strings.EqualFold(account.Identifier, email), false
-	}
-	if account.Type != sourceTypeIMAP {
-		return false, false
-	}
-	parsed, err := imapclient.ParseIdentifier(account.Identifier)
-	if err != nil || !parsed.TLS || parsed.Port != 993 || !strings.EqualFold(parsed.Username, email) || (!strings.EqualFold(parsed.Host, "outlook.office365.com") && !strings.EqualFold(parsed.Host, "outlook.office.com")) {
-		return false, false
-	}
-	return account.AuthMethod == string(imapclient.AuthXOAuth2), account.AuthMethod != string(imapclient.AuthXOAuth2) && account.AuthMethod != string(imapclient.AuthPassword)
-}
-
-func isO365PasswordConflict(account daemonclient.CLIAccount, email string) bool {
-	if account.Type != sourceTypeIMAP || account.AuthMethod != string(imapclient.AuthPassword) {
-		return false
-	}
-	cfg, err := imapclient.ParseIdentifier(account.Identifier)
-	return err == nil && cfg.TLS && cfg.Port == 993 && strings.EqualFold(cfg.Username, email) && (strings.EqualFold(cfg.Host, "outlook.office365.com") || strings.EqualFold(cfg.Host, "outlook.office.com"))
 }
 
 func newAddO365LocalCmd() *cobra.Command {
@@ -305,16 +224,7 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("look up existing source: %w", err)
 	}
-	accounts := make([]daemonclient.CLIAccount, 0, len(existing))
-	for _, src := range existing {
-		account := daemonclient.CLIAccount{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier, OAuthApp: sourceOAuthApp(src), MergedIntoSourceID: src.MergedIntoSourceID}
-		if src.SyncConfig.Valid {
-			if imapCfg, parseErr := imapclient.ConfigFromJSON(src.SyncConfig.String); parseErr == nil {
-				account.AuthMethod = string(imapCfg.EffectiveAuthMethod())
-			}
-		}
-		accounts = append(accounts, account)
-	}
+	accounts := microsoftmail.Accounts(existing)
 	account, unknown, err := selectO365AccountForCommand(cmd, accounts, email, o365Graph)
 	if err != nil {
 		return err

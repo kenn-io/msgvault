@@ -15,8 +15,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/config"
+	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/microsoft"
+	"go.kenn.io/msgvault/internal/microsoftmail"
 	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type mailSignInRequest struct {
@@ -80,7 +83,15 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if (req.Provider == sourceTypeGmail && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && cfg.Microsoft.ClientID != "") {
+	app, tokenDir := cfg.Microsoft, cfg.TokensDir()
+	if req.Provider == "microsoft" {
+		app, tokenDir, req.Email, err = s.microsoftMailSignInApp(cfg, req.Email)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "account_lookup_failed", err.Error())
+			return
+		}
+	}
+	if (req.Provider == sourceTypeGmail && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && app.ClientID != "") {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
@@ -94,7 +105,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var manager *oauth.Manager
-	clientID := cmp.Or(req.ClientID, cfg.Microsoft.ClientID)
+	clientID := cmp.Or(req.ClientID, app.ClientID)
 	if req.Provider == sourceTypeGmail {
 		if req.ClientJSON != "" {
 			manager, err = oauth.NewManagerFromClientJSON([]byte(req.ClientJSON), cfg.TokensDir(), cfg.OAuth.Tokens, s.logger, oauth.Scopes)
@@ -153,7 +164,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 		err = manager.WithAuthURLHandler(present).AuthorizePreservingGrantedScopes(ctx, req.Email)
 	} else {
-		manager := microsoft.NewManager(clientID, cfg.Microsoft.EffectiveTenantID(), cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), s.logger)
+		manager := microsoft.NewManager(clientID, app.EffectiveTenantID(), app.EffectiveRedirectURI(), tokenDir, s.logger)
 		if req.ClientID != "" {
 			manager = manager.WithBeforeTokenSave(saveClient)
 		}
@@ -172,6 +183,37 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = writeEvent(mailSignInEvent{Type: cliStreamEventTypeComplete, Readonly: readonly})
+}
+
+func (s *Server) microsoftMailSignInApp(cfg *config.Config, email string) (config.MicrosoftConfig, string, string, error) {
+	st, ok := s.store.(interface {
+		ListSources(string) ([]*store.Source, error)
+	})
+	if !ok {
+		return config.MicrosoftConfig{}, "", "", errors.New("mail sign-in is unavailable")
+	}
+	sources, err := st.ListSources("imap")
+	if err != nil {
+		return config.MicrosoftConfig{}, "", "", err
+	}
+	account, unknown, err := microsoftmail.SelectAccount(microsoftmail.Accounts(sources), email, false)
+	if err != nil {
+		return config.MicrosoftConfig{}, "", "", err
+	}
+	if unknown {
+		return config.MicrosoftConfig{}, "", "", errors.New("cannot determine the IMAP authentication method")
+	}
+	name := ""
+	if account != nil {
+		name = account.OAuthApp
+		parsed, parseErr := imapclient.ParseIdentifier(account.Identifier)
+		if parseErr != nil {
+			return config.MicrosoftConfig{}, "", "", parseErr
+		}
+		email = parsed.Username
+	}
+	app, dir, err := microsoftmail.App(cfg, name)
+	return app, dir, email, err
 }
 
 func writeMailAccountError(w http.ResponseWriter, err error) {
