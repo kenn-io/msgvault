@@ -360,7 +360,7 @@ describe('SourcesWorkspace', () => {
     expect(within(table).getByRole('rowheader', { name: 'Contacts' })).toBeDefined();
     expect(within(table).getAllByText('Contacts', { exact: true })).toHaveLength(1);
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText(/Completed/).textContent).toContain(formatDateTime('2026-07-19T10:01:00Z'));
-    expect(within(screen.getByRole('row', { name: /user-a/ })).getByText(/Succeeded/).textContent).toContain(formatDateTime('2026-07-19T10:00:05Z'));
+    expect(within(screen.getByRole('row', { name: /user-a/ })).getByText(/Last good/).textContent).toContain(formatDateTime('2026-07-19T10:00:05Z'));
     expect(screen.queryByText('No sources yet')).toBeNull();
     expect((screen.getByRole('button', { name: 'Sync now Archive' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Sync now user-a' }) as HTMLButtonElement).disabled).toBe(false);
