@@ -106,6 +106,8 @@ in the sync error total and continues syncing ordinary chats.
 
 When Graph reports a `deletedDateTime`, msgvault marks the Teams message as
 deleted in the archive while keeping its previously archived content.
+A complete channel reread also marks missing posts as deleted, and a post
+returned later is marked live again.
 
 ## Teams meeting calls
 
