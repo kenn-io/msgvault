@@ -35,6 +35,11 @@ func TestMboxKeyByHash(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	}
+	for _, hash := range []string{"", strings.Repeat("g", 64)} {
+		_, err := st.MboxKeyByHash(t.Context(), src.ID, hash)
+		require.Error(t, err)
+	}
+	assert.Equal(t, "mbox-"+a+"-12", store.MboxMessageKey(a, 12))
 }
 
 func TestMboxKeyByHashPostgresCollation(t *testing.T) {
