@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-06"
+last_edited: "2026-11-11"
 title: Person Briefs
 description: Remember what someone recently shared before your next conversation, with links to the archived sources.
 ---
@@ -74,6 +74,7 @@ TUI also turns on tracking.
 | `msgvault person brief show 7` | Read the current brief |
 | `msgvault person brief history 7 --limit 5` | List the five newest versions with their dates and status |
 | `msgvault person brief history 7 --json` | Read saved paragraphs and sources as JSON |
+| `msgvault person brief enrollments --limit 20` | List a page of tracked, enrolled people |
 | `msgvault person brief generate 7` | Generate now, using provider budget |
 | `msgvault person brief reject 7 --reason "merges two different threads"` | Remove the current brief from view and let the next eligible run replace it; the reason is optional |
 | `msgvault person brief unenroll 7` | Stop future generation while keeping saved versions |
@@ -96,6 +97,24 @@ thank-you refers to that help. If it incorrectly pairs a bare “Thanks!” with
 contribution, the suggestion can appear as already thanked.
 Dismissal persists across later briefs. The current brief hides dismissed or
 unsupported suggestions, while its history remains an immutable snapshot.
+
+Read saved suggestions and their selected citations without a provider call:
+
+```bash
+msgvault person appreciations list 7 --json
+msgvault person appreciations dismiss 7 "<returned-key>" --json
+```
+
+Use the returned key unchanged. Dismissal is durable and cannot be undone here;
+the response carries the daemon's audit values. An empty list means no supported,
+undismissed suggestions, not that no help occurred. A missing current brief and a
+retired key return errors. See the [API contract](/docs/api-server/#person-appreciation-suggestions).
+
+For a weekly review, page tracked, enrolled people with `msgvault person brief enrollments
+--limit 20 --json`, using the last person ID as `--after-id` after a full page.
+The daemon filters the list by current tracking. Direct appreciation review
+remains available after unenrollment. Do not refresh just because a list is empty or old. Generate
+only when you explicitly want a refresh; it spends provider budget.
 
 ## Follow up on temporary events
 
