@@ -320,6 +320,7 @@ export * from "./exploreSortField";
 export * from "./exploreUnavailableAction";
 export * from "./exportCLIMessagesParams";
 export * from "./factSummary";
+export * from "./failingSourceHealth";
 export * from "./fastSearchParams";
 export * from "./fieldDescriptor";
 export * from "./fileGroupsHTTPRequest";

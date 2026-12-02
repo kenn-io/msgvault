@@ -5492,6 +5492,19 @@ func (f FactSummary) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(f))
 }
 
+type FailingSourceHealth struct {
+	ConsecutiveFailures int64      `json:"consecutive_failures"`
+	FailingSince        time.Time  `json:"failing_since" validate:"required"`
+	Identifier          string     `json:"identifier" validate:"required"`
+	LastError           string     `json:"last_error" validate:"required"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	SourceType          string     `json:"source_type" validate:"required"`
+}
+
+func (f FailingSourceHealth) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+}
+
 type FieldDescriptor struct {
 	Cardinality string `json:"cardinality" validate:"required"`
 	Name        string `json:"name" validate:"required"`
@@ -6322,15 +6335,23 @@ func (g GmailIDsResponse) Validate() error {
 }
 
 type HealthResponse struct {
-	AnalyticsEngine  *string          `json:"analytics_engine,omitzero"`
-	APISchemaVersion *string          `json:"api_schema_version,omitzero"`
-	Operation        *OperationHealth `json:"operation,omitempty"`
-	Status           string           `json:"status" validate:"required"`
-	Vector           *VectorHealth    `json:"vector,omitempty"`
+	AnalyticsEngine  *string               `json:"analytics_engine,omitzero"`
+	APISchemaVersion *string               `json:"api_schema_version,omitzero"`
+	FailingSources   []FailingSourceHealth `json:"failing_sources,omitempty"`
+	Operation        *OperationHealth      `json:"operation,omitempty"`
+	Status           string                `json:"status" validate:"required"`
+	Vector           *VectorHealth         `json:"vector,omitempty"`
 }
 
 func (h HealthResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range h.FailingSources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("FailingSources[%d]", i), err)
+			}
+		}
+	}
 	if h.Operation != nil {
 		if v, ok := any(h.Operation).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -16470,7 +16491,9 @@ func (s SourceReference) Validate() error {
 type SourceStatus struct {
 	ActiveSync            *SyncRunStatus `json:"active_sync,omitempty"`
 	CanSync               bool           `json:"can_sync"`
+	ConsecutiveFailures   *int64         `json:"consecutive_failures,omitempty"`
 	DisplayName           *string        `json:"display_name" validate:"required"`
+	FailingSince          *string        `json:"failing_since,omitzero"`
 	ID                    int64          `json:"id"`
 	Identifier            string         `json:"identifier" validate:"required"`
 	LastSuccessfulSync    *SyncRunStatus `json:"last_successful_sync,omitempty"`

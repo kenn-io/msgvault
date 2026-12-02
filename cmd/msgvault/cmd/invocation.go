@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/telemetry"
 )
 
@@ -60,6 +61,7 @@ type invocation struct {
 
 	liveMailClients    bool
 	syncFailures       *telemetry.SyncFailures
+	syncAlerts         *syncalert.Tracker
 	imapFolderAccounts *sync.Once
 }
 
@@ -106,9 +108,16 @@ func invocationFromContext(ctx context.Context) *invocation {
 
 func recordSyncAttempt(ctx context.Context, sourceType, identifier string, err error) error {
 	if state := invocationFromContext(ctx); state != nil {
-		state.syncFailures.Record(ctx, sourceType, identifier, err)
+		state.recordSyncOutcome(ctx, sourceType, identifier, err)
 	}
 	return err
+}
+
+// recordSyncOutcome reports one sync attempt to telemetry and to the
+// tracker that marks sources failing after repeated failures.
+func (inv *invocation) recordSyncOutcome(ctx context.Context, sourceType, identifier string, err error) {
+	inv.syncFailures.Record(ctx, sourceType, identifier, err)
+	inv.syncAlerts.Record(ctx, sourceType, identifier, err)
 }
 
 func invocationFromCommand(cmd *cobra.Command) *invocation {

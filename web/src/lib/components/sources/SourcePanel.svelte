@@ -37,6 +37,7 @@
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
+  const failingSince = $derived(source.consecutive_failures && source.failing_since ? `Failing since ${formatDateTime(source.failing_since)}: ${source.consecutive_failures.toLocaleString()} failed syncs in a row` : '');
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
@@ -81,7 +82,7 @@
       </div>
     </div>
     {@render notice()}
-    {#if failure}<section class="block" aria-label="Failure"><p class="failure">{failure}</p>{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
+    {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
       {@const command = syncCommand(source)}
       <section class="block" aria-label="Sync">

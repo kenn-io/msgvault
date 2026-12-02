@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -145,6 +146,11 @@ type SourceStatus struct {
 	SchedulerQueued    bool    `json:"scheduler_queued,omitempty"`
 	SchedulerPending   bool    `json:"scheduler_pending,omitempty"`
 	SchedulerStartedAt *string `json:"scheduler_started_at,omitempty"`
+	// ConsecutiveFailures counts the source's sync attempts that failed in a
+	// row. It is set, with FailingSince, only once the source counts as
+	// failing, which takes several failures in a row.
+	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
+	FailingSince        *string `json:"failing_since,omitempty"`
 }
 
 // SyncRunStatus represents the API-visible details for a sync run.
@@ -237,6 +243,20 @@ type HealthResponse struct {
 	// /api/v1/health so remote CLI clients can refuse a major-version mismatch
 	// before issuing commands. Omitted on the public unauthenticated /health.
 	APISchemaVersion string `json:"api_schema_version,omitempty"`
+	// FailingSources lists sources whose last syncs all failed, with the
+	// last error. Only full API-key callers on /api/v1/health receive it;
+	// everyone else sees status "degraded" without source identifiers.
+	FailingSources []FailingSourceHealth `json:"failing_sources,omitempty"`
+}
+
+// FailingSourceHealth is one source that has failed its recent syncs in a row.
+type FailingSourceHealth struct {
+	SourceType          string     `json:"source_type"`
+	Identifier          string     `json:"identifier"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	FailingSince        time.Time  `json:"failing_since"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastError           string     `json:"last_error"`
 }
 
 type MessageListResponse struct {
@@ -1667,6 +1687,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	failing := s.listFailingSources()
 	statuses := make([]SourceStatus, 0, len(sources))
 	for _, source := range sources {
 		if r.Context().Err() != nil {
@@ -1686,6 +1707,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 			return
 		}
+		applyFailingSource(&status, failing)
 		statuses = append(statuses, status)
 	}
 
@@ -1803,6 +1825,17 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	}
 
 	return status, nil
+}
+
+// applyFailingSource marks status when its source is in the failing list.
+func applyFailingSource(status *SourceStatus, failing []syncalert.Source) {
+	for _, src := range failing {
+		if src.SourceType == status.SourceType && src.Identifier == status.Identifier {
+			status.ConsecutiveFailures = src.ConsecutiveFailures
+			status.FailingSince = nullableTimePtr(src.FailingSince)
+			return
+		}
+	}
 }
 
 // applyGenericJobStatus populates status.Scheduled/Schedule/SchedulerLastError/
