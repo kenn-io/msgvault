@@ -277,6 +277,10 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 		t.Run(engine, func(t *testing.T) {
 			c, st := openTestDaemonAnalyticsStore(t)
 			c.Analytics.Engine = engine
+			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources(id,source_type,identifier) VALUES(1,'gmail','archive@example.test');
+ INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,1,'thread','email_thread');
+ INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,sent_at) VALUES(1,1,'saved',1,'email','Saved message','2026-07-01T00:00:00Z')`)
+			require.NoError(t, err)
 			initial := query.NewEngine(st.DB(), false)
 			mode := api.AnalyticsModeSQLFallback
 			if engine == config.AnalyticsEngineDuckDB {
@@ -319,7 +323,11 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 					req.Header.Set("Content-Type", "application/json")
 					response := httptest.NewRecorder()
 					srv.Router().ServeHTTP(response, req)
-					assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					var page api.ExploreHTTPResponse
+					require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+					require.Len(t, page.Rows, 1)
+					assert.Equal(t, "Saved message", page.Rows[0].Title)
 				}
 				close(ready)
 				<-started
