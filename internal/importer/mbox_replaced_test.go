@@ -77,7 +77,10 @@ func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, checkpoint)
 	opts.Export = second
-	_, err = ImportMbox(t.Context(), st, member, opts)
+	secondMember := filepath.Join(dir, "second", "mail.mbox")
+	require.NoError(t, os.MkdirAll(filepath.Dir(secondMember), 0o700))
+	require.NoError(t, os.WriteFile(secondMember, []byte("From b@example.com Mon Jan 1 00:00:00 2024\nSubject: Two\n\nBody\n"), 0o600))
+	_, err = ImportMbox(t.Context(), st, secondMember, opts)
 	require.ErrorContains(t, err, "different file")
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
