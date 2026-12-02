@@ -1182,7 +1182,7 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 }
 
 // RecentFetchRefusals counts consecutive refusal outcomes for a message.
-func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID int64, messageID, message string, limit int) (int, error) {
+func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID int64, messageID, message string, limit int, sameMessage func(string, string) bool) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.sync_run_id, i.status, i.error_kind, i.error_message FROM sync_run_items i WHERE i.id IN (
  SELECT MAX(i2.id) FROM sync_run_items i2 JOIN sync_runs r ON r.id = i2.sync_run_id
  WHERE r.source_id = (SELECT source_id FROM sync_runs WHERE id = ?) AND i2.sync_run_id != ? AND i2.source_message_id = ? AND i2.phase IN ('fetch', 'ingest') GROUP BY i2.sync_run_id
@@ -1198,7 +1198,7 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID i
 		if err := rows.Scan(&previousSyncID, &status, &kind, &previous); err != nil {
 			return 0, fmt.Errorf("scan fetch refusal: %w", err)
 		}
-		if status != "error" || (kind != "fetch_error" && kind != "set_aside") || (previous != message && previous != fmt.Sprintf("set aside after %d refusals: %s", limit+1, message)) {
+		if status != "error" || (kind != "fetch_error" && kind != "set_aside") || !sameMessage(previous, message) {
 			break
 		}
 		if previousSyncID == predecessorID {
@@ -1267,7 +1267,7 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, true)+`)
 		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
 			'gmail_not_found', 'message_gone', 'excluded_gmail_label',
-			'fetch_error', 'set_aside', 'batch_fetch_error', 'ingest_error', 'attachment_error',
+			'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error',
 			'remote_image_error', 'attachment_remote_image_error')))
 		UNION ALL
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at

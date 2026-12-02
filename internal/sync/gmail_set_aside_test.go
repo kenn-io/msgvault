@@ -65,24 +65,49 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	assert.Equal(t, "set_aside", items[0].ErrorKind)
 }
 
+func TestGmailRefusalWithReorderedJSONStopsAfterFiveSyncs(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.SetHistory(1001, historyAdded("refused"))
+	bodies := []string{`{"error":{"message":"denied","errors":[{"reason":"forbidden"}]}}`, `{"error":{"errors":[{"reason":"forbidden"}],"message":"denied"}}`}
+	for i := range 6 {
+		env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(bodies[i%2]))
+		summary := runIncrementalSync(t, env)
+		if i == 5 {
+			assert.Zero(t, summary.Errors)
+		}
+		env.SetHistory(1001)
+	}
+	assert.Len(t, env.Mock.GetMessageCalls, 5)
+}
+
 func TestSetAsideFullSyncRetry(t *testing.T) {
 	for _, restores := range []bool{true, false} {
 		t.Run(fmt.Sprintf("restored=%t", restores), func(t *testing.T) {
 			env := newTestEnv(t)
 			env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
 			seedSetAside(t, env, "refused")
+			source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+			require.NoError(t, err)
+			diagnostics, err := DiagnoseAcquisitionContext(t.Context(), env.Store, source.ID)
+			require.NoError(t, err)
+			require.Len(t, diagnostics, 1)
+			assert.Equal(t, AcquisitionSetAside, diagnostics[0].State)
 			if restores {
 				delete(env.Mock.GetMessageError, "refused")
 			}
 			summary := runFullSync(t, env)
-			source, err := env.Store.GetOrCreateSource("gmail", testEmail)
-			require.NoError(t, err)
 			_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
 			require.NoError(t, err)
 			if restores {
 				assert.Zero(t, summary.Errors)
 				assert.Equal(t, int64(1), summary.MessagesAdded)
 				assert.Empty(t, items)
+				diagnostics, err := DiagnoseAcquisitionContext(t.Context(), env.Store, source.ID)
+				require.NoError(t, err)
+				for _, item := range diagnostics {
+					assert.Equal(t, AcquisitionResolved, item.State)
+				}
 			} else {
 				assert.Equal(t, int64(1), summary.Errors)
 				require.Len(t, items, 1)

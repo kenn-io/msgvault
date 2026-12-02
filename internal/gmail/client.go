@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -383,6 +384,20 @@ func NewStatusError(statusCode int, body []byte) *StatusError {
 	}
 	reason, _ := gmailErrorParts(body)
 	return &StatusError{StatusCode: statusCode, msg: msg, reason: reason}
+}
+
+// SameStatusErrorMessage compares Gmail error bodies independently of JSON field order.
+func SameStatusErrorMessage(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ap, ab, aok := strings.Cut(a, ": ")
+	bp, bb, bok := strings.Cut(b, ": ")
+	if !aok || !bok || ap != bp {
+		return false
+	}
+	var av, bv any
+	return json.Unmarshal([]byte(ab), &av) == nil && json.Unmarshal([]byte(bb), &bv) == nil && reflect.DeepEqual(av, bv)
 }
 
 // calculateBackoff returns the backoff duration for a retry attempt.

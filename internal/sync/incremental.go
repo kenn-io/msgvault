@@ -581,7 +581,7 @@ func (s *Syncer) replayAcquisitionFailures(
 			return nil, err
 		}
 		for _, id := range reconcileIDs {
-			if recErr := s.recordAcquisitionFailure(ctx, syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, err); recErr != nil {
+			if recErr := s.recordAcquisitionFailure(ctx, syncID, id, syncItemPhaseFetch, syncItemKindFetchError, err); recErr != nil {
 				return nil, recErr
 			}
 		}
