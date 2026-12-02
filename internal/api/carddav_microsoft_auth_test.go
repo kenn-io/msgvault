@@ -20,12 +20,15 @@ import (
 func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Microsoft.ClientID = "synthetic-client"
-	cancelled := make(chan struct{}, 16)
+	cancelled := make(chan string, 16)
+	started := make(chan context.Context, 1)
+	contexts := make(map[string]context.Context)
 	controller := &CardDAVController{cfg: cfg}
 	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
+		started <- ctx
 		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
 		<-ctx.Done()
-		cancelled <- struct{}{}
+		cancelled <- email
 		return ctx.Err()
 	}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
@@ -42,6 +45,7 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var result CardDAVMicrosoftAuthorizeResponse
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		contexts[email] = <-started
 		assert.Equal(t, "ABCD", result.UserCode)
 		return result
 	}
@@ -50,12 +54,17 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"status":"pending"`)
 	second := start("second@example.com")
 	assert.NotEqual(t, first.State, second.State)
+	assert.NoError(t, contexts["first@example.com"].Err())
 	require.Equal(t, http.StatusOK, request(http.MethodGet, "/api/v1/carddav/microsoft/authorize/"+first.State, "").Code)
 	assert.Equal(t, http.StatusOK, request(http.MethodDelete, "/api/v1/carddav/microsoft/authorize/"+second.State, "").Code)
-	<-cancelled
-	assert.Equal(t, http.StatusOK, request(http.MethodGet, "/api/v1/carddav/microsoft/authorize/"+first.State, "").Code)
+	assert.Equal(t, "second@example.com", <-cancelled)
+	assert.ErrorIs(t, contexts["second@example.com"].Err(), context.Canceled)
+	assert.NoError(t, contexts["first@example.com"].Err())
+	rec = request(http.MethodGet, "/api/v1/carddav/microsoft/authorize/"+first.State, "")
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"status":"pending"`)
 	assert.Equal(t, http.StatusOK, request(http.MethodDelete, "/api/v1/carddav/microsoft/authorize/"+first.State, "").Code)
-	<-cancelled
+	assert.Equal(t, "first@example.com", <-cancelled)
 	path := "/api/v1/carddav/microsoft/authorize"
 	var states []string
 	for range 16 {
@@ -66,7 +75,7 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusServiceUnavailable, request(http.MethodPost, path, `{"email":"person@example.com"}`).Code)
 	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+states[0], "").Code)
-	<-cancelled
+	assert.Equal(t, "person@example.com", <-cancelled)
 	start("person@example.com")
 	require.NoError(t, srv.Shutdown(t.Context()))
 	for range 16 {
