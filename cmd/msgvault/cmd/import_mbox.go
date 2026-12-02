@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -27,8 +28,7 @@ var (
 
 type mboxCheckpoint struct {
 	File   string `json:"file"`
-	Offset int64  `json:"offset"`
-	Seq    int64  `json:"seq,omitzero"`
+	Export string `json:"export,omitzero"`
 }
 
 var importMboxCmd = &cobra.Command{
@@ -132,6 +132,18 @@ Examples:
 			return err
 		}
 
+		zipExport := ""
+		if strings.EqualFold(filepath.Ext(exportPath), ".zip") {
+			zipExport, err = filepath.Abs(exportPath)
+			if err != nil {
+				return fmt.Errorf("abs export path: %w", err)
+			}
+			if resolved, err := filepath.EvalSymlinks(zipExport); err == nil {
+				zipExport = resolved
+			}
+		}
+		restartZip := false
+
 		// If we're resuming, start from the checkpointed file in a multi-file zip export.
 		// Source creation here is for resume detection only; the post-import
 		// runPostSourceCreateMigrations call below covers both resume and
@@ -154,6 +166,9 @@ Examples:
 			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var cp mboxCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &cp); err == nil && cp.File != "" {
+					if cp.Export != "" && cp.Export != zipExport {
+						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.Export)
+					}
 					cpFile := cp.File
 					if abs, err := filepath.Abs(cpFile); err == nil {
 						cpFile = abs
@@ -182,6 +197,10 @@ Examples:
 								break
 							}
 						}
+					}
+					if startIdx == -1 && zipExport != "" && cp.Export == zipExport {
+						restartZip = true
+						startIdx = 0
 					}
 					if startIdx == -1 {
 						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.File)
@@ -213,7 +232,8 @@ Examples:
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,
-				NoResume:           importMboxNoResume,
+				NoResume:           importMboxNoResume || restartZip,
+				ExportPath:         zipExport,
 				CheckpointInterval: importMboxCheckpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),

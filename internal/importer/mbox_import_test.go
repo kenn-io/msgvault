@@ -277,7 +277,7 @@ func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	runID, err := st.StartSync(summary.SourceID, "import-mbox")
 	require.NoError(t, err)
-	require.NoError(t, saveMboxCheckpoint(st, runID, path, int64(len(data)), 1, &store.Checkpoint{MessagesProcessed: 1}))
+	require.NoError(t, saveMboxCheckpoint(st, runID, path, "", &store.Checkpoint{MessagesProcessed: 1}))
 	require.NoError(t, st.FailSync(runID, "interrupted"))
 
 	opts.NoResume = true
@@ -698,19 +698,6 @@ func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	require.NoError(os.WriteFile(mboxPath, []byte(mboxData.String()), 0600), "write mbox")
 
-	// Capture the offset after the first message: this is the safe resume point
-	// if the second message fails to ingest.
-	f, err := os.Open(mboxPath)
-	require.NoError(err, "open mbox")
-	r := mbox.NewReaderWithMaxMessageBytes(f, defaultMaxMboxMessageBytes)
-	_, err = r.Next()
-	if err != nil {
-		_ = f.Close()
-		require.NoError(err, "read first message")
-	}
-	wantOffset := r.NextFromOffset()
-	_ = f.Close()
-
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
@@ -732,7 +719,7 @@ func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
 		return nil
 	}
 
-	_, err = ImportMbox(ctx, st, mboxPath, MboxImportOptions{
+	_, err := ImportMbox(ctx, st, mboxPath, MboxImportOptions{
 		SourceType:         "mbox",
 		Identifier:         "me@example.com",
 		NoResume:           true,
@@ -750,7 +737,7 @@ func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
 
 	var cp mboxCheckpoint
 	require.NoError(json.Unmarshal([]byte(cursor), &cp), "unmarshal checkpoint")
-	require.Equal(wantOffset, cp.Offset, "checkpoint offset")
+	require.Equal(mboxPath, cp.File, "checkpoint file")
 
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
@@ -797,7 +784,8 @@ func TestImportMbox_InvalidResumeOffsetBeyondEOF_Restarts(t *testing.T) {
 	require.NoError(err, "start sync")
 
 	cp := store.Checkpoint{}
-	require.NoError(saveMboxCheckpoint(st, syncID, absPath, fi.Size()+1, 0, &cp), "save checkpoint")
+	cp.PageToken = fmt.Sprintf(`{"file":%q,"offset":%d,"seq":1}`, absPath, fi.Size()+1)
+	require.NoError(st.UpdateSyncCheckpoint(syncID, &cp), "save checkpoint")
 	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 
 	_, err = ImportMbox(t.Context(), st, absPath, MboxImportOptions{
@@ -851,7 +839,7 @@ func TestImportMbox_ResumesCheckpointAfterWorkerExit(t *testing.T) {
 	runID, err := first.StartSync(src.ID, "import-mbox")
 	require.NoError(err)
 	require.NoError(saveMboxCheckpoint(
-		first, runID, mboxPath, int64(len(mboxData)), 1,
+		first, runID, mboxPath, "",
 		&store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1},
 	))
 	require.NoError(first.Close())
@@ -976,14 +964,6 @@ func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	req.NoError(os.WriteFile(mboxPath, []byte(mboxData), 0600), "write mbox")
 
-	// Expected resume point is the next message separator after the read error.
-	f, err := os.Open(mboxPath)
-	req.NoError(err, "open mbox")
-	r := mbox.NewReaderWithMaxMessageBytes(f, maxBytes)
-	_, _ = r.Next() // first message is expected to exceed max size
-	wantOffset := r.NextFromOffset()
-	_ = f.Close()
-
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
@@ -996,7 +976,7 @@ func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 		next: slog.NewTextHandler(io.Discard, nil), //nolint:sloglint // need an Enabled() handler so the cancel fires
 	})
 
-	_, err = ImportMbox(ctx, st, mboxPath, MboxImportOptions{
+	_, err := ImportMbox(ctx, st, mboxPath, MboxImportOptions{
 		SourceType:         "mbox",
 		Identifier:         "me@example.com",
 		NoResume:           true,
@@ -1015,7 +995,7 @@ func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 
 	var cp mboxCheckpoint
 	req.NoError(json.Unmarshal([]byte(cursor), &cp), "unmarshal checkpoint")
-	req.Equal(wantOffset, cp.Offset, "checkpoint offset")
+	req.Equal(mboxPath, cp.File, "checkpoint file")
 	t.Run("buffered message", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		path := filepath.Join(t.TempDir(), "archive.mbox")
@@ -1036,7 +1016,7 @@ func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&cursor))
 		var cp mboxCheckpoint
 		require.NoError(t, json.Unmarshal([]byte(cursor), &cp))
-		assert.Zero(t, cp.Offset)
+		assert.Equal(t, path, cp.File)
 	})
 }
 

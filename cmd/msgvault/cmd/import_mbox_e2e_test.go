@@ -383,20 +383,10 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		})
 		require.NoError(err, "pre-import")
 
-		// Extract the zip so we can compute a checkpoint offset within the first extracted file.
+		// Extract the zip so the checkpoint names its first member.
 		extracted, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
 		require.NoError(err, "resolveMboxExport")
 		require.Len(extracted, 2, "len(extracted)")
-
-		f, err := os.Open(extracted[0])
-		require.NoError(err, "open extracted")
-		r := mbox.NewReader(f)
-		if _, err := r.Next(); err != nil {
-			_ = f.Close()
-			require.NoError(err, "read first message")
-		}
-		offset := r.NextFromOffset()
-		_ = f.Close()
 
 		src, err := st.GetOrCreateSource("hey", "me@example.com")
 		require.NoError(err, "get/create source")
@@ -407,7 +397,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		if err := os.Symlink(extracted[0], linkPath); err == nil {
 			cpFile = linkPath
 		}
-		b, err := json.Marshal(mboxCheckpoint{File: cpFile, Offset: offset, Seq: 1})
+		b, err := json.Marshal(mboxCheckpoint{File: cpFile})
 		require.NoError(err, "marshal checkpoint")
 		cp := &store.Checkpoint{
 			PageToken:         string(b),
@@ -485,6 +475,48 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		var count int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 		assert.Equal(t, 2, count)
+	})
+	t.Run("replaced zip reimports earlier file", func(t *testing.T) {
+		markDaemonCLISubprocessForTest(t)
+		t.Cleanup(saveImportMboxState(t))
+		prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+		t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+		tmp := t.TempDir()
+		zipPath := filepath.Join(tmp, "export.zip")
+		one := "From alice@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <one@example.com>\nSubject: One\n\nOne\n"
+		two := "From bob@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <two@example.com>\nSubject: Two\n\nTwo\n"
+		added := "From carol@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <new@example.com>\nSubject: New\n\nNew\n"
+		writeZipFile(t, zipPath, map[string]string{"a.mbox": one, "b.mbox": two})
+		files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+		require.NoError(t, err)
+		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+		opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", ExportPath: zipPath}
+		_, err = importer.ImportMbox(t.Context(), st, files[0], opts)
+		require.NoError(t, err)
+		opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			return errors.New("ingest failed")
+		}
+		_, err = importer.ImportMbox(t.Context(), st, files[1], opts)
+		require.NoError(t, err)
+		require.NoError(t, st.Close())
+		otherZip := filepath.Join(tmp, "other.zip")
+		writeZipFile(t, otherZip, map[string]string{"a.mbox": one, "b.mbox": two})
+		rootCmd.SetOut(io.Discard)
+		rootCmd.SetErr(io.Discard)
+		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", otherZip, "--source-type", "mbox", "--no-attachments"})
+		err = rootCmd.ExecuteContext(t.Context())
+		require.ErrorContains(t, err, "active mbox import is for a different file")
+		writeZipFile(t, zipPath, map[string]string{"a.mbox": added + one, "b.mbox": two})
+		rootCmd.SetOut(io.Discard)
+		rootCmd.SetErr(io.Discard)
+		rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", zipPath, "--source-type", "mbox", "--no-attachments"})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = st.Close() })
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = 'New'`).Scan(&count))
+		assert.Equal(t, 1, count)
 	})
 	t.Run("completed run reimports earlier file", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
