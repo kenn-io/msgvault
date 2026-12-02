@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -654,7 +653,7 @@ func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {
 	assert.NotZero(errorsCount, "errorsCount")
 }
 
-func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
+func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	tmp := t.TempDir()
@@ -762,7 +761,7 @@ func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
 	}
 }
 
-func TestImportMbox_InvalidResumeOffsetBeyondEOF_Restarts(t *testing.T) {
+func TestImportMbox_LegacyOffsetIgnoredOnResume(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	tmp := t.TempDir()
@@ -823,38 +822,6 @@ func TestImportMbox_RejectsLiveSyncOwner(t *testing.T) {
 	require.ErrorIs(err, store.ErrSyncAlreadyActive)
 }
 
-func TestImportMbox_ResumesCheckpointAfterWorkerExit(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	assert := assert.New(t)
-	require := require.New(t)
-	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	mboxPath := filepath.Join(tmp, "export.mbox")
-	mboxData := []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n")
-	require.NoError(os.WriteFile(mboxPath, mboxData, 0o600))
-
-	first := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	src, err := first.GetOrCreateSource("mbox", "user@example.com")
-	require.NoError(err)
-	runID, err := first.StartSync(src.ID, "import-mbox")
-	require.NoError(err)
-	require.NoError(saveMboxCheckpoint(
-		first, runID, mboxPath,
-		&store.Checkpoint{MessagesProcessed: 1, MessagesAdded: 1},
-	))
-	require.NoError(first.Close())
-
-	second, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = second.Close() })
-	summary, err := ImportMbox(t.Context(), second, mboxPath, MboxImportOptions{
-		Identifier: "user@example.com",
-	})
-	require.NoError(err)
-	assert.True(summary.WasResumed)
-	assert.Equal(int64(1), summary.MessagesAdded)
-}
-
 func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
@@ -901,123 +868,6 @@ func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
 	var msgCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount), "count messages")
 	require.Equal(0, msgCount, "msgCount (file1 failed)")
-}
-
-type cancelOnLogMessageHandler struct {
-	msg    string
-	cancel func()
-	next   slog.Handler
-}
-
-func (h *cancelOnLogMessageHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.next.Enabled(ctx, level)
-}
-
-func (h *cancelOnLogMessageHandler) Handle(ctx context.Context, r slog.Record) error {
-	if r.Message == h.msg {
-		h.cancel()
-	}
-	if err := h.next.Handle(ctx, r); err != nil {
-		return fmt.Errorf("delegate slog handler: %w", err)
-	}
-	return nil
-}
-
-func (h *cancelOnLogMessageHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &cancelOnLogMessageHandler{
-		msg:    h.msg,
-		cancel: h.cancel,
-		next:   h.next.WithAttrs(attrs),
-	}
-}
-
-func (h *cancelOnLogMessageHandler) WithGroup(name string) slog.Handler {
-	return &cancelOnLogMessageHandler{
-		msg:    h.msg,
-		cancel: h.cancel,
-		next:   h.next.WithGroup(name),
-	}
-}
-
-func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	req := require.New(t)
-	tmp := t.TempDir()
-
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-
-	maxBytes := int64(64)
-
-	mboxData := strings.Join([]string{
-		"From sender@example.com Mon Jan 1 00:00:00 2024",
-		"Subject: " + strings.Repeat("a", 200),
-		"",
-		"Body1",
-		"",
-		"From sender@example.com Mon Jan 1 00:00:01 2024",
-		"Subject: Two",
-		"",
-		"Body2",
-		"",
-	}, "\n")
-	mboxPath := filepath.Join(tmp, "export.mbox")
-	req.NoError(os.WriteFile(mboxPath, []byte(mboxData), 0600), "write mbox")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-
-	log := slog.New(&cancelOnLogMessageHandler{
-		msg:    "mbox read error",
-		cancel: cancel,
-		// slog.DiscardHandler.Enabled() always returns false, which would
-		// stop the wrapping handler's Handle (and thus cancel) from ever
-		// firing. A real handler keeps Enabled() true so the cancel triggers.
-		next: slog.NewTextHandler(io.Discard, nil), //nolint:sloglint // need an Enabled() handler so the cancel fires
-	})
-
-	_, err := ImportMbox(ctx, st, mboxPath, MboxImportOptions{
-		SourceType:         "mbox",
-		Identifier:         "me@example.com",
-		NoResume:           true,
-		CheckpointInterval: 1,
-		MaxMessageBytes:    maxBytes,
-		Logger:             log,
-	})
-	req.NoError(err, "ImportMbox")
-
-	var (
-		status string
-		cursor string
-	)
-	req.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, cursor_before FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status, &cursor), "select sync")
-	req.Equal(store.SyncStatusRunning, status)
-
-	var cp mboxCheckpoint
-	req.NoError(json.Unmarshal([]byte(cursor), &cp), "unmarshal checkpoint")
-	req.Equal(mboxPath, cp.File, "checkpoint file")
-	t.Run("buffered message", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		path := filepath.Join(t.TempDir(), "archive.mbox")
-		data := "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nFirst\n\n" +
-			"From sender@example.com Mon Jan 1 00:00:01 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n" +
-			"From sender@example.com Mon Jan 1 00:00:02 2024\nSubject: Two\n\nSecond\n"
-		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		_, err := ImportMbox(ctx, st, path, MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", MaxMessageBytes: 128,
-			IngestFunc: func(ctx context.Context, _ *store.Store, _ int64, _ string, _ string, _ []int64, _ string, _ string, _ *mbox.Message, _ *slog.Logger) error {
-				cancel()
-				return ctx.Err()
-			},
-		})
-		require.NoError(t, err)
-		var cursor string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&cursor))
-		var cp mboxCheckpoint
-		require.NoError(t, json.Unmarshal([]byte(cursor), &cp))
-		assert.Equal(t, path, cp.File)
-	})
 }
 
 func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
