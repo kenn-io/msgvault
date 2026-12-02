@@ -1392,6 +1392,9 @@ func (s *Syncer) runWithSyncExecution(
 	}
 	s.setAsideSummary = make(map[string]string)
 	summary, err = run(execution)
+	if summary == nil && len(s.setAsideSummary) > 0 {
+		summary = &gmail.SyncSummary{}
+	}
 	if summary != nil {
 		summary.SetAside = s.setAsideSummary
 	}

@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -178,6 +179,25 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "fetch_error", items[0].ErrorKind)
+}
+
+func TestSetAsideReportedWhenHistoryFails(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.SetHistory(1001, historyAdded("refused"))
+	for range 4 {
+		runIncrementalSync(t, env)
+		env.SetHistory(1001)
+	}
+	env.SetHistory(1002)
+	env.Mock.HistoryError = errors.New("history unavailable")
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	summary, err := env.Syncer.Incremental(t.Context(), source)
+	require.Error(t, err)
+	require.NotNil(t, summary)
+	assert.Contains(t, summary.SetAside, "refused")
 }
 
 func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {
