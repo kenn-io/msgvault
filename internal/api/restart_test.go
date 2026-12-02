@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -111,21 +112,24 @@ func (c expiredOnCancelContext) Err() error {
 }
 
 func TestShutdownWaitsForImportsPastHTTPDeadline(t *testing.T) {
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
-	release := make(chan struct{})
-	srv.importWG.Go(func() { <-release })
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	done := make(chan error, 1)
-	go func() { done <- srv.ShutdownWithDrain(ctx, t.Context()) }()
-	select {
-	case err := <-done:
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Logger: testLogger()})
+		release := make(chan struct{})
+		srv.importWG.Go(func() { <-release })
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		done := make(chan error, 1)
+		go func() { done <- srv.ShutdownWithDrain(ctx, t.Context()) }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			close(release)
+			require.FailNow(t, "shutdown returned before import finished", "%v", err)
+		default:
+		}
 		close(release)
-		require.FailNow(t, "shutdown returned before import finished", "%v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(release)
-	require.NoError(t, <-done)
+		require.NoError(t, <-done)
+	})
 }
 
 func TestShutdownReportsImportDrainDeadline(t *testing.T) {
