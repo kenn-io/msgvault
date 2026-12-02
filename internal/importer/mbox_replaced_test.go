@@ -27,7 +27,7 @@ func TestImportMbox_ResumeRereadsReplacedFile(t *testing.T) {
 	}{
 		{name: "replaced message", offset: len(a)},
 		{name: "beyond EOF", offset: len(c+b) + 1},
-		{name: "legacy zip checkpoint", offset: len(a), zip: true},
+		{name: "moved legacy zip", offset: len(a), zip: true, moved: true},
 		{name: "replaced zip", offset: len(a), zip: true, recordedExport: true},
 		{name: "moved zip", offset: len(a), zip: true, recordedExport: true, moved: true},
 	} {
@@ -79,6 +79,49 @@ func TestImportMbox_ResumeRereadsReplacedFile(t *testing.T) {
 			require.Equal(t, 1, count)
 		})
 	}
+}
+
+func TestImportMbox_LegacyCheckpointRejectsDifferentZip(t *testing.T) {
+	dir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
+	first := filepath.Join(dir, "imports", "mbox", "first", "mail.mbox")
+	second := filepath.Join(dir, "imports", "mbox", "second", "mail.mbox")
+	for _, path := range []string{first, second} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	}
+	src, err := st.GetOrCreateSource("mbox", "owner@example.com")
+	require.NoError(t, err)
+	id, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":1}`, first)}))
+	require.NoError(t, st.FailSync(id, "interrupted"))
+	_, err = ImportMbox(t.Context(), st, second, MboxImportOptions{Identifier: "owner@example.com", Export: filepath.Join(dir, "second.zip")})
+	require.ErrorContains(t, err, "different file")
+	active, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.Equal(t, id, active.ID)
+}
+
+func TestImportMbox_ResumeRenamedFile(t *testing.T) {
+	dir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
+	old := filepath.Join(dir, "old.mbox")
+	current := filepath.Join(dir, "renamed.mbox")
+	require.NoError(t, os.WriteFile(old, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	src, err := st.GetOrCreateSource("mbox", "owner@example.com")
+	require.NoError(t, err)
+	id, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, saveMboxCheckpoint(st, id, old, old, &store.Checkpoint{}))
+	require.NoError(t, st.FailSync(id, "interrupted"))
+	require.NoError(t, os.Rename(old, current))
+	summary, err := ImportMbox(t.Context(), st, current, MboxImportOptions{Identifier: "owner@example.com"})
+	require.NoError(t, err)
+	require.True(t, summary.WasResumed)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	require.Equal(t, 1, count)
 }
 
 func TestImportMbox_DifferentExportKeepsInterruptedRun(t *testing.T) {
