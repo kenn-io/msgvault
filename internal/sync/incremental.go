@@ -99,12 +99,6 @@ func (s *Syncer) incrementalWithRecovery(
 	summary.SyncRunID = syncID
 
 	s.setAcquisitionReplay(syncID, pendingReplayIDs)
-	for id, message := range s.setAsideIDs {
-		if err := s.writeSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindSetAside, errors.New(message)); err != nil {
-			s.failStoppedSync(syncID, err)
-			return nil, fmt.Errorf("retain set-aside message: %w", err)
-		}
-	}
 	pendingReplayIDs = slices.DeleteFunc(pendingReplayIDs, func(id string) bool {
 		_, setAside := s.setAsideIDs[id]
 		return setAside

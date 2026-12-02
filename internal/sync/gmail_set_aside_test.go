@@ -168,3 +168,56 @@ func TestBatchFetchErrorsDoNotSetAside(t *testing.T) {
 		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
 	}
 }
+
+func TestGmailQuotaRecoveryKeepsRetrying(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.AddMessage("message", testMIME(), []string{"INBOX"})
+	env.Mock.AddMessage("other", testMIME(), []string{"INBOX"})
+	for _, id := range []string{"message", "other"} {
+		env.Mock.GetMessageError[id] = fmt.Errorf("%w: %s", &gmail.StatusError{StatusCode: 403}, `{"error":{"errors":[{"reason":"dailyLimitExceeded"}]}}`)
+	}
+	env.SetHistory(1001, historyAdded("message"), historyAdded("other"))
+	for range 6 {
+		assert.Equal(t, int64(2), runIncrementalSync(t, env).Errors)
+		env.SetHistory(1001)
+	}
+	delete(env.Mock.GetMessageError, "message")
+	delete(env.Mock.GetMessageError, "other")
+	summary := runIncrementalSync(t, env)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	assert.Len(t, env.Mock.GetMessageCalls, 14)
+}
+
+func TestGmailRefusalReasonIgnoresJSONEncoding(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.SetHistory(1001, historyAdded("message"), historyAdded("other"))
+	for i := range 8 {
+		body := `{"error":{"errors":[{"reason":"forbidden","domain":"global"}]}}`
+		if i%2 == 0 {
+			body = `{ "error": { "errors": [{ "domain": "global", "reason": "forbidden" }] } }`
+		}
+		env.Mock.GetMessageError["message"] = fmt.Errorf("%w: %s", &gmail.StatusError{StatusCode: 403}, body)
+		env.Mock.GetMessageError["other"] = fmt.Errorf("%w: %s", &gmail.StatusError{StatusCode: 403}, body)
+		runIncrementalSync(t, env)
+		env.SetHistory(1001)
+	}
+	assert.Len(t, env.Mock.GetMessageCalls, 10)
+}
+
+func TestSetAsideDoesNotAppearInLaterRunErrors(t *testing.T) {
+	env := newTestEnv(t)
+	seedSetAside(t, env, "refused")
+	summary := runIncrementalSync(t, env)
+	assert.Zero(t, summary.Errors)
+	items, err := env.Store.ListSyncRunItems(summary.SyncRunID, "error", 10)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	unresolved, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(t, err)
+	require.Len(t, unresolved, 1)
+	assert.Equal(t, "set_aside", unresolved[0].ErrorKind)
+}
