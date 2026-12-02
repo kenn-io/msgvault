@@ -149,3 +149,40 @@ func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&n))
 	assert.Equal(t, 1, n)
 }
+
+func TestImportDYI_SameMillisecondDropKeepsReaction(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	first := jsonMessage(0, "Alice", "first", `,"reactions":[{"reaction":"like","actor":"Bob"}]`)
+	second := jsonMessage(0, "Alice", "second", `,"reactions":[{"reaction":"love","actor":"Bob"}]`)
+	writeJSON(t, root, "alice_T", first, second)
+	importFixture(t, st, root)
+	before := messageDetails(t, st)
+	writeJSON(t, root, "alice_T", second)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, before, messageDetails(t, st))
+}
+
+func TestImportDYI_AmbiguousSameMillisecondDrop(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	writeJSON(t, root, "alice_T", jsonMessage(0, "Alice", "first", ""), jsonMessage(0, "Alice", "second", ""), jsonMessage(0, "Alice", "third", ""))
+	importFixture(t, st, root)
+	before := messageDetails(t, st)
+	writeJSON(t, root, "alice_T", jsonMessage(0, "Alice", "second", ""), jsonMessage(0, "Alice", "third", ""))
+	assert.True(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, before, messageDetails(t, st))
+}
+
+func TestImportDYI_InterruptedHTMLMessageRetry(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="x.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
+	importFixture(t, st, root)
+	before := messageDetails(t, st)
+	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_recipients WHERE recipient_type = 'from'`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
+	require.NoError(t, err)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, before, messageDetails(t, st))
+}
