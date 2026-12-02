@@ -41,7 +41,7 @@ func TestMailSignInPreservesReferencedClient(t *testing.T) {
 			_, err = config.EditConfigFilePrivate(path, snapshot.ETag, edits)
 			require.NoError(t, err)
 			secret := `{"installed":{"client_id":"client","client_secret":"secret","redirect_uris":["http://localhost"]}}`
-			_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
+			err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
 			require.ErrorIs(t, err, config.ErrConfigConflict)
 			contents, err := os.ReadFile(clientPath)
 			if tc.referenced {
@@ -312,7 +312,7 @@ func TestMailSignInRejectsSavedGmailAlias(t *testing.T) {
 	require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 	assert.Contains(t, resp.Body.String(), "r.eader@gmail.com")
 	_, err = tokens.Read(t.Context(), "reader@gmail.com")
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	got, err := tokens.Read(t.Context(), "r.eader@gmail.com")
 	require.NoError(t, err)
 	assert.Equal(t, old, got)

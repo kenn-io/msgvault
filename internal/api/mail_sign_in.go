@@ -145,9 +145,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	saveClient := func() error {
 		s.cfgMu.Lock()
 		defer s.cfgMu.Unlock()
-		var saveErr error
-		_, saveErr = s.saveMailClient(req, cfg, snapshot.ETag)
-		return saveErr
+		return s.saveMailClient(req, cfg, snapshot.ETag)
 	}
 	if req.Provider == sourceTypeGmail {
 		if req.ClientJSON != "" {
@@ -201,26 +199,26 @@ func (s *Server) checkGmailAccount(email string) error {
 	return nil
 }
 
-func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag string) (published config.ConfigFile, err error) {
+func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag string) (err error) {
 	var edits []config.Edit
 	if req.Provider == sourceTypeGmail && req.ClientJSON != "" {
 		path := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
 		if err := os.MkdirAll(cfg.TokensDir(), 0700); err != nil {
-			return published, err
+			return err
 		}
 		var file *os.File
 		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return published, err
+			return err
 		}
 		if _, err = file.WriteString(req.ClientJSON); err != nil {
 			_ = file.Close()
 			_ = os.Remove(path)
-			return published, err
+			return err
 		}
 		if err = file.Close(); err != nil {
 			_ = os.Remove(path)
-			return published, err
+			return err
 		}
 		defer func() {
 			if err != nil {
@@ -237,6 +235,6 @@ func (s *Server) saveMailClient(req mailSignInRequest, cfg *config.Config, etag 
 	} else if req.Provider == "microsoft" && req.ClientID != "" {
 		edits = []config.Edit{{Key: "microsoft.client_id", Value: req.ClientID}}
 	}
-	published, err = config.EditConfigFilePrivate(cfg.ConfigFilePath(), etag, edits)
-	return published, err
+	_, err = config.EditConfigFilePrivate(cfg.ConfigFilePath(), etag, edits)
+	return err
 }
