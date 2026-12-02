@@ -265,7 +265,7 @@ func (c *Client) requestWithRetryBudget(ctx context.Context, op Operation, metho
 			// Throttle the rate limiter to back off
 			c.rateLimiter.Throttle(pause)
 			if remoteMutation {
-				return nil, newStatusError(resp.StatusCode, respBody)
+				return nil, NewStatusError(resp.StatusCode, respBody)
 			}
 			return nil, &ThrottledError{Summary: "rate limited (429)", Detail: detail}
 
@@ -280,29 +280,29 @@ func (c *Client) requestWithRetryBudget(ctx context.Context, op Operation, metho
 				// Throttle the rate limiter - quota errors need longer backoff
 				c.rateLimiter.Throttle(pause)
 				if remoteMutation {
-					return nil, newStatusError(resp.StatusCode, respBody)
+					return nil, NewStatusError(resp.StatusCode, respBody)
 				}
 				return nil, &ThrottledError{Summary: "quota exceeded (403)", Detail: detail}
 			}
 			// Actual permission error - don't retry
-			return nil, newStatusError(resp.StatusCode, respBody)
+			return nil, NewStatusError(resp.StatusCode, respBody)
 
 		case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout: // Server errors
 			if remoteMutation {
-				return nil, fmt.Errorf("%w: %w", errWriteOutcomeUnknown, newStatusError(resp.StatusCode, respBody))
+				return nil, fmt.Errorf("%w: %w", errWriteOutcomeUnknown, NewStatusError(resp.StatusCode, respBody))
 			}
 			lastErr = fmt.Errorf("server error (%d)", resp.StatusCode)
 			continue
 
 		case http.StatusUnauthorized: // Unauthorized - token might be expired
 			// oauth2.Client should auto-refresh, but if it fails, don't retry
-			return nil, newStatusError(resp.StatusCode, respBody)
+			return nil, NewStatusError(resp.StatusCode, respBody)
 
 		case http.StatusNotFound: // Not found
 			return nil, &NotFoundError{Path: path}
 
 		default: // Other client errors - don't retry
-			return nil, newStatusError(resp.StatusCode, respBody)
+			return nil, NewStatusError(resp.StatusCode, respBody)
 		}
 	}
 
@@ -333,11 +333,8 @@ func (e *ThrottledError) Error() string {
 	return e.Summary + ": " + e.Detail
 }
 
-// gmailErrorDetail extracts the reason from a Gmail API error response so a
-// quota refusal says why Google refused the call. It reads the standard
-// {"error":{"message","errors":[{"reason"}]}} shape and reports a Retry-After
-// header; an unfamiliar body contributes nothing.
-func gmailErrorDetail(header http.Header, body []byte) string {
+// gmailErrorParts reads the reason and message from a Gmail error response.
+func gmailErrorParts(body []byte) (string, string) {
 	var parsed struct {
 		Error struct {
 			Message string `json:"message"`
@@ -346,14 +343,24 @@ func gmailErrorDetail(header http.Header, body []byte) string {
 			} `json:"errors"`
 		} `json:"error"`
 	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return "", ""
+	}
+	if len(parsed.Error.Errors) > 0 {
+		return parsed.Error.Errors[0].Reason, parsed.Error.Message
+	}
+	return "", parsed.Error.Message
+}
+
+// gmailErrorDetail includes the Retry-After header in a quota failure's detail.
+func gmailErrorDetail(header http.Header, body []byte) string {
+	reason, message := gmailErrorParts(body)
 	var parts []string
-	if err := json.Unmarshal(body, &parsed); err == nil {
-		if len(parsed.Error.Errors) > 0 && parsed.Error.Errors[0].Reason != "" {
-			parts = append(parts, parsed.Error.Errors[0].Reason)
-		}
-		if parsed.Error.Message != "" {
-			parts = append(parts, parsed.Error.Message)
-		}
+	if reason != "" {
+		parts = append(parts, reason)
+	}
+	if message != "" {
+		parts = append(parts, message)
 	}
 	if retryAfter := header.Get("Retry-After"); retryAfter != "" {
 		parts = append(parts, "Retry-After "+retryAfter)
@@ -361,7 +368,8 @@ func gmailErrorDetail(header http.Header, body []byte) string {
 	return strings.Join(parts, "; ")
 }
 
-func newStatusError(statusCode int, body []byte) *StatusError {
+// NewStatusError creates a typed error from a Gmail HTTP response.
+func NewStatusError(statusCode int, body []byte) *StatusError {
 	var msg string
 	switch statusCode {
 	case http.StatusUnauthorized:
@@ -373,7 +381,8 @@ func newStatusError(statusCode int, body []byte) *StatusError {
 	default:
 		msg = fmt.Sprintf("request failed (%d): %s", statusCode, string(body))
 	}
-	return &StatusError{StatusCode: statusCode, msg: msg}
+	reason, _ := gmailErrorParts(body)
+	return &StatusError{StatusCode: statusCode, msg: msg, reason: reason}
 }
 
 // calculateBackoff returns the backoff duration for a retry attempt.
@@ -653,9 +662,7 @@ func IsRefusal(err error) bool {
 	if status.StatusCode == http.StatusBadRequest || status.StatusCode == http.StatusGone {
 		return true
 	}
-	message := err.Error()
-	start := strings.IndexByte(message, '{')
-	return status.StatusCode == http.StatusForbidden && start >= 0 && strings.SplitN(gmailErrorDetail(nil, []byte(message[start:])), ";", 2)[0] == "forbidden"
+	return status.StatusCode == http.StatusForbidden && status.reason == "forbidden"
 }
 
 // IsInsufficientScopeError reports the provider messages Gmail uses when an
