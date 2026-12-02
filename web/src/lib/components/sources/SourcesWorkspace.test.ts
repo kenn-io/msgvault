@@ -159,7 +159,7 @@ describe('SourcesWorkspace', () => {
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
     expect(screen.getByText('Archive')).toBeDefined();
-    expect(screen.getByRole('columnheader', { name: 'Last sync' })).toBeDefined();
+    expect(screen.getByRole('columnheader', { name: 'Last completed sync' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sync now Archive' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
