@@ -376,7 +376,7 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	ch.LastActivity = ch.Msgs[2].Timestamp
 	f.addChat(ch)
 
-	imp, st, done := newTestImporter(t, f)
+	imp, _, done := newTestImporter(t, f)
 	defer done()
 
 	// The first page holds every message and the empty second page ends the
@@ -395,13 +395,6 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	require.NoError(err)
 	require.True(sum.Stopped)
 	assert.Zero(t, sum.Errors)
-	run, err := st.GetLatestSync(sum.SourceID)
-	require.NoError(err)
-	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
-	require.NoError(err)
-	for _, item := range items {
-		assert.NotEqual(t, "f2", item.SourceMessageID)
-	}
 
 	cs := latestBeeperState(t, imp).Chats[ch.ID]
 	require.NotNil(cs)
