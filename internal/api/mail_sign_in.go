@@ -187,7 +187,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) microsoftMailSignInApp(cfg *config.Config, req *mailSignInRequest) (config.MicrosoftConfig, string, error) {
 	st, ok := s.store.(interface {
-		ListSources(string) ([]*store.Source, error)
+		ListSources(sourceType string) ([]*store.Source, error)
 	})
 	if !ok {
 		return config.MicrosoftConfig{}, "", errors.New("mail sign-in is unavailable")

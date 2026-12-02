@@ -26,6 +26,7 @@ import (
 
 type microsoftMailSignInStore struct {
 	*mockStore
+
 	sources []*store.Source
 }
 
@@ -59,7 +60,7 @@ func TestMicrosoftMailSignInUsesSavedApp(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
-			defer resp.Body.Close()
+			defer func() { assert.NoError(t, resp.Body.Close()) }()
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			var event mailSignInEvent
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
