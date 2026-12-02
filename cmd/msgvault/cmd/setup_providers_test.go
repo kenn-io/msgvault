@@ -162,7 +162,7 @@ func TestSetupProvidersRejectsUnusableVisualManifest(t *testing.T) {
 func TestSetupProvidersPreservesInvalidDisabledVisualSettings(t *testing.T) {
 	for _, test := range []struct{ name, settings, reason string }{
 		{"provider", `provider = "custom"`, "vector.multimodal.provider"},
-		{"endpoint", `endpoint = "https://custom.example.com/v1"`, "vector.multimodal.endpoint"},
+		{"endpoint", `endpoint = "https://sample-user:sample-password@custom.example.com/v1?key=sample-secret#sample-fragment"`, "vector.multimodal.endpoint"},
 		{"media", "include_images = false\ninclude_video = false\ninclude_animated_gifs = false", "at least one document media type"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -186,31 +186,10 @@ func TestSetupProvidersPreservesInvalidDisabledVisualSettings(t *testing.T) {
 				}
 			}
 			assert.Contains(findLane(t, result.Report, laneVisualSearch).Reason, test.reason)
+			for _, secret := range []string{"sample-user", "sample-password", "sample-secret", "sample-fragment"} {
+				assert.NotContains(output, secret)
+			}
 		})
-	}
-}
-
-func TestSetupProvidersDryRunRedactsInvalidVisualEndpoint(t *testing.T) {
-	fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+`
-[vector.multimodal]
-enabled = false
-provider = "voyage"
-endpoint = "https://sample-user:sample-password@visual.example/v1?key=sample-secret#sample-fragment"
-`)
-	output, err := fixture.run(t, "providers", "--dry-run", "--json")
-	require.NoError(t, err, output)
-	var result setupProvidersOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &result))
-	found := false
-	for _, lane := range result.Plan {
-		if lane.Lane == laneVisualSearch {
-			found = true
-			assert.Contains(t, lane.Reason, "vector.multimodal.endpoint")
-		}
-	}
-	require.True(t, found)
-	for _, secret := range []string{"sample-user", "sample-password", "sample-secret", "sample-fragment"} {
-		assert.NotContains(t, output, secret)
 	}
 }
 
