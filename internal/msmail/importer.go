@@ -36,6 +36,9 @@ const categoryDeltaPrefix = "categories-v1:"
 // retryPrefix marks a saved-state key that names a message to download again.
 const retryPrefix = "retry:"
 
+const refusedPrefix = "refused:"
+const refusalLimit = 3
+
 // fetchWorkers is the number of parallel $value downloads. Microsoft documents
 // four concurrent requests per mailbox as the limit.
 const fetchWorkers = 4
@@ -69,6 +72,20 @@ type Summary struct {
 	Deleted  int
 	Errors   int
 	Duration time.Duration
+	SetAside []SetAside
+}
+
+// SetAside identifies a message Graph repeatedly refused to download.
+type SetAside struct {
+	ID       string
+	Received time.Time
+	Reason   string
+}
+
+type refusal struct {
+	Tries    int       `json:"tries"`
+	Received time.Time `json:"received"`
+	Reason   string    `json:"reason"`
 }
 
 // Import syncs every folder of the mailbox. A folder with no saved cursor is
@@ -126,7 +143,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		return sum, err
 	}
 	for id := range cursors {
-		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) {
+		if _, listed := s.labels[id]; listed || strings.HasPrefix(id, retryPrefix) || strings.HasPrefix(id, refusedPrefix) {
 			continue
 		}
 		if err = s.retireFolder(ctx, id); err != nil {
@@ -218,6 +235,23 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 				break
 			}
 		}
+	}
+
+	for key, value := range cursors {
+		id, ok := strings.CutPrefix(key, refusedPrefix)
+		if !ok {
+			continue
+		}
+		var r refusal
+		if json.Unmarshal([]byte(value), &r) != nil || r.Tries < refusalLimit {
+			continue
+		}
+		item := SetAside{ID: id, Received: r.Received, Reason: r.Reason}
+		message := fmt.Sprintf("Message %s (received %s) set aside after %d failed attempts: %s", id, r.Received.Format(time.RFC3339), refusalLimit, r.Reason)
+		if err = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_refused", ErrorMessage: message}); err != nil {
+			return sum, err
+		}
+		sum.SetAside = append(sum.SetAside, item)
 	}
 
 	if err = st.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
@@ -461,7 +495,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 				}
 				s.sum.Deleted++
 			}
-			delete(s.cursors, key)
+			s.clearRetry(id)
 			continue
 		}
 		if err != nil {
@@ -565,11 +599,29 @@ type fetched struct {
 	err error
 }
 
+func (s *syncer) clearRetry(id string) {
+	delete(s.cursors, retryPrefix+id)
+	delete(s.cursors, refusedPrefix+id)
+}
+
+func (s *syncer) refusal(id string) refusal {
+	var r refusal
+	_ = json.Unmarshal([]byte(s.cursors[refusedPrefix+id]), &r)
+	return r
+}
+
 // download fetches messages with fetchWorkers parallel requests and stores
 // them one at a time. A message that disappears before its download is
 // skipped. Other download failures are saved for retry while the page advances.
 func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMessage) error {
 	folderLabel := s.labels[folderID]
+	filtered := make([]DeltaMessage, 0, len(msgs))
+	for _, m := range msgs {
+		if s.refusal(m.ID).Tries < refusalLimit {
+			filtered = append(filtered, m)
+		}
+	}
+	msgs = filtered
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -621,7 +673,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		if errors.Is(r.err, msgraph.ErrNotFound) {
-			delete(s.cursors, retryPrefix+r.msg.ID)
+			s.clearRetry(r.msg.ID)
 			if r.msg.archiveID != 0 {
 				vanished[r.msg.ID] = r.msg.archiveID
 			}
@@ -631,6 +683,23 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.log.Warn("message download failed, retrying on the next sync", "id", r.msg.ID, "error", r.err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+			var status *msgraph.StatusError
+			if errors.As(r.err, &status) && status.StatusCode >= 400 && status.StatusCode < 500 {
+				refused := s.refusal(r.msg.ID)
+				refused.Tries++
+				refused.Received = r.msg.ReceivedDateTime
+				refused.Reason = fmt.Sprintf("Graph %d %s: %s", status.StatusCode, status.Code, status.Message)
+				data, marshalErr := json.Marshal(refused)
+				if marshalErr != nil {
+					storeErr = marshalErr
+					cancel()
+					continue
+				}
+				s.cursors[refusedPrefix+r.msg.ID] = string(data)
+				if refused.Tries >= refusalLimit {
+					delete(s.cursors, retryPrefix+r.msg.ID)
+				}
+			}
 			continue
 		}
 		sum := sha256.Sum256(r.raw)
@@ -651,7 +720,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			cancel()
 			continue
 		}
-		delete(s.cursors, retryPrefix+r.msg.ID)
+		s.clearRetry(r.msg.ID)
 		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {
 			// A later walk skips stored messages, so incomplete processing needs a retry.
 			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)

@@ -72,6 +72,12 @@ func writeMSMailSyncSummary(out io.Writer, email string, sum *msmail.Summary) {
 	_, _ = fmt.Fprintf(out, "  Updated:         %d\n", sum.Updated)
 	_, _ = fmt.Fprintf(out, "  Moved:           %d\n", sum.Moved)
 	_, _ = fmt.Fprintf(out, "  Deleted:         %d\n", sum.Deleted)
+	if len(sum.SetAside) > 0 {
+		_, _ = fmt.Fprintf(out, "  Set aside:       %d\n", len(sum.SetAside))
+		for _, item := range sum.SetAside {
+			_, _ = fmt.Fprintf(out, "    %s (received %s): %s\n", item.ID, item.Received.Format(time.RFC3339), item.Reason)
+		}
+	}
 	if sum.Errors > 0 {
 		_, _ = fmt.Fprintf(out, "  Errors:          %d\n", sum.Errors)
 	}

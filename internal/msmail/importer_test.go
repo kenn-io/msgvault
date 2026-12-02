@@ -56,6 +56,7 @@ type fakeGraph struct {
 	stopInDelta    bool   // stopAt applies to incremental pages instead of a walk
 	changeOnWalk   string // change this message's MIME when the next walk starts
 
+	valueCalls    map[string]int
 	mimeCalls     atomic.Int32
 	walkStarts    atomic.Int32 // delta requests with no token and no nextLink
 	expiredStatus int
@@ -66,7 +67,7 @@ type change struct{ id, from string }
 
 func newFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
-	f := &fakeGraph{t: t, folder: map[string]string{}, expired: map[string]bool{}, gone: map[string]bool{}, version: map[string]int{}, withAttachment: map[string]bool{}, shifted: map[string]bool{}, attachmentBody: map[string]string{}, broken: map[string]bool{}, goneOnValue: map[string]bool{}, badValue: map[string]bool{}, pageSize: 2, stopStatus: http.StatusBadRequest}
+	f := &fakeGraph{t: t, folder: map[string]string{}, expired: map[string]bool{}, gone: map[string]bool{}, version: map[string]int{}, withAttachment: map[string]bool{}, shifted: map[string]bool{}, attachmentBody: map[string]string{}, broken: map[string]bool{}, goneOnValue: map[string]bool{}, badValue: map[string]bool{}, valueCalls: map[string]int{}, pageSize: 2, stopStatus: http.StatusBadRequest}
 	f.folders = []string{"inbox", "archive"}
 	f.expiredStatus = http.StatusGone
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -158,8 +159,9 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := strings.Split(p, "/")[3]
+		f.valueCalls[id]++
 		if f.badValue[id] {
-			http.Error(w, "bad", http.StatusBadRequest)
+			http.Error(w, `{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`, http.StatusBadRequest)
 			return
 		}
 		if f.goneOnValue[id] {
@@ -1033,4 +1035,42 @@ func TestImportRetryDeletionErrorKeepsMarker(t *testing.T) {
 	var cursors map[string]string
 	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
 	assert.Equal(t, "inbox", cursors["retry:m1"])
+}
+
+func TestImportRefusedMessageIsSetAside(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	f.put("good-inbox", "inbox")
+	f.put("good-archive", "archive")
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("good-%d", i)
+		f.put(id, "archive")
+		if i == 4 {
+			f.expired["inbox"] = true
+		}
+		sum, err := f.sync(t, st)
+		require.NoError(t, err)
+		assert.Equal(t, "Archive", state(t, st)[id])
+		assert.Equal(t, "Inbox", state(t, st)["good-inbox"])
+		assert.Equal(t, "Archive", state(t, st)["good-archive"])
+		run, err := st.GetLastSuccessfulSyncContext(t.Context(), sum.SourceID)
+		require.NoError(t, err)
+		items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+		require.NoError(t, err)
+		if i < 3 {
+			assert.Empty(t, items)
+			continue
+		}
+		require.Len(t, items, 1)
+		assert.Equal(t, "bad", items[0].SourceMessageID)
+		assert.Contains(t, items[0].ErrorMessage, "2024-01-01T10:00:00Z")
+		assert.Contains(t, items[0].ErrorMessage, "Graph 400 ErrorInvalidMessage: Cannot download message")
+		require.Len(t, sum.SetAside, 1)
+		if i > 3 {
+			assert.Zero(t, sum.Errors)
+		}
+	}
+	assert.Equal(t, 3, f.valueCalls["bad"])
 }

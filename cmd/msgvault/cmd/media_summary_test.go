@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/discord"
+	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/teams"
 )
@@ -206,4 +208,11 @@ func TestBeeperSummariesReportOverCapBytesSeparately(t *testing.T) {
 			assert.Contains(t, output.String(), tt.want)
 		})
 	}
+}
+
+func TestMSMailSyncSummarySetAside(t *testing.T) {
+	var out bytes.Buffer
+	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{SetAside: []msmail.SetAside{{ID: "bad", Received: time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC), Reason: "Graph 400 ErrorInvalidMessage: Cannot download message"}}})
+	assert.Contains(t, out.String(), "Set aside:       1")
+	assert.Contains(t, out.String(), "bad (received 2024-01-01T10:00:00Z): Graph 400 ErrorInvalidMessage: Cannot download message")
 }

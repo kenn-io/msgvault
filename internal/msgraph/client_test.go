@@ -360,3 +360,17 @@ func TestSendHeldByRateLimitIsMarkedNotSent(t *testing.T) {
 		assert.Equal(t, 1, requests)
 	})
 }
+
+func TestStatusErrorIncludesGraphReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
+	_, err := c.GetRaw(t.Context(), "/message")
+	var status *StatusError
+	require.ErrorAs(t, err, &status)
+	assert.Equal(t, "ErrorInvalidMessage", status.Code)
+	assert.Equal(t, "Cannot download message", status.Message)
+}
