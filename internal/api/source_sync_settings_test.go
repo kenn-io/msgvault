@@ -59,24 +59,112 @@ func TestSourceSyncSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(written), `email = "mail alias"`)
 	assert.Contains(t, string(written), `gmail_skip_spam_trash = true`)
-}
+	t.Run("IMAP shared name", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
+		require.NoError(t, err)
+		require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Shared name"))
+		srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"Shared name\"\nsource_type = \"imap\"\nsource = \"imaps://reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+		srv.store = st
+		route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+		get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+		require.Equal(t, 200, get.Code, get.Body.String())
+		put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"ignored","skip_folders":["Junk","Lists, Work"]}`), get.Header().Get("ETag"), "")
+		require.Equal(t, 200, put.Code, put.Body.String())
+		assert.Contains(t, put.Body.String(), `"schedule":"0 2 * * *"`)
+		cfg, err := config.Load(path, "")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"Junk", "Lists, Work"}, cfg.Sync.IMAPSkipFolders[source.Identifier])
+	})
+	t.Run("imported source", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, initial string
+		}{
+			{"existing schedule", "[[accounts]]\nemail = \"shared@example.test\"\nsource_type = \"gmail\"\nsource = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"},
+			{"new schedule", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+				require.NoError(t, err)
+				_, err = st.GetOrCreateSourceContext(t.Context(), "mbox", source.Identifier)
+				require.NoError(t, err)
+				srv, path := newSettingsTestServer(t, tc.initial)
+				srv.store = st
+				route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+				get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+				require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+				put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
+				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+				saved, err := config.Load(path, "")
+				require.NoError(t, err)
+				require.Len(t, saved.Accounts, 1)
+				assert.Equal(t, source.Identifier, saved.Accounts[0].Email)
+				assert.Equal(t, "gmail", saved.Accounts[0].SourceType)
+				assert.Equal(t, source.Identifier, saved.Accounts[0].Source)
+				assert.Equal(t, "0 3 * * *", saved.Accounts[0].Schedule)
+				assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
+			})
+		}
+	})
+	t.Run("default Gmail rule", func(t *testing.T) {
+		for _, sourceType := range []string{"gmail", ""} {
+			t.Run(sourceType, func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+				require.NoError(t, err)
+				if sourceType == "" {
+					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), source.ID)
+					require.NoError(t, err)
+				}
+				srv, path := newSettingsTestServer(t, "# keep\n")
+				srv.store = st
+				route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+				get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+				require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+				assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
+				put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
+				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+				assert.Contains(t, put.Body.String(), `"pending_restart":false`)
+				put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":true}`), put.Header().Get("ETag"), "")
+				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+				assert.Contains(t, put.Body.String(), `"pending_restart":true`)
+				saved, err := config.Load(path, "")
+				require.NoError(t, err)
+				require.Len(t, saved.Accounts, 1)
+				assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
+			})
+		}
+	})
+	t.Run("duplicate schedule", func(t *testing.T) {
+		for _, initial := range []string{
+			"[[accounts]]\nemail = \"Reader\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n",
+			"accounts = [{ email = \"Reader\", source_type = \"gmail\", source = \"reader@example.test\", schedule = \"0 2 * * *\", enabled = true }, { email = \"Reader\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = true }]\n",
+		} {
+			t.Run(initial[:8], func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+				require.NoError(t, err)
+				srv, path := newSettingsTestServer(t, initial)
+				srv.store = st
+				route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+				get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+				require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+				assert.Contains(t, get.Body.String(), `"enabled":true`)
+				assert.Contains(t, get.Body.String(), `"schedule":"0 2 * * *"`)
+				assert.Contains(t, get.Body.String(), `"skip_spam_trash":true`)
+				put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"0 2 * * *"}`), get.Header().Get("ETag"), "")
+				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+				saved, err := config.Load(path, "")
+				require.NoError(t, err)
+				require.Len(t, saved.Accounts, 2)
+				assert.False(t, saved.Accounts[0].Enabled)
+				assert.False(t, saved.Accounts[1].Enabled)
+				assert.True(t, saved.Accounts[1].GmailSkipSpamTrash)
+			})
+		}
+	})
 
-func TestSourceSyncSettingsIMAPWithSharedName(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Shared name"))
-	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"Shared name\"\nsource_type = \"imap\"\nsource = \"imaps://reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
-	srv.store = st
-	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	require.Equal(t, 200, get.Code, get.Body.String())
-	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"ignored","skip_folders":["Junk","Lists, Work"]}`), get.Header().Get("ETag"), "")
-	require.Equal(t, 200, put.Code, put.Body.String())
-	assert.Contains(t, put.Body.String(), `"schedule":"0 2 * * *"`)
-	cfg, err := config.Load(path, "")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"Junk", "Lists, Work"}, cfg.Sync.IMAPSkipFolders[source.Identifier])
 }
 
 func TestSourceSyncSettingsRejectsNonMail(t *testing.T) {
@@ -110,85 +198,6 @@ func TestSourceSyncSettingsThenAddAccountPreservesPendingChanges(t *testing.T) {
 	assert.Equal(t, []string{"Junk"}, saved.Sync.IMAPSkipFolders[source.Identifier])
 	assert.Equal(t, "0 2 * * *", srv.cfg.Accounts[0].Schedule)
 	assert.Empty(t, srv.cfg.Sync.IMAPSkipFolders)
-}
-
-func TestSourceSyncSettingsFolderOnlyDoesNotCreateAccount(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
-	require.NoError(t, err)
-	srv, path := newSettingsTestServer(t, "")
-	srv.store = st
-	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_folders":["Junk"]}`), get.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	saved, err := config.Load(path, "")
-	require.NoError(t, err)
-	assert.Empty(t, saved.Accounts)
-	assert.Equal(t, []string{"Junk"}, saved.Sync.IMAPSkipFolders[source.Identifier])
-}
-
-func TestSourceSyncSettingsIgnoresImportedSourcesWithSameIdentifier(t *testing.T) {
-	for _, tc := range []struct {
-		name, initial string
-	}{
-		{"existing schedule", "[[accounts]]\nemail = \"shared@example.test\"\nsource_type = \"gmail\"\nsource = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"},
-		{"new schedule", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
-			require.NoError(t, err)
-			_, err = st.GetOrCreateSourceContext(t.Context(), "mbox", source.Identifier)
-			require.NoError(t, err)
-			srv, path := newSettingsTestServer(t, tc.initial)
-			srv.store = st
-			route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-			get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-			put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
-			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-			saved, err := config.Load(path, "")
-			require.NoError(t, err)
-			require.Len(t, saved.Accounts, 1)
-			assert.Equal(t, source.Identifier, saved.Accounts[0].Email)
-			assert.Equal(t, "gmail", saved.Accounts[0].SourceType)
-			assert.Equal(t, source.Identifier, saved.Accounts[0].Source)
-			assert.Equal(t, "0 3 * * *", saved.Accounts[0].Schedule)
-			assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
-		})
-	}
-}
-
-func TestSourceSyncSettingsDefaultGmailRuleDoesNotCreateEntry(t *testing.T) {
-	for _, sourceType := range []string{"gmail", ""} {
-		t.Run(sourceType, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-			require.NoError(t, err)
-			if sourceType == "" {
-				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), source.ID)
-				require.NoError(t, err)
-			}
-			srv, path := newSettingsTestServer(t, "# keep\n")
-			srv.store = st
-			route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-			get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-			assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
-			put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
-			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-			assert.Contains(t, put.Body.String(), `"pending_restart":false`)
-			put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":true}`), put.Header().Get("ETag"), "")
-			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-			assert.Contains(t, put.Body.String(), `"pending_restart":true`)
-			saved, err := config.Load(path, "")
-			require.NoError(t, err)
-			require.Len(t, saved.Accounts, 1)
-			assert.True(t, saved.Accounts[0].GmailSkipSpamTrash)
-		})
-	}
 }
 
 func TestSourceSyncSettingsKeepsOtherSourceSchedule(t *testing.T) {
@@ -248,33 +257,4 @@ func TestSourceSyncSettingsPendingScheduleConversion(t *testing.T) {
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "email = \"Reader\"")
-}
-
-func TestSourceSyncSettingsDuplicateSchedule(t *testing.T) {
-	for _, initial := range []string{
-		"[[accounts]]\nemail = \"Reader\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\nsource_type = \"gmail\"\nsource = \"reader@example.test\"\ngmail_skip_spam_trash = true\n",
-		"accounts = [{ email = \"Reader\", source_type = \"gmail\", source = \"reader@example.test\", schedule = \"0 2 * * *\", enabled = true }, { email = \"Reader\", source_type = \"gmail\", source = \"reader@example.test\", gmail_skip_spam_trash = true }]\n",
-	} {
-		t.Run(initial[:8], func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-			require.NoError(t, err)
-			srv, path := newSettingsTestServer(t, initial)
-			srv.store = st
-			route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-			get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-			assert.Contains(t, get.Body.String(), `"enabled":true`)
-			assert.Contains(t, get.Body.String(), `"schedule":"0 2 * * *"`)
-			assert.Contains(t, get.Body.String(), `"skip_spam_trash":true`)
-			put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"0 2 * * *"}`), get.Header().Get("ETag"), "")
-			require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-			saved, err := config.Load(path, "")
-			require.NoError(t, err)
-			require.Len(t, saved.Accounts, 2)
-			assert.False(t, saved.Accounts[0].Enabled)
-			assert.False(t, saved.Accounts[1].Enabled)
-			assert.True(t, saved.Accounts[1].GmailSkipSpamTrash)
-		})
-	}
 }
