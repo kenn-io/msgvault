@@ -159,11 +159,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.Split(p, "/")[3]
 		if status := f.valueStatus[id]; status != 0 {
-			body := "temporary failure"
-			if status == http.StatusBadRequest {
-				body = `{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`
-			}
-			http.Error(w, body, status)
+			http.Error(w, `{"error":{"code":"ErrorInvalidMessage","message":"Cannot download message"}}`, status)
 			return
 		}
 		if f.goneOnValue[id] {
@@ -187,12 +183,7 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/me/messages/"):
 		id := strings.TrimPrefix(p, "/me/messages/")
 		if status := f.lookupStatus[id]; status != 0 {
-			w.Header().Set("Retry-After", "0")
-			body := "lookup failed"
-			if status == http.StatusBadRequest {
-				body = "bad lookup"
-			}
-			http.Error(w, body, status)
+			http.Error(w, "bad lookup", status)
 			return
 		}
 		folder, ok := f.folder[id]

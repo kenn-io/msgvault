@@ -655,9 +655,7 @@ func (s *syncer) loadUnresolved(ctx context.Context) error {
 	}
 	s.unresolved = make(map[string]string, len(items))
 	for _, item := range items {
-		if item.Phase == "fetch" || item.Phase == "ingest" {
-			s.unresolved[item.SourceMessageID] = item.ErrorMessage
-		}
+		s.unresolved[item.SourceMessageID] = item.ErrorMessage
 	}
 	return nil
 }
