@@ -88,7 +88,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	for _, m := range old {
 		if thread.Format != "html" {
 			class := messageClass(thread.Format, m.sent, "", "", nil)
-			groups[class] = append(groups[class], keyReactionEntry{m.key, m.reactions})
+			groups[class] = append(groups[class], keyReactionEntry{id: m.id, key: m.key, reactions: m.reactions})
 		}
 		if m.number < 0 {
 			continue
@@ -120,7 +120,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 		}
 	}
 	if thread.Format != "html" {
-		if err := matchReactionGroups(threadKey, prefix, thread, keys, groups); err != nil {
+		if err := matchReactionGroups(ctx, st, threadKey, prefix, thread, keys, groups); err != nil {
 			return nil, err
 		}
 	}
@@ -128,12 +128,14 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 }
 
 type keyReactionEntry struct {
+	id        int64
 	key       string
 	reactions []string
+	body      string
 }
 
 // matchReactionGroups keeps reactions on their message when a timestamp group changes.
-func matchReactionGroups(threadKey, prefix string, thread *Thread, keys []string, groups map[string][]keyReactionEntry) error {
+func matchReactionGroups(ctx context.Context, st *store.Store, threadKey, prefix string, thread *Thread, keys []string, groups map[string][]keyReactionEntry) error {
 	incoming := map[string][]int{}
 	for i, m := range thread.Messages {
 		class := messageClass(thread.Format, m.SentAt, "", "", nil)
@@ -144,8 +146,20 @@ func matchReactionGroups(threadKey, prefix string, thread *Thread, keys []string
 		if len(old) == 0 || (len(old) == 1 && len(indexes) == 1) {
 			continue
 		}
+		for i := range old {
+			if len(old[i].reactions) == 0 {
+				body, err := st.GetMessageBodyText(ctx, old[i].id)
+				if err != nil {
+					return fmt.Errorf("read stored message body: %w", err)
+				}
+				old[i].body = body
+			}
+		}
 		oldByReaction, newByReaction := map[string][]int{}, map[string][]int{}
 		for i, m := range old {
+			if len(m.reactions) == 0 && m.body != stripReactionSuffix(m.body) {
+				continue
+			}
 			slices.Sort(m.reactions)
 			signature := fmt.Sprint(m.reactions)
 			oldByReaction[signature] = append(oldByReaction[signature], i)
@@ -165,6 +179,30 @@ func matchReactionGroups(threadKey, prefix string, thread *Thread, keys []string
 			if len(indexes) == 1 && len(candidates) == 1 {
 				i, j := indexes[0], candidates[0]
 				keys[i], matched[i], used[j] = old[j].key, true, true
+			}
+		}
+		// A body written before its reactions records which message was interrupted.
+		for j, m := range old {
+			if used[j] || len(m.reactions) != 0 || m.body == stripReactionSuffix(m.body) {
+				continue
+			}
+			duplicates := 0
+			for k, other := range old {
+				if !used[k] && other.body == m.body {
+					duplicates++
+				}
+			}
+			if duplicates != 1 {
+				continue
+			}
+			var candidate, count int
+			for _, i := range indexes {
+				if !matched[i] && thread.Messages[i].Body == m.body {
+					candidate, count = i, count+1
+				}
+			}
+			if count == 1 {
+				keys[candidate], matched[candidate], used[j] = m.key, true, true
 			}
 		}
 		var remainingOld, remainingNew []int
