@@ -272,7 +272,7 @@ func TestSanitizeFilename(t *testing.T) {
 		{"", ""},
 	}
 	for _, tt := range tests {
-		got := sanitizeFilename(tt.in)
+		got := SanitizeFilename(tt.in)
 		assert.Equal(t, tt.want, got, "sanitizeFilename(%q)", tt.in)
 	}
 }

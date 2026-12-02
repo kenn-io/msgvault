@@ -281,6 +281,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 	var attachments []AttachmentEntry
 	var omitted []AttachmentEntry
 	var totalBytes int64
+	limitReached := false
 
 	index := 0
 	for iter.Next() {
@@ -293,7 +294,8 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		}
 
 		size := int64(uint32(att.GetAttachSize())) // PST stores this size as an unsigned 32-bit value.
-		if maxBytes > 0 && size > 0 && totalBytes+size > maxBytes {
+		if limitReached || (maxBytes > 0 && size > 0 && totalBytes+size > maxBytes) {
+			limitReached = true
 			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: size})
 			continue
 		}
@@ -313,6 +315,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		written, err := att.WriteTo(w)
 		if err != nil {
 			if errors.Is(err, errAttachmentTooLarge) {
+				limitReached = true
 				omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: size})
 				continue
 			}
@@ -322,6 +325,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		totalBytes += written
 
 		attachments = append(attachments, AttachmentEntry{
+			Index:     index,
 			Filename:  filename,
 			MIMEType:  mimeType,
 			ContentID: att.GetAttachContentId(),
