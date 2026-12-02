@@ -245,6 +245,24 @@ it('uses port 443 for a Microsoft HTTPS callback without an explicit port', asyn
   }
 });
 
+it.each([
+  ['http://127.0.0.2:18089/callback', 'ssh -L 127.0.0.2:18089:127.0.0.2:18089 user@server'],
+  ['http://[::1]:18089/callback', 'ssh -L [::1]:18089:[::1]:18089 user@server'],
+])('forwards the configured Microsoft callback host for %s', async (redirectURI, command) => {
+  const original = window.location;
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...original, hostname: 'archive.example.com' } });
+  try {
+    const fake = daemon({ microsoftClient: true, redirectURI });
+    open('microsoft', fake);
+    await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
+    await screen.findByText(/Using msgvault from another computer/);
+    expect(screen.getByRole('button', { name: `Copy ${command}` })).toBeDefined();
+  } finally {
+    Object.defineProperty(window, 'location', { configurable: true, value: original });
+  }
+});
+
 it('allows an existing named Gmail account without a default client', async () => {
   const fake = daemon();
   const client = createAPIClient(async input => {

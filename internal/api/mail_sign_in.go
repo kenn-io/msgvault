@@ -204,9 +204,13 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 			return "", "", err
 		}
 		var match *store.Source
-		ambiguous := false
+		ambiguous, retired := false, false
 		for _, source := range sources {
-			if source.SourceType != sourceTypeGmail || source.MergedIntoSourceID != 0 || !strings.EqualFold(source.Identifier, email) {
+			if source.SourceType != sourceTypeGmail || !strings.EqualFold(source.Identifier, email) {
+				continue
+			}
+			if source.MergedIntoSourceID != 0 {
+				retired = true
 				continue
 			}
 			if source.Identifier == email {
@@ -220,6 +224,9 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 		}
 		if match != nil {
 			return match.OAuthApp.String, match.Identifier, nil
+		}
+		if retired {
+			return "", "", fmt.Errorf("Gmail source for %s: %w", email, store.ErrSourceRetired)
 		}
 		return "", email, nil
 	}
@@ -261,6 +268,9 @@ func (s *Server) mailAccountApp(provider, email string) (string, string, error) 
 }
 
 func (s *Server) commitMailClient(ctx context.Context, req mailSignInRequest, cfg *config.Config, before config.ConfigFile, write func() error) error {
+	// Account registration saves the whole config; keep it outside this transaction.
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

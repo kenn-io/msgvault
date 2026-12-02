@@ -32,10 +32,11 @@
   let fileInput = $state<HTMLInputElement>();
 
   // Google's sign-in listener is fixed at 8089; Microsoft's follows its saved redirect URI.
-  const signInPort = $derived.by(() => {
-    if (kind.id === 'gmail' || !status) return '8089';
+  const signInForward = $derived.by(() => {
+    if (kind.id === 'gmail' || !status) return '8089:localhost:8089';
     const url = new URL(status.microsoft_redirect_uri);
-    return url.port || (url.protocol === 'https:' ? '443' : '80');
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    return `${url.hostname === 'localhost' ? '' : `${url.hostname}:`}${port}:${url.hostname}:${port}`;
   });
   const canRetryRegistration = $derived(kind.id !== 'imap' && signedIn?.requested === email.trim());
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
@@ -169,7 +170,7 @@
     {#if !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)}
       <div class="forward">
         <p>Using msgvault from another computer? Forward the sign-in port first, with your SSH login in place of user@server:</p>
-        <CommandLine command={`ssh -L ${signInPort}:localhost:${signInPort} user@server`} />
+        <CommandLine command={`ssh -L ${signInForward} user@server`} />
       </div>
     {/if}
     {#if urls.length}<a href={urls[urls.length - 1]} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}

@@ -160,6 +160,18 @@ func TestMailSignInRejectsAmbiguousGmailAccounts(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
 	assert.Contains(t, response.Body.String(), "multiple")
 }
+
+func TestMailSignInRejectsRetiredOnlyGmailAccount(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")
+	st := newImportJobTestStore()
+	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "reader@example.com", MergedIntoSourceID: 9}}
+	srv.store = st
+	_, _, err := srv.mailAccountApp("gmail", "reader@example.com")
+	require.ErrorIs(t, err, store.ErrSourceRetired)
+	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
+	assert.Equal(t, http.StatusInternalServerError, response.Code)
+	assert.Contains(t, response.Body.String(), "retired")
+}
 func TestMailSignInRejectsConfiguredClient(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "[oauth]\nclient_secrets = 'existing.json'\n")
 	resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`), "", "")
