@@ -374,7 +374,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			return sum, err
 		}
 		if cc.membershipReady && state.EnsureConv(c.ID).Done {
-			targets[c.ID] = sweepTarget{convID: cc.convID, toRecipients: cc.toRecipients}
+			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
 			if cc.refusedRecorded {
@@ -1610,11 +1610,15 @@ func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID
 	if errors.Is(err, ErrNotInChannel) {
 		cc.cs.LastSkippedAt = tsFormat(imp.now())
 		sum.refusedFetches++
-		if !cc.refusedRecorded {
+		cc.refusedRecorded = true
+		if !sum.refusedRecorded[cc.channelID] {
+			if sum.refusedRecorded == nil {
+				sum.refusedRecorded = make(map[string]bool)
+			}
 			message := textutil.SanitizeTerminal(cc.title) + ": Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
 			sum.RefusedChannels = append(sum.RefusedChannels, message)
 			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", errors.New(message))
-			cc.refusedRecorded = true
+			sum.refusedRecorded[cc.channelID] = true
 		}
 	} else {
 		imp.recordItem(ctx, cc.syncID, itemID, phase, store.SyncRunItemStatusError, "slack_fetch_error", err)
