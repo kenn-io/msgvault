@@ -170,7 +170,7 @@ func atomTextType(contentType string) bool {
 
 // markJSONText marks content_text, which JSON Feed defines as plain text,
 // and summary, which it defines as a plain-text sentence or two. A link-only
-// item uses external_url when it has no url.
+// item with an ID uses external_url when it has no url.
 func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
 	if len(source.Items) != len(feed.Items) {
 		return
@@ -184,7 +184,7 @@ func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
 		}
 		markText(feed.Items[i], customDescriptionIsText)
 		parsed := feed.Items[i]
-		if parsed != nil && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
+		if parsed != nil && strings.TrimSpace(strings.ReplaceAll(parsed.GUID, "\x00", "")) != "" && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
 			if body, _ := itemBody(parsed); body == "" {
 				parsed.Link = item.ExternalURL
 			}

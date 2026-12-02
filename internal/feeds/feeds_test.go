@@ -825,9 +825,11 @@ func TestSyncPreservesFeedItemTitleAndText(t *testing.T) {
 
 func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[
-		{"external_url":"https://example.org/one"},
-		{"external_url":"https://example.org/two"},
-		{"title":"Titled","external_url":"https://example.org/titled"}
+		{"id":"one","external_url":"https://example.org/one"},
+		{"id":"two","external_url":"https://example.org/two"},
+		{"title":"Titled","external_url":"https://example.org/titled"},
+		{"external_url":"https://example.org/no-id"},
+		{"id":"\u0000 ","external_url":"https://example.org/blank-id","date_published":"2026-11-06T00:00:00Z"}
 	]}`
 	st := testutil.NewTestStore(t)
 	server := newFeedServer(t, map[string]string{"/feed.json": feed})
@@ -839,11 +841,11 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, summary.Feeds, 1)
 	assert.Equal(t, 3, summary.Added())
-	assert.Zero(t, summary.Feeds[0].Skipped)
+	assert.Equal(t, 2, summary.Feeds[0].Skipped)
 	before := archivedItems(t, st)
 	require.Len(t, before, 3)
-	for _, link := range []string{"https://example.org/one", "https://example.org/two"} {
-		item := before[link]
+	for id, link := range map[string]string{"one": "https://example.org/one", "two": "https://example.org/two"} {
+		item := before[id]
 		assert.Equal(t, link, item.Subject)
 		assert.Equal(t, link, item.Body)
 		assert.True(t, item.SentAt.Equal(firstSeen))
@@ -851,6 +853,7 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	titledKey := "sha256:" + hashParts("Titled", "", "", "", "")
 	assert.Equal(t, "Titled", before[titledKey].Subject)
 	assert.Empty(t, before[titledKey].Body)
+	server.set("/feed.json", strings.Replace(feed, `"id":"one","external_url"`, `"id":"one","title":"New title","external_url"`, 1))
 	syncer.now = func() time.Time { return firstSeen.Add(24 * time.Hour) }
 	summary, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(t, err)
