@@ -1366,7 +1366,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			mcpInitErr = errors.New("native MCP initialization did not stop during shutdown")
 		}
 	}
-	shutdownErr := errors.Join(mcpInitErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate))
+	shutdownErr := errors.Join(mcpInitErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load() != nil))
 	if !cacheJobs.waitContext(shutdownCtx) {
 		logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
 		shutdownErr = errors.Join(shutdownErr, errors.New("analytics cache build did not stop during shutdown"))
@@ -1588,6 +1588,7 @@ func shutdownServeRuntime(
 	apiServer serveRuntimeAPIServer,
 	sched serveRuntimeScheduler,
 	gate serveRuntimeOperationGate,
+	restarting bool,
 ) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1599,8 +1600,12 @@ func shutdownServeRuntime(
 		gate.StartDrain()
 	}
 	_, _ = fmt.Fprintln(out, "Shutting down API server...")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
-	defer shutdownCancel()
+	shutdownCtx := ctx
+	if !restarting {
+		var shutdownCancel context.CancelFunc
+		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
+		defer shutdownCancel()
+	}
 	var shutdownErr error
 	if apiServer != nil {
 		shutdownErr = apiServer.Shutdown(shutdownCtx)

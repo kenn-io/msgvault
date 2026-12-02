@@ -831,6 +831,7 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 		recordingServeAPIServer{events: &events},
 		recordingServeScheduler{events: &events, ctx: doneCtx},
 		recordingServeGate{events: &events},
+		false,
 	)
 
 	require.NoError(t, err, "shutdownServeRuntime")
@@ -840,6 +841,64 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 		"scheduler-stop",
 		"gate-wait",
 	}, events, "shutdown order")
+}
+
+func TestRestartDrainsSlowHTTPRequest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	requestDone := make(chan error, 1)
+	go func() {
+		resp, err := server.Client().Get(server.URL)
+		if err == nil {
+			err = resp.Body.Close()
+		}
+		requestDone <- err
+	}()
+	<-started
+	shutdownDone := make(chan error, 1)
+	go func() {
+		shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, true)
+	}()
+	select {
+	case err := <-shutdownDone:
+		close(release)
+		<-requestDone
+		t.Fatalf("shutdown returned while request was active: %v", err)
+	case <-time.After(serveAPIShutdownTimeout + time.Second):
+	}
+	close(release)
+	require.NoError(t, <-requestDone)
+	require.NoError(t, <-shutdownDone)
+}
+
+func TestStopTimesOutSlowHTTPRequest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	requestDone := make(chan error, 1)
+	go func() {
+		resp, err := server.Client().Get(server.URL)
+		if err == nil {
+			err = resp.Body.Close()
+		}
+		requestDone <- err
+	}()
+	<-started
+	err := shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, false)
+	close(release)
+	require.NoError(t, <-requestDone)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func freeTCPPort(t *testing.T) int {
