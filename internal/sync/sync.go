@@ -1784,7 +1784,6 @@ func (s *Syncer) full(
 					s.failStoppedSync(state.syncID, err)
 					return nil, fmt.Errorf("resolve absent set-aside message: %w", err)
 				}
-				delete(s.setAsideIDs, id)
 			}
 		}
 		reconciled, err := s.store.ReconcileSourceMessageSnapshot(ctx, source.ID, present)

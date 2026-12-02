@@ -650,25 +650,10 @@ func IsRefusal(err error) bool {
 	if !ok || status.StatusCode < 400 || status.StatusCode >= 500 || status.StatusCode == http.StatusUnauthorized || status.StatusCode == http.StatusRequestTimeout || status.StatusCode == http.StatusTooManyRequests || IsInsufficientScopeError(err.Error()) {
 		return false
 	}
-	message := err.Error()
-	if start := strings.IndexByte(message, '{'); start >= 0 {
-		var body struct {
-			Error struct {
-				Errors []struct {
-					Reason string `json:"reason"`
-				} `json:"errors"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(message[start:]), &body) == nil {
-			for _, item := range body.Error.Errors {
-				switch strings.ToLower(item.Reason) {
-				case "dailylimitexceeded", "ratelimitexceeded", "userratelimitexceeded", "quotaexceeded":
-					return false
-				}
-			}
-		}
-	}
-	return true
+	message := strings.ToLower(err.Error())
+	return !strings.Contains(message, "dailylimitexceeded") &&
+		!strings.Contains(message, "ratelimitexceeded") &&
+		!strings.Contains(message, "quotaexceeded")
 }
 
 // IsInsufficientScopeError reports the provider messages Gmail uses when an
