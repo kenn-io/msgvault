@@ -1219,12 +1219,18 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		UNION ALL
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
-		AND phase NOT IN ('fetch', 'ingest') AND status = 'error'
+		AND phase NOT IN ('fetch', 'ingest', 'pst') AND status = 'error'
+		UNION ALL
+		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
+		FROM sync_run_items WHERE id IN (
+			SELECT MAX(i.id) FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+			WHERE r.source_id = ? AND i.phase = 'pst' GROUP BY i.source_message_id
+		) AND status = 'error'
 	), page AS (SELECT * FROM unresolved WHERE (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?)
 	SELECT COALESCE(page.id, 0), COALESCE(page.sync_run_id, 0), COALESCE(page.source_message_id, ''),
 	       COALESCE(page.phase, ''), COALESCE(page.status, ''), COALESCE(page.error_kind, ''),
 	       COALESCE(page.error_message, ''), page.created_at, totals.total
-	FROM (SELECT COUNT(*) AS total FROM unresolved) totals LEFT JOIN page ON TRUE ORDER BY page.id DESC`, sourceID, 0, sourceID, beforeID, beforeID, limit+1)
+	FROM (SELECT COUNT(*) AS total FROM unresolved) totals LEFT JOIN page ON TRUE ORDER BY page.id DESC`, sourceID, 0, sourceID, sourceID, beforeID, beforeID, limit+1)
 	if err != nil {
 		return 0, nil, fmt.Errorf("list unresolved sync items: %w", err)
 	}

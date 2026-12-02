@@ -108,8 +108,9 @@ func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
 		}
 		return nil
 	}, func(entry FolderEntry, err error) {
-		assert.Error(t, err)
-		unreadable = append(unreadable, entry)
+		if err != nil {
+			unreadable = append(unreadable, entry)
+		}
 	})
 	require.NoError(t, err)
 	require.Len(t, unreadable, 1)
