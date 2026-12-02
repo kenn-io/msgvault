@@ -416,16 +416,14 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				require.True(t, first.HardErrors)
 				require.NoError(t, os.RemoveAll(mailbox))
 				opts.MaxMessageBytes, opts.IngestFunc = 0, nil
-				for range 2 {
-					resumed, err := importDir(t.Context(), st, root, opts)
-					require.NoError(t, err)
-					assert.True(t, resumed.WasResumed)
-					assert.True(t, resumed.HardErrors)
-					assert.Equal(t, int64(1), resumed.Errors)
-					latest, err := st.GetLatestSync(resumed.SourceID)
-					require.NoError(t, err)
-					assert.Equal(t, store.SyncStatusFailed, latest.Status)
-				}
+				resumed, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				assert.True(t, resumed.WasResumed)
+				assert.False(t, resumed.HardErrors)
+				assert.Zero(t, resumed.Errors)
+				latest, err := st.GetLatestSync(resumed.SourceID)
+				require.NoError(t, err)
+				assert.Equal(t, store.SyncStatusCompleted, latest.Status)
 				if format == "maildir" {
 					email.Maildir(t, mailbox)
 				} else {
@@ -434,7 +432,7 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				writeTestEML(t, message, "One")
 				recovered, err := importDir(t.Context(), st, root, opts)
 				require.NoError(t, err)
-				assert.True(t, recovered.WasResumed)
+				assert.False(t, recovered.WasResumed)
 				assert.False(t, recovered.HardErrors)
 				assert.Equal(t, int64(1), recovered.MessagesAdded)
 			})
