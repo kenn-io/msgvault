@@ -193,6 +193,15 @@ it('retries a failed first sync by source without adding the account again', asy
   expect(fake.posts('/imports').map(call => call.body)).toEqual([{ source_id: 42 }, { source_id: 42 }]);
 });
 
+it('does not report an unfamiliar import status as a finished sync', async () => {
+  const fake = daemon({ jobs: [{ status: 'cancelled' }] });
+  open('imap', fake);
+  await fillIMAP();
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  await screen.findByRole('alert');
+  expect(screen.queryByText(/First sync finished/)).toBeNull();
+});
+
 it('refreshes Sources when closed during the first sync', async () => {
   const fake = daemon({ jobs: [{ status: 'running', processed: 1, added: 1 }] });
   let closed = 0, done = 0;
