@@ -2,7 +2,6 @@ package importer
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -48,40 +47,4 @@ func TestMboxStopAfterReadErrorSkipsUnwrittenMessages(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT subject) FROM messages WHERE subject IN ('One', 'Two', 'Four')`).Scan(&count, &subjects))
 	assert.Equal(t, 3, count)
 	assert.Equal(t, 3, subjects)
-}
-
-type cancelOnLogMessageHandler struct {
-	msg    string
-	cancel func()
-	next   slog.Handler
-}
-
-func (h *cancelOnLogMessageHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.next.Enabled(ctx, level)
-}
-
-func (h *cancelOnLogMessageHandler) Handle(ctx context.Context, r slog.Record) error {
-	if r.Message == h.msg {
-		h.cancel()
-	}
-	if err := h.next.Handle(ctx, r); err != nil {
-		return fmt.Errorf("delegate slog handler: %w", err)
-	}
-	return nil
-}
-
-func (h *cancelOnLogMessageHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &cancelOnLogMessageHandler{
-		msg:    h.msg,
-		cancel: h.cancel,
-		next:   h.next.WithAttrs(attrs),
-	}
-}
-
-func (h *cancelOnLogMessageHandler) WithGroup(name string) slog.Handler {
-	return &cancelOnLogMessageHandler{
-		msg:    h.msg,
-		cancel: h.cancel,
-		next:   h.next.WithGroup(name),
-	}
 }
