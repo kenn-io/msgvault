@@ -36,8 +36,6 @@ func AcquisitionFailureDescription(kind string) string {
 	switch kind {
 	case syncItemKindFetchError, syncItemKindFetchRefused, syncItemKindBatchFetchError:
 		return "message download failed"
-	case syncItemKindSetAside:
-		return "message set aside"
 	case syncItemKindIngestError:
 		return "message processing failed"
 	case syncItemKindAttachmentError:
@@ -230,7 +228,6 @@ func (s *Syncer) settleAcquisition(messageID string) error {
 		}
 		delete(s.pendingAcquisitions, messageID)
 		delete(s.pendingAttachmentRepairs, messageID)
-		delete(s.setAsideSummary, messageID)
 	}
 	return nil
 }
@@ -289,9 +286,6 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 		kind = syncItemKindFetchRefused
 		if count >= gmailFetchAttemptLimit-1 {
 			kind = syncItemKindSetAside
-			if s.setAsideIDs == nil {
-				s.setAsideIDs = make(map[string]struct{})
-			}
 			s.setAsideIDs[sourceMessageID] = struct{}{}
 			acquisitionErr = fmt.Errorf("set aside after %d refusals: %w", gmailFetchAttemptLimit, acquisitionErr)
 		}
@@ -299,7 +293,7 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 	if err := s.writeSyncItem(syncID, sourceMessageID, phase, store.SyncRunItemStatusError, kind, acquisitionErr); err != nil {
 		return fmt.Errorf("%w for Gmail message %q (%s): %w", errAcquisitionFailureRecord, sourceMessageID, phase, err)
 	}
-	if kind == syncItemKindSetAside && s.setAsideSummary != nil {
+	if kind == syncItemKindSetAside {
 		s.setAsideSummary[sourceMessageID] = acquisitionErr.Error()
 	}
 	return nil
