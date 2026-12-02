@@ -389,6 +389,17 @@ func TestDeduplicateUnusableDeletionsFolderHidesNothing(t *testing.T) {
 	assert.Len(t, pending[0].GmailIDs, 1)
 }
 
+func TestDeduplicatePlanChecksDeletionsFolderBeforeScanning(t *testing.T) {
+	f := storetest.New(t)
+	ctx := withDeduplicateTestConfig(t)
+	dir := filepath.Join(invocationFromContext(ctx).cfg.Data.DataDir, "deletions")
+	require.NoError(t, os.WriteFile(dir, []byte("blocked"), 0600))
+	_, err := planCLIDeduplicate(ctx, f.Store, api.CLIDeduplicatePlanRequest{
+		Account: "missing@example.test", DeleteDupsFromSourceServer: true,
+	})
+	require.ErrorContains(t, err, dir)
+}
+
 func TestDeduplicatePartialMergeCanBeUndoneAndRestaged(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite trigger injects a merge failure")
 	resetDeduplicateRoutingGlobals(t)

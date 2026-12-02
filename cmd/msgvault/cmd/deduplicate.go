@@ -509,6 +509,11 @@ func planCLIDeduplicate(
 	logger := state.logger
 	preference := deduplicateSourcePreference(req.Prefer, nil)
 	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
+	if req.DeleteDupsFromSourceServer {
+		if err := checkDeletionsDir(deletionsDir); err != nil {
+			return api.CLIDeduplicatePlanResponse{}, err
+		}
+	}
 	scope, err := resolveDeduplicateScope(ctx, st, deduplicateScopeRequest{
 		Account:    req.Account,
 		Collection: req.Collection,
