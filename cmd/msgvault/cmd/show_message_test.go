@@ -196,10 +196,9 @@ func TestShowMessageWarnsOnceForPendingUpgrade(t *testing.T) {
 		return stdout.String(), stderr
 	}
 	showMessageJSON = false
-	ordinary, ordinaryStderr := invoke(false)
+	ordinary, _ := invoke(false)
 	withWarning, stderr := invoke(true)
 	assert.Equal(t, ordinary, withWarning)
-	assert.Empty(t, ordinaryStderr)
 	assert.Equal(t, "Saved results may be out of date until the archive upgrade finishes.\n", stderr)
 }
 

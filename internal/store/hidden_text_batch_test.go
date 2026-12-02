@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestHiddenTextBackfillBatchesBodyReads(t *testing.T) {
+func TestHiddenTextBackfillReadsBodiesOnce(t *testing.T) {
 	st := metadataTrigramStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM ids WHERE n<101)
  INSERT INTO messages(id,conversation_id,source_id,message_type,source_message_id) SELECT n,1,1,'email','synthetic-' || n FROM ids;

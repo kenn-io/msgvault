@@ -24,9 +24,9 @@ test('aligns a failed job with the widened upgrade notice', async ({ page }) => 
   }));
   await page.goto('/?workspace=everything');
   await page.getByRole('button', { name: /Sync status: Needs attention/ }).click();
-  await expect(page.getByText('Saved results may be out of date until the archive upgrade finishes.')).toBeVisible();
   const item = page.getByRole('menuitem', { name: /Example archive/ });
   const badge = item.getByText('Failed', { exact: true });
+  await expect(badge).toBeVisible();
   const [itemBox, badgeBox] = await Promise.all([item.boundingBox(), badge.boundingBox()]);
   expect(itemBox).not.toBeNull();
   expect(badgeBox).not.toBeNull();

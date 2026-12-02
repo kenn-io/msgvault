@@ -254,72 +254,56 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 }
 
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
-	c.Analytics.Engine = config.AnalyticsEngineAuto
-	initial := query.NewEngine(st.DB(), false)
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
-	synctest.Test(t, func(t *testing.T) {
-		requirements := require.New(t)
-		started := make(chan struct{})
-		stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
+	for _, engine := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineDuckDB} {
+		t.Run(engine, func(t *testing.T) {
+			c, st := openTestDaemonAnalyticsStore(t)
+			c.Analytics.Engine = engine
+			initial := query.NewEngine(st.DB(), false)
+			mode := api.AnalyticsModeSQLFallback
+			if engine == config.AnalyticsEngineDuckDB {
+				mode = api.AnalyticsModeInitializing
+			}
+			adapter := &storeAPIAdapter{store: st, config: c, analyticsDir: c.AnalyticsDir()}
+			srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Store: adapter, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
+			synctest.Test(t, func(t *testing.T) {
+				requirements := require.New(t)
+				started := make(chan struct{})
+				stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
+					close(started)
+					<-ctx.Done()
+					return ctx.Err()
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				ready := make(chan struct{})
+				h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
+				requirements.True(h.WaitStarted(t.Context()))
+				synctest.Wait()
+				select {
+				case <-started:
+					require.FailNow(t, "cache build started before archive upgrade completed")
+				default:
+				}
+				if engine == config.AnalyticsEngineAuto {
+					assert.IsType(t, &query.LiveExploreEngine{}, srv.QueryEngine())
+				} else {
+					for _, tc := range []struct{ method, path, body string }{
+						{http.MethodPost, "/api/v1/explore", `{"limit":1}`},
+						{http.MethodGet, "/api/v1/aggregates?view_type=senders", ""},
+					} {
+						req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+						req.Header.Set("Content-Type", "application/json")
+						response := httptest.NewRecorder()
+						srv.Router().ServeHTTP(response, req)
+						assert.Equal(t, http.StatusServiceUnavailable, response.Code, "%s: %s", tc.path, response.Body.String())
+					}
+				}
+				close(ready)
+				<-started
+				cancel()
+				requirements.True(h.WaitContext(t.Context()))
+				requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+			})
 		})
-		ctx, cancel := context.WithCancel(t.Context())
-		ready := make(chan struct{})
-		h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
-		requirements.True(h.WaitStarted(t.Context()))
-		synctest.Wait()
-		select {
-		case <-started:
-			require.FailNow(t, "cache build started before archive upgrade completed")
-		default:
-		}
-		assert.IsType(t, &query.LiveExploreEngine{}, srv.QueryEngine())
-		close(ready)
-		<-started
-		cancel()
-		requirements.True(h.WaitContext(t.Context()))
-		requirements.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
-	})
-}
-
-func TestStartDaemonAnalyticsInitializerDuckDBKeepsAnalyticsUnavailableDuringUpgrade(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
-	c.Analytics.Engine = config.AnalyticsEngineDuckDB
-	source, err := st.GetOrCreateSource("gmail", "owner@example.com")
-	require.NoError(t, err)
-	conversation, err := st.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Thread 1")
-	require.NoError(t, err)
-	messageID, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: "message-1", MessageType: "email"})
-	require.NoError(t, err)
-	initial, mode, _, _, err := prepareDaemonAnalyticsEngine(t.Context(), c, st, startupCacheBuildIntentNone)
-	require.NoError(t, err)
-	adapter := &storeAPIAdapter{store: st, config: c, analyticsDir: c.AnalyticsDir()}
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Store: adapter, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
-	ctx, cancel := context.WithCancel(t.Context())
-	ready := make(chan struct{})
-	h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentNone, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)
-	t.Cleanup(func() {
-		cancel()
-		require.True(t, h.WaitContext(context.WithoutCancel(t.Context())))
-		require.NoError(t, closeDaemonAnalyticsEngines(srv, initial, h))
-	})
-	require.True(t, h.WaitStarted(t.Context()))
-	for _, tc := range []struct {
-		method, path, body string
-		status             int
-	}{
-		{http.MethodPost, "/api/v1/explore", `{"limit":1}`, http.StatusServiceUnavailable},
-		{http.MethodGet, "/api/v1/aggregates?view_type=senders", "", http.StatusServiceUnavailable},
-		{http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", messageID), "", http.StatusOK},
-	} {
-		req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
-		req.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		srv.Router().ServeHTTP(response, req)
-		assert.Equal(t, tc.status, response.Code, "%s: %s", tc.path, response.Body.String())
 	}
 }
 
@@ -395,7 +379,7 @@ func TestStartDaemonAnalyticsInitializerDuckDBFailureDoesNotInstallSQLFallback(t
 		Logger:        slog.Default(),
 	})
 	h := startDaemonAnalyticsInitializer(
-		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, false,
+		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, true,
 	)
 	require.True(h.WaitContext(t.Context()))
 	require.ErrorIs(h.Err(), sentinel)

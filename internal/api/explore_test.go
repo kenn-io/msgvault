@@ -168,7 +168,7 @@ func TestLiveExploreWarnings(t *testing.T) {
 	}
 }
 
-func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
+func TestLiveExplorePaginationAcrossUpgradeRevisions(t *testing.T) {
 	srv, st, _ := liveExploreTestServer(t)
 	srv.store = st
 	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<129)
