@@ -158,7 +158,7 @@
           </Disclosure>
         </div>
       {:else if status && !savedClient}<label>Application (client) ID<TextInput block bind:value={clientID} /></label>{/if}
-      <label>Email address<TextInput block bind:value={email} placeholder={kind.id === 'gmail' ? 'you@gmail.com' : 'you@example.com'} autofocus /></label>
+      <label>Email address<TextInput block bind:value={email} placeholder="you@example.com" autofocus /></label>
     {/if}
   {:else if stage === 'waiting'}
     <p class="waiting"><Spinner size={12} label="Waiting for sign-in" />{urls.length > 1 ? 'Microsoft needs one more approval for mail access' : `Finish signing in to ${provider} in your browser`}</p>
