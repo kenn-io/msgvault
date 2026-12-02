@@ -221,6 +221,19 @@ it('requires saving or discarding a draft before restart', async () => {
   expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
 });
 
+it('locks settings while restart is in progress', async () => {
+  let finish!: (response: Response) => void;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+    if (new URL(request.url).pathname === '/api/v1/daemon/restart') return new Promise<Response>(resolve => { finish = resolve; });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText('Stop when idle after');
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  expect(field.matches(':disabled')).toBe(true);
+  await act(async () => { finish(Response.json({ message: 'Invalid configuration' }, { status: 400 })); });
+  await waitFor(() => expect(field.matches(':disabled')).toBe(false));
+});
+
 it('offers another restart when a new setting is saved after the daemon restarts', async () => {
   const doc = settingsDoc({ pending_restart: true });
   let restarted = false;
@@ -286,7 +299,8 @@ it('offers a fresh check when the daemon does not return', async () => {
     if (started && path === '/api/v1/settings' && !available) return Response.json({}, { status: 503 });
   });
   const onStatusChange = vi.fn();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText('Stop when idle after');
   const button = await screen.findByRole('button', { name: 'Restart now' });
   vi.useFakeTimers();
   await fireEvent.click(button);
@@ -294,6 +308,7 @@ it('offers a fresh check when the daemon does not return', async () => {
   vi.setSystemTime(Date.now() + 35 * 60_000);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(screen.getByText(/msgvault hasn't come back after 35 minutes/)).toBeDefined();
+  expect(field.matches(':disabled')).toBe(true);
   await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
   expect(screen.getByText(/msgvault hasn't come back after 35 minutes/)).toBeDefined();
   available = true;
@@ -302,6 +317,7 @@ it('offers a fresh check when the daemon does not return', async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(onStatusChange).toHaveBeenCalledOnce();
   expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  expect(field.matches(':disabled')).toBe(false);
   expect(seen.filter(request => request.path === '/api/v1/daemon/restart')).toHaveLength(1);
 });
 

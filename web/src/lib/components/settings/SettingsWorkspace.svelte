@@ -692,7 +692,7 @@
           {/if}
         </div>
 
-        <fieldset class="settings-fields" disabled={saving}>
+        <fieldset class="settings-fields" disabled={saving || restarting || restartTimedOut} inert={restarting || restartTimedOut}>
         {#if activeId === 'overview'}
           {#if operationStatus.statusError}
             <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>

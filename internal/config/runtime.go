@@ -352,16 +352,15 @@ func (c *Config) PrepareServerKey() error {
 
 // ValidateRemoteClientKeys checks configured client keys without minting an owner key.
 func (c *Config) ValidateRemoteClientKeys() error {
-	if len(c.Server.RemoteClients) == 0 || c.Server.shouldAutoMintKey() {
+	if len(c.Server.RemoteClients) == 0 {
 		return nil
 	}
 	return c.loadRemoteClientKeys()
 }
 
-// loadRemoteClientKeys reads remote client keys once the owner key is final,
-// so a missing reader key file only stops the server.
+// loadRemoteClientKeys checks reader keys and compares them with the owner key when available.
 func (c *Config) loadRemoteClientKeys() error {
-	if len(c.Server.RemoteClients) > 0 && c.Server.AuthenticationKey() == "" {
+	if len(c.Server.RemoteClients) > 0 && c.Server.AuthenticationKey() == "" && !c.Server.shouldAutoMintKey() {
 		return errors.New("server remote_clients requires an effective API key")
 	}
 	seen := map[string]string{c.Server.AuthenticationKey(): "the server API key"}
