@@ -394,9 +394,9 @@
   }
 </script>
 
-{#snippet lastGood(value: string | null | undefined, label: string)}
+{#snippet lastGood(value: string | null | undefined)}
   {#if value}
-    {label} <time datetime={value} title={formatDateTime(value, 'long')}>{formatDateTime(value)}</time>
+    <time datetime={value} title={formatDateTime(value, 'long')}>{formatDateTime(value)}</time>
   {:else}
     <span class="muted">Never</span>
   {/if}
@@ -432,7 +432,7 @@
       {#snippet header()}
         <TableHeaderCell label="Source" />
         <TableHeaderCell label="Status" />
-        <TableHeaderCell label="Sync" />
+        <TableHeaderCell label="Last good sync" />
         <TableHeaderCell label="Sync now" />
       {/snippet}
       {#each sources as source (source.id)}
@@ -458,7 +458,7 @@
               <span class="muted">Queued since <time datetime={source.scheduler_queued_at} title={formatDateTime(source.scheduler_queued_at, 'long')}>{formatDateTime(source.scheduler_queued_at)}</time></span>
             {/if}
           </div></td>
-          <td>{@render lastGood(source.last_successful_sync?.completed_at, 'Completed')}</td>
+          <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
           <td class="action">
             {#if source.can_sync || syncing(source)}
               <Button
@@ -505,7 +505,7 @@
               {#if controller.syncUnknown}<span class="muted" role="alert">Sync state unknown.</span><Button size="sm" label="Retry sync state" disabled={controller.syncPending} onclick={() => void controller.retrySyncState()} />{/if}
               {#if controller.syncError}<span class="muted" role="alert">{controller.syncError}</span>{/if}
             </div></td>
-            <td>{@render lastGood(contactLastGood(connection.status), 'Last good')}</td>
+            <td>{@render lastGood(contactLastGood(connection.status))}</td>
             <td class="action">
               {#if contactCanSync(connection.status) || controller.syncPending}
                 <Button
