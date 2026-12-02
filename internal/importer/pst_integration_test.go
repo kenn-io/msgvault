@@ -339,13 +339,14 @@ func TestImportPst_SupportPST_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	summary, _ := ImportPst(ctx, st, pstPath, PstImportOptions{
+	summary, err := ImportPst(ctx, st, pstPath, PstImportOptions{
 		Identifier: "support@hackingteam.com",
 		NoResume:   true,
 	})
 
 	// Must not panic and must return a (possibly zero) summary.
 	require.NotNil(t, summary, "ImportPst returned nil summary")
+	require.NoError(t, err)
 }
 
 func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.T) {
@@ -524,7 +525,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		}
 		return b[:]
 	}
-	original, inflated := encodeSize(3287), encodeSize(8192)
+	original, inflated := encodeSize(3287), encodeSize(3<<30)
 	require.Equal(t, 2, bytes.Count(data, original))
 	data = bytes.ReplaceAll(data, original, inflated)
 	pstPath := filepath.Join(t.TempDir(), "archive.pst")
@@ -560,6 +561,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 	require.Len(t, expected, 1)
+	assert.EqualValues(t, 3<<30, expected[0].Size)
 
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
 		Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit,
@@ -602,7 +604,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	require.Len(t, unresolved, 1)
 	assert.Contains(t, legacy.FailedItems, unresolved[0].ErrorMessage)
 	complete := testutil.NewTestStore(t)
-	_, err = ImportPst(t.Context(), complete, pstPath, PstImportOptions{Identifier: "complete@example.test"})
+	_, err = ImportPst(t.Context(), complete, pstPath, PstImportOptions{Identifier: "complete@example.test", MaxMessageBytes: 4 << 30})
 	require.NoError(t, err)
 	lower, err := ImportPst(t.Context(), complete, pstPath, PstImportOptions{Identifier: "complete@example.test", NoResume: true, MaxMessageBytes: limit})
 	require.NoError(t, err)
@@ -647,6 +649,7 @@ func TestImportPst_ReportsOversizedMessages(t *testing.T) {
 		if item.ErrorKind == "pst_message_oversized" {
 			oversized++
 			assert.Contains(t, item.ErrorMessage, "exceeds")
+			assert.Contains(t, item.ErrorMessage, item.SourceMessageID)
 			assert.Contains(t, summary.FailedItems, item.ErrorMessage)
 		}
 	}
@@ -750,7 +753,11 @@ func TestImportPst_RecoveredFolderBeforeCheckpoint(t *testing.T) {
 			summary, err := importPstWithBatchSize(t.Context(), st, path, PstImportOptions{Identifier: "recovered@example.test", IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
 				items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
 				require.NoError(t, err)
-				require.NotEmpty(t, items)
+				if folder == "ROOT_FOLDER" {
+					assert.Empty(t, items)
+				} else {
+					assert.NotEmpty(t, items)
+				}
 				calls++
 				return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
 			}}, 200)
@@ -840,7 +847,7 @@ func TestImportPst_RecoveredFolderWithUnrelatedFailure(t *testing.T) {
 	require.NoError(t, err)
 	syncID, err := st.StartSync(src.ID, "import-pst")
 	require.NoError(t, err)
-	key := "pst-folder-messages-" + archiveID + "-ROOT_FOLDER/Top of Personal Folders/Drafts"
+	key := "pst-folder-" + archiveID + "-ROOT_FOLDER"
 	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "unreadable", ErrorMessage: "unreadable"}))
 	require.NoError(t, st.FailSync(syncID, "interrupted"))
 	calls := 0
