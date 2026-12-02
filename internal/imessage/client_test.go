@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"log/slog"
 	"math"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -172,6 +173,32 @@ func TestImportRecordsUnreadableMessages(t *testing.T) {
 	assert.Equal(t, "any;-;peer", summary.Unreadable[0].ChatGUID)
 	assert.Equal(t, "peer@example.test", summary.Unreadable[0].ChatIdentifier)
 	assert.Equal(t, appleTimestampToTime(725760000), summary.Unreadable[0].Date)
+
+	for _, fatal := range []bool{false, true} {
+		name := "attachment capture failure"
+		if fatal {
+			name = "attachment archive failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			client, chat, st, source, _, dest := attachmentFixture(t, attachmentpolicy.Policy{})
+			_, err := chat.ExecContext(t.Context(), `UPDATE message SET text = NULL, attributedBody = ? WHERE ROWID = 1`, []byte("invalid"))
+			require.NoError(t, err)
+			require.NoError(t, os.RemoveAll(dest))
+			require.NoError(t, os.WriteFile(dest, []byte("synthetic blocker"), 0600))
+			if fatal {
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`)
+				require.NoError(t, err)
+			}
+			summary, err := client.Import(t.Context(), st, source)
+			require.ErrorIs(t, err, ErrAttachmentImport)
+			if fatal {
+				require.ErrorContains(t, err, "synthetic archive failure")
+				assert.Equal(t, 1, summary.Errors())
+			} else {
+				assert.Equal(t, 2, summary.Errors())
+			}
+		})
+	}
 }
 
 func TestImportIndexesMessageBodies(t *testing.T) {

@@ -134,30 +134,15 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	// already cancelled; the cache refresh must still run.
 	interrupted, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(finishImessageImport(interrupted, state, summary, finishImessageNames(interrupted, st)))
+	require.NoError(finishImessageImport(interrupted, state, summary, false))
 	assert.Equal(0, cachedMessages("1"), "the cache must drop the message whose date was cleared")
 }
 
 func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
-	src, err := resolveImessageSource(st)
-	require.NoError(err)
-	participantID, err := st.EnsureParticipant("peer@example.test", "Synthetic Person", "example.test")
-	require.NoError(err)
-	conversationID, err := st.EnsureConversationWithType(
-		src.ID, "synthetic-chat", "direct_chat", "peer@example.test",
-	)
-	require.NoError(err)
-	require.NoError(st.EnsureConversationParticipant(conversationID, participantID, "member"))
-
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DatabaseURL = "postgres://user:pass@example.test:5432/msgvault"
 	state := &invocation{cfg: cfg}
-	require.NoError(finishImessageImport(t.Context(), state, &imessage.ImportSummary{}, finishImessageNames(t.Context(), st)))
-	var title string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE id = ?`, conversationID).Scan(&title))
-	assert.Equal("Synthetic Person", title)
+	require.NoError(t, finishImessageImport(t.Context(), state, &imessage.ImportSummary{}, true))
 }
 
 func TestPrintImessageSummaryReportsCountersAndClearedDates(t *testing.T) {
