@@ -1772,13 +1772,9 @@ training_posture = "no training"
 	require.NoError(t, err)
 	var preview setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
-	var people *setupLanePlan
-	for i := range preview.Plan {
-		if preview.Plan[i].Lane == lanePersonSearch {
-			people = &preview.Plan[i]
-		}
-	}
-	require.NotNil(t, people)
+	index := slices.IndexFunc(preview.Plan, func(lane setupLanePlan) bool { return lane.Lane == lanePersonSearch })
+	require.NotEqual(t, -1, index)
+	people := preview.Plan[index]
 	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
 	assert.Contains(t, people.Reason, "to apply, pass --retention-posture and --training-posture")
 	assert.Equal(t, content, f.readConfig(t))
