@@ -103,8 +103,9 @@ func TestSynctechSMSDriveRunUsesSingleOuterSyncRun(t *testing.T) {
 	client.downloads["backup-2"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello from drive" read="1" status="-1" contact_name="Alice" /><sms address="+15551234567" date="1717214401000" type="1" body="second" /></smses>`
 	_, err = runSynctechSMSDriveSourceWithClient(testCtx, f.Store, src, synctechImportOptions(src, cfg), client)
 	require.NoError(err)
-	var added int
-	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
+	var processed, added int
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT messages_processed, messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&processed, &added))
+	assert.Equal(2, processed)
 	assert.Equal(1, added)
 }
 
@@ -604,17 +605,27 @@ func TestSynctechSMSDriveFailureInFirstFileRecomputesStatsForSavedRecords(t *tes
 		},
 	}
 
+	client.downloads["backup-1"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved before the failure" read="1" status="-1" contact_name="Alice" /></smses>`
+	_, err := runSynctechSMSDriveSourceWithClient(testCtx, f.Store, src, synctechImportOptions(src, cfg), client)
+	require.NoError(err)
+	client.files[0].ID = "backup-2"
+	client.files[0].Checksum = "sum-2"
+	client.downloads["backup-2"] = `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved before the failure" read="1" status="-1" contact_name="Alice" /><sms address="+15551234567" date="1717214401000" type="1" body="new" /><sms date="17172`
 	summary, err := runSynctechSMSDriveSourceWithClient(testCtx, f.Store, src, synctechImportOptions(src, invocationFromContext(testCtx).cfg), client)
 	require.ErrorContains(err, "unexpected EOF", "runSynctechSMSDriveSourceWithClient")
 	require.Equal(0, summary.FilesImported, "the truncated file does not finish importing")
 	require.Equal(1, summary.SMSImported, "one record commits before the failure")
 
 	source := getSynctechSource(t, f.Store, src.OwnerPhone)
-	assertSourceMessageCount(t, f.Store, source.ID, 1)
-	assertSourceConversationCountsOneMessage(t, f.Store, source.ID)
-	assert.Equal(store.SyncStatusFailed, getOnlySyncRun(t, f.Store, source.ID).Status, "sync status")
-	var added int
-	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
+	assertSourceMessageCount(t, f.Store, source.ID, 2)
+	var conversationCount int
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT message_count FROM conversations WHERE source_id = ?`, source.ID).Scan(&conversationCount))
+	assert.Equal(2, conversationCount)
+	var status string
+	var processed, added int
+	require.NoError(f.Store.DB().QueryRowContext(testCtx, `SELECT status, messages_processed, messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status, &processed, &added))
+	assert.Equal(store.SyncStatusFailed, status, "sync status")
+	assert.Equal(2, processed)
 	assert.Equal(1, added)
 }
 

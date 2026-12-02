@@ -255,7 +255,7 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 	defer func() {
 		if !completed && retErr != nil {
 			total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
-			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: total, MessagesAdded: total}); failErr != nil {
+			if failErr := st.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); failErr != nil {
 				logger.Error("failed to mark synctech-sms Drive sync failed",
 					"source", src.Name,
 					"sync_id", syncID,
@@ -287,6 +287,7 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 		fileSummary, err := importOneDriveBackup(ctx, st, imp, client, source.ID, file, stagingDir)
 		summary.FilesSeen += fileSummary.FilesSeen
 		summary.FilesImported += fileSummary.FilesImported
+		summary.RecordsProcessed += fileSummary.RecordsProcessed
 		summary.SMSImported += fileSummary.SMSImported
 		summary.MMSImported += fileSummary.MMSImported
 		summary.CallsImported += fileSummary.CallsImported
@@ -311,7 +312,7 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 	}
 	totalRecords := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 	if err := st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		MessagesProcessed: totalRecords,
+		MessagesProcessed: int64(summary.RecordsProcessed),
 		MessagesAdded:     totalRecords,
 	}); err != nil {
 		return summary, fmt.Errorf("update sync checkpoint: %w", err)

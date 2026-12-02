@@ -61,14 +61,14 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 			}
 		}
 		total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
-		if err := i.store.FailSyncWithCheckpointContext(refreshCtx, syncID, importErr.Error(), &store.Checkpoint{MessagesProcessed: total, MessagesAdded: total}); err != nil {
+		if err := i.store.FailSyncWithCheckpointContext(refreshCtx, syncID, importErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.RecordsProcessed), MessagesAdded: total}); err != nil {
 			importErr = errors.Join(importErr, fmt.Errorf("fail sync: %w", err))
 		}
 		return summary, importErr
 	}
 	total := int64(summary.SMSImported + summary.MMSImported + summary.CallsImported)
 	if err := i.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		MessagesProcessed: total,
+		MessagesProcessed: int64(summary.RecordsProcessed),
 		MessagesAdded:     total,
 	}); err != nil {
 		_ = i.store.FailSync(syncID, err.Error())
@@ -135,6 +135,9 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 		id, change, err = i.importCall(ctx, sourceID, *record.Call)
 	default:
 		return nil
+	}
+	if err == nil || id != 0 {
+		summary.RecordsProcessed++
 	}
 	if id != 0 {
 		summary.MessageIDs = append(summary.MessageIDs, id)

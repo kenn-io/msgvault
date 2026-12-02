@@ -64,17 +64,22 @@ func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
 	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET last_modified = '2000-01-01 00:00:00'`)
 	require.NoError(err)
-	writeFile(t, filepath.Join(dir, "messages-copy.xml"), `<smses count="1">
+	writeFile(t, filepath.Join(dir, "messages-copy.xml"), `<smses count="2">
   <sms address="+15551234567" date="1717214400000" type="1" body="hello from sms" read="1" status="-1" contact_name="Alice" />
+  <sms address="+15551234567" date="1717214401000" type="1" body="new sms" />
 </smses>`)
 	summary, err = imp.ImportPath(t.Context(), dir)
 	require.NoError(err, "ImportPath second")
-	assert.Zero(t, summary.SMSImported)
+	assert.Equal(t, 1, summary.SMSImported)
 	assert.Zero(t, summary.MMSImported)
 	assert.Zero(t, summary.CallsImported)
-	assert.Empty(t, summary.MessageIDs)
-	assertMessageCount(t, f.Store, 3)
-	assertRawFormats(t, f.Store, RawFormat, 3)
+	assert.Len(t, summary.MessageIDs, 1)
+	assertMessageCount(t, f.Store, 4)
+	assertRawFormats(t, f.Store, RawFormat, 4)
+	var processed, added int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT messages_processed, messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&processed, &added))
+	assert.Equal(t, 5, processed)
+	assert.Equal(t, 1, added)
 	var untouched int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE last_modified = '2000-01-01 00:00:00'`).Scan(&untouched))
 	assert.Equal(t, 3, untouched)
