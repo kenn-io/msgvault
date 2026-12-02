@@ -3490,3 +3490,191 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 		})
 	}
 }
+
+func TestExpiredChannelDeltaReread(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		refuseReply bool
+		noLink      bool
+		failMark    bool
+		failRoot    bool
+		failPrime   bool
+	}{
+		{name: "complete"},
+		{name: "reply refused", refuseReply: true},
+		{name: "no saved link", refuseReply: true, noLink: true},
+		{name: "deletion write fails", failMark: true},
+		{name: "root refused", failRoot: true},
+		{name: "root refused without link", failRoot: true, noLink: true},
+		{name: "prime refused", failPrime: true},
+		{name: "prime refused without link", failPrime: true, noLink: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage := 0
+			serverURL := ""
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/me/chats":
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				case r.URL.Path == "/me/joinedTeams":
+					_, _ = w.Write([]byte(`{"value":[{"id":"team1","displayName":"Team"}]}`))
+				case strings.HasSuffix(r.URL.Path, "/channels"):
+					_, _ = w.Write([]byte(`{"value":[{"id":"chanA","displayName":"A"},{"id":"chanB","displayName":"B"}]}`))
+				case r.URL.Path == "/deltaA":
+					http.Error(w, "expired", http.StatusGone)
+				case r.URL.Path == "/freshA":
+					_, _ = w.Write([]byte(`{"value":[{"id":"c2","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"two"}}],"@odata.deltaLink":"` + serverURL + `/freshA"}`))
+				case r.URL.Path == "/deltaB":
+					_, _ = w.Write([]byte(`{"value":[],"@odata.deltaLink":"` + serverURL + `/deltaB"}`))
+				case strings.HasSuffix(r.URL.Path, "/messages/delta"):
+					if stage == 1 && tc.failPrime && strings.Contains(r.URL.Path, "chanA") {
+						http.Error(w, "prime refused", http.StatusBadRequest)
+						return
+					}
+					channel := "A"
+					if strings.Contains(r.URL.Path, "chanB") {
+						channel = "B"
+					}
+					link := "/delta" + channel
+					if stage > 0 && channel == "A" {
+						link = "/freshA"
+					}
+					messages := ""
+					if tc.failMark && stage == 1 && channel == "A" {
+						messages = `{"id":"c2","deletedDateTime":"2025-02-02T00:00:00Z"}`
+					}
+					_, _ = w.Write([]byte(`{"value":[` + messages + `],"@odata.deltaLink":"` + serverURL + link + `"}`))
+				case strings.HasSuffix(r.URL.Path, "/replies"):
+					if stage == 0 && tc.noLink && strings.Contains(r.URL.Path, "/c2/replies") {
+						http.Error(w, "refused", http.StatusBadRequest)
+						return
+					}
+					if stage == 1 && tc.refuseReply && strings.Contains(r.URL.Path, "chanA") {
+						http.Error(w, "refused", http.StatusBadRequest)
+						return
+					}
+					if strings.Contains(r.URL.Path, "/c1/replies") {
+						_, _ = w.Write([]byte(`{"value":[{"id":"r1","replyToId":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"reply"}}]}`))
+					} else {
+						_, _ = w.Write([]byte(`{"value":[]}`))
+					}
+				case strings.HasSuffix(r.URL.Path, "/messages"):
+					if stage == 1 && tc.failRoot && strings.Contains(r.URL.Path, "chanA") {
+						http.Error(w, "root refused", http.StatusBadRequest)
+						return
+					}
+					message := `{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"one"}}`
+					if stage == 1 && tc.refuseReply && strings.Contains(r.URL.Path, "chanA") {
+						message = `{"id":"c1","deletedDateTime":"2025-02-02T00:00:00Z"}`
+					}
+					if strings.Contains(r.URL.Path, "chanB") {
+						message = `{"id":"other","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"other"}}`
+					} else if stage == 0 {
+						message += `,{"id":"c2","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"two"}}`
+					}
+					_, _ = w.Write([]byte(`{"value":[` + message + `]}`))
+				case strings.HasSuffix(r.URL.Path, "/members"):
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				default:
+					http.Error(w, "missing", http.StatusNotFound)
+				}
+			}))
+			serverURL = srv.URL
+			defer srv.Close()
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			if tc.failMark {
+				installFailingTeamsDeletionTrigger(t, st)
+			}
+			stage = 1
+			var progress []string
+			opts.Progress = func(line string) { progress = append(progress, line) }
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			if tc.refuseReply {
+				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read replies:")
+				assert.Contains(t, strings.Join(progress, "\n"), "refused")
+			}
+			if tc.failMark {
+				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: reconcile messages:")
+				assert.Contains(t, strings.Join(progress, "\n"), "deletion blocked")
+			}
+			if tc.failRoot {
+				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read messages:")
+				assert.Contains(t, strings.Join(progress, "\n"), "root refused")
+			}
+			if tc.failPrime {
+				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: prime delta:")
+				assert.Contains(t, strings.Join(progress, "\n"), "prime refused")
+			}
+			if tc.failMark {
+				assert.GreaterOrEqual(t, sum.Errors, int64(1))
+				assert.EqualValues(t, 2, sum.ChannelsProcessed)
+			}
+			for _, item := range []struct {
+				channel, id string
+				deleted     bool
+			}{{"chanA", "c1", tc.refuseReply}, {"chanA", "r1", false}, {"chanA", "c2", !tc.refuseReply && !tc.failMark && !tc.failRoot && !tc.failPrime}, {"chanB", "other", false}} {
+				var deleted sql.NullTime
+				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", item.channel, item.id)).Scan(&deleted)
+				require.NoError(t, err)
+				assert.Equal(t, item.deleted, deleted.Valid, item.id)
+			}
+			src, err := st.GetOrCreateSource("teams", "me@example.com")
+			require.NoError(t, err)
+			run, err := st.GetLastSuccessfulSync(src.ID)
+			require.NoError(t, err)
+			state, err := LoadSyncState(run.CursorAfter.String)
+			require.NoError(t, err)
+			link := "/freshA"
+			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime {
+				link = "/deltaA"
+			}
+			if tc.noLink {
+				link = ""
+			}
+			if link != "" {
+				link = serverURL + link
+			}
+			assert.Equal(t, link, state.ChannelDelta("team1/chanA"))
+			if tc.failMark {
+				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
+					if st.IsPostgreSQL() {
+						return ` ON messages`
+					}
+					return ""
+				}())
+				require.NoError(t, err)
+			}
+			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime {
+				stage = 2
+				_, err = imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+			}
+			var deleted sql.NullTime
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c2")).Scan(&deleted))
+			assert.True(t, deleted.Valid)
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c2")).Scan(&deleted))
+			assert.False(t, deleted.Valid)
+		})
+	}
+}
+
+func installFailingTeamsDeletionTrigger(t *testing.T, st *store.Store) {
+	t.Helper()
+	query := `CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages WHEN NEW.deleted_from_source_at IS NOT NULL BEGIN SELECT RAISE(FAIL, 'deletion blocked'); END;`
+	if st.IsPostgreSQL() {
+		query = `CREATE FUNCTION fail_teams_deletion() RETURNS trigger AS $$ BEGIN IF NEW.deleted_from_source_at IS NOT NULL THEN RAISE EXCEPTION 'deletion blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_deletion BEFORE UPDATE OF deleted_from_source_at ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_deletion();`
+	}
+	_, err := st.DB().ExecContext(t.Context(), query)
+	require.NoError(t, err)
+}
