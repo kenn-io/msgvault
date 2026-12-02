@@ -366,7 +366,7 @@ func TestMailSignInRejectsSavedGmailAlias(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, old, got)
 	_, err = os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestMailSignInClientCredentialErrors(t *testing.T) {
