@@ -467,6 +467,10 @@ func writeThreadToStore(
 	// the same basename in different sections (e.g. inbox vs archived)
 	// don't collide.
 	threadKey := td.Section + "/" + td.Name
+	matches, err := matchMessages(ctx, st, sourceID, threadKey, prefix, thread)
+	if err != nil {
+		return err
+	}
 	convID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, threadKey, thread.ConvType, thread.Title)
 	if err != nil {
 		return fmt.Errorf("ensure conversation: %w", err)
@@ -548,7 +552,10 @@ func writeThreadToStore(
 
 		// Build the source_message_id. Section-qualified to avoid
 		// collisions across sections with the same thread basename.
-		srcMsgID := fmt.Sprintf("%s__%s%d", threadKey, prefix, m.Index)
+		in, srcMsgID := matches[mi], matches[mi].key
+		if in.match != nil && in.coarse {
+			m.SentAt = in.match.sent // keep the more precise stored time
+		}
 
 		// If we couldn't resolve a sender this run but a previous import
 		// of the same message already recorded one, preserve it — the
@@ -634,7 +641,14 @@ func writeThreadToStore(
 		}
 
 		// Raw bytes — store once per thread (first message only) to avoid bloat.
-		if mi == 0 && len(thread.RawBytes) > 0 {
+		storeRaw := mi == 0 && len(thread.RawBytes) > 0
+		if storeRaw {
+			if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT NOT EXISTS (SELECT 1 FROM message_raw r JOIN messages m ON m.id = r.message_id
+				WHERE m.source_id = ? AND m.conversation_id = ? AND (r.raw_format = ? OR r.message_id = ?))`), sourceID, convID, rawFormat, messageID).Scan(&storeRaw); err != nil {
+				return fmt.Errorf("check stored raw export: %w", err)
+			}
+		}
+		if storeRaw {
 			if err := st.UpsertMessageRawWithFormatContext(ctx, messageID, thread.RawBytes, rawFormat); err != nil {
 				logger.Warn("fbmessenger: upsert raw", "err", err)
 			}
