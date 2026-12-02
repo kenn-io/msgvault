@@ -1499,30 +1499,20 @@ it('keeps the chosen People order on later pages', async () => {
   controller.destroy();
 });
 
-it('reports an incomplete people cache build and clears the degraded state', async () => {
-  const controller = new RelationshipsController(createAPIClient(async input => {
-    const request = input instanceof Request ? input : new Request(input);
-    if (pathOf(request) === '/api/v1/cli/build-cache') return new Response('');
-    return Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 });
-  }), () => 'UTC');
-  try {
-    await controller.loadList({});
-    expect(controller.degraded).not.toBeNull();
-    await controller.buildPeopleList();
-    expect(controller.listError).toBe('The operation did not complete.');
-    expect(controller.degraded).toBeNull();
-  } finally { controller.destroy(); }
-});
-
 it.each([
   { target: 'cluster:1', path: '/api/v1/participants/1', detail: person(1) },
   { target: 'domain:example.com', path: '/api/v1/domains/example.com', detail: domainSummary('example.com') },
 ])('refreshes the open $target and list after a cache build', async ({ target, path, detail }) => {
   let built = false;
+  let buildAttempts = 0;
   const fetchFn = vi.fn<typeof fetch>(async input => {
     const request = input instanceof Request ? input : new Request(input);
     const requestPath = pathOf(request);
-    if (requestPath === '/api/v1/cli/build-cache') { built = true; return new Response('{"type":"complete"}\n'); }
+    if (requestPath === '/api/v1/cli/build-cache') {
+      if (++buildAttempts === 1) return new Response('');
+      built = true;
+      return new Response('{"type":"complete"}\n');
+    }
     if (requestPath === '/api/v1/relationships') return built ? Response.json({ rows: [relationshipRow(1, 'Person 1'), relationshipRow(2, 'Person 2')] }) : Response.json({ error: 'analytical_cache_unavailable', readiness: 'absent', recovery_action: 'Run msgvault build-cache --full-rebuild and retry', message: 'The committed analytical cache is unavailable' }, { status: 503 });
     if (requestPath === path) return built ? Response.json(detail) : Response.json({ error: 'analytical_cache_unavailable', message: 'The committed analytical cache is unavailable' }, { status: 503 });
     return Response.json({ rows: [] });
@@ -1531,6 +1521,10 @@ it.each([
   try {
     await controller.openTarget(target, {});
     await controller.loadList({});
+    expect(controller.degraded).not.toBeNull();
+    await controller.buildPeopleList();
+    expect(controller.listError).toBe('The operation did not complete.');
+    expect(controller.degraded).toBeNull();
     fetchFn.mockClear();
     await controller.buildPeopleList();
     expect(controller.detail).toMatchObject(detail);
