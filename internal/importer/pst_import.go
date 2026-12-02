@@ -307,8 +307,7 @@ func importPstWithBatchSize(
 		}
 		return err
 	}
-	type folderResolution struct{ key, path string }
-	var folderResolutions []folderResolution
+	var readFolders []string
 	var readSubfolders []string
 	failedFolders := make(map[string]bool)
 
@@ -344,7 +343,7 @@ func importPstWithBatchSize(
 			f := *folder // copy value
 			folders = append(folders, folderRecord{Entry: entry, Folder: &f})
 		} else {
-			folderResolutions = append(folderResolutions, folderResolution{"pst-folder-messages-" + archiveID + "-" + entry.Path, entry.Path})
+			readFolders = append(readFolders, entry.Path)
 		}
 		return nil
 	}, func(entry pstreader.FolderEntry, err error) {
@@ -353,7 +352,6 @@ func importPstWithBatchSize(
 			readSubfolders = append(readSubfolders, folderID)
 			return
 		}
-		failedFolders[entry.Path] = true
 		message := fmt.Sprintf("Folder %q: its subfolders couldn't be read, so no folders under it were imported: %v", entry.Path, err)
 		recordItem(folderID, "pst_subfolders_unreadable", message)
 	}); err != nil {
@@ -494,7 +492,6 @@ func importPstWithBatchSize(
 					}
 					if err != nil {
 						checkpointBlocked, hardErrors = true, true
-						failedFolders[p.FolderPath] = true
 						ledgerErr = errors.Join(ledgerErr, fmt.Errorf("inspect archived PST message: %w", err))
 						continue
 					}
@@ -634,7 +631,7 @@ func importPstWithBatchSize(
 		if err != nil {
 			// ErrMessagesNotFound is expected for empty folders.
 			if errors.Is(err, pstlib.ErrMessagesNotFound) {
-				folderResolutions = append(folderResolutions, folderResolution{"pst-folder-messages-" + archiveID + "-" + entry.Path, entry.Path})
+				readFolders = append(readFolders, entry.Path)
 				continue
 			}
 			failedFolders[entry.Path] = true
@@ -759,8 +756,8 @@ func importPstWithBatchSize(
 			failedFolders[fr.Entry.Path] = true
 			recordItem("pst-folder-messages-"+archiveID+"-"+fr.Entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", fr.Entry.Path, err))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
-		} else if ctx.Err() == nil {
-			folderResolutions = append(folderResolutions, folderResolution{"pst-folder-messages-" + archiveID + "-" + fr.Entry.Path, fr.Entry.Path})
+		} else {
+			readFolders = append(readFolders, fr.Entry.Path)
 		}
 	}
 
@@ -776,18 +773,8 @@ func importPstWithBatchSize(
 				break
 			}
 		}
-		for _, folder := range folderResolutions {
-			failed := false
-			for path := range failedFolders {
-				if path == folder.path || strings.HasPrefix(path, folder.path+"/") {
-					failed = true
-					break
-				}
-			}
-			if failed {
-				continue
-			}
-			if resolve(folder.key) != nil {
+		for _, path := range readFolders {
+			if !failedFolders[path] && resolve("pst-folder-messages-"+archiveID+"-"+path) != nil {
 				break
 			}
 		}
