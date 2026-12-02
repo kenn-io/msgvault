@@ -77,7 +77,7 @@ func runImportDiscordPackage(cmd *cobra.Command, directory string, noDefaultIden
 		cacheErr = rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
 	}
 	if len(summary.ChannelErrors) > 0 {
-		importErr = errors.Join(importErr, fmt.Errorf("import completed with %d errors", len(summary.ChannelErrors)))
+		importErr = errors.Join(importErr, fmt.Errorf("failed channels: %d", len(summary.ChannelErrors)))
 	}
 	return errors.Join(importErr, migrationErr, cacheErr)
 }
