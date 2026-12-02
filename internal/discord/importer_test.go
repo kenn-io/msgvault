@@ -2636,6 +2636,43 @@ func TestImporterIncrementalReconcileSkipsUnchangedMessagesAndRefreshesChanges(t
 	assert.Zero(third.MessagesProcessed)
 }
 
+func TestImporterContinuesAfterPartialChannelPageFailure(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "readable"))
+	for id := 101; id <= 105; id++ {
+		api.messages["300"] = append(api.messages["300"], importerTestMessage(strconv.Itoa(id), "300", "message"))
+	}
+	api.messages["301"] = []Message{importerTestMessage("201", "301", "later channel")}
+	api.failBefore["300"] = map[string]error{"104": &APIError{Operation: "list channel messages", StatusCode: http.StatusInternalServerError}}
+	importer := newTestImporter(st, api)
+	first, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, first.Errors)
+	assert.EqualValues(t, 3, first.MessagesAdded)
+	assert.EqualValues(t, 1, first.ContainersProcessed)
+	run, err := st.GetLastSuccessfulSync(first.SourceID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "300", items[0].SourceMessageID)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	require.NoError(t, err)
+	assert.True(t, state.Containers["300"].RetryRequired)
+	assert.Equal(t, "104", state.Containers["300"].BackfillBefore)
+
+	firstQueries := len(api.channelQueries("300"))
+	second, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.Zero(t, second.Errors)
+	queries := api.channelQueries("300")[firstQueries:]
+	require.NotEmpty(t, queries)
+	assert.Equal(t, "104", queries[0].Before)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 6, count)
+}
+
 func TestImporterCountsReadableChannelAfterArchiveFailure(t *testing.T) {
 	st := testutil.NewSQLiteTestStore(t)
 	api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "parent"))
