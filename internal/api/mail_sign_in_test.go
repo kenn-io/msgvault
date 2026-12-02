@@ -104,7 +104,7 @@ func TestMailSignInCancelReleasesListener(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { assert.NoError(t, resp.Body.Close()) }()
 	var event mailSignInEvent
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
 	require.Equal(t, "url", event.Type, event.Error)
@@ -208,7 +208,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
-			defer resp.Body.Close()
+			defer func() { assert.NoError(t, resp.Body.Close()) }()
 			decoder := json.NewDecoder(resp.Body)
 			var event mailSignInEvent
 			require.NoError(t, decoder.Decode(&event))
@@ -254,7 +254,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				assert.Empty(t, saved)
 				return
 			}
-			assert.Equal(t, "complete", event.Type, event.Error)
+			assert.Equal(t, cliStreamEventTypeComplete, event.Type, event.Error)
 			assert.False(t, srv.settingsPendingRestart.Load())
 			assert.Equal(t, tc.readonly, event.Readonly)
 			if tc.named {
@@ -291,6 +291,7 @@ func TestMailSignInRejectsClientForNamedAccount(t *testing.T) {
 
 type mailAccountTestStore struct {
 	*importJobTestStore
+
 	sources []*store.Source
 }
 
@@ -311,7 +312,7 @@ func TestMailSignInNamedMicrosoftAccount(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { assert.NoError(t, resp.Body.Close()) }()
 	var event mailSignInEvent
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
 	require.Equal(t, "url", event.Type, event.Error)
@@ -352,7 +353,7 @@ func TestMailSignInRefusesExistingClientFileBeforeConsent(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { assert.NoError(t, resp.Body.Close()) }()
 	require.Equal(t, http.StatusConflict, resp.StatusCode)
 	var event map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))

@@ -1,7 +1,8 @@
 package cmd
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,7 @@ func printMailAccountResult(cmd *cobra.Command, sourceID int64) error {
 	if err != nil || !selected {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(struct {
+	return json.MarshalEncode(jsontext.NewEncoder(os.Stdout), struct {
 		SourceID int64 `json:"source_id"`
 	}{SourceID: sourceID})
 }

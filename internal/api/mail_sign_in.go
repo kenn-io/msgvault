@@ -183,7 +183,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		_ = writeEvent(mailSignInEvent{Type: "error", Error: mailSignInError(err)})
 		return
 	}
-	_ = writeEvent(mailSignInEvent{Type: "complete", Readonly: readonly, Email: req.Email})
+	_ = writeEvent(mailSignInEvent{Type: cliStreamEventTypeComplete, Readonly: readonly, Email: req.Email})
 }
 
 func appIfMicrosoft(provider, app string) string {
