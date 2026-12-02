@@ -140,13 +140,14 @@ Examples:
 		}
 		processedFiles := make([]processedFile, 0, len(mboxFiles))
 
-		for _, mboxPath := range mboxFiles {
+		for i, mboxPath := range mboxFiles {
 			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
 				Export:             exportPath,
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,
 				NoResume:           importMboxNoResume,
+				MoreFiles:          i+1 < len(mboxFiles),
 				CheckpointInterval: importMboxCheckpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),

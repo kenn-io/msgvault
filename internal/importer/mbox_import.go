@@ -39,6 +39,9 @@ type MboxImportOptions struct {
 	// NoResume forces a fresh import even if an active sync run exists for the source.
 	NoResume bool
 
+	// MoreFiles keeps the export resumable until its last member finishes.
+	MoreFiles bool
+
 	// CheckpointInterval controls how often (in messages) to persist progress.
 	// If zero, a default of 200 is used.
 	CheckpointInterval int
@@ -565,7 +568,7 @@ func ImportMbox(
 	summary.Duration = time.Since(start)
 
 	summary.HardErrors = hardErrors
-	if (hardErrors || summary.Errors > 0) && syncID == 0 {
+	if (hardErrors || summary.Errors > 0 || opts.MoreFiles) && syncID == 0 {
 		if err := startRun(); err != nil {
 			return summary, err
 		}
@@ -587,6 +590,12 @@ func ImportMbox(
 		}
 		return summary, nil
 	}
+	if opts.MoreFiles {
+		if err := st.PauseSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil {
+			return summary, fmt.Errorf("pause sync: %w", err)
+		}
+		return summary, nil
+	}
 
 	finalMsg := fmt.Sprintf("offset:%d", r.Offset())
 	if cp.ErrorsCount > 0 {
@@ -602,7 +611,18 @@ func ImportMbox(
 // member differs from ident only when it was extracted from a ZIP.
 func sameMboxExport(checkpoint mboxCheckpoint, ident, member string) bool {
 	if ident == member {
-		return checkpoint.Export == ""
+		if checkpoint.Export != "" {
+			return false
+		}
+		if checkpoint.File == ident {
+			return true
+		}
+		previous, err := os.Stat(checkpoint.File)
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		current, currentErr := os.Stat(ident)
+		return err == nil && currentErr == nil && os.SameFile(previous, current)
 	}
 	// The path matches a replaced ZIP; the content-keyed directory matches a moved one, including older checkpoints.
 	return checkpoint.Export == ident || filepath.Dir(checkpoint.File) == filepath.Dir(member)
