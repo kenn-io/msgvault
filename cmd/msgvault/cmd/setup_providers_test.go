@@ -1777,6 +1777,10 @@ training_posture = "no training"
 	require.NoError(t, err)
 	var preview setupProvidersOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
+	textLane := findLane(t, preview.Report, laneTextSearch)
+	peopleLane := findLane(t, preview.Report, lanePersonSearch)
+	assert.Equal(t, textLane.Endpoint, peopleLane.Endpoint)
+	assert.Equal(t, textLane.Dimension, peopleLane.Dimension)
 	index := slices.IndexFunc(preview.Plan, func(lane setupLanePlan) bool { return lane.Lane == lanePersonSearch })
 	require.NotEqual(t, -1, index)
 	people := preview.Plan[index]
@@ -1846,6 +1850,22 @@ func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
 	assert.NotZero(t, lane.Dimension)
 }
 
+func TestSetupPreviewInvalidVisualEndpointOmitsCredentials(t *testing.T) {
+	content := serverSetupOllamaText + `
+[vector.people]
+enabled = true
+retention_posture = "no retention"
+training_posture = "no training"
+[vector.multimodal]
+enabled = false
+endpoint = 'https://user:secret"password@visual.example/v1'
+`
+	f := newSetupProvidersFixture(t, content)
+	stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	assert.NotContains(t, stdout, "secret")
+}
+
 func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
@@ -1854,6 +1874,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg.MultimodalConfigured = true
 	localText := *cfg
 	localText.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
+	cfg.Vector.People.Enabled = true
 	disabledText := *cfg
 	disabledText.Vector.Enabled = false
 	disabledText.Vector.Embeddings.Endpoint = "https://user:pw@old.example/v1/path?k=v"
@@ -1864,6 +1885,7 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	omittedVisual.MultimodalConfigured = false
 	invalidVisual := disabledVisual
 	invalidVisual.Vector.Multimodal.Provider = "voyage"
+	invalidVisual.Vector.Multimodal.Endpoint = `https://user:secret"password@visual.example/v1`
 	for _, tc := range []struct {
 		name                      string
 		lane                      laneStatus
@@ -1872,12 +1894,13 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 		reason                    string
 	}{
 		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
-		{"local text", textSearchLane(&localText, setupEnvironment{}), "local", "nomic-embed-text", "shared local embedding server", 768, ""},
+		{"local text", textSearchLane(&localText, setupEnvironment{}), "local", "nomic-embed-text", "", 768, ""},
+		{"people", personSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
 		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
 		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
 		{"omitted visual", visualSearchLane(&omittedVisual, setupEnvironment{}), "", "", "", 0, ""},
-		{"invalid disabled visual", visualSearchLane(&invalidVisual, setupEnvironment{}), "voyage", "visual-model", "https://visual.example/v1", 1024, "got \"https://visual.example/v1\""},
+		{"invalid disabled visual", visualSearchLane(&invalidVisual, setupEnvironment{}), "voyage", "visual-model", "[configured endpoint omitted: invalid URL]", 1024, "got \"[configured endpoint omitted: invalid URL]\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.provider, tc.lane.Provider)

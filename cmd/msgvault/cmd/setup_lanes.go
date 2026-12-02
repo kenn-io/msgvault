@@ -361,7 +361,9 @@ func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	embeddings := cfg.Vector.Embeddings
 	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" {
 		lane.Provider, lane.Model, lane.Dimension = textEmbeddingProviderName(embeddings), embeddings.Model, embeddings.Dimension
-		lane.Endpoint = consentEndpoint(embeddings.Endpoint, embeddings.LocalOnly)
+		if !embeddings.LocalOnly {
+			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
+		}
 	}
 	if cfg.Vector.Enabled {
 		lane.State = laneStateOn
@@ -400,11 +402,11 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	switch {
 	case cfg.Vector.Enabled && cfg.Vector.People.Enabled:
 		lane.State = laneStateOn
-		lane.Provider = textEmbeddingProviderName(cfg.Vector.Embeddings)
-		lane.Model = cfg.Vector.Embeddings.Model
+		text := textSearchLane(cfg, env)
+		lane.Provider, lane.Model, lane.Endpoint, lane.Dimension = text.Provider, text.Model, text.Endpoint, text.Dimension
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.PersonSemantic })
 		lane.Reason = "one curated document per person is embedded for search by meaning"
-		if text := textSearchLane(cfg, env); text.State != laneStateOn {
+		if text.State != laneStateOn {
 			lane.State = laneStatePending
 			lane.Reason += "; search by meaning is not ready: " + text.Reason
 		}
@@ -483,7 +485,7 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	}
 	if err := multimodal.Validate(); err != nil {
 		lane.State = laneStatePending
-		lane.Reason = "invalid visual configuration: " + strings.ReplaceAll(err.Error(), multimodal.Endpoint, lane.Endpoint)
+		lane.Reason = "invalid visual configuration: " + strings.ReplaceAll(err.Error(), fmt.Sprintf("%q", multimodal.Endpoint), fmt.Sprintf("%q", lane.Endpoint))
 		return lane
 	}
 	if !env.hasEnv(multimodal.APIKeyEnv) {
