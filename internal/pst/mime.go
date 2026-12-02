@@ -83,7 +83,7 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			} else if _, _, err := mime.ParseMediaType(ct); err != nil {
 				ct = "application/octet-stream"
 			}
-			fname := sanitizeFilename(att.Filename)
+			fname := SanitizeFilename(att.Filename)
 			if fname != "" {
 				ah.Set("Content-Type", mime.FormatMediaType(ct, map[string]string{"name": fname}))
 			} else {
@@ -253,10 +253,10 @@ func sanitizeHeaderValue(s string) string {
 	}, s)
 }
 
-// sanitizeFilename strips path components and dangerous characters from
+// SanitizeFilename strips path components and dangerous characters from
 // attachment filenames sourced from PST data. Handles both Unix and Windows
 // path separators since PST data originates on Windows.
-func sanitizeFilename(name string) string {
+func SanitizeFilename(name string) string {
 	// Normalize Windows backslash separators before calling filepath.Base.
 	name = strings.ReplaceAll(name, `\`, "/")
 	name = filepath.Base(name)

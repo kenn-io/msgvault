@@ -388,17 +388,17 @@ func importPstWithBatchSize(
 
 	type note struct{ key, kind, text, filename string }
 	type pendingPstMessage struct {
-		Raw             []byte
-		RawHash         string
-		Description     string
-		Notes           []note
-		AttachmentNames []string
-		SourceMsgID     string
-		FallbackDate    time.Time
-		LabelID         int64
-		FolderIndex     int
-		FolderPath      string
-		MsgIndex        int64
+		Raw          []byte
+		RawHash      string
+		Description  string
+		Notes        []note
+		Attachments  []pstreader.AttachmentEntry
+		SourceMsgID  string
+		FallbackDate time.Time
+		LabelID      int64
+		FolderIndex  int
+		FolderPath   string
+		MsgIndex     int64
 	}
 
 	var (
@@ -464,7 +464,7 @@ func importPstWithBatchSize(
 				}
 			}
 			if exists {
-				if len(p.Notes) > 0 {
+				if len(p.Notes) > 0 || len(p.Attachments) > 0 {
 					archivedRaw, err := st.GetMessageRawContext(ctx, existingID)
 					if err == nil {
 						var parsed *mime.Message
@@ -474,14 +474,18 @@ func importPstWithBatchSize(
 							for _, attachment := range mime.DistinctAttachments(parsed.Attachments) {
 								counts[attachment.Filename]++
 							}
-							for _, name := range p.AttachmentNames {
+							for _, attachment := range p.Attachments {
+								name := pstreader.SanitizeFilename(attachment.Filename)
 								if counts[name] > 0 {
 									counts[name]--
+								} else if key := fmt.Sprintf("%s#%d", p.SourceMsgID, attachment.Index); !unresolved[key] {
+									recordItem(key, "pst_attachment_omitted", fmt.Sprintf("%s: attachment %q is missing from the archived message", p.Description, attachment.Filename))
 								}
 							}
 							for _, n := range p.Notes {
-								if n.kind != "pst_attachments_unreadable" && counts[n.filename] > 0 {
-									counts[n.filename]--
+								name := pstreader.SanitizeFilename(n.filename)
+								if n.kind != "pst_attachments_unreadable" && counts[name] > 0 {
+									counts[name]--
 								} else if !unresolved[n.key] {
 									recordItem(n.key, n.kind, n.text)
 								}
@@ -551,6 +555,13 @@ func importPstWithBatchSize(
 			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,
 				lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log,
 			); err != nil {
+				if ctx.Err() != nil {
+					if i > 0 {
+						lastProcessed := pending[i-1]
+						saveCp(lastProcessed.FolderIndex, lastProcessed.FolderPath, lastProcessed.MsgIndex)
+					}
+					return true
+				}
 				recordItem(p.SourceMsgID, "pst_ingest_failed", fmt.Sprintf("%s: ingestion failed: %v", p.Description, err))
 				failedFolders[p.FolderPath] = true
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
@@ -593,6 +604,9 @@ func importPstWithBatchSize(
 	for fi, fr := range folders {
 		if ctx.Err() != nil {
 			break
+		}
+		if summary.WasResumed && fi < resume.FolderIndex && len(unresolved) == 0 {
+			continue
 		}
 
 		currentMsgIdx = 0
@@ -715,22 +729,21 @@ func importPstWithBatchSize(
 				fallbackDate = entry.CreationTime
 			}
 
-			var attachmentNames []string
-			for _, attachment := range attachments {
-				attachmentNames = append(attachmentNames, attachment.Filename)
+			for i := range attachments {
+				attachments[i].Content = nil
 			}
 			pending = append(pending, pendingPstMessage{
-				Raw:             raw,
-				RawHash:         rawHash,
-				Notes:           notes,
-				AttachmentNames: attachmentNames,
-				Description:     fmt.Sprintf("Message %q in %s (%s)", entry.Subject, fr.Entry.Path, humanize.IBytes(uint64(len(raw)))),
-				SourceMsgID:     sourceMsgID,
-				FallbackDate:    fallbackDate,
-				LabelID:         labelID,
-				FolderIndex:     fi,
-				FolderPath:      fr.Entry.Path,
-				MsgIndex:        currentMsgIdx,
+				Raw:          raw,
+				RawHash:      rawHash,
+				Notes:        notes,
+				Attachments:  attachments,
+				Description:  fmt.Sprintf("Message %q in %s (%s)", entry.Subject, fr.Entry.Path, humanize.IBytes(uint64(len(raw)))),
+				SourceMsgID:  sourceMsgID,
+				FallbackDate: fallbackDate,
+				LabelID:      labelID,
+				FolderIndex:  fi,
+				FolderPath:   fr.Entry.Path,
+				MsgIndex:     currentMsgIdx,
 			})
 			pendingBytes += int64(len(raw))
 
