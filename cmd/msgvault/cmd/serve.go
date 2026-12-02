@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -41,7 +40,6 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
-	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -248,7 +246,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, cfg.Server.APIPort)
+	port, err := restartListenPort(cfg.Server.APIPort)
+	if err != nil {
+		return err
+	}
+	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, port)
 	if err != nil {
 		return err
 	}
@@ -1160,33 +1162,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			if err := prepareServeConfig(fresh); err != nil {
-				return err
-			}
-			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
-				return err
-			}
-			currentHost, err := resolveServeBind(bindAddr)
-			if err != nil {
-				return err
-			}
-			freshHost, err := resolveServeBind(cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr))
-			if err != nil {
-				return err
-			}
-			if freshHost != currentHost {
-				return errors.New("server.bind_addr changed; msgvault is still running. Restore it in config.toml before restarting")
-			}
-			if fresh.Server.APIPort != 0 && fresh.Server.APIPort != boundPort {
-				return errors.New("server.api_port changed; msgvault is still running. Restore it in config.toml before restarting")
-			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
-			}
-			if fresh.Activity.Schedule != "" {
-				if err := scheduler.ValidateCronExpr(fresh.Activity.Schedule); err != nil {
-					return err
-				}
 			}
 			state.restart.Store(&restartError{port: boundPort})
 			return nil
@@ -1554,6 +1531,19 @@ func daemonCacheRefreshError(ctx context.Context, err error) error {
 
 func applyServerRuntimeConfig(options *api.ServerOptions, cfg *config.Config) {
 	options.VectorCfg = cfg.Vector
+}
+
+func restartListenPort(configPort int) (int, error) {
+	restartPort := os.Getenv(restartPortEnv)
+	_ = os.Unsetenv(restartPortEnv)
+	if configPort != 0 || restartPort == "" {
+		return configPort, nil
+	}
+	port, err := strconv.Atoi(restartPort)
+	if err != nil {
+		return 0, fmt.Errorf("invalid restart port: %w", err)
+	}
+	return port, nil
 }
 
 func listenServeAPI(ctx context.Context, bindAddr string, port int) (net.Listener, error) {

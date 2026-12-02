@@ -78,6 +78,7 @@ function settingsDoc(overrides: Setting = {}) {
     person_enrichment_providers: [],
     credential_etag: '"credential-a"',
     pending_restart: false,
+    instance_id: 'first',
     ...overrides
   };
 }
@@ -289,6 +290,19 @@ it('sends no restart when the click lands before an edit hides the button', asyn
   expect(seen.filter(request => request.path === '/api/v1/daemon/restart')).toEqual([]);
 });
 
+it('does not restart when the current instance cannot be read', async () => {
+  let reads = 0;
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ pending_restart: true }), request => {
+    if (new URL(request.url).pathname === '/api/v1/settings' && request.method === 'GET' && ++reads === 2) {
+      return Response.json({ message: 'Settings unavailable' }, { status: 503 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await screen.findByText('Settings unavailable');
+  expect(seen.some(request => request.path === '/api/v1/daemon/restart')).toBe(false);
+});
+
 it('locks settings while restart is in progress', async () => {
   let finish!: (response: Response) => void;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
@@ -298,6 +312,7 @@ it('locks settings while restart is in progress', async () => {
   const field = await screen.findByLabelText('Stop when idle after');
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
   expect(field.matches(':disabled')).toBe(true);
+  await waitFor(() => expect(finish).toBeDefined());
   await act(async () => { finish(Response.json({ message: 'Invalid configuration' }, { status: 400 })); });
   await waitFor(() => expect(field.matches(':disabled')).toBe(false));
 });
@@ -308,22 +323,22 @@ it('offers another restart when a new setting is saved after the daemon restarts
   const { client, operationsController, onStatusChange } = fixture(doc, request => {
     if (new URL(request.url).pathname === '/api/v1/daemon/restart') {
       restarted = true;
+      doc.instance_id = 'second';
       return new Response(null, { status: 202 });
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
-  expect(restarted).toBe(true);
-  vi.useFakeTimers();
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(screen.queryByText(/Restarting msgvault/)).toBeNull();
+  await waitFor(() => expect(restarted).toBe(true));
+  await waitFor(() => expect(screen.queryByText(/Restarting msgvault/)).toBeNull(), { timeout: 5000 });
   expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
 });
 
 it('offers another restart when people inference still needs one', async () => {
-  const { client, operationsController } = fixture(settingsDoc(), request => {
+  const doc = settingsDoc();
+  const { client, operationsController } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') return new Response(null, { status: 202 });
+    if (path === '/api/v1/daemon/restart') { doc.instance_id = 'second'; return new Response(null, { status: 202 }); }
     if (path.endsWith('/settings/people-inference')) {
       return Response.json({ profiles: [], configured_enabled: true, running_enabled: false, pending_restart: true }, { headers: { ETag: '"p1"' } });
     }
@@ -360,9 +375,10 @@ it('keeps polling beyond two minutes while the old server is restarting', async 
 it('cancels a stalled restart refresh when leaving Settings', async () => {
   let started = false;
   let refreshSignal: AbortSignal | undefined;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
-    if (path === '/api/v1/daemon/restart') { started = true; return new Response(null, { status: 202 }); }
+    if (path === '/api/v1/daemon/restart') { started = true; doc.instance_id = 'second'; return new Response(null, { status: 202 }); }
     if (started && path === '/api/v1/settings/people-inference') {
       refreshSignal = request.signal;
       return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
@@ -400,6 +416,7 @@ it('continues polling after a stalled settings probe times out', async () => {
     if (started && path === '/api/v1/settings' && request.method === 'GET') {
       probes += 1;
       if (probes === 1) return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+      doc.instance_id = 'second';
       doc.pending_restart = false;
     }
   });
@@ -430,6 +447,7 @@ it('waits for a slow restart request before polling', async () => {
     }
     if (started && path === '/api/v1/settings') {
       probes += 1;
+      doc.instance_id = 'second';
       doc.pending_restart = false;
       doc.settings.find(candidate => candidate.key === 'server.daemon_idle_timeout')!.value = { string: '15m0s' };
     }
@@ -458,7 +476,8 @@ it('waits for a slow restart request before polling', async () => {
 it('waits for the old daemon to go away when the restart response is lost', async () => {
   let started = false;
   let probes = 0;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/daemon/restart') {
       started = true;
@@ -468,6 +487,7 @@ it('waits for the old daemon to go away when the restart response is lost', asyn
       probes += 1;
       if (probes === 1) throw new TypeError('Network error');
       if (probes === 3) return Response.json({}, { status: 503 });
+      if (probes === 4) doc.instance_id = 'second';
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
@@ -491,8 +511,10 @@ it('waits for the old daemon to go away when the restart response is lost', asyn
 
 it('cancels a pending restart when leaving Settings', async () => {
   let aborted = false;
+  let started = false;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
     if (new URL(request.url).pathname === '/api/v1/daemon/restart') {
+      started = true;
       return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => {
         aborted = true;
         reject(request.signal.reason);
@@ -501,6 +523,7 @@ it('cancels a pending restart when leaving Settings', async () => {
   });
   const { unmount } = render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(started).toBe(true));
   unmount();
   await waitFor(() => expect(aborted).toBe(true));
 });

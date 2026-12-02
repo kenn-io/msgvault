@@ -3899,8 +3899,6 @@ type GetSettingsResponse = SettingsResponse
 
 type GetSettingsErrorResponse = ErrorResponse
 
-type GetSettingsErrorResponseJSON = ErrorResponse
-
 type PatchSettingsResponse = SettingsResponse
 
 type PatchSettingsErrorResponse = ErrorResponse
@@ -7748,8 +7746,7 @@ type GetSettingsResp struct {
 	StatusCode   int
 	JSON200      *GetSettingsResponse
 	Headers200   *GetSettingsResp200Headers
-	JSON503      *GetSettingsErrorResponse
-	JSONDefault  *GetSettingsErrorResponseJSON
+	JSONDefault  *GetSettingsErrorResponse
 }
 
 type PatchSettingsResp200Headers struct {

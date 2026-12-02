@@ -115,12 +115,11 @@
   const restartController = new AbortController();
   onDestroy(() => restartController.abort());
 
-  async function checkRestart(accepted: boolean) {
+  async function checkRestart(instanceID: string) {
     try {
       const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(10_000)]);
       const settings = await generatedGetSettings({ ...client, signal });
-      if (!settings.data) return settings.response.status === 503 ? 'unavailable' : 'waiting';
-      if (!accepted) return 'waiting';
+      if (!settings.data || settings.data.instance_id === instanceID) return 'waiting';
       await loadSettings(true, settings, signal);
       onStatusChange();
       return 'ready';
@@ -134,7 +133,16 @@
     restarting = true;
     restartError = '';
     const signal = restartController.signal;
-    let accepted = false;
+    let instanceID: string;
+    try {
+      const current = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+      if (!current.data) throw new Error(apiErrorMessage(current.error, "Can't load settings."));
+      instanceID = current.data.instance_id;
+    } catch (cause) {
+      restartError = cause instanceof Error ? cause.message : "Can't load settings.";
+      restarting = false;
+      return;
+    }
     try {
       const result = await generatedRestartDaemon({ ...client, signal });
       if (!result.response.ok) {
@@ -142,7 +150,6 @@
         restarting = false;
         return;
       }
-      accepted = true;
     } catch { /* The old daemon may still be validating the request. */ }
     while (!signal.aborted) {
       await new Promise<void>((resolve) => {
@@ -151,9 +158,8 @@
         signal.addEventListener('abort', done, { once: true });
       });
       if (signal.aborted) break;
-      const status = await checkRestart(accepted);
+      const status = await checkRestart(instanceID);
       if (status === 'ready') break;
-      if (status === 'unavailable') accepted = true;
     }
     restarting = false;
   }

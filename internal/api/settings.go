@@ -166,6 +166,7 @@ type SettingGroup struct {
 }
 
 type SettingsResponse struct {
+	InstanceID                string                            `json:"instance_id"`
 	Groups                    []SettingGroup                    `json:"groups"`
 	Settings                  []Setting                         `json:"settings"`
 	PersonEnrichmentProviders []PersonEnrichmentProviderSetting `json:"person_enrichment_providers,omitempty"`
@@ -373,7 +374,6 @@ var settingsCatalog = []settingDefinition{
 func (s *Server) registerSettingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getSettings", http.MethodGet, "/settings", "Get browser-managed settings")
 	get.Responses = jsonResponsesFor[SettingsResponse](api)
-	get.Responses[httpStatusKey(http.StatusServiceUnavailable)] = errorResponseFor(api)
 	addSettingsETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	registerRawHumaRoute(api, get, s.handleGetSettings)
@@ -552,10 +552,6 @@ func settingsDefinitionByKey() map[string]settingDefinition {
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	if s.restarting.Load() {
-		writeError(w, http.StatusServiceUnavailable, "restarting", "Daemon is restarting")
-		return
-	}
 	snapshot, cfg, err := s.readPersistedSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
@@ -795,7 +791,7 @@ func (s *Server) buildSettingsResponse(
 	return SettingsResponse{
 		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,
 		PersonEnrichmentProviders: providers, CredentialETag: credentials.ETag,
-		PendingRestart: pendingRestart,
+		PendingRestart: pendingRestart, InstanceID: s.instanceID,
 	}, nil
 }
 

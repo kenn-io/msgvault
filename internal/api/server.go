@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/agentgrant"
@@ -364,7 +365,7 @@ type Server struct {
 	// settingsPendingRestart remains set after the first successful browser
 	// config edit for the lifetime of this daemon process.
 	settingsPendingRestart  atomic.Bool
-	restarting              atomic.Bool
+	instanceID              string
 	peopleCodexLoginOnce    sync.Once
 	peopleCodexLoginInitErr error
 	peopleCodexLogins       *peopleCodexLogins
@@ -679,6 +680,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		shutdownToken:             opts.ShutdownToken,
 		shutdownFunc:              opts.ShutdownFunc,
 		restartFunc:               opts.RestartFunc,
+		instanceID:                uuid.NewString(),
 		hybridEngine:              opts.HybridEngine,
 		vectorCfg:                 opts.VectorCfg,
 		backend:                   opts.Backend,
@@ -1594,7 +1596,6 @@ func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
 		return
 	}
-	s.restarting.Store(true)
 	w.WriteHeader(http.StatusAccepted)
 	go s.shutdownFunc()
 }

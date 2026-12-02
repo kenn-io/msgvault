@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -56,15 +57,27 @@ func TestDaemonRestart(t *testing.T) {
 	}
 }
 
-func TestSettingsUnavailableAfterRestartAccepted(t *testing.T) {
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}}, Logger: testLogger(),
-		RestartFunc: func() error { return nil }, ShutdownFunc: func() {},
+func TestSettingsInstanceID(t *testing.T) {
+	newServer := func() *Server {
+		return NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}}, Logger: testLogger(), RestartFunc: func() error { return nil }, ShutdownFunc: func() {}})
+	}
+	first, second := newServer(), newServer()
+	t.Cleanup(func() {
+		require.NoError(t, first.Shutdown(context.WithoutCancel(t.Context())))
+		require.NoError(t, second.Shutdown(context.WithoutCancel(t.Context())))
 	})
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	headers := http.Header{"X-Api-Key": []string{testSessionAPIKey}}
-	response := performSessionRequest(t, srv, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
+	read := func(srv *Server) string {
+		response := performSessionRequest(t, srv, http.MethodGet, "/api/v1/settings", nil, headers, false)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var doc SettingsResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &doc))
+		return doc.InstanceID
+	}
+	id := read(first)
+	require.NotEmpty(t, id)
+	response := performSessionRequest(t, first, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
 	require.Equal(t, http.StatusAccepted, response.Code)
-	response = performSessionRequest(t, srv, http.MethodGet, "/api/v1/settings", nil, headers, false)
-	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
+	assert.Equal(t, id, read(first))
+	assert.NotEqual(t, id, read(second))
 }

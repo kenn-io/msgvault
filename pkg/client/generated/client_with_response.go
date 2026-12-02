@@ -31868,24 +31868,8 @@ func (c *Client) GetSettingsWithResponse(ctx context.Context, reqEditors ...runt
 			ETag:           resp.Headers.Get("ETag"),
 		}
 		return out, nil
-	case 503:
-		out.JSON503 = new(GetSettingsErrorResponse)
-		bodyBytes := resp.Content
-		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON503); err != nil {
-				return out, &runtime.ResponseDecodeError{
-					StatusCode:    resp.StatusCode,
-					ContentType:   resp.Headers.Get("Content-Type"),
-					ContentLength: len(bodyBytes),
-					TargetType:    "GetSettingsErrorResponse",
-					Body:          bodyBytes,
-					Err:           err,
-				}
-			}
-		}
-		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	default:
-		out.JSONDefault = new(GetSettingsErrorResponseJSON)
+		out.JSONDefault = new(GetSettingsErrorResponse)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSONDefault); err != nil {
@@ -31893,7 +31877,7 @@ func (c *Client) GetSettingsWithResponse(ctx context.Context, reqEditors ...runt
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "GetSettingsErrorResponseJSON",
+					TargetType:    "GetSettingsErrorResponse",
 					Body:          bodyBytes,
 					Err:           err,
 				}

@@ -28,11 +28,10 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 		name string
 		args []string
 		port int
-		want []string
 	}{
-		{"explicit zero", []string{"msgvault", "--home", "/example", "serve", "--port", "0"}, 4321, []string{"msgvault", "--home", "/example", "serve", "--port", "0", "--port", "4321"}},
-		{"config zero", []string{"msgvault", "--home", "/example", "serve"}, 4321, []string{"msgvault", "--home", "/example", "serve", "--port", "4321"}},
-		{"fixed", []string{"msgvault", "--home", "/example", "serve", "--port", "4321"}, 4321, []string{"msgvault", "--home", "/example", "serve", "--port", "4321", "--port", "4321"}},
+		{"explicit zero", []string{"msgvault", "--home", "/example", "serve", "--port", "0"}, 4321},
+		{"config zero", []string{"msgvault", "--home", "/example", "serve"}, 4321},
+		{"fixed", []string{"msgvault", "--home", "/example", "serve", "--port", "4321"}, 4321},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			os.Args = append([]string(nil), tc.args...)
@@ -44,17 +43,25 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 			}}
 			root.SetArgs([]string{})
 			require.NoError(t, executeAndRestart(t.Context(), root))
-			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.args, got)
+			assert.Contains(t, gotEnv, restartPortEnv+"=4321")
 			assert.False(t, containsEnvKey(gotEnv, daemonStartupCacheBuildEnv))
 			assert.Equal(t, tc.args, os.Args)
-			serve := &cobra.Command{Use: "serve"}
-			addServeConfigFlags(serve)
-			require.NoError(t, serve.ParseFlags(got[4:]))
-			port, err := serve.Flags().GetInt("port")
-			require.NoError(t, err)
-			assert.Equal(t, 4321, port)
 		})
 	}
+}
+
+func TestRestartPortIsOneShot(t *testing.T) {
+	t.Setenv(restartPortEnv, "4321")
+	port, err := restartListenPort(0)
+	require.NoError(t, err)
+	assert.Equal(t, 4321, port)
+	assert.Empty(t, os.Getenv(restartPortEnv))
+	t.Setenv(restartPortEnv, "4321")
+	port, err = restartListenPort(5678)
+	require.NoError(t, err)
+	assert.Equal(t, 5678, port)
+	assert.Empty(t, os.Getenv(restartPortEnv))
 }
 
 func TestRestartAfterContextCancellation(t *testing.T) {
@@ -91,7 +98,7 @@ func TestServeRestartValidatesAndReexecutes(t *testing.T) {
 }
 
 func TestServeRestartRejectsSavedConfig(t *testing.T) {
-	for _, name := range []string{"backend", "activity schedule", "missing key", "log level", "bind address", "port"} {
+	for _, name := range []string{"backend"} {
 		t.Run(name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, false, name, false) })
 	}
 }
@@ -150,25 +157,6 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid st
 	if invalid != "" {
 		var changed, message string
 		switch invalid {
-		case "missing key":
-			changed = strings.Replace(content, "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", 1)
-			message = "server API key"
-		case "log level":
-			changed = content + "\n[log]\nlevel = 'invalid'\n"
-			message = "invalid"
-		case "bind address":
-			changed = strings.Replace(content, "bind_addr = '127.0.0.1'", "bind_addr = '127.0.0.2'", 1)
-			message = "server.bind_addr"
-		case "port":
-			port := runtime.Port + 1
-			if port > 65535 {
-				port = runtime.Port - 1
-			}
-			changed = strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", port), 1)
-			message = "server.api_port"
-		case "activity schedule":
-			changed = content + "\n[activity]\nschedule = '0 2 * * ,'\n"
-			message = "cron"
 		case "backend":
 			if pgvector.Available() {
 				t.Skip("PostgreSQL vector support is available")
@@ -193,7 +181,7 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid st
 	require.Equal(t, http.StatusAccepted, request())
 	select {
 	case got := <-replaced:
-		assert.Equal(t, os.Environ(), got)
+		assert.Contains(t, got, restartPortEnv+"="+strconv.Itoa(runtime.Port))
 		assert.Nil(t, findAnyDaemonRuntimeContext(t.Context(), home))
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow(t, "replacement was not invoked")

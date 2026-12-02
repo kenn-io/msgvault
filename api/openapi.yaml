@@ -16165,6 +16165,8 @@ components:
           items:
             $ref: "#/components/schemas/SettingGroup"
           type: array
+        instance_id:
+          type: string
         pending_restart:
           type: boolean
         person_enrichment_providers:
@@ -16176,6 +16178,7 @@ components:
             $ref: "#/components/schemas/Setting"
           type: array
       required:
+        - instance_id
         - groups
         - settings
         - credential_etag
@@ -33965,12 +33968,6 @@ paths:
               description: Strong content hash for optimistic concurrency
               schema:
                 type: string
-        "503":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-          description: Error
         default:
           content:
             application/json:

@@ -434,8 +434,9 @@ func executeAndRestart(ctx context.Context, root *cobra.Command) error {
 	err := executeRootContext(ctx, root)
 	if restart, ok := errors.AsType[*restartError](err); ok {
 		args := append([]string(nil), os.Args...)
-		args = append(args, "--port", strconv.Itoa(restart.port))
-		return reexecServe(context.WithoutCancel(ctx), args, withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone))
+		env := withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone)
+		env = append(env, restartPortEnv+"="+strconv.Itoa(restart.port))
+		return reexecServe(context.WithoutCancel(ctx), args, env)
 	}
 	return err
 }
@@ -476,8 +477,7 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 			inv.logger.Info("msgvault exit",
 				"outcome", "error", "error", err.Error(),
 			)
-		} else if inv.restart.Load() != nil {
-			inv.logger.Info("msgvault exit", "outcome", "restart")
+
 		} else {
 			inv.logger.Info("msgvault exit", "outcome", "ok")
 		}
