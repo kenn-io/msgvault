@@ -159,12 +159,13 @@ describe('SourcesWorkspace', () => {
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
     expect(screen.getByText('Archive')).toBeDefined();
-    expect(screen.getByRole('columnheader', { name: 'Last good sync' })).toBeDefined();
+    expect(screen.getByRole('columnheader', { name: 'Last sync' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sync now Archive' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
     expect(screen.getByText('Not scheduled')).toBeDefined();
+    expect(screen.getByText('No completed sync yet')).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
   });
 
@@ -241,7 +242,7 @@ describe('SourcesWorkspace', () => {
       }]
     });
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
-      scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
+      scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest, last_successful_sync: latest
     })] }));
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
@@ -251,6 +252,7 @@ describe('SourcesWorkspace', () => {
     expect(summary.getAttribute('title')).toBe('0 */6 * * *');
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
+    expect(screen.getByText(`Last completed sync ${formatDateTime('2026-07-19T11:30:00Z')}`)).toBeDefined();
     expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();

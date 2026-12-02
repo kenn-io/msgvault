@@ -432,7 +432,7 @@
       {#snippet header()}
         <TableHeaderCell label="Source" />
         <TableHeaderCell label="Status" />
-        <TableHeaderCell label="Last good sync" />
+        <TableHeaderCell label="Last sync" />
         <TableHeaderCell label="Sync now" />
       {/snippet}
       {#each sources as source (source.id)}
