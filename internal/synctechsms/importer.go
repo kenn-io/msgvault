@@ -308,10 +308,8 @@ func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, re
 	}
 	// The message row has committed, so later failures still return its ID:
 	// the caller must refresh conversation statistics for it.
-	if msg.Snippet.String != "" {
-		if err := i.store.UpsertMessageBodyContext(ctx, id, msg.Snippet, sql.NullString{}); err != nil {
-			return id, false, fmt.Errorf("upsert body: %w", err)
-		}
+	if err := i.store.UpsertMessageBodyContext(ctx, id, msg.Snippet, sql.NullString{}); err != nil {
+		return id, false, fmt.Errorf("upsert body: %w", err)
 	}
 	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
 	if err != nil {

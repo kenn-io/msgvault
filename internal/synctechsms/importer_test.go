@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"bytes"
+	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -328,6 +329,36 @@ func TestImporterCountsChangedMMS(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImporterClearsRemovedMMSText(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	write := func(text string) {
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts>`+text+`<part ct="image/png" cl="image.png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+	}
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
+	write(`<part ct="text/plain" text="old text" />`)
+	first, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, first.MessageIDs, 1)
+	write("")
+	changed, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, changed.MMSImported)
+	var body sql.NullString
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = ?`, first.MessageIDs[0]).Scan(&body))
+	assert.Empty(t, body.String)
+	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET last_modified = '2000-01-01 00:00:00' WHERE id = ?`, first.MessageIDs[0])
+	require.NoError(t, err)
+	repeated, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, repeated.MMSImported)
+	assert.Zero(t, repeated.AttachmentsImported)
+	assert.Empty(t, repeated.MessageIDs)
+	var modified string
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT last_modified FROM messages WHERE id = ?`, first.MessageIDs[0]).Scan(&modified))
+	assert.Contains(t, modified, "2000-01-01")
 }
 
 func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
