@@ -73,7 +73,7 @@
       {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
       <div class="status">
         <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
-        <span class="muted">{lastGood ? `Last completed sync ${formatDateTime(lastGood)}` : 'No completed sync yet'}</span>
+        <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
         {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>

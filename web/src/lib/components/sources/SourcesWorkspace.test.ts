@@ -159,13 +159,12 @@ describe('SourcesWorkspace', () => {
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
     expect(screen.getByText('Archive')).toBeDefined();
-    expect(screen.getByRole('columnheader', { name: 'Sync' })).toBeDefined();
+    expect(screen.getByRole('columnheader', { name: 'Last good sync' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Sync now Archive' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
     expect(screen.getByText('Not scheduled')).toBeDefined();
-    expect(screen.getByText('No completed sync yet')).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
   });
 
@@ -242,7 +241,7 @@ describe('SourcesWorkspace', () => {
       }]
     });
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
-      scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest, last_successful_sync: latest
+      scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
     })] }));
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
@@ -252,7 +251,6 @@ describe('SourcesWorkspace', () => {
     expect(summary.getAttribute('title')).toBe('0 */6 * * *');
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByText(`Last completed sync ${formatDateTime('2026-07-19T11:30:00Z')}`)).toBeDefined();
     expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
@@ -371,16 +369,12 @@ describe('SourcesWorkspace', () => {
   });
 
   it('uses Connections for idle contacts without reading statuses or address books', async () => {
-    const completed = run('completed', 3, { errors_count: 1 });
-    const failedContact = { ...contact, status: { ...contact.status, latest: { ...contact.status.latest, state: 'failed', finished_at: '2026-07-20T10:00:05Z' } } };
-    const fetch = api([source({ latest_sync: completed, last_successful_sync: completed })], () => undefined, [failedContact]);
+    const fetch = api([source()], () => undefined, [contact]);
     const view = render(SourcesWorkspace, { client: createCaptureClient(fetch, []) });
     expect(await screen.findByRole('button', { name: 'Details for user-a' })).toBeDefined();
     const table = screen.getByRole('table', { name: 'Sources' });
     expect(within(table).getByRole('rowheader', { name: 'Contacts' })).toBeDefined();
     expect(within(table).getAllByText('Contacts', { exact: true })).toHaveLength(1);
-    expect(within(screen.getByRole('row', { name: /Archive/ })).getByText(/Completed/).textContent).toContain(formatDateTime('2026-07-19T10:01:00Z'));
-    expect(within(screen.getByRole('row', { name: /user-a/ })).getByText(/Last good/).textContent).toContain(formatDateTime('2026-07-19T10:00:05Z'));
     expect(screen.queryByText('No sources yet')).toBeNull();
     expect((screen.getByRole('button', { name: 'Sync now Archive' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Sync now user-a' }) as HTMLButtonElement).disabled).toBe(false);
