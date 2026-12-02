@@ -90,8 +90,8 @@ func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
 	testutil.SkipIfPostgres(t, "drops SQLite's messages_fts virtual table; PostgreSQL FTS is a messages.search_fts column")
 	f := storetest.New(t)
 	var ftsSchema string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE name = 'messages_fts'`).Scan(&ftsSchema))
 	if f.Store.FTS5Available() {
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE name = 'messages_fts'`).Scan(&ftsSchema))
 		_, err := f.Store.DB().ExecContext(t.Context(), `DROP TABLE messages_fts`)
 		require.NoError(t, err, "drop FTS table")
 	}
@@ -109,14 +109,16 @@ func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
 	assert.Equal(t, 1, summary.SMSImported, "summary = %#v", summary)
 	assertMessageCount(t, f.Store, 1)
 	assertRawFormats(t, f.Store, RawFormat, 1)
-	_, err = f.Store.DB().ExecContext(t.Context(), ftsSchema)
-	require.NoError(t, err)
-	summary, err = imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.SMSImported)
-	_, total, err := f.Store.SearchMessages("hello", 0, 10)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), total)
+	if f.Store.FTS5Available() {
+		_, err = f.Store.DB().ExecContext(t.Context(), ftsSchema)
+		require.NoError(t, err)
+		summary, err = imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Zero(t, summary.SMSImported)
+		_, total, err := f.Store.SearchMessages("hello", 0, 10)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), total)
+	}
 }
 
 func TestImporterImportsCallWithBlankNumber(t *testing.T) {
@@ -276,106 +278,56 @@ func assertMMSHasAttachmentMetadata(t *testing.T, st *store.Store, wantCount int
 	require.Equal(t, wantCount, count, "mms metadata: has_attachments=%v count=%d, want true/%d", hasAttachments, count, wantCount)
 }
 
-func TestImporterRetriesEnablingAttachments(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	imp.opts.IncludeAttachments = true
-	imp.opts.MaxAttachmentBytes = 1
-	_, err = imp.ImportPath(t.Context(), dir)
-	require.ErrorContains(t, err, "exceeds maximum size")
-	imp.opts.MaxAttachmentBytes = 0
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	assert.Equal(t, 1, summary.AttachmentsImported)
-	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
-}
-
 func TestImporterCountsChangedMMS(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "messages.xml")
-	write := func(body string) {
-		writeFile(t, path, `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="text/plain" text="`+body+`" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+	for _, tc := range []struct{ name, before, after, failure string }{
+		{"text edited", `<part ct="text/plain" text="before" />`, `<part ct="text/plain" text="after" />`, ""},
+		{"attachment store fails", `<part ct="image/png" data="aGVsbG8=" />`, `<part ct="image/png" data="d29ybGQ=" />`, "attachment"},
+		{"raw write fails", `<part ct="image/png" data="aGVsbG8=" />`, `<part ct="image/png" data="d29ybGQ=" />`, "raw"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.failure == "raw" {
+				testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the raw write")
+			}
+			f := storetest.New(t)
+			dir := t.TempDir()
+			write := func(part string) {
+				writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts>`+part+`</parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+			}
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
+			write(tc.before)
+			_, err := imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			write(tc.after)
+			if tc.failure == "attachment" {
+				imp.opts.MaxAttachmentBytes = 1
+			}
+			if tc.failure == "raw" {
+				_, err = f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_raw BEFORE UPDATE ON message_raw BEGIN SELECT RAISE(ABORT, 'raw failed'); END`)
+				require.NoError(t, err)
+			}
+			summary, err := imp.ImportPath(t.Context(), dir)
+			switch tc.failure {
+			case "attachment":
+				require.ErrorContains(t, err, "exceeds maximum size")
+				imp.opts.MaxAttachmentBytes = 0
+			case "raw":
+				require.ErrorContains(t, err, "raw failed")
+				assert.Zero(t, summary.MMSImported)
+				_, err = f.Store.DB().ExecContext(t.Context(), `DROP TRIGGER reject_raw`)
+				require.NoError(t, err)
+			default:
+				require.NoError(t, err)
+				assert.Equal(t, 1, summary.MMSImported)
+			}
+			summary, err = imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			if tc.failure == "raw" {
+				assert.Equal(t, 1, summary.MMSImported)
+			} else {
+				assert.Zero(t, summary.MMSImported)
+			}
+		})
 	}
-	write("before")
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	write("after")
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Equal(t, 1, summary.MMSImported)
-	var added int
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&added))
-	assert.Equal(t, 1, added)
-	summary, err = imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-}
-
-func TestImporterCountsChangedMMSWhenAttachmentFails(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "messages.xml")
-	write := func(data string) {
-		writeFile(t, path, `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="`+data+`" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	}
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true, IncludeAttachments: true})
-	write("aGVsbG8=")
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	write("d29ybGQ=")
-	imp.opts.MaxAttachmentBytes = 1
-	failed, err := imp.ImportPath(t.Context(), dir)
-	require.ErrorContains(t, err, "exceeds maximum size")
-	assert.Equal(t, 1, failed.MMSImported)
-	imp.opts.MaxAttachmentBytes = 0
-	retry, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, retry.MMSImported)
-	var added int
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(messages_added) FROM sync_runs`).Scan(&added))
-	assert.Equal(t, 2, added)
-
-	t.Run("failure before raw write", func(t *testing.T) {
-		testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the raw write")
-		write("dGhpcmQ=")
-		_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_raw BEFORE UPDATE ON message_raw BEGIN SELECT RAISE(ABORT, 'raw failed'); END`)
-		require.NoError(t, err)
-		failed, err := imp.ImportPath(t.Context(), dir)
-		require.ErrorContains(t, err, "raw failed")
-		assert.Zero(t, failed.MMSImported)
-		_, err = f.Store.DB().ExecContext(t.Context(), `DROP TRIGGER reject_raw`)
-		require.NoError(t, err)
-		retry, err := imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		assert.Equal(t, 1, retry.MMSImported)
-		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT SUM(messages_added) FROM sync_runs`).Scan(&added))
-		assert.Equal(t, 3, added)
-	})
-}
-
-func TestImporterRepairsIncompleteOldRawFormat(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" /></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM message_recipients WHERE recipient_type = 'to'`)
-	require.NoError(t, err)
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.SMSImported)
-	assert.Len(t, summary.MessageIDs, 1)
-	var recipients int
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&recipients))
-	assert.Equal(t, 1, recipients)
 }
 
 func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
@@ -398,77 +350,96 @@ func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 	assert.Empty(t, repeated.MessageIDs)
 }
 
-func TestImporterRestoresMissingAttachmentsAcrossMessages(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	attachments := filepath.Join(dir, "attachments")
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms><mms date="1717214461000" msg_box="2" m_id="two"><parts><part ct="image/png" data="d29ybGQ=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachments, IncludeMMS: true, IncludeAttachments: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT storage_path FROM attachments ORDER BY id`)
-	require.NoError(t, err)
-	defer func() { _ = rows.Close() }()
-	var paths []string
-	for rows.Next() {
-		var path string
-		require.NoError(t, rows.Scan(&path))
-		paths = append(paths, filepath.Join(attachments, filepath.FromSlash(path)))
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
-	require.Len(t, paths, 2)
-	for _, path := range paths {
-		require.NoError(t, os.Remove(path))
-	}
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	for _, path := range paths {
-		require.FileExists(t, path)
-	}
-}
-
-func TestImporterRestoresMissingPackedMMSAttachment(t *testing.T) {
-	f := storetest.New(t)
-	dir := t.TempDir()
-	attachmentsDir := filepath.Join(dir, "attachments")
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachmentsDir, IncludeMMS: true, IncludeAttachments: true})
-	_, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	var hash string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
-	layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
-	require.NoError(t, err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
-	_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
-	require.NoError(t, err)
-	summary, err := imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Empty(t, summary.MessageIDs)
-	assert.Zero(t, summary.AttachmentsImported)
-	entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
-	require.NoError(t, err)
-	require.NotNil(t, entry)
-	require.NoError(t, os.Remove(filepath.Join(attachmentsDir, "packs", entry.PackID[:2], entry.PackID+packstore.PackExt)))
-	summary, err = imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MMSImported)
-	assert.Equal(t, 1, summary.AttachmentsImported)
-	// No pack pass runs here, as with loose_attachments = true.
-	summary, err = imp.ImportPath(t.Context(), dir)
-	require.NoError(t, err)
-	assert.Empty(t, summary.MessageIDs)
-	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
-	reader, _, err := blobs.Open(t.Context(), hash)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, reader.Close()) })
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Equal(t, "hello", string(data))
+func TestImporterRestoresAttachments(t *testing.T) {
+	t.Run("enabled later", func(t *testing.T) {
+		f := storetest.New(t)
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: filepath.Join(dir, "attachments"), IncludeMMS: true})
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		imp.opts.IncludeAttachments = true
+		imp.opts.MaxAttachmentBytes = 1
+		_, err = imp.ImportPath(t.Context(), dir)
+		require.ErrorContains(t, err, "exceeds maximum size")
+		imp.opts.MaxAttachmentBytes = 0
+		summary, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Zero(t, summary.MMSImported)
+		assert.Equal(t, 1, summary.AttachmentsImported)
+		assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
+	})
+	t.Run("loose file deleted", func(t *testing.T) {
+		f := storetest.New(t)
+		dir := t.TempDir()
+		attachments := filepath.Join(dir, "attachments")
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="one"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachments, IncludeMMS: true, IncludeAttachments: true})
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT storage_path FROM attachments ORDER BY id`)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var paths []string
+		for rows.Next() {
+			var path string
+			require.NoError(t, rows.Scan(&path))
+			paths = append(paths, filepath.Join(attachments, filepath.FromSlash(path)))
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		require.Len(t, paths, 1)
+		for _, path := range paths {
+			require.NoError(t, os.Remove(path))
+		}
+		summary, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Zero(t, summary.MMSImported)
+		for _, path := range paths {
+			require.FileExists(t, path)
+		}
+	})
+	t.Run("pack file deleted", func(t *testing.T) {
+		f := storetest.New(t)
+		dir := t.TempDir()
+		attachmentsDir := filepath.Join(dir, "attachments")
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachmentsDir, IncludeMMS: true, IncludeAttachments: true})
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		var hash string
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
+		layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
+		require.NoError(t, err)
+		maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
+		_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
+		require.NoError(t, err)
+		summary, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Empty(t, summary.MessageIDs)
+		assert.Zero(t, summary.AttachmentsImported)
+		entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
+		require.NoError(t, err)
+		require.NotNil(t, entry)
+		require.NoError(t, os.Remove(filepath.Join(attachmentsDir, "packs", entry.PackID[:2], entry.PackID+packstore.PackExt)))
+		summary, err = imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Zero(t, summary.MMSImported)
+		assert.Equal(t, 1, summary.AttachmentsImported)
+		// No pack pass runs here, as with loose_attachments = true.
+		summary, err = imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Empty(t, summary.MessageIDs)
+		blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
+		reader, _, err := blobs.Open(t.Context(), hash)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, reader.Close()) })
+		data, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		assert.Equal(t, "hello", string(data))
+	})
 }

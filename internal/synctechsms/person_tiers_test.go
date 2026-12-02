@@ -181,3 +181,21 @@ func TestReimportRewritesSendState(t *testing.T) {
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT is_sent FROM messages WHERE message_type = 'sms'`).Scan(&sent))
 	assert.False(sent)
 }
+
+func TestReimportRestoresMissingRecipients(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" /></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM message_recipients WHERE recipient_type = 'to'`)
+	require.NoError(t, err)
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, summary.SMSImported)
+	assert.Len(t, summary.MessageIDs, 1)
+	var recipients int
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&recipients))
+	assert.Equal(t, 1, recipients)
+}
