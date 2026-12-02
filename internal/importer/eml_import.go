@@ -291,15 +291,22 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	rememberFailure := func(filename, phase, kind, failure string) error {
 		key := directoryFileKey(layout.sourceType, filename)
-		if len(pending[key]) == 0 {
-			pending[key] = []store.SyncRunItem{{SourceMessageID: filename}}
-		}
-		item := &pending[key][0]
-		item.ErrorMessage = failure
+		aliases := pending[key]
+		pending[key] = []store.SyncRunItem{{SourceMessageID: filename, ErrorMessage: failure}}
 		clearFailed(key)
 		saved.FailedFiles[filename] = true
 		failedByKey[key] = []string{filename}
-		return recordItem(item.SourceMessageID, phase, store.SyncRunItemStatusError, kind, failure)
+		if err := recordItem(filename, phase, store.SyncRunItemStatusError, kind, failure); err != nil {
+			return err
+		}
+		for _, item := range aliases {
+			if item.SourceMessageID != filename {
+				if err := recordItem(item.SourceMessageID, "fetch", store.SyncRunItemStatusResolved, "renamed", "renamed"); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	lastBox := 0
 	lastPath := ""

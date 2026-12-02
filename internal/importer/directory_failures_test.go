@@ -148,6 +148,34 @@ func TestImportMaildirRetryRenamedFailure(t *testing.T) {
 	assert.Empty(t, items)
 }
 
+func TestImportMaildirRetryMultipleFailureAliases(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := filepath.Join(t.TempDir(), "mail")
+	email.Maildir(t, root)
+	old := filepath.Join(root, "new", "one")
+	renamed := filepath.Join(root, "cur", "one:2,S")
+	require.NoError(t, os.WriteFile(renamed, []byte("Subject: test\r\n\r\nbody"), 0600))
+	source, err := st.GetOrCreateSource("maildir", "user@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(source.ID, "import-maildir")
+	require.NoError(t, err)
+	for _, path := range []string{old, renamed} {
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: path, Phase: "fetch", Status: store.SyncRunItemStatusError,
+			ErrorKind: "directory_read_error", ErrorMessage: path + ": old failure",
+		}))
+	}
+	require.NoError(t, st.CompleteSync(syncID, ""))
+	summary, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 1})
+	require.NoError(t, err)
+	assert.Equal(t, []string{renamed + ": message exceeds 1-byte limit"}, summary.Failures)
+	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), source.ID, "maildir")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, renamed, items[0].SourceMessageID)
+	assert.Equal(t, renamed+": message exceeds 1-byte limit", items[0].ErrorMessage)
+}
+
 func TestImportEMLResumesCheckpointWithoutLedger(t *testing.T) {
 	st, root := openTestStore(t)
 	dir := filepath.Join(root, "Inbox.mailbox")
