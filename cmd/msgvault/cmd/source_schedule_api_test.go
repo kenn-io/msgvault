@@ -47,10 +47,12 @@ func TestMailScheduleDispatchWithSharedSource(t *testing.T) {
 			saved, err := config.Load(path, "")
 			require.NoError(t, err)
 			require.Len(t, saved.Accounts, 1)
-			matches, _, err := findScheduledSyncSources(t.Context(), st, saved.Accounts[0].Email)
+			assert.Equal(t, "gmail", saved.Accounts[0].SourceType)
+			assert.Equal(t, mail.Identifier, saved.Accounts[0].Source)
+			match, err := scheduledSource(t.Context(), st, saved.Accounts[0].SourceType, saved.Accounts[0].Source)
 			require.NoError(t, err)
-			require.Len(t, matches, 1)
-			assert.Equal(t, mail.ID, matches[0].ID)
+			require.NotNil(t, match)
+			assert.Equal(t, mail.ID, match.ID)
 		})
 	}
 }

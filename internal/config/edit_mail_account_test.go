@@ -115,3 +115,19 @@ func TestEditMailAccountDefaultGmailRule(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(written.Content), "gmail_skip_spam_trash = false")
 }
+
+func TestEditMailAccountFoldersInInlineSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	input := "sync = { rate_limit_qps = 5, imap_skip_folders = { \"other\" = [\"Old\"] } } # keep\n"
+	require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+	snapshot, err := ReadConfigFile(path)
+	require.NoError(t, err)
+	folders := []string{"Junk"}
+	written, err := EditMailAccountSync(path, snapshot.ETag, "imap", "reader@example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
+	require.NoError(t, err)
+	loaded, err := LoadConfigFile(written, "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Junk"}, loaded.Sync.IMAPSkipFolders["reader@example.test"])
+	assert.Equal(t, []string{"Old"}, loaded.Sync.IMAPSkipFolders["other"])
+	assert.Contains(t, string(written.Content), "# keep")
+}

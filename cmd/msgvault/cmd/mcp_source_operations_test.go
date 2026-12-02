@@ -558,9 +558,10 @@ func TestMCPSourceStatusRetainsRealSchedulerQueue(t *testing.T) {
 	requirements.True(ok)
 	t.Cleanup(release)
 	sched := scheduler.New(func(context.Context, string) error { return nil }).WithWorkTracker(gate)
-	requirements.NoError(sched.AddAccount("queued@example.com", "0 2 * * *"))
+	key := config.ScheduleKey("gmail", "queued@example.com")
+	requirements.NoError(sched.AddAccount(key, "0 2 * * *"))
 	t.Cleanup(func() { release(); sched.Stop() })
-	requirements.NoError(sched.TriggerSync("queued@example.com", false))
+	requirements.NoError(sched.TriggerSync(key, false))
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)}))
 	var status generated.SourceStatusResponse
 	requirements.Eventually(func() bool {

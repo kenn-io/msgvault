@@ -43,6 +43,13 @@ func isMailSyncSource(sourceType string) bool {
 	}
 }
 
+func effectiveMailAccount(previous, current config.AccountSchedule) config.AccountSchedule {
+	if previous.Enabled && previous.Schedule != "" && (!current.Enabled || current.Schedule == "") {
+		current.Schedule, current.Enabled = previous.Schedule, previous.Enabled
+	}
+	return current
+}
+
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
 	for _, spec := range []struct{ id, method string }{{"getSourceSyncSettings", http.MethodGet}, {"putSourceSyncSettings", http.MethodPut}} {
 		op := rawAPIV1Operation(spec.id, spec.method, sourceSyncSettingsRoute, "Read or update mail account sync settings")
@@ -123,7 +130,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	var account config.AccountSchedule
 	for _, entry := range cfg.Accounts {
 		if entry.SourceType == sourceType && entry.Source == source.Identifier {
-			account = entry
+			account = effectiveMailAccount(account, entry)
 		}
 	}
 	// A failed startup conversion leaves the bound schedules in memory until

@@ -39,23 +39,7 @@ func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, upd
 		var err error
 		if hasAccount && (!update.KeepSchedule || update.SkipSpamTrash != nil) ||
 			!hasAccount && ((!update.KeepSchedule && (update.Enabled || update.Schedule != "")) || (update.SkipSpamTrash != nil && *update.SkipSpamTrash)) {
-			assignments := []providerAssignment{{"source_type", sourceType}, {"source", sourceIdentifier}}
-			if !hasAccount {
-				assignments = append(assignments, providerAssignment{"email", sourceIdentifier})
-			}
-			if !update.KeepSchedule {
-				assignments = append(assignments, providerAssignment{"schedule", update.Schedule}, providerAssignment{"enabled", update.Enabled})
-			}
-			if update.SkipSpamTrash != nil {
-				assignments = append(assignments, providerAssignment{"gmail_skip_spam_trash", *update.SkipSpamTrash})
-			}
-			if tomlPathAssignedAsValue(splitTOMLLines(string(content)), []string{"accounts"}) {
-				result, err = editInlineMailAccounts(content, sourceType, sourceIdentifier, assignments)
-			} else {
-				result, err = replaceArrayTableEntryWhere(content, []string{"accounts"}, assignments, func(entry map[string]any) bool {
-					return entry["source_type"] == sourceType && entry["source"] == sourceIdentifier
-				}, "email", false)
-			}
+			result, err = editMailSchedule(content, existing.Accounts, sourceType, sourceIdentifier, update, hasAccount)
 		}
 		if err != nil || update.SkipFolders == nil {
 			return result, err
@@ -69,6 +53,9 @@ func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, upd
 			return nil, err
 		}
 		lines := splitTOMLLines(string(result))
+		if tomlPathAssignedAsValue(lines, []string{"sync"}) {
+			return editInlineSyncFolders(result, sourceIdentifier, *update.SkipFolders)
+		}
 		mapPath := []string{"sync", "imap_skip_folders"}
 		if tomlPathAssignedAsValue(lines, mapPath) {
 			folders := cfg.Sync.IMAPSkipFolders
@@ -107,6 +94,104 @@ func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, upd
 	}, defaultConfigFileOps(), true)
 }
 
+func editMailSchedule(content []byte, accounts []AccountSchedule, sourceType, identifier string, update MailAccountSync, hasAccount bool) ([]byte, error) {
+	result := content
+	var err error
+	if hasAccount && !update.KeepSchedule {
+		result, err = disableEarlierMailSchedules(result, accounts, sourceType, identifier)
+		if err != nil {
+			return nil, err
+		}
+	}
+	matches := func(entry map[string]any) bool {
+		return entry["source_type"] == sourceType && entry["source"] == identifier
+	}
+
+	assignments := []providerAssignment{{"source_type", sourceType}, {"source", identifier}}
+	if !hasAccount {
+		assignments = append(assignments, providerAssignment{"email", identifier})
+	}
+	if !update.KeepSchedule {
+		assignments = append(assignments, providerAssignment{"schedule", update.Schedule}, providerAssignment{"enabled", update.Enabled})
+	}
+	if update.SkipSpamTrash != nil {
+		assignments = append(assignments, providerAssignment{"gmail_skip_spam_trash", *update.SkipSpamTrash})
+	}
+	if tomlPathAssignedAsValue(splitTOMLLines(string(content)), []string{"accounts"}) {
+		result, err = editInlineMailAccounts(result, matches, assignments)
+	} else {
+		result, err = replaceArrayTableEntryWhere(result, []string{"accounts"}, assignments, matches, "email", false)
+	}
+	return result, err
+}
+
+func editInlineSyncFolders(content []byte, identifier string, folders []string) ([]byte, error) {
+	var cfg struct {
+		Sync map[string]any `toml:"sync"`
+	}
+	if _, err := toml.Decode(string(content), &cfg); err != nil {
+		return nil, err
+	}
+	values, _ := cfg.Sync["imap_skip_folders"].(map[string]any)
+	if values == nil {
+		values = make(map[string]any)
+	}
+	if len(folders) == 0 {
+		delete(values, identifier)
+	} else {
+		values[identifier] = folders
+	}
+	if len(values) == 0 {
+		delete(cfg.Sync, "imap_skip_folders")
+	} else {
+		cfg.Sync["imap_skip_folders"] = values
+	}
+	encoded, err := encodeInlineTOML(reflect.ValueOf(cfg.Sync))
+	if err != nil {
+		return nil, err
+	}
+	lines, err := editTOMLPath(splitTOMLLines(string(content)), []string{"sync"}, encoded, false)
+	return joinTOMLLines(lines), err
+}
+
+func disableEarlierMailSchedules(content []byte, accounts []AccountSchedule, sourceType, identifier string) ([]byte, error) {
+	count := 0
+	for _, account := range accounts {
+		if account.SourceType == sourceType && account.Source == identifier {
+			count++
+		}
+	}
+	ordinal := 0
+	for _, account := range accounts {
+		if account.SourceType != sourceType || account.Source != identifier {
+			continue
+		}
+		ordinal++
+		if ordinal == count || !account.Enabled {
+			continue
+		}
+		n := 0
+		matches := func(entry map[string]any) bool {
+			if entry["source_type"] != sourceType || entry["source"] != identifier {
+				return false
+			}
+			n++
+			return n == ordinal
+		}
+		var err error
+		assignments := []providerAssignment{{"enabled", false}}
+		if tomlPathAssignedAsValue(splitTOMLLines(string(content)), []string{"accounts"}) {
+			content, err = editInlineMailAccounts(content, matches, assignments)
+		} else {
+			content, err = replaceArrayTableEntryWhere(content, []string{"accounts"}, assignments, matches, "email", false)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return content, nil
+}
+
 type inlineFolderMap map[string][]string
 
 func (m inlineFolderMap) MarshalTOML() ([]byte, error) {
@@ -128,7 +213,7 @@ func (m inlineFolderMap) MarshalTOML() ([]byte, error) {
 
 // editInlineMailAccounts keeps the inline-array representation and every
 // unrelated value while updating just the selected table.
-func editInlineMailAccounts(content []byte, sourceType, sourceIdentifier string, assignments []providerAssignment) ([]byte, error) {
+func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, assignments []providerAssignment) ([]byte, error) {
 	lines := splitTOMLLines(string(content))
 	structural := tomlStructuralLines(lines)
 	index := -1
@@ -172,7 +257,7 @@ func editInlineMailAccounts(content []byte, sourceType, sourceIdentifier string,
 		if _, err := toml.Decode("account = "+raw[span[0]:span[1]], &parsed); err != nil {
 			return nil, err
 		}
-		if parsed.Account["source_type"] == sourceType && parsed.Account["source"] == sourceIdentifier {
+		if matches(parsed.Account) {
 			selected, selectedStart, selectedEnd = parsed.Account, span[0], span[1]
 		}
 	}

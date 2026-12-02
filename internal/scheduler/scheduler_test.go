@@ -3787,7 +3787,7 @@ func TestEndedPassKeepsAcceptedTrigger(t *testing.T) {
 	}
 }
 
-func TestAddAccountsFromConfigLastEntryWins(t *testing.T) {
+func TestAddAccountsFromConfigLastEnabledScheduleWins(t *testing.T) {
 	s := New(func(context.Context, string) error { return nil })
 	cfg := &config.Config{Accounts: []config.AccountSchedule{
 		{Email: "shared", SourceType: "gmail", Source: "reader@example.test", Schedule: "0 2 * * *", Enabled: true},
@@ -3796,8 +3796,8 @@ func TestAddAccountsFromConfigLastEntryWins(t *testing.T) {
 		{Email: "unbound", Schedule: "0 5 * * *", Enabled: true},
 	}}
 	count, errs := s.AddAccountsFromConfig(cfg)
-	assert.Equal(t, 1, count)
+	assert.Equal(t, 2, count)
 	assert.Len(t, errs, 1)
-	assert.False(t, s.IsScheduled(config.ScheduleKey("gmail", "reader@example.test")))
+	assert.True(t, s.IsScheduled(config.ScheduleKey("gmail", "reader@example.test")))
 	assert.True(t, s.IsScheduled(config.ScheduleKey("teams", "reader@example.test")))
 }
