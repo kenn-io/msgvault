@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -441,4 +443,40 @@ func TestImporterSkipsPackedMMSAttachment(t *testing.T) {
 	assert.Zero(t, summary.AttachmentsImported)
 	assert.Empty(t, summary.MessageIDs)
 	assert.NoFileExists(t, path)
+}
+
+func TestImporterRestoresMissingPackedMMSAttachment(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	attachmentsDir := filepath.Join(dir, "attachments")
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-1"><parts><part ct="image/png" data="aGVsbG8=" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", AttachmentsDir: attachmentsDir, IncludeMMS: true, IncludeAttachments: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	var hash string
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
+	layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
+	require.NoError(t, err)
+	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
+	_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
+	require.NoError(t, err)
+	entry, err := f.Store.GetAttachmentPackEntry(t.Context(), hash)
+	require.NoError(t, err)
+	require.NotNil(t, entry)
+	require.NoError(t, os.Remove(filepath.Join(attachmentsDir, "packs", entry.PackID[:2], entry.PackID+packstore.PackExt)))
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, summary.MMSImported)
+	assert.Equal(t, 1, summary.AttachmentsImported)
+	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
+	reader, _, err := blobs.Open(t.Context(), hash)
+	require.NoError(t, err)
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(data))
 }

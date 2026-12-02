@@ -421,13 +421,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			}
 			reader, _, err := blobs.Open(ctx, hex.EncodeToString(hash[:]))
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, packstore.ErrPhysicalMissing) {
-				location, lookupErr := catalog.Resolve(ctx, packstore.Hash(hex.EncodeToString(hash[:])))
-				if lookupErr != nil {
-					return false, lookupErr
-				}
-				if location.Pack == nil {
-					return false, nil
-				}
+				return false, nil
 			}
 			if err != nil {
 				return false, err
@@ -623,6 +617,29 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		storagePath, err := export.StoreAttachmentFile(i.opts.AttachmentsDir, att)
 		if err != nil {
 			return count, fmt.Errorf("store MMS attachment: %w", err)
+		}
+		// A missing pack can leave a stale index entry even after the loose
+		// content has been restored and verified by StoreAttachmentFile.
+		entry, err := i.store.GetAttachmentPackEntry(ctx, att.ContentHash)
+		if err != nil {
+			return count, err
+		}
+		if entry != nil {
+			blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+			if err != nil {
+				return count, err
+			}
+			reader, _, readErr := blobs.Open(ctx, att.ContentHash)
+			if readErr == nil {
+				readErr = reader.Close()
+			}
+			closeErr := blobs.Close()
+			if errors.Is(readErr, os.ErrNotExist) || errors.Is(readErr, packstore.ErrPhysicalMissing) {
+				readErr = i.store.DeletePackIndexEntryContext(ctx, att.ContentHash)
+			}
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return count, err
+			}
 		}
 		if err := i.store.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{
 			Filename:      filename,
