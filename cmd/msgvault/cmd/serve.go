@@ -1476,15 +1476,17 @@ func validateRestartJobs(ctx context.Context, cfg *config.Config, current *store
 		if err != nil {
 			return fmt.Errorf("open replacement archive: %w", err)
 		}
-		defer archive.Close()
+		defer func() {
+			if err := archive.Close(); err != nil {
+				logger.Warn("close replacement archive", "error", err)
+			}
+		}()
 	}
 	controller, err := api.NewCardDAVValidationController(cfg, archive, logger)
 	if err != nil {
 		return fmt.Errorf("configure CardDAV: %w", err)
 	}
-	controller.SetConnectionScheduleReconciler(func(name string, c config.CardDAVConfig, service api.CardDAVOperations) error {
-		return validateCardDAVSchedule(name, c, service)
-	})
+	controller.SetConnectionScheduleReconciler(validateCardDAVSchedule)
 	if err := controller.ReconcileSchedule(ctx); err != nil {
 		return err
 	}

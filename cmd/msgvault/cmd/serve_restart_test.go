@@ -245,10 +245,11 @@ max_requests_per_run = 5
 max_requests_per_day = 20
 `
 			message = "suppression key"
-			if invalid == "enrichment schedule" {
+			switch invalid {
+			case "enrichment schedule":
 				changed = strings.Replace(changed, "[people.enrichment]\n", "[people.enrichment]\nschedule = '0 2 * * ,'\n", 1)
 				message = "cron"
-			} else if invalid == "enrichment target" {
+			case "enrichment target":
 				changed = strings.Replace(changed, `target_keys = ["example"]`, `target_keys = ["attribute:missing"]`, 1)
 				message = "attribute:missing"
 			}
