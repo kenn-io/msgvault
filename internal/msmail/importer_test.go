@@ -1093,7 +1093,11 @@ func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
 	assert.Positive(t, sum.Errors)
-	assert.Len(t, sum.Refused, 1)
+	assert.Empty(t, sum.Refused)
+	_, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, "attachment")
 	f.attachDir = ""
 	sum, err = f.sync(t, st)
 	require.NoError(t, err)
@@ -1338,9 +1342,107 @@ func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {
 			f.put("bad", "archive")
 			f.put("good", "archive")
 			sum, err := f.sync(t, st)
+			if status == http.StatusLocked {
+				require.Error(t, err)
+				delete(f.lookupStatus, "bad")
+				sum, err = f.sync(t, st)
+			}
 			require.NoError(t, err)
 			assert.Equal(t, "Archive", state(t, st)["good"])
 			require.Len(t, sum.Refused, 1)
 		})
 	}
+}
+
+func TestRefusedRemovalLookupRecovery(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		t.Run(fmt.Sprint("archived=", archived), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("bad", "inbox")
+			if archived {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+				f.put("bad", "inbox")
+			}
+			f.badValue["bad"] = true
+			for range 3 {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+			}
+			f.remove("bad")
+			f.lookupStatus = map[string]int{"bad": http.StatusLocked}
+			_, err := f.sync(t, st)
+			require.Error(t, err)
+			delete(f.lookupStatus, "bad")
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			assert.Empty(t, sum.Refused)
+			if archived {
+				assert.Equal(t, "deleted", state(t, st)["bad"])
+			}
+		})
+	}
+}
+
+func TestArchivedRemovalLookupRefusalsDoNotBlock(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.put("bad", "archive")
+	f.badLookup = map[string]bool{"bad": true}
+	f.put("good", "archive")
+	for range 4 {
+		_, err = f.sync(t, st)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, "Archive", state(t, st)["good"])
+}
+
+func TestLookupRefusalPreservesReceivedDate(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.badLookup = map[string]bool{"bad": true}
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	require.Len(t, sum.Refused, 1)
+	assert.Contains(t, sum.Refused[0], "Received 2024-01-01T10:00:00Z")
+}
+
+func TestRefusalWithoutCheckpointSettlesOnSuccess(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE sync_runs SET cursor_after = NULL WHERE source_id = ?`, sum.SourceID)
+	require.NoError(t, err)
+	f.badValue["bad"] = false
+	sum, err = f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, "Inbox", state(t, st)["bad"])
+	assert.Empty(t, sum.Refused)
+}
+
+func TestLookupRefusalDoesNotSuppressChangedDownload(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.badLookup = map[string]bool{"bad": true}
+	f.badValue["bad"] = false
+	f.put("bad", "inbox")
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, "Inbox", state(t, st)["bad"])
+	assert.Empty(t, sum.Refused)
 }
