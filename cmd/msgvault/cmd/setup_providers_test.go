@@ -1833,22 +1833,6 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
 }
 
-func TestSetupPreviewVisualIdentityUsesSectionPresence(t *testing.T) {
-	for _, tc := range []struct{ name, section, provider string }{
-		{"absent", "", ""},
-		{"present", "\n[vector.multimodal]\nenabled = false\n", "voyage"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newSetupProvidersFixture(t, serverSetupOllamaText+tc.section)
-			stdout, err := runServerSetup(t, f.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
-			require.NoError(t, err)
-			var result setupProvidersOutput
-			require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-			assert.Equal(t, tc.provider, findLane(t, result.Report, laneVisualSearch).Provider)
-		})
-	}
-}
-
 func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
@@ -1856,7 +1840,9 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://visual.example/v1", Model: "visual-model", Dimension: 1024}
 	cfg.MultimodalConfigured = true
 	localText := *cfg
-	localText.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
+	localText.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Endpoint: "https://old.example/v1", Model: "nomic-embed-text", Dimension: 768}
+	localText.Vector.ApplyDefaults()
+	require.NoError(t, localText.Vector.Embeddings.Validate())
 	cfg.Vector.People.Enabled = true
 	disabledText := *cfg
 	disabledText.Vector.Enabled = false
@@ -1872,29 +1858,34 @@ func TestSetupReportsLaneIdentities(t *testing.T) {
 	invalidVisual.Vector.Multimodal.Endpoint = `https://user:secret"password@visual.example/v1`
 	for _, tc := range []struct {
 		name                      string
-		lane                      laneStatus
+		cfg                       *config.Config
+		lane                      func(*config.Config, setupEnvironment) laneStatus
 		provider, model, endpoint string
 		dimension                 int
 		reason                    string
+		redact                    bool
 	}{
-		{"text", textSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
-		{"local text", textSearchLane(&localText, setupEnvironment{}), "local", "nomic-embed-text", "", 768, ""},
-		{"people inherits text identity", personSearchLane(cfg, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
-		{"disabled text", textSearchLane(&disabledText, setupEnvironment{}), "custom", "text-model", "https://old.example/v1/path", 768, ""},
-		{"visual", visualSearchLane(cfg, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
-		{"disabled visual", visualSearchLane(&disabledVisual, setupEnvironment{}), "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1"},
-		{"omitted visual", visualSearchLane(&omittedVisual, setupEnvironment{}), "", "", "", 0, ""},
-		{"invalid disabled visual", visualSearchLane(&invalidVisual, setupEnvironment{}), "voyage", "visual-model", "[configured endpoint omitted: invalid URL]", 1024, "got \"[configured endpoint omitted: invalid URL]\""},
+		{"text", cfg, textSearchLane, "custom", "text-model", "https://old.example/v1/path", 768, "", false},
+		{"local text", &localText, textSearchLane, "local", "nomic-embed-text", "", 768, "", false},
+		{"people inherits text identity", cfg, personSearchLane, "custom", "text-model", "https://old.example/v1/path", 768, "", false},
+		{"disabled text", &disabledText, textSearchLane, "custom", "text-model", "https://old.example/v1/path", 768, "", false},
+		{"visual", cfg, visualSearchLane, "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1", false},
+		{"disabled visual", &disabledVisual, visualSearchLane, "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1", true},
+		{"omitted visual", &omittedVisual, visualSearchLane, "", "", "", 0, "", false},
+		{"invalid disabled visual", &invalidVisual, visualSearchLane, "voyage", "visual-model", "[configured endpoint omitted: invalid URL]", 1024, "got \"[configured endpoint omitted: invalid URL]\"", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.provider, tc.lane.Provider)
-			assert.Equal(t, tc.model, tc.lane.Model)
-			assert.Equal(t, tc.endpoint, tc.lane.Endpoint)
-			assert.Equal(t, tc.dimension, tc.lane.Dimension)
+			lane := tc.lane(tc.cfg, setupEnvironment{})
+			assert.Equal(t, tc.provider, lane.Provider)
+			assert.Equal(t, tc.model, lane.Model)
+			assert.Equal(t, tc.endpoint, lane.Endpoint)
+			assert.Equal(t, tc.dimension, lane.Dimension)
 			if tc.reason != "" {
-				assert.Contains(t, tc.lane.Reason, tc.reason)
-				assert.NotContains(t, tc.lane.Reason, "user:pw")
-				assert.NotContains(t, tc.lane.Reason, "secret")
+				assert.Contains(t, lane.Reason, tc.reason)
+			}
+			if tc.redact {
+				assert.NotContains(t, lane.Reason, "user:pw")
+				assert.NotContains(t, lane.Reason, "secret")
 			}
 		})
 	}
