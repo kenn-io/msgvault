@@ -21,7 +21,8 @@
   let email = $state(''), clientID = $state(''), clientJSON = $state(''), fileName = $state('');
   let host = $state(''), username = $state(''), password = $state(''), port = $state<number | null>(null), security = $state('tls');
   let status = $state<MailSignInStatus>();
-  let statusEmail = $state(''), lookupError = $state(''), lookupRevision = $state(0);
+  let lookupError = $state('');
+  let settingsRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
   let sourceID = 0;
@@ -41,7 +42,7 @@
   const savedClient = $derived(kind.id === 'gmail' ? status?.google_client : status?.microsoft_client);
   const valid = $derived(kind.id === 'imap'
     ? !!host.trim() && !!username.trim() && !!password && (port === null || (Number.isInteger(port) && port > 0 && port <= 65535))
-    : !!status && (retryRegistration || statusEmail === email.trim()) && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
+    : !!status && /^[^\s@]+@[^\s@]+$/.test(email.trim()) && (savedClient || (kind.id === 'gmail' ? !!clientJSON : !!clientID.trim())));
 
   $effect(() => {
     primaryLabel = stage === 'waiting' ? '' : stage === 'form' ? (retryRegistration ? 'Retry' : kind.id === 'imap' || (kind.id === 'gmail' && status?.google_service_account) ? 'Add mailbox' : `Sign in with ${provider}`) : stage === 'failed' ? 'Retry sync' : 'Done';
@@ -50,21 +51,17 @@
   });
   $effect(() => {
     if (kind.id === 'imap') return;
-    void lookupRevision;
-    const address = email.trim();
-    const lookup = /^[^\s@]+@[^\s@]+$/.test(address) ? address : '';
+    void settingsRevision;
     const controller = new AbortController();
-    // The last answer stays on screen so the client field doesn't flicker per keystroke; Sign in waits for this address's answer.
     lookupError = '';
-    statusEmail = '';
-    signInStatus(client, kind.id === 'gmail' ? 'gmail' : 'microsoft', lookup, controller.signal)
-      .then(value => { if (!controller.signal.aborted) { status = value; statusEmail = lookup; } }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
+    signInStatus(client, controller.signal)
+      .then(value => { if (!controller.signal.aborted) status = value; }, e => { if (!controller.signal.aborted) lookupError = message(e, 'Could not read sign-in settings'); });
     return () => controller.abort();
   });
   onDestroy(() => attempt.abort());
 
   function message(e: unknown, fallback: string): string { return e instanceof Error && e.message ? e.message : fallback; }
-  function startOver(): void { attempt.abort(); attempt = new AbortController(); urls = []; statusEmail = ''; lookupRevision++; stage = 'form'; }
+  function startOver(): void { attempt.abort(); attempt = new AbortController(); urls = []; settingsRevision++; stage = 'form'; }
 
   async function begin(): Promise<void> {
     const { signal } = attempt;
@@ -95,7 +92,7 @@
       if (registering) onpartial();
       if (signal.aborted) return;
       error = message(e, 'Could not add the account');
-      if (kind.id !== 'imap' && !retryRegistration) { statusEmail = ''; lookupRevision++; }
+      if (kind.id !== 'imap' && !retryRegistration) settingsRevision++;
       stage = 'form';
     }
   }

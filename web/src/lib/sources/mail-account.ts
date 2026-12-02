@@ -6,8 +6,8 @@ import type { MailSignInStatus } from '../api/generated/models/mailSignInStatus'
 import type { APIClient } from '../api/client';
 import { requireCompletedCLIRun } from '../api/cli-run';
 
-export async function signInStatus(client: APIClient, provider: 'gmail' | 'microsoft', email: string, signal?: AbortSignal): Promise<MailSignInStatus> {
-  const result = await getMailSignIn({ provider, email }, { ...client, signal });
+export async function signInStatus(client: APIClient, signal?: AbortSignal): Promise<MailSignInStatus> {
+  const result = await getMailSignIn({ ...client, signal });
   if (!result.data) throw new Error(result.error?.message || 'Could not read sign-in settings');
   return result.data;
 }

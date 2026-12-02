@@ -5,8 +5,6 @@ description: Create OAuth credentials for Gmail (Google Cloud) or Microsoft 365 
 
 ## Google (Gmail and Calendar)
 
-To add Gmail from the Web UI, open Sources → Add source → Gmail and follow the client setup steps there. The window saves the client file for you.
-
 To archive Gmail, create a Google OAuth client for your copy of msgvault and
 authorize each account you want to sync. OAuth lets Google grant access without
 sharing your Google password.
@@ -600,8 +598,6 @@ tokens expire after seven days; see
     machines.
 
 ## Microsoft 365 (Outlook / Hotmail)
-
-To add Microsoft mail from the Web UI, open Sources → Add source → Microsoft and follow the app registration steps there. The window saves the client ID for you.
 
 Use `add-o365` to connect Outlook.com, Hotmail, Live.com, and Microsoft 365
 organizational accounts with OAuth2 and XOAUTH2 IMAP authentication. No app

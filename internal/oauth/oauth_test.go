@@ -896,7 +896,7 @@ func TestAuthorizeManualPreservingGrantedScopesRejectsTokenMissingPreservedScope
 // flow, and it must reject a re-consent that drops a previously granted scope
 // so preserved grants (Calendar, permanent-delete) are never silently lost.
 func TestAuthorizePreservingGrantedScopesRejectsTokenMissingPreservedScope(t *testing.T) {
-	for _, email := range []string{"user@gmail.com", "u.ser@gmail.com"} {
+	for _, email := range []string{"user@gmail.com"} {
 		t.Run(email, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)

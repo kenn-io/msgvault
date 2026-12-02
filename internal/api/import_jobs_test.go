@@ -444,8 +444,7 @@ func TestImportJobRequestValidation(t *testing.T) {
 	}{
 		{`{}`, "", http.StatusUnsupportedMediaType},
 		{`{`, applicationJSONMediaType, http.StatusBadRequest},
-		{`{}`, applicationJSONMediaType, http.StatusBadRequest},
-		{`{"source_id":42}`, applicationJSONMediaType, http.StatusBadRequest},
+		{`{}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
 		{`{"account":"archive@example.com","after":"yesterday"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
 		{`{"account":"archive@example.com","before":"2024-02-30"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
 		{`{"account":"archive@example.com","after":"2024-01-01","before":"2024-01-01"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},

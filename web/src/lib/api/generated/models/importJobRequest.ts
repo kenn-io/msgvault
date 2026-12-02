@@ -3,6 +3,7 @@
  */
 
 export interface ImportJobRequest {
+  /** @minLength 1 */
   account: string;
   /** @pattern ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ */
   after?: string;

@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/oauth"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 type mailSignInRequest struct {
@@ -45,9 +44,8 @@ var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 
 func (s *Server) registerMailSignInRoutes(api huma.API) {
 	get := rawAPIV1Operation("getMailSignIn", http.MethodGet, "/mail-sign-in", "Get mail sign-in settings")
-	get.Parameters = append(get.Parameters, queryStringParam("provider", "Mail provider", false), queryStringParam("email", "Account email", false))
 	get.Responses = jsonResponsesFor[mailSignInStatus](api)
-	addErrorResponses(api, get.Responses, http.StatusUnauthorized, http.StatusConflict, http.StatusInternalServerError)
+	addErrorResponses(api, get.Responses, http.StatusUnauthorized, http.StatusInternalServerError)
 	registerRawHumaRoute(api, get, s.handleGetMailSignIn)
 	registerAPIV1RawHumaNDJSONRouteWithRequest[mailSignInRequest, mailSignInEvent](api, "startMailSignIn", http.MethodPost, "/mail-sign-in", "Sign in to mail", s.handleStartMailSignIn)
 }
@@ -58,10 +56,6 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := mailSignInStatus{GoogleServiceAccount: cfg.OAuth.ServiceAccountKeyFor("") != "", GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
-	if err := s.checkMailAccount(r.Context(), r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))); err != nil {
-		writeMailAccountError(w, err)
-		return
-	}
 	writeJSON(w, http.StatusOK, status)
 }
 func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
@@ -80,9 +74,11 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	if err := s.checkMailAccount(r.Context(), req.Provider, req.Email); err != nil {
-		writeMailAccountError(w, err)
-		return
+	if req.Provider == sourceTypeGmail {
+		if err := s.checkGmailAccount(req.Email); err != nil {
+			writeMailAccountError(w, err)
+			return
+		}
 	}
 	if (req.Provider == sourceTypeGmail && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && cfg.Microsoft.ClientID != "") {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
@@ -110,7 +106,16 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "bad_client", "Download the JSON of a Desktop app client.")
+			message := "Download the JSON of a Desktop app client."
+			if req.ClientJSON == "" {
+				message = "Could not read the saved Google client file. Repair it on the server computer."
+				if len(cfg.OAuth.ClientSecretsCommand) > 0 {
+					message = "Could not read Google client credentials: " + err.Error() + ". Repair the credential command on the server computer."
+				} else if errors.Is(err, os.ErrNotExist) {
+					message = "The saved Google client file is missing. Restore it on the server computer."
+				}
+			}
+			writeError(w, http.StatusBadRequest, "bad_client", message)
 			return
 		}
 		info, inspectErr := manager.InspectToken(r.Context(), req.Email)
@@ -137,12 +142,11 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	writeEvent := newCLINDJSONEventWriter[mailSignInEvent](w)
 	present := func(ctx context.Context, url string) error { return writeEvent(mailSignInEvent{Type: "url", URL: url}) }
-	var published config.ConfigFile
 	saveClient := func() error {
 		s.cfgMu.Lock()
 		defer s.cfgMu.Unlock()
 		var saveErr error
-		published, saveErr = s.saveMailClient(req, cfg, snapshot.ETag)
+		_, saveErr = s.saveMailClient(req, cfg, snapshot.ETag)
 		return saveErr
 	}
 	if req.Provider == sourceTypeGmail {
@@ -157,7 +161,6 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 		err = manager.WithAuthURLHandler(present).Authorize(ctx, req.Email)
 	}
-	tokenSaved := err == nil
 	readonly := false
 	if err == nil && req.Provider == sourceTypeGmail {
 		var info oauth.TokenInfo
@@ -167,16 +170,6 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		if !tokenSaved && published.Exists {
-			s.cfgMu.Lock()
-			_, restoreErr := config.RestoreConfigFile(cfg.ConfigFilePath(), published, snapshot)
-			clientPath := filepath.Join(cfg.TokensDir(), "google_client_secret.json")
-			if restoreErr == nil && req.Provider == sourceTypeGmail && cfg.OAuth.ClientSecrets != clientPath {
-				restoreErr = os.Remove(clientPath)
-			}
-			s.cfgMu.Unlock()
-			err = errors.Join(err, restoreErr)
-		}
 		_ = writeEvent(mailSignInEvent{Type: "error", Error: err.Error()})
 		return
 	}
@@ -189,34 +182,6 @@ func writeMailAccountError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusInternalServerError, "account_lookup_failed", err.Error())
-}
-
-func (s *Server) checkMailAccount(ctx context.Context, provider, email string) error {
-	if email == "" {
-		return nil
-	}
-	if provider == sourceTypeGmail {
-		return s.checkGmailAccount(email)
-	}
-	if provider != "microsoft" {
-		return nil
-	}
-	lister, ok := s.store.(interface {
-		ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
-	})
-	if !ok {
-		return errors.New("mail sign-in is unavailable")
-	}
-	sources, err := lister.ListSourcesContext(ctx, "")
-	if err != nil {
-		return err
-	}
-	for _, source := range sources {
-		if (source.SourceType == "imap" && microsoft.MatchesIMAPMailbox(source.Identifier, email)) || (source.SourceType == "msmail" && strings.EqualFold(source.Identifier, email)) {
-			return errMailAlreadyAdded
-		}
-	}
-	return nil
 }
 
 func (s *Server) checkGmailAccount(email string) error {

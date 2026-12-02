@@ -27,7 +27,7 @@ var (
 )
 
 type ImportJobRequest struct {
-	Account  string `json:"account"`
+	Account  string `json:"account" minLength:"1"`
 	SourceID int64  `json:"source_id,omitzero" minimum:"1"`
 	After    string `json:"after,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Before   string `json:"before,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
@@ -216,10 +216,6 @@ func decodeImportJobRequest(w http.ResponseWriter, r *http.Request) (ImportJobRe
 		return ImportJobRequest{}, false
 	}
 	req.Account = strings.TrimSpace(req.Account)
-	if req.Account == "" || req.SourceID < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide an account and an optional positive source_id")
-		return ImportJobRequest{}, false
-	}
 	if validationErr := validateImportJobRequest(req); validationErr != "" {
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", validationErr)
 		return ImportJobRequest{}, false
@@ -307,6 +303,9 @@ func newImportJobID() (string, error) {
 }
 
 func validateImportJobRequest(req ImportJobRequest) string {
+	if req.Account == "" {
+		return "account is required"
+	}
 	if req.Limit < 0 {
 		return "limit must be a non-negative integer"
 	}

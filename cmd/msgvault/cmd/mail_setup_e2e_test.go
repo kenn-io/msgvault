@@ -70,16 +70,20 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 		}
 	}
 	var sourceID int64
+	var identifier string
 	for line := range strings.SplitSeq(stdout.String(), "\n") {
 		var result struct {
-			SourceID int64 `json:"source_id"`
+			SourceID   int64  `json:"source_id"`
+			Identifier string `json:"identifier"`
 		}
 		if json.Unmarshal([]byte(line), &result) == nil && result.SourceID > 0 {
 			sourceID = result.SourceID
+			identifier = result.Identifier
 		}
 	}
 	require.Positive(t, sourceID, stdout.String())
-	response = request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{SourceID: sourceID})
+	require.NotEmpty(t, identifier)
+	response = request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{Account: identifier, SourceID: sourceID})
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	var job api.ImportJobResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))

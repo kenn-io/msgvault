@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { expect, it } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
@@ -325,85 +325,4 @@ it('adds a Workspace mailbox', async () => {
   await screen.findByText('First sync finished · 3 added');
   expect(fake.posts('/mail-sign-in')).toHaveLength(0);
   expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
-});
-
-it.each(['stale response', 'failed lookup', 'existing Workspace mailbox'])('handles address lookup: %s', async scenario => {
-  if (scenario === 'existing Workspace mailbox') {
-    const fake = daemon();
-    const client = createAPIClient(async input => {
-      const request = input as Request;
-      const url = new URL(request.url);
-      if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
-        if (url.searchParams.get('email')) return Response.json({ message: 'This Gmail account is already added. Use a different address.' }, { status: 409 });
-        return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
-      }
-      return fake.client.fetch(input);
-    });
-    render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
-    await screen.findByText('Uses administrator-approved Google Workspace access.');
-    await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-    expect((await screen.findByRole('alert')).textContent).toContain('already added');
-    expect((screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement).disabled).toBe(true);
-    return;
-  }
-  if (scenario === 'stale response') {
-  const fake = daemon();
-  let releaseOld: () => void = () => {};
-  let oldStarted = false;
-  let oldFinished!: () => void;
-  const oldDone = new Promise<void>(resolve => oldFinished = resolve);
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
-      const email = url.searchParams.get('email');
-      if (email === 'saved@example.com') {
-        oldStarted = true;
-        await new Promise<void>(resolve => releaseOld = resolve);
-        const response = Response.json({ message: 'already added' }, { status: 409 });
-        oldFinished();
-        return response;
-      }
-    }
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
-  await screen.findByText('Google client file');
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'saved@example.com' } });
-  await waitFor(() => expect(oldStarted).toBe(true));
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'other@example.com' } });
-  await act(async () => { releaseOld(); await oldDone; });
-  expect(screen.queryByText('Uses the Google credentials saved in msgvault.')).toBeNull();
-  expect(screen.getByText('Google client file')).toBeDefined();
-  expect(screen.queryByRole('alert')).toBeNull();
-    return;
-  }
-
-  const fake = daemon({ googleClient: true });
-  let failing = true;
-  let release: () => void = () => {};
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
-      const email = url.searchParams.get('email');
-      if (email === 'broken@example.com' && failing) return Response.json({ title: 'Lookup failed', detail: 'Lookup failed' }, { status: 500 });
-      if (email === 'reader@example.com') await new Promise<void>(resolve => release = resolve);
-    }
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
-  await screen.findByText('Uses the Google credentials saved in msgvault.');
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'broken@example.com' } });
-  await screen.findByRole('alert');
-  expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(true);
-  failing = false;
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  expect(screen.queryByRole('alert')).toBeNull();
-  // The saved-client line stays put while the new address is checked, but Sign in waits for it.
-  expect(screen.getByText('Uses the Google credentials saved in msgvault.')).toBeDefined();
-  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
-  expect(button.disabled).toBe(true);
-  release();
-  await waitFor(() => expect(button.disabled).toBe(false));
 });

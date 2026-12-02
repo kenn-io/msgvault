@@ -16057,12 +16057,11 @@ func (c *Client) SnoozeLoopWithResponse(ctx context.Context, options *SnoozeLoop
 }
 
 // GetMailSignIn Get mail sign-in settings
-func (c *Client) GetMailSignInWithResponse(ctx context.Context, options *GetMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error) {
+func (c *Client) GetMailSignInWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetMailSignInResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mail-sign-in",
 		Method:     "GET",
-		Options:    options,
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
@@ -16114,24 +16113,8 @@ func (c *Client) GetMailSignInWithResponse(ctx context.Context, options *GetMail
 			}
 		}
 		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
-	case 409:
-		out.JSON409 = new(GetMailSignInErrorResponseJSON)
-		bodyBytes := resp.Content
-		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON409); err != nil {
-				return out, &runtime.ResponseDecodeError{
-					StatusCode:    resp.StatusCode,
-					ContentType:   resp.Headers.Get("Content-Type"),
-					ContentLength: len(bodyBytes),
-					TargetType:    "GetMailSignInErrorResponseJSON",
-					Body:          bodyBytes,
-					Err:           err,
-				}
-			}
-		}
-		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	case 500:
-		out.JSON500 = new(GetMailSignInErrorResponseJSON500)
+		out.JSON500 = new(GetMailSignInErrorResponseJSON)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSON500); err != nil {
@@ -16139,7 +16122,7 @@ func (c *Client) GetMailSignInWithResponse(ctx context.Context, options *GetMail
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "GetMailSignInErrorResponseJSON500",
+					TargetType:    "GetMailSignInErrorResponseJSON",
 					Body:          bodyBytes,
 					Err:           err,
 				}

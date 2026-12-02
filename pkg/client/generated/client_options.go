@@ -6014,50 +6014,6 @@ func (o *SnoozeLoopRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
-// GetMailSignInRequestOptions is the options needed to make a request to GetMailSignIn.
-type GetMailSignInRequestOptions struct {
-	Query *GetMailSignInQuery
-}
-
-// Validate validates all the fields in the options.
-// Use it if fields validation was not run.
-func (o *GetMailSignInRequestOptions) Validate() error {
-	var errors runtime.ValidationErrors
-
-	if o.Query != nil {
-		if v, ok := any(o.Query).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("Query", err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-
-	return errors
-}
-
-// GetPathParams returns the path params as a map.
-func (o *GetMailSignInRequestOptions) GetPathParams() (map[string]any, error) {
-	return nil, nil
-}
-
-// GetQuery returns the query params as a map.
-func (o *GetMailSignInRequestOptions) GetQuery() (map[string]any, error) {
-	return runtime.AsMap[any](o.Query)
-}
-
-// GetBody returns the payload in any type that can be marshalled to JSON by the client.
-func (o *GetMailSignInRequestOptions) GetBody() any {
-	return nil
-}
-
-// GetHeader returns the headers as a map.
-func (o *GetMailSignInRequestOptions) GetHeader() (map[string]string, error) {
-	return nil, nil
-}
-
 // StartMailSignInRequestOptions is the options needed to make a request to StartMailSignIn.
 type StartMailSignInRequestOptions struct {
 	Body *StartMailSignInBody
