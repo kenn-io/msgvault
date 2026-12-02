@@ -307,7 +307,9 @@ func importPstWithBatchSize(
 		}
 		return err
 	}
-	var folderResolutions []string
+	type folderResolution struct{ key, path string }
+	var folderResolutions []folderResolution
+	failedFolders := make(map[string]bool)
 
 	// Save initial checkpoint only for new syncs; resuming preserves the existing cursor.
 	if !summary.WasResumed {
@@ -341,15 +343,16 @@ func importPstWithBatchSize(
 			f := *folder // copy value
 			folders = append(folders, folderRecord{Entry: entry, Folder: &f})
 		} else {
-			folderResolutions = append(folderResolutions, "pst-folder-messages-"+archiveID+"-"+entry.Path)
+			folderResolutions = append(folderResolutions, folderResolution{"pst-folder-messages-" + archiveID + "-" + entry.Path, entry.Path})
 		}
 		return nil
 	}, func(entry pstreader.FolderEntry, err error) {
 		folderID := "pst-folder-" + archiveID + "-" + entry.Path
 		if err == nil {
-			folderResolutions = append(folderResolutions, folderID)
+			folderResolutions = append(folderResolutions, folderResolution{folderID, entry.Path})
 			return
 		}
+		failedFolders[entry.Path] = true
 		message := fmt.Sprintf("Folder %q: its subfolders couldn't be read, so no folders under it were imported: %v", entry.Path, err)
 		recordItem(folderID, "pst_subfolders_unreadable", message)
 	}); err != nil {
@@ -382,18 +385,19 @@ func importPstWithBatchSize(
 	// Batching constants (same as MBOX/EMLX importers).
 	const batchBytes = 32 << 20 // 32 MiB
 
-	type note struct{ key, kind, text string }
+	type note struct{ key, kind, text, filename string }
 	type pendingPstMessage struct {
-		Raw          []byte
-		RawHash      string
-		Description  string
-		Notes        []note
-		SourceMsgID  string
-		FallbackDate time.Time
-		LabelID      int64
-		FolderIndex  int
-		FolderPath   string
-		MsgIndex     int64
+		Raw             []byte
+		RawHash         string
+		Description     string
+		Notes           []note
+		AttachmentNames []string
+		SourceMsgID     string
+		FallbackDate    time.Time
+		LabelID         int64
+		FolderIndex     int
+		FolderPath      string
+		MsgIndex        int64
 	}
 
 	var (
@@ -459,11 +463,43 @@ func importPstWithBatchSize(
 				}
 			}
 			if exists {
+				if len(p.Notes) > 0 {
+					archivedRaw, err := st.GetMessageRawContext(ctx, existingID)
+					if err == nil {
+						var parsed *mime.Message
+						parsed, err = mime.Parse(archivedRaw)
+						if err == nil {
+							counts := make(map[string]int)
+							for _, attachment := range mime.DistinctAttachments(parsed.Attachments) {
+								counts[attachment.Filename]++
+							}
+							for _, name := range p.AttachmentNames {
+								if counts[name] > 0 {
+									counts[name]--
+								}
+							}
+							for _, n := range p.Notes {
+								if n.kind != "pst_attachments_unreadable" && counts[n.filename] > 0 {
+									counts[n.filename]--
+								} else if !unresolved[n.key] {
+									recordItem(n.key, n.kind, n.text)
+								}
+							}
+						}
+					}
+					if err != nil {
+						checkpointBlocked, hardErrors = true, true
+						failedFolders[p.FolderPath] = true
+						ledgerErr = errors.Join(ledgerErr, fmt.Errorf("inspect archived PST message: %w", err))
+						continue
+					}
+				}
 				if err := recordPstMessageHeadersByID(ctx, st, src.ID, existingID, p.Raw); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
 					checkpointBlocked = true
 					hardErrors = true
+					failedFolders[p.FolderPath] = true
 					log.Warn("repair PST message headers", "error", err)
 					continue
 				}
@@ -515,6 +551,7 @@ func importPstWithBatchSize(
 				lblIDs, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log,
 			); err != nil {
 				recordItem(p.SourceMsgID, "pst_ingest_failed", fmt.Sprintf("%s: ingestion failed: %v", p.Description, err))
+				failedFolders[p.FolderPath] = true
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
 				checkpointBlocked = true
 				hardErrors = true
@@ -582,15 +619,16 @@ func importPstWithBatchSize(
 		if err != nil {
 			// ErrMessagesNotFound is expected for empty folders.
 			if errors.Is(err, pstlib.ErrMessagesNotFound) {
-				folderResolutions = append(folderResolutions, "pst-folder-messages-"+archiveID+"-"+entry.Path)
+				folderResolutions = append(folderResolutions, folderResolution{"pst-folder-messages-" + archiveID + "-" + entry.Path, entry.Path})
 				continue
 			}
+			failedFolders[entry.Path] = true
 			recordItem("pst-folder-messages-"+archiveID+"-"+entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", entry.Path, err))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)
 			continue
 		}
 
-		summary.FoldersImported++
+		folderCounted := false
 
 		for msgIter.Next() {
 			if ctx.Err() != nil {
@@ -625,6 +663,10 @@ func importPstWithBatchSize(
 			if summary.WasResumed && (fi < resume.FolderIndex || (fi == resume.FolderIndex && currentMsgIdx <= resume.MsgIndex)) && !unresolved[sourceMsgID] && len(heldAttachments[sourceMsgID]) == 0 && !recoveredFolder {
 				continue
 			}
+			if !folderCounted {
+				summary.FoldersImported++
+				folderCounted = true
+			}
 			attachments, omitted, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
 			var notes []note
 			for _, attachment := range omitted {
@@ -634,9 +676,9 @@ func importPstWithBatchSize(
 				}
 				key := fmt.Sprintf("%s#%d", sourceMsgID, attachment.Index)
 				if attachment.Error != nil {
-					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error)})
+					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", filename: attachment.Filename, text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error)})
 				} else {
-					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (over the %s limit)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes)))})
+					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", filename: attachment.Filename, text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (over the %s limit)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes)))})
 				}
 			}
 			if err != nil {
@@ -672,17 +714,22 @@ func importPstWithBatchSize(
 				fallbackDate = entry.CreationTime
 			}
 
+			var attachmentNames []string
+			for _, attachment := range attachments {
+				attachmentNames = append(attachmentNames, attachment.Filename)
+			}
 			pending = append(pending, pendingPstMessage{
-				Raw:          raw,
-				RawHash:      rawHash,
-				Notes:        notes,
-				Description:  fmt.Sprintf("Message %q in %s (%s)", entry.Subject, fr.Entry.Path, humanize.IBytes(uint64(len(raw)))),
-				SourceMsgID:  sourceMsgID,
-				FallbackDate: fallbackDate,
-				LabelID:      labelID,
-				FolderIndex:  fi,
-				FolderPath:   fr.Entry.Path,
-				MsgIndex:     currentMsgIdx,
+				Raw:             raw,
+				RawHash:         rawHash,
+				Notes:           notes,
+				AttachmentNames: attachmentNames,
+				Description:     fmt.Sprintf("Message %q in %s (%s)", entry.Subject, fr.Entry.Path, humanize.IBytes(uint64(len(raw)))),
+				SourceMsgID:     sourceMsgID,
+				FallbackDate:    fallbackDate,
+				LabelID:         labelID,
+				FolderIndex:     fi,
+				FolderPath:      fr.Entry.Path,
+				MsgIndex:        currentMsgIdx,
 			})
 			pendingBytes += int64(len(raw))
 
@@ -695,10 +742,11 @@ func importPstWithBatchSize(
 		}
 
 		if err := msgIter.Err(); err != nil {
+			failedFolders[fr.Entry.Path] = true
 			recordItem("pst-folder-messages-"+archiveID+"-"+fr.Entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", fr.Entry.Path, err))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		} else if ctx.Err() == nil {
-			folderResolutions = append(folderResolutions, "pst-folder-messages-"+archiveID+"-"+fr.Entry.Path)
+			folderResolutions = append(folderResolutions, folderResolution{"pst-folder-messages-" + archiveID + "-" + fr.Entry.Path, fr.Entry.Path})
 		}
 	}
 
@@ -708,9 +756,19 @@ func importPstWithBatchSize(
 		return summary, nil
 	}
 
-	if ctx.Err() == nil && !hardErrors {
-		for _, key := range folderResolutions {
-			if resolve(key) != nil {
+	if ctx.Err() == nil && ledgerErr == nil {
+		for _, folder := range folderResolutions {
+			failed := false
+			for path := range failedFolders {
+				if path == folder.path || strings.HasPrefix(path, folder.path+"/") {
+					failed = true
+					break
+				}
+			}
+			if failed {
+				continue
+			}
+			if resolve(folder.key) != nil {
 				break
 			}
 		}
