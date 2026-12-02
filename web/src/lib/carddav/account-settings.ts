@@ -43,6 +43,14 @@ export async function authorizeMicrosoftContacts(client: APIClient, email: strin
     }
     throw new Error(signal.aborted ? 'Microsoft sign-in cancelled.' : 'Microsoft sign-in expired. Connect again.');
   } finally {
-    await cancelMicrosoftCardDAVAuthorization({ state }, client);
+    const cleanup = new AbortController();
+    const timer = setTimeout(() => cleanup.abort(), 2000);
+    try {
+      await cancelMicrosoftCardDAVAuthorization({ state }, { ...client, signal: cleanup.signal });
+    } catch {
+      // Cleanup must not replace the sign-in result.
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

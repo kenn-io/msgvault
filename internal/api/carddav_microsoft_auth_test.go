@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/microsoft"
+	"golang.org/x/oauth2"
 )
 
 func TestMicrosoftCardDAVAuthorization(t *testing.T) {
@@ -60,12 +62,15 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 
 func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		name    string
+		err     error
+		want    string
+		message string
 	}{
 		{name: "authorized", want: "authorized"},
-		{name: "mismatch", err: &microsoft.TokenMismatchError{Expected: "person@example.com", Actual: "other@example.com"}, want: "failed"},
+		{name: "mismatch", err: &microsoft.TokenMismatchError{Expected: "person@example.com", Actual: "other@example.com"}, want: "failed", message: "account does not match"},
+		{name: "denied", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, want: "failed", message: "app consent"},
+		{name: "storage", err: &os.PathError{Op: "write", Path: "/private/path", Err: os.ErrPermission}, want: "failed", message: "data directory permissions"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.NewDefaultConfig()
@@ -95,6 +100,8 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			rec = httptest.NewRecorder()
 			srv.Router().ServeHTTP(rec, req)
 			assert.Contains(t, rec.Body.String(), `"status":"`+tc.want+`"`)
+			assert.Contains(t, rec.Body.String(), tc.message)
+			assert.NotContains(t, rec.Body.String(), "/private/path")
 			assert.NotContains(t, rec.Body.String(), "authorize-microsoft")
 		})
 	}

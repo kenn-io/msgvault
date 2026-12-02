@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/mail"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/microsoft"
+	"golang.org/x/oauth2"
 )
 
 type CardDAVMicrosoftAuthorizeRequest struct {
@@ -96,7 +99,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 			if err == nil {
 				pending.status = CardDAVMicrosoftAuthorizationStatus{Status: "authorized"}
 			} else {
-				pending.status = CardDAVMicrosoftAuthorizationStatus{Status: "failed", Message: "Microsoft sign-in failed. Check the account and try again."}
+				pending.status = CardDAVMicrosoftAuthorizationStatus{Status: "failed", Message: microsoftCardDAVAuthorizationError(err)}
 			}
 		}
 		c.microsoftAuthMu.Unlock()
@@ -117,6 +120,19 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		delete(c.microsoftAuthorizations, state)
 		c.microsoftAuthMu.Unlock()
 	}
+}
+
+func microsoftCardDAVAuthorizationError(err error) string {
+	if _, ok := errors.AsType[*microsoft.TokenMismatchError](err); ok {
+		return "The Microsoft account does not match. Sign in with the account email entered here."
+	}
+	if oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && oauthErr.ErrorCode == "access_denied" {
+		return "Microsoft denied sign-in. Check the account's app consent and try again."
+	}
+	if _, ok := errors.AsType[*os.PathError](err); ok {
+		return "Microsoft sign-in could not access a file. Check the daemon's data directory permissions."
+	}
+	return "Microsoft sign-in failed. Try again."
 }
 
 func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *http.Request) {
