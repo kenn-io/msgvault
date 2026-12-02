@@ -678,7 +678,7 @@
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
-            <div class="restart-notice"><InlineNotice tone="warning" message={restartError || (restarting ? 'Restarting…' : 'Restart pending.')} messageContent={restartTimedOut ? restartRecovery : undefined} actions={restarting ? undefined : [{ label: restartTimedOut ? 'Reload' : restartError ? 'Retry' : 'Restart now', onclick: restartTimedOut ? () => window.location.reload() : () => void restartDaemon() }]} /></div>
+            <div class="restart-notice"><InlineNotice tone="warning" message={restartTimedOut ? "msgvault didn't come back." : restartError || (restarting ? 'Restarting…' : 'Restart pending.')} actions={restarting ? undefined : [{ label: restartTimedOut ? 'Reload' : restartError ? 'Retry' : 'Restart now', onclick: restartTimedOut ? () => window.location.reload() : () => void restartDaemon() }]}>{#if restartTimedOut}<span>On the computer running msgvault, restart its service or rerun <code>msgvault serve</code> with the same flags, then reload this page.</span>{/if}</InlineNotice></div>
           {/if}
         </div>
 
@@ -781,8 +781,6 @@
     </SettingsLayout>
   {/if}
 </main>
-
-{#snippet restartRecovery()}msgvault didn't come back. On the computer running msgvault, restart its service or rerun <code>msgvault serve</code> with the same flags, then reload this page.{/snippet}
 
 <style>
   .settings-fields {

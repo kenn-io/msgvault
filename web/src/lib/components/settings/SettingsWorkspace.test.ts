@@ -218,7 +218,6 @@ it('reconnects after restarting and clears the pending notice', async () => {
       doc.pending_restart = false;
       return Response.json({ status: 'restarting' }, { status: 202 });
     }
-    if (path === '/api/session') return Response.json({ auth_mode: 'session' });
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
   const field = await screen.findByLabelText('Stop when idle after');
