@@ -226,6 +226,9 @@ func TestInstructionConflictClearsWhenAlternativeChangesKindOrExpires(t *testing
 			if route == "elapsed" {
 				assert.Equal(t, before.Revision, current.Revision, "reads must not rewrite lifecycle state")
 			}
+			if route == "edit kind" || route == "elapsed then add" {
+				assert.Greater(t, current.Revision, before.Revision, "a lifecycle change must advance the revision")
+			}
 			listed, err := st.ListPersonInstructionsContext(t.Context(), alice.ID, store.PersonInstructionFilter{})
 			require.NoError(t, err)
 			for _, row := range listed {
