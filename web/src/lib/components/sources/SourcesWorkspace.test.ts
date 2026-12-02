@@ -82,7 +82,7 @@ describe('SourcesWorkspace', () => {
       if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ source_type: 'gmail', scheduled: restarted, can_sync: restarted, sync_unavailable_reason: restarted ? '' : 'sync_not_configured' })] });
       if (url.pathname.endsWith('/sync-settings')) return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: !restarted }, { headers: { ETag: '"one"' } });
       if (url.pathname.endsWith('/restart')) { restarted = true; return new Response(null, { status: 204 }); }
-      if (url.pathname.endsWith('/settings')) return Response.json({});
+      if (url.pathname.endsWith('/settings')) return Response.json({ instance_id: restarted ? 'after' : 'before' });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));

@@ -93,6 +93,9 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 				if err != nil {
 					return nil, err
 				}
+				if len(replacement) > 0 && replacement[len(replacement)-1].eol == "" {
+					replacement[len(replacement)-1].eol = preferredEOL(block)
+				}
 				replacement = append(replacement, copyBlock...)
 			}
 			result := append([]tomlLine(nil), lines[:starts[n]]...)

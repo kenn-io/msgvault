@@ -132,6 +132,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	// A failed startup conversion leaves the bound schedules in memory until
 	// the next start retries the config rewrite.
 	conversionPending := false
+	var liveAccount config.AccountSchedule
 	s.cfgMu.RLock()
 	for _, live := range s.cfg.Accounts {
 		if live.SourceType != sourceType || live.Source != source.Identifier {
@@ -139,11 +140,14 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		}
 		for _, disk := range cfg.Accounts {
 			if disk.SourceType == "" && disk.Source == "" && disk.Email == live.Email {
-				account, conversionPending = live, true
+				liveAccount, conversionPending = effectiveMailAccount(liveAccount, live), true
 			}
 		}
 	}
 	s.cfgMu.RUnlock()
+	if conversionPending {
+		account = liveAccount
+	}
 	if r.Method == http.MethodPut {
 		if conversionPending {
 			writeError(w, 409, "schedule_conversion_pending", "Restart msgvault to finish updating schedules")

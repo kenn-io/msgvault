@@ -230,14 +230,18 @@ func TestSourceSyncSettingsPendingScheduleConversion(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
 	require.NoError(t, err)
-	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"Reader\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"Reader\"\nschedule = \"0 2 * * *\"\nenabled = true\n[[accounts]]\nemail = \"Reader\"\ngmail_skip_spam_trash = true\n")
 	srv.store = st
-	srv.cfg.Accounts = []config.AccountSchedule{{Email: "Reader", SourceType: "gmail", Source: source.Identifier, Schedule: "0 2 * * *", Enabled: true}}
+	srv.cfg.Accounts = []config.AccountSchedule{
+		{Email: "Reader", SourceType: "gmail", Source: source.Identifier, Schedule: "0 2 * * *", Enabled: true},
+		{Email: "Reader", SourceType: "gmail", Source: source.Identifier, GmailSkipSpamTrash: true},
+	}
 	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
 	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	assert.Contains(t, get.Body.String(), `"enabled":true`)
 	assert.Contains(t, get.Body.String(), `"schedule":"0 2 * * *"`)
+	assert.Contains(t, get.Body.String(), `"skip_spam_trash":true`)
 	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"0 2 * * *"}`), get.Header().Get("ETag"), "")
 	assert.Equal(t, http.StatusConflict, put.Code, put.Body.String())
 	content, err := os.ReadFile(path)
