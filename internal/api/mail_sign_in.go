@@ -203,9 +203,6 @@ func (s *Server) checkMailAccount(ctx context.Context, provider, email string) e
 }
 
 func (s *Server) checkGmailAccount(email string) error {
-	if email == "" {
-		return nil
-	}
 	st, ok := s.store.(importJobStore)
 	if !ok {
 		return errors.New("mail sign-in is unavailable")

@@ -202,7 +202,6 @@
     <p>You can close this; Sources keeps showing its progress</p>
   {:else if stage === 'done'}
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
-    {#if kind.id === 'gmail' && clientJSON}<p>To avoid re-signing in weekly, publish the app in Google Auth Platform.</p>{/if}
   {/if}
   {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
   {#if stage === 'form' && kind.id === 'imap'}<p>Use an app password if your provider offers one.</p>{/if}
