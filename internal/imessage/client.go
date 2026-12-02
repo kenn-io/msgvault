@@ -160,7 +160,7 @@ func (c *Client) dateFilter(col string) (string, []any) {
 		seconds += comparison
 		nanoseconds += comparison
 		secondArgs = append(secondArgs, timeToAppleTimestamp(bound.date, false))
-		nanoArgs = append(nanoArgs, bound.date.Sub(time.Unix(appleEpochOffset, 0)).Nanoseconds())
+		nanoArgs = append(nanoArgs, timeToAppleTimestamp(bound.date, true))
 	}
 	return " AND ((" + seconds + ") OR (" + nanoseconds + "))", append(secondArgs, nanoArgs...)
 }

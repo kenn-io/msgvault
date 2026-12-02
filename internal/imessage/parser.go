@@ -48,7 +48,7 @@ func appleTimestampToTime(ts int64) time.Time {
 func timeToAppleTimestamp(t time.Time, useNano bool) int64 {
 	appleSec := t.Unix() - appleEpochOffset
 	if useNano {
-		return appleSec*1_000_000_000 + int64(t.Nanosecond())
+		return t.Sub(time.Unix(appleEpochOffset, 0)).Nanoseconds()
 	}
 	return appleSec
 }

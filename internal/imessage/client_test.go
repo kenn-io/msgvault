@@ -439,14 +439,24 @@ func TestImportDateFilters(t *testing.T) {
 			summary, err := c.Import(ctx, st, src.ID)
 			require.NoError(t, err)
 			assert.Equal(t, len(tt.importIDs), summary.MessagesImported)
-			rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? ORDER BY source_message_id`), src.ID)
+			rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id, sent_at FROM messages WHERE source_id = ? ORDER BY source_message_id`), src.ID)
 			require.NoError(t, err)
 			defer func() { _ = rows.Close() }()
 			var ids []string
+			wantDates := map[string]time.Time{
+				"1": time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC),
+				"2": time.Date(2014, 6, 1, 0, 0, 0, 0, time.UTC),
+				"3": time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC),
+				"4": time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC),
+				"5": after,
+				"6": before,
+			}
 			for rows.Next() {
 				var id string
-				require.NoError(t, rows.Scan(&id))
+				var sent time.Time
+				require.NoError(t, rows.Scan(&id, &sent))
 				ids = append(ids, id)
+				assert.Equal(t, wantDates[id], sent)
 			}
 			require.NoError(t, rows.Err())
 			assert.Equal(t, tt.importIDs, ids)
