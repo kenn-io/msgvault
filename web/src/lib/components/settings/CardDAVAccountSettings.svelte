@@ -328,8 +328,10 @@
         {#if activeAction === 'authorize'}<Button label="Cancel sign-in" onclick={() => requestController?.abort()} />{/if}
       </div>
       {#if microsoftCode}
-        <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <code>{microsoftCode.code}</code>.</p>
-        <CopyButton text={microsoftCode.code} ariaLabel="Copy code" />
+        <div class="device-code">
+          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <code>{microsoftCode.code}</code>.</p>
+          <CopyButton text={microsoftCode.code} ariaLabel="Copy code" />
+        </div>
       {/if}
       <p>Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft contacts setup</a></p>
     {:else}
@@ -427,5 +429,11 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-group);
+  }
+  .device-code {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-tight);
   }
 </style>
