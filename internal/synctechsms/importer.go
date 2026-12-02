@@ -434,14 +434,10 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			if len(part.Data) == 0 {
 				continue
 			}
-			filename := part.Filename.String
-			if filename == "" {
-				filename = fmt.Sprintf("mms-part-%d", index)
-			}
-			hash := sha256.Sum256(part.Data)
+			identity := mmsAttachmentIdentity(part, index)
 			found := false
 			for _, ref := range refs {
-				if ref.SourcePartKey == fmt.Sprintf("synctech:mms:%d", index) && ref.Filename == filename && ref.MimeType == part.ContentType && ref.Size == len(part.Data) && ref.ContentHash == hex.EncodeToString(hash[:]) {
+				if ref.SourcePartKey == identity.SourcePartKey && ref.Filename == identity.Filename && ref.MimeType == identity.MIMEType && int64(ref.Size) == identity.Size && ref.ContentHash == identity.ContentHash {
 					found = true
 					break
 				}
@@ -449,7 +445,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 			if !found {
 				return false, nil
 			}
-			reader, _, err := blobs.Open(ctx, hex.EncodeToString(hash[:]))
+			reader, _, err := blobs.Open(ctx, identity.ContentHash)
 			missing := errors.Is(err, os.ErrNotExist) || errors.Is(err, packstore.ErrPhysicalMissing)
 			if missing {
 				return false, nil
@@ -609,6 +605,21 @@ func callTypeLabel(t CallType) string {
 	}
 }
 
+func mmsAttachmentIdentity(part MMSPart, index int) store.AttachmentWrite {
+	filename := part.Filename.String
+	if filename == "" {
+		filename = fmt.Sprintf("mms-part-%d", index)
+	}
+	hash := sha256.Sum256(part.Data)
+	return store.AttachmentWrite{
+		Filename:      filename,
+		MIMEType:      part.ContentType,
+		Size:          int64(len(part.Data)),
+		ContentHash:   hex.EncodeToString(hash[:]),
+		SourcePartKey: fmt.Sprintf("synctech:mms:%d", index),
+	}
+}
+
 func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sourceMessageID string, mms MMS) (int, error) {
 	if !i.opts.IncludeAttachments {
 		return 0, nil
@@ -636,13 +647,10 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 		if int64(len(part.Data)) > maxBytes {
 			return count, fmt.Errorf("MMS attachment %d exceeds maximum size", idx)
 		}
-		filename := part.Filename.String
-		if filename == "" {
-			filename = fmt.Sprintf("mms-part-%d", idx)
-		}
+		identity := mmsAttachmentIdentity(part, idx)
 		att := &mime.Attachment{
-			Filename:    filename,
-			ContentType: part.ContentType,
+			Filename:    identity.Filename,
+			ContentType: identity.MIMEType,
 			Content:     part.Data,
 		}
 		storagePath, err := export.StoreAttachmentFile(i.opts.AttachmentsDir, att)
@@ -672,16 +680,10 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 				return count, err
 			}
 		}
-		if err := i.store.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{
-			Filename:      filename,
-			MIMEType:      part.ContentType,
-			StoragePath:   storagePath,
-			ContentHash:   att.ContentHash,
-			Size:          int64(len(part.Data)),
-			Role:          store.AttachmentRoleStandalone,
-			RoleSource:    store.AttachmentRoleSourceImporterSemantics,
-			SourcePartKey: fmt.Sprintf("synctech:mms:%d", idx),
-		}); err != nil {
+		identity.StoragePath = storagePath
+		identity.Role = store.AttachmentRoleStandalone
+		identity.RoleSource = store.AttachmentRoleSourceImporterSemantics
+		if err := i.store.UpsertAttachmentRecord(ctx, messageID, identity); err != nil {
 			return count, fmt.Errorf("upsert attachment: %w", err)
 		}
 		count++
