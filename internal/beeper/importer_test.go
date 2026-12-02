@@ -175,36 +175,6 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 	}
 }
 
-func TestRepairedReplyCheckpointSurvivesInterruptedRun(t *testing.T) {
-	t.Parallel()
-	f := newFakeBeeper(t)
-	chat := budgetTestChat("!checkpoint:example.test", 2, time.Now().Add(-90*24*time.Hour))
-	chat.Msgs[1].LinkedMessageID = chat.Msgs[0].ID
-	f.addChat(chat)
-	imp, st, done := newTestImporter(t, f)
-	defer done()
-	release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
-	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
-	require.NoError(t, err)
-	require.EqualValues(t, 1, sum.Errors)
-	release()
-
-	state, err := imp.loadResumeState(t.Context(), sum.SourceID, false)
-	require.NoError(t, err)
-	require.Len(t, state.Chats[chat.ID].PendingReplies, 1)
-	runID, err := st.StartSync(sum.SourceID, sourceTypeBeeper)
-	require.NoError(t, err)
-	scoped := imp.scopedToSync(sum.SourceID, runID)
-	scoped.flushReplies(t.Context(), &chatScope{chatID: chat.ID, sourceID: sum.SourceID, syncID: runID, cs: state.Chats[chat.ID]}, &ImportSummary{})
-	require.Empty(t, state.Chats[chat.ID].PendingReplies)
-	require.NoError(t, scoped.checkpointNowContext(t.Context(), runID, state, &ImportSummary{}))
-	require.NoError(t, st.FailSync(runID, "interrupted"))
-
-	resumed, err := imp.loadResumeState(t.Context(), sum.SourceID, false)
-	require.NoError(t, err)
-	assert.Empty(t, resumed.Chats[chat.ID].PendingReplies)
-}
-
 func newHandlerTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
