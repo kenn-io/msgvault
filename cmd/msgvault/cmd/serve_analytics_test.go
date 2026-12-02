@@ -256,18 +256,18 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 }
 
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
-	requirements := require.New(t)
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	initial := query.NewEngine(st.DB(), false)
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
-	started := make(chan struct{})
-	stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
-		close(started)
-		<-ctx.Done()
-		return ctx.Err()
-	})
 	synctest.Test(t, func(t *testing.T) {
+		requirements := require.New(t)
+		started := make(chan struct{})
+		stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
 		ctx, cancel := context.WithCancel(t.Context())
 		ready := make(chan struct{})
 		h := startDaemonAnalyticsInitializer(ctx, c, st, startupCacheBuildIntentFull, srv, nil, afterArchiveUpgrade{ready: ready, work: noopWorkTracker{}}, true)

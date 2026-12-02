@@ -1025,10 +1025,23 @@ func (r *boundaryErrorReader) Read(p []byte) (int, error) {
 
 func (r *boundaryErrorReader) Close() error { return nil }
 
-func TestArchiveUpgradeObserverWarnsAfterFailure(t *testing.T) {
-	var observed atomic.Int32
-	ctx := WithArchiveUpgradeObserver(t.Context(), func() { observed.Add(1) })
-	client := &Client{}
-	client.observeArchiveUpgrade(ctx, &http.Response{Header: http.Header{"X-Msgvault-Archive-Upgrade": {"failed"}}})
-	assert.Equal(t, int32(1), observed.Load())
+func TestArchiveUpgradeObserver(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		want         int
+	}{{"pending", "pending", 1}, {"failed", "failed", 1}, {"absent", "", 0}, {"other", "other", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var observed, notified int
+			ctx := WithArchiveUpgradeObserver(t.Context(), func() { observed++ })
+			client := &Client{}
+			client.SetArchiveUpgradeNotifier(func() { notified++ })
+			header := http.Header{}
+			if tc.header != "" {
+				header.Set("X-Msgvault-Archive-Upgrade", tc.header)
+			}
+			client.observeArchiveUpgrade(ctx, &http.Response{Header: header})
+			assert.Equal(t, tc.want, observed)
+			assert.Equal(t, tc.want, notified)
+		})
+	}
 }

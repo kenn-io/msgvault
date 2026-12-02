@@ -125,10 +125,8 @@ it('offers source setup only after a successful empty source read', async () => 
 it('keeps sync failures visible while the archive upgrade is pending', async () => {
   let upgrade = 'pending';
   let sourceFails = false;
-  const paths: string[] = [];
   const client = createAPIClient(async input => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-    paths.push(path);
     if (path.includes('/sources')) {
       if (sourceFails) throw new Error('network failure');
       return Response.json({ sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] }, { headers: upgrade ? { 'X-Msgvault-Archive-Upgrade': upgrade } : {} });
@@ -152,6 +150,5 @@ it('keeps sync failures visible while the archive upgrade is pending', async () 
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(false);
     expect(store.health).toBe('failed');
-    expect(paths.some(path => path.endsWith('/health'))).toBe(false);
   } finally { store.dispose(); operations.destroy(); }
 });

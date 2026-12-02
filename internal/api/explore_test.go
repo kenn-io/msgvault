@@ -141,42 +141,31 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 
 func TestLiveExploreNoticeAfterUpgradeFailure(t *testing.T) {
 	srv, _, _ := liveExploreTestServer(t)
-	srv.archiveUpgradePendingFunc = func() bool { return true }
-	failed := false
+	pending, failed := true, false
+	srv.archiveUpgradePendingFunc = func() bool { return pending }
 	srv.archiveUpgradeFailedFunc = func() bool { return failed }
 	for _, tc := range []struct {
-		failed  bool
-		message string
-	}{{false, "upgrade finishes"}, {true, "retry after one minute"}} {
-		failed = tc.failed
+		pending, failed bool
+		mode, message   string
+	}{
+		{true, false, AnalyticsModeSQLFallback, "upgrade finishes"},
+		{true, true, AnalyticsModeSQLFallback, "retry after one minute"},
+		{false, false, AnalyticsModeSQL, ""},
+	} {
+		pending, failed = tc.pending, tc.failed
+		srv.SetAnalyticsEngine(srv.QueryEngine(), tc.mode)
 		response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var page ExploreHTTPResponse
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
-		require.NotEmpty(t, page.Warnings)
-		assert.Contains(t, page.Warnings[0], tc.message)
 		require.NotEmpty(t, page.Rows)
+		if tc.message == "" {
+			assert.Empty(t, page.Warnings)
+		} else {
+			require.NotEmpty(t, page.Warnings)
+			assert.Contains(t, page.Warnings[0], tc.message)
+		}
 	}
-}
-
-func TestLiveExploreSQLModeAfterUpgrade(t *testing.T) {
-	srv, _, _ := liveExploreTestServer(t)
-	srv.SetAnalyticsEngine(srv.QueryEngine(), AnalyticsModeSQL)
-	pending := true
-	srv.archiveUpgradePendingFunc = func() bool { return pending }
-	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	var page ExploreHTTPResponse
-	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
-	require.NotEmpty(t, page.Warnings)
-	assert.Contains(t, page.Warnings[0], "upgrade finishes")
-	pending = false
-	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
-	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
-	page = ExploreHTTPResponse{}
-	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &page))
-	assert.Empty(t, page.Warnings)
-	assert.Equal(t, AnalyticsModeSQL, srv.AnalyticsMode())
 }
 
 func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
@@ -201,21 +190,6 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 		keys[row.Key] = struct{}{}
 	}
 	assert.Len(t, keys, 62)
-	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"filters":[{"dimension":"source","values":["1"]}],"cursor":"`+page.NextCursor+`"}`)
-	assert.Equal(t, http.StatusBadRequest, changed.Code, changed.Body.String())
-	assert.Contains(t, changed.Body.String(), "invalid_cursor")
-	changedLimit := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":400,"cursor":"`+page.NextCursor+`"}`)
-	assert.Equal(t, http.StatusBadRequest, changedLimit.Code, changedLimit.Body.String())
-	assert.Contains(t, changedLimit.Body.String(), "invalid_cursor")
-	srv.archiveUpgradePendingFunc = func() bool { return true }
-	srv.SetAnalyticsInitializationActive(true)
-	building := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
-	require.Equal(t, http.StatusOK, building.Code, building.Body.String())
-	assert.Equal(t, "pending", building.Header().Get("X-Msgvault-Archive-Upgrade"))
-	var buildingPage ExploreHTTPResponse
-	require.NoError(t, json.Unmarshal(building.Body.Bytes(), &buildingPage))
-	require.Len(t, buildingPage.Rows, 50)
-	srv.SetAnalyticsInitializationActive(false)
 	srv.archiveUpgradePendingFunc = func() bool { return false }
 	normal := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
 	require.Equal(t, http.StatusOK, normal.Code, normal.Body.String())

@@ -15,15 +15,19 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
-  it.each([true, false])('retries a query timeout only while the upgrade is pending: %s', async (pending) => {
-    if (pending) vi.useFakeTimers();
+  it.each([
+    { header: 'pending', retries: true },
+    { header: '', retries: false },
+    { header: 'failed', retries: false }
+  ])('retries a query timeout for upgrade header $header', async ({ header, retries }) => {
+    vi.useFakeTimers();
     try {
       const fetchFn = vi.fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: pending ? { 'X-Msgvault-Archive-Upgrade': 'pending' } : {} }))
+        .mockResolvedValueOnce(Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: header ? { 'X-Msgvault-Archive-Upgrade': header } : {} }))
         .mockResolvedValueOnce(Response.json({ rows: [], total_count: 0, cache_revision: 'cache-1', search_provenance: {} }));
       const api = createExploreAPI(createAPIClient(fetchFn));
       const result = api.explore({ filters: [], presentation: 'table' });
-      if (pending) {
+      if (retries) {
         await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
         await vi.advanceTimersByTimeAsync(1000);
         await expect(result).resolves.toMatchObject({ status: 'ready' });
@@ -33,21 +37,8 @@ describe('ExploreAPI routing', () => {
         expect(fetchFn).toHaveBeenCalledTimes(1);
       }
     } finally {
-      if (pending) vi.useRealTimers();
+      vi.useRealTimers();
     }
-  });
-
-  it('stops retrying when the upgrade reports failure', async () => {
-    vi.useFakeTimers();
-    try {
-      const timeout = (state: string) => Response.json({ error: 'query_timeout', message: 'Timed out' }, { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': state } });
-      const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(timeout('pending')).mockResolvedValueOnce(timeout('failed'));
-      const outcome = createExploreAPI(createAPIClient(fetchFn)).explore({ filters: [], presentation: 'table' }).catch(error => error);
-      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(await outcome).toBeInstanceOf(Error);
-      expect(fetchFn).toHaveBeenCalledTimes(2);
-    } finally { vi.useRealTimers(); }
   });
 
   it('cancels the pending retry delay when the request is aborted', async () => {

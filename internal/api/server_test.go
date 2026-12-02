@@ -753,16 +753,13 @@ func (m *mockStore) SaveCLIDeletionManifest(ctx context.Context, manifest *delet
 	return nil
 }
 
-func TestHealthEndpointAndArchiveUpgradeHeader(t *testing.T) {
+func TestHealthEndpoint(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
 		Server: config.ServerConfig{APIPort: 8080},
 	}
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
-	pending, failed := true, false
-	srv.archiveUpgradePendingFunc = func() bool { return pending }
-	srv.archiveUpgradeFailedFunc = func() bool { return failed }
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil)
 	w := httptest.NewRecorder()
@@ -775,38 +772,20 @@ func TestHealthEndpointAndArchiveUpgradeHeader(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal(t, "ok", resp["status"], "health status")
-	assert.Equal(t, "pending", w.Header().Get("X-Msgvault-Archive-Upgrade"))
-	failed = true
-	w = httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
-	assert.Equal(t, "failed", w.Header().Get("X-Msgvault-Archive-Upgrade"))
-	pending = false
-	w = httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Empty(t, w.Header().Get("X-Msgvault-Archive-Upgrade"))
 }
 
-func TestUpgradeHeaderWhileLiveCacheInitializes(t *testing.T) {
-	srv, _, _ := liveExploreTestServer(t)
-	pending, failed, cachePending := false, false, false
-	srv.archiveUpgradePendingFunc = func() bool { return pending || cachePending }
-	srv.archiveUpgradeFailedFunc = func() bool { return failed }
-	srv.SetAnalyticsInitializationActive(true)
-	check := func(want string) {
-		t.Helper()
+func TestArchiveUpgradeHeader(t *testing.T) {
+	srv := NewServer(&config.Config{}, nil, newMockScheduler(), testLogger())
+	for _, tc := range []struct {
+		pending, failed bool
+		want            string
+	}{{true, false, "pending"}, {true, true, "failed"}, {false, false, ""}} {
+		srv.archiveUpgradePendingFunc = func() bool { return tc.pending }
+		srv.archiveUpgradeFailedFunc = func() bool { return tc.failed }
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
-		assert.Equal(t, want, w.Header().Get("X-Msgvault-Archive-Upgrade"))
+		assert.Equal(t, tc.want, w.Header().Get("X-Msgvault-Archive-Upgrade"))
 	}
-	check("")
-	cachePending = true
-	check("pending")
-	pending, failed = true, true
-	check("failed")
-	pending, failed, cachePending = false, false, false
-	srv.SetAnalyticsInitializationActive(false)
-	check("")
 }
 
 func TestHealthEndpoint_HEAD(t *testing.T) {

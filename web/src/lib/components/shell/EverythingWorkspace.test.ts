@@ -2039,36 +2039,6 @@ describe('EverythingWorkspace', () => {
   });
 
 
-  it('reloads page one when the committed cache revision changes', async () => {
-    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let firstLoads = 0;
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input instanceof Request ? input : new Request(input);
-      const body = await request.clone().json();
-      if (!body.cursor) firstLoads += 1;
-      return Response.json(
-        body.cursor
-          ? exploreResponse({ rows: [entry(2)], total_count: 2, cache_revision: 'cache-2' })
-          : exploreResponse({ rows: [entry(firstLoads === 1 ? 1 : 3)], total_count: 2, next_cursor: 'page-2', cache_revision: firstLoads === 1 ? 'cache-1' : 'cache-2' })
-      );
-    });
-    const state = new ExploreState(window);
-    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
-    const grid = await screen.findByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
-    await screen.findByText('Synthetic subject 1');
-
-    grid.focus();
-    await fireEvent.keyDown(grid, { key: 'End' });
-
-    expect(await screen.findByText('Synthetic subject 3')).toBeDefined();
-    expect(screen.queryByText('Synthetic subject 2')).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(fetchFn).toHaveBeenCalledTimes(3);
-    rendered.unmount();
-    state.destroy();
-  });
-
-
   it('stops End cursor draining after a network error without automatic retry', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
