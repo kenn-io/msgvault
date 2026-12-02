@@ -162,3 +162,23 @@ api_key_file = "reader-key"
 	require.NoError(err)
 	require.ErrorContains(cfg.PrepareServerKey(), "duplicates the server API key")
 }
+
+func TestValidateRemoteClientKeysBeforeOwnerKeyMint(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "config.toml")
+	content := `[server]
+bind_addr = "0.0.0.0"
+[[server.remote_clients]]
+client_id = "laptop"
+api_key_file = "missing-key"
+`
+	require.NoError(t, fileutil.SecureWriteFile(path, []byte(content), 0o600))
+	cfg, err := Load("", home)
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateServerKey())
+	require.ErrorContains(t, cfg.ValidateRemoteClientKeys(), "credential file")
+	assert.NoFileExists(t, cfg.ServerKeyFilePath())
+	require.NoError(t, fileutil.SecureWriteFile(filepath.Join(home, "missing-key"), []byte("reader-key"), 0o600))
+	assert.NoError(t, cfg.ValidateRemoteClientKeys())
+	assert.NoFileExists(t, cfg.ServerKeyFilePath())
+}

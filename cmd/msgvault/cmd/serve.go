@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -40,6 +41,7 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -1162,6 +1164,26 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
+			if err := prepareServeConfig(fresh); err != nil {
+				return err
+			}
+			if err := fresh.ValidateRemoteClientKeys(); err != nil {
+				return err
+			}
+			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
+				return err
+			}
+			if fresh.People.Sweep.Enabled {
+				if err := scheduler.ValidateCronExpr(fresh.People.Sweep.Schedule); err != nil {
+					return err
+				}
+			}
+			if cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr) != bindAddr {
+				return restartListenerChangedError("server.bind_addr")
+			}
+			if fresh.Server.APIPort != 0 && fresh.Server.APIPort != boundPort {
+				return restartListenerChangedError("server.api_port")
+			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
 			}
@@ -1531,6 +1553,10 @@ func daemonCacheRefreshError(ctx context.Context, err error) error {
 
 func applyServerRuntimeConfig(options *api.ServerOptions, cfg *config.Config) {
 	options.VectorCfg = cfg.Vector
+}
+
+func restartListenerChangedError(setting string) error {
+	return fmt.Errorf("%s changed; msgvault is still running. Restore the old value, or restart msgvault on its computer and open the new address", setting)
 }
 
 func restartListenPort(configPort int) (int, error) {
