@@ -124,6 +124,12 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 	}()
 
 	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors}
+	capped := map[string]bool{}
+	for key := range cursors {
+		if id, ok := strings.CutPrefix(key, refusedPrefix); ok && s.refusalCount(id) >= refusalLimit {
+			capped[id] = true
+		}
+	}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -229,6 +235,9 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}
 
+	if err = s.summarizeCapped(ctx, capped); err != nil {
+		return sum, err
+	}
 	if err = st.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
 		return sum, err
 	}
@@ -603,6 +612,28 @@ func (s *syncer) refusalCount(id string) int {
 	return n
 }
 
+func (s *syncer) summarizeCapped(ctx context.Context, capped map[string]bool) error {
+	if len(capped) == 0 {
+		return nil
+	}
+	var before int64
+	for {
+		_, items, err := s.st.ListUnresolvedSyncItems(ctx, s.sourceID, before, 100)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if capped[item.SourceMessageID] && s.refusalCount(item.SourceMessageID) >= refusalLimit && item.ErrorKind == "msmail_refused" {
+				s.sum.Refused = append(s.sum.Refused, fmt.Sprintf("%s: %s", item.SourceMessageID, item.ErrorMessage))
+			}
+		}
+		if len(items) <= 100 {
+			return nil
+		}
+		before = items[len(items)-1].ID
+	}
+}
+
 func (s *syncer) settle(ctx context.Context, id, kind string) error {
 	if _, ok := s.cursors[refusedPrefix+id]; ok {
 		if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: id, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: kind, ErrorMessage: kind}); err != nil {
@@ -724,15 +755,14 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			cancel()
 			continue
 		}
-		if storeErr = s.settle(ctx, r.msg.ID, "acquired"); storeErr != nil {
-			cancel()
-			continue
-		}
 		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {
 			// A later walk skips stored messages, so incomplete processing needs a retry.
 			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+		} else if storeErr = s.settle(ctx, r.msg.ID, "acquired"); storeErr != nil {
+			cancel()
+			continue
 		}
 		if r.msg.archiveID == 0 {
 			s.sum.Added++

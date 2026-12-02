@@ -1079,10 +1079,42 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 			assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
 		} else {
 			assert.Zero(t, sum.Errors)
-			assert.Empty(t, sum.Refused)
+			require.Len(t, sum.Refused, 1)
+			assert.Contains(t, sum.Refused[0], "Graph 400 ErrorInvalidMessage: Cannot download message")
 		}
 	}
 	assert.Equal(t, 3, f.valueCalls["bad"])
+}
+
+func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("m1", "inbox")
+	f.badValue["m1"] = true
+	f.withAttachment["m1"] = true
+	for range 2 {
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+	}
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.attachDir = filepath.Join(blocker, "attachments")
+	f.badValue["m1"] = false
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Positive(t, sum.Errors)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, "msmail_refused", items[0].ErrorKind)
+	f.attachDir = ""
+	sum, err = f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+	assert.Equal(t, [2]int{1, 1}, attachments(t, st))
 }
 
 func TestImportRefusedMessageRecovery(t *testing.T) {
