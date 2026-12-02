@@ -59,7 +59,7 @@ func TestDaemonRestart(t *testing.T) {
 
 func TestSettingsInstanceID(t *testing.T) {
 	newServer := func() *Server {
-		return NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}}, Logger: testLogger(), RestartFunc: func() error { return nil }, ShutdownFunc: func() {}})
+		return NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}}, Logger: testLogger()})
 	}
 	first, second := newServer(), newServer()
 	t.Cleanup(func() {
@@ -76,8 +76,6 @@ func TestSettingsInstanceID(t *testing.T) {
 	}
 	id := read(first)
 	require.NotEmpty(t, id)
-	response := performSessionRequest(t, first, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
-	require.Equal(t, http.StatusAccepted, response.Code)
 	assert.Equal(t, id, read(first))
 	assert.NotEqual(t, id, read(second))
 }

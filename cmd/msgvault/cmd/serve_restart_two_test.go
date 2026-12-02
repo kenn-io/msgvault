@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/vector/pgvector"
 )
 
 func TestServeRestartUsesSavedPortOnSecondRestart(t *testing.T) {
@@ -56,13 +58,28 @@ func TestServeRestartUsesSavedPortOnSecondRestart(t *testing.T) {
 		require.True(t, ready)
 		if cycle == 0 {
 			oldPort = runtime.Port
+			if !pgvector.Available() {
+				invalid := strings.Replace(config, "[server]", "database_url = 'postgres://user:pass@localhost/example'\n[server]", 1)
+				invalid = strings.Replace(invalid, "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", 1)
+				require.NoError(t, os.WriteFile(configPath, []byte(invalid), 0o600))
+				address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
+				req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
+				require.NoError(t, reqErr)
+				req.Header.Set("Authorization", "Bearer test-restart-api-key")
+				response, reqErr := http.DefaultClient.Do(req)
+				require.NoError(t, reqErr)
+				assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+				body, readErr := io.ReadAll(response.Body)
+				require.NoError(t, readErr)
+				require.NoError(t, response.Body.Close())
+				assert.Contains(t, string(body), "without vector support")
+				assert.Empty(t, replaced)
+				require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+			}
 		}
 		if cycle == 1 {
 			assert.Equal(t, oldPort, runtime.Port)
-			listener, listenErr := net.Listen("tcp", "127.0.0.1:0")
-			require.NoError(t, listenErr)
-			savedPort = listener.Addr().(*net.TCPAddr).Port
-			require.NoError(t, listener.Close())
+			savedPort = freeTCPPort(t)
 			updated := strings.Replace(config, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", savedPort), 1)
 			require.NoError(t, os.WriteFile(configPath, []byte(updated), 0o600))
 		}
@@ -83,6 +100,7 @@ func TestServeRestartUsesSavedPortOnSecondRestart(t *testing.T) {
 		var next invocation
 		select {
 		case next = <-replaced:
+			assert.Nil(t, findAnyDaemonRuntimeContext(t.Context(), home))
 		case <-time.After(serveLifecycleTestTimeout):
 			require.FailNow(t, "replacement was not invoked")
 		}

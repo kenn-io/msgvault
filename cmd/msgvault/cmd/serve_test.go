@@ -843,66 +843,48 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 	}, events, "shutdown order")
 }
 
-func TestRestartDrainsSlowHTTPRequest(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(started)
-		<-release
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-	requestDone := make(chan error, 1)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
-	require.NoError(t, err)
-	go func() {
-		resp, err := server.Client().Do(req)
-		if err == nil {
-			err = resp.Body.Close()
-		}
-		requestDone <- err
-	}()
-	<-started
-	shutdownDone := make(chan error, 1)
-	go func() {
-		shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, true)
-	}()
-	select {
-	case err := <-shutdownDone:
-		close(release)
-		<-requestDone
-		t.Fatalf("shutdown returned while request was active: %v", err)
-	case <-time.After(serveAPIShutdownTimeout + time.Second):
+func TestShutdownSlowHTTPRequest(t *testing.T) {
+	for _, restarting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restarting), func(t *testing.T) {
+			started := make(chan struct{})
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(started)
+				<-release
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(server.Close)
+			requestDone := make(chan error, 1)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+			require.NoError(t, err)
+			go func() {
+				resp, err := server.Client().Do(req)
+				if err == nil {
+					err = resp.Body.Close()
+				}
+				requestDone <- err
+			}()
+			<-started
+			shutdownDone := make(chan error, 1)
+			go func() {
+				shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, restarting)
+			}()
+			select {
+			case err := <-shutdownDone:
+				close(release)
+				require.NoError(t, <-requestDone)
+				if restarting {
+					require.FailNow(t, "shutdown returned while request was active", "%v", err)
+				}
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(serveAPIShutdownTimeout + time.Second):
+				close(release)
+				require.NoError(t, <-requestDone)
+				require.True(t, restarting, "stop should time out")
+				require.NoError(t, <-shutdownDone)
+			}
+		})
 	}
-	close(release)
-	require.NoError(t, <-requestDone)
-	require.NoError(t, <-shutdownDone)
-}
-
-func TestStopTimesOutSlowHTTPRequest(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(started)
-		<-release
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(server.Close)
-	requestDone := make(chan error, 1)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
-	require.NoError(t, err)
-	go func() {
-		resp, err := server.Client().Do(req)
-		if err == nil {
-			err = resp.Body.Close()
-		}
-		requestDone <- err
-	}()
-	<-started
-	err = shutdownServeRuntime(t.Context(), io.Discard, server.Config, nil, nil, false)
-	close(release)
-	require.NoError(t, <-requestDone)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func freeTCPPort(t *testing.T) int {
