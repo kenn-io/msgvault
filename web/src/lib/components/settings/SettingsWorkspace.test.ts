@@ -210,6 +210,85 @@ it.each([
   }
 });
 
+it('requires saving or discarding a draft before restart', async () => {
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }));
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText('Stop when idle after');
+  await fireEvent.input(field, { target: { value: '15m' } });
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
+});
+
+it('requires saving a contact account before restart', async () => {
+  let account: { base_url: string; username: string } | undefined;
+  const status = () => ({
+    configured: !!account, available: !!account, credential_configured: !!account, enabled: !!account,
+    scheduled: false, schedule: '', account
+  });
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/carddav/connections' && account) {
+      return Response.json({ connections: [{ connection: 'default', status: status() }] });
+    }
+    if (path === '/api/v1/carddav/status') return Response.json(status());
+    if (path === '/api/v1/carddav/account' && request.method === 'PUT') {
+      const body = await request.json();
+      account = { base_url: body.base_url, username: body.username };
+      return Response.json({ ...body, books: 0 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'carddav' });
+  await fireEvent.input(await screen.findByLabelText('Base URL'), { target: { value: 'https://contacts.example.test/' } });
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
+  await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'user@example.com' } });
+  await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save CardDAV account' }));
+  expect(await screen.findByRole('button', { name: 'Restart now' })).toBeDefined();
+  expect(account).toEqual({ base_url: 'https://contacts.example.test/', username: 'user@example.com' });
+});
+
+it('offers restart only once a save settles', async () => {
+  let finishSave!: () => void;
+  const saveHeld = new Promise<void>(resolve => { finishSave = resolve; });
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ pending_restart: true }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/settings' && request.method === 'PATCH') await saveHeld;
+    if (path === '/api/v1/daemon/restart') return Response.json({ message: 'Invalid configuration' }, { status: 400 });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(seen.some(request => request.method === 'PATCH')).toBe(true));
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  finishSave();
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await screen.findByRole('button', { name: 'Retry' });
+  expect(seen.filter(request => request.method !== 'GET').map(request => request.path))
+    .toEqual(['/api/v1/settings', '/api/v1/daemon/restart']);
+});
+
+it('sends no restart when the click lands before an edit hides the button', async () => {
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ pending_restart: true }));
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText<HTMLInputElement>('Stop when idle after');
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  await act(() => {
+    // Dispatch both in one tick, so the button is still on screen for the click.
+    field.value = '15m';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(button.isConnected).toBe(true);
+    button.click();
+  });
+  expect(field.value).toBe('15m');
+  expect(field.matches(':disabled')).toBe(false);
+  expect(screen.getByText('1 unsaved change.')).toBeDefined();
+  expect(seen.filter(request => request.path === '/api/v1/daemon/restart')).toEqual([]);
+});
+
 it('locks settings while restart is in progress', async () => {
   let finish!: (response: Response) => void;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }), request => {
