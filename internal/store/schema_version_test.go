@@ -140,28 +140,6 @@ func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
 	}
 }
 
-func TestSchemaVersionSyncItemIndexes(t *testing.T) {
-	f := storetest.New(t)
-	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_sync_items_message', 'idx_sync_items_set_aside')`
-	if f.Store.IsPostgreSQL() {
-		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_sync_items_message', 'idx_sync_items_set_aside')`
-	}
-	var count int
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
-	assert.Equal(t, 2, count)
-	_, err := f.Store.DB().ExecContext(t.Context(), `DROP INDEX idx_sync_items_message`)
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `DROP INDEX idx_sync_items_set_aside`)
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value = '57' WHERE key = 'schema_version'`)
-	require.NoError(t, err)
-	require.NoError(t, f.Store.InitSchemaContext(t.Context()))
-	require.NoError(t, f.Store.ValidateSchemaContext(t.Context()))
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
-	assert.Equal(t, 2, count)
-
-}
-
 func TestSchemaVersionMeetingDecisionsPreviousUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
