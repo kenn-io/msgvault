@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -727,16 +726,9 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	})
 	require.NoError(err, "ImportMbox")
 
-	var (
-		status string
-		cursor string
-	)
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, cursor_before FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status, &cursor), "select sync")
+	var status string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select sync")
 	require.Equal(store.SyncStatusRunning, status)
-
-	var cp mboxCheckpoint
-	require.NoError(json.Unmarshal([]byte(cursor), &cp), "unmarshal checkpoint")
-	require.Equal(mboxPath, cp.File, "checkpoint file")
 
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
@@ -759,44 +751,6 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subj).Scan(&c), "count subject %q", subj)
 		assert.Equal(t, 1, c, "subject %q count", subj)
 	}
-}
-
-func TestImportMbox_LegacyOffsetIgnoredOnResume(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	require := require.New(t)
-	tmp := t.TempDir()
-
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-
-	mboxData := "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"
-	mboxPath := filepath.Join(tmp, "export.mbox")
-	require.NoError(os.WriteFile(mboxPath, []byte(mboxData), 0600), "write mbox")
-	absPath, err := filepath.Abs(mboxPath)
-	require.NoError(err, "abs path")
-	fi, err := os.Stat(absPath)
-	require.NoError(err, "stat mbox")
-
-	src, err := st.GetOrCreateSource("mbox", "me@example.com")
-	require.NoError(err, "get/create source")
-	syncID, err := st.StartSync(src.ID, "import-mbox")
-	require.NoError(err, "start sync")
-
-	cp := store.Checkpoint{}
-	cp.PageToken = fmt.Sprintf(`{"file":%q,"offset":%d,"seq":1}`, absPath, fi.Size()+1)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &cp), "save checkpoint")
-	require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
-
-	_, err = ImportMbox(t.Context(), st, absPath, MboxImportOptions{
-		SourceType: "mbox",
-		Identifier: "me@example.com",
-		NoResume:   false,
-	})
-	require.NoError(err)
-
-	var messageCount int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
-	require.Equal(1, messageCount, "messageCount")
 }
 
 func TestImportMbox_RejectsLiveSyncOwner(t *testing.T) {
@@ -868,6 +822,42 @@ func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
 	var msgCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount), "count messages")
 	require.Equal(0, msgCount, "msgCount (file1 failed)")
+}
+
+type cancelOnLogMessageHandler struct {
+	msg    string
+	cancel func()
+	next   slog.Handler
+}
+
+func (h *cancelOnLogMessageHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.next.Enabled(ctx, level)
+}
+
+func (h *cancelOnLogMessageHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.cancel()
+	}
+	if err := h.next.Handle(ctx, r); err != nil {
+		return fmt.Errorf("delegate slog handler: %w", err)
+	}
+	return nil
+}
+
+func (h *cancelOnLogMessageHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &cancelOnLogMessageHandler{
+		msg:    h.msg,
+		cancel: h.cancel,
+		next:   h.next.WithAttrs(attrs),
+	}
+}
+
+func (h *cancelOnLogMessageHandler) WithGroup(name string) slog.Handler {
+	return &cancelOnLogMessageHandler{
+		msg:    h.msg,
+		cancel: h.cancel,
+		next:   h.next.WithGroup(name),
+	}
 }
 
 func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {

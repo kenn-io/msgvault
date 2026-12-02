@@ -182,7 +182,7 @@ func ImportMbox(
 					}
 					if sameMboxExport(mcp.File, ident, cpFile) {
 						summary.WasResumed = true
-						if ident != cpFile && mcp.File != ident && mboxMemberDir(mcp.File) != mboxMemberDir(cpFile) {
+						if ident != cpFile && mcp.File != ident && filepath.Dir(mcp.File) != filepath.Dir(cpFile) {
 							summary.AmbiguousZip = true
 							ident = mcp.File
 						}
@@ -623,20 +623,7 @@ func sameMboxExport(checkpoint, ident, member string) bool {
 	if strings.EqualFold(filepath.Ext(checkpoint), ".zip") {
 		return false
 	}
-	if resolved, err := filepath.EvalSymlinks(checkpoint); err == nil {
-		checkpoint = resolved
-	}
-	return filepath.Dir(mboxMemberDir(checkpoint)) == filepath.Dir(mboxMemberDir(member))
-}
-
-func mboxMemberDir(member string) string {
-	for dir := filepath.Dir(member); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		parent := filepath.Dir(dir)
-		if filepath.Base(parent) == "mbox" && filepath.Base(filepath.Dir(parent)) == "imports" {
-			return dir
-		}
-	}
-	return filepath.Dir(member)
+	return filepath.Dir(filepath.Dir(checkpoint)) == filepath.Dir(filepath.Dir(member))
 }
 
 func saveMboxCheckpoint(st *store.Store, syncID int64, file string, cp *store.Checkpoint) error {
