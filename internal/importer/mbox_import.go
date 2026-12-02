@@ -62,7 +62,6 @@ type MboxImportOptions struct {
 type MboxImportSummary struct {
 	SourceID       int64
 	WasResumed     bool
-	ResumedOffset  int64
 	FinalOffset    int64
 	Duration       time.Duration
 	BytesProcessed int64
@@ -166,10 +165,6 @@ func ImportMbox(
 	}
 	if !opts.NoResume {
 		if active != nil {
-			cp.MessagesProcessed = active.MessagesProcessed
-			cp.MessagesAdded = active.MessagesAdded
-			cp.MessagesUpdated = active.MessagesUpdated
-			cp.ErrorsCount = active.ErrorsCount
 			if active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var mcp mboxCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &mcp); err == nil {
@@ -184,12 +179,9 @@ func ImportMbox(
 						}
 					}
 
-					if sameFile && mcp.Offset > 0 {
-						offset = mcp.Offset
-						seq = mcp.Seq
+					if sameFile {
 						summary.WasResumed = true
-						summary.ResumedOffset = offset
-						log.Info("resuming mbox import", "file", absPath, "offset", offset, "processed", cp.MessagesProcessed)
+						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
 					} else if mcp.File != "" && !sameFile {
 						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", mcp.File, absPath)
 					}
@@ -248,34 +240,13 @@ func ImportMbox(
 		labelIDs = append(labelIDs, labelID)
 	}
 
-	// Open file and (if resuming) seek.
+	// Open the file.
 	f, err := os.Open(absPath)
 	if err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("open mbox: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-
-	fi, err := f.Stat()
-	if err != nil {
-		failSync(err.Error())
-		return nil, fmt.Errorf("stat mbox: %w", err)
-	}
-	if offset > fi.Size() {
-		resumeErr := fmt.Errorf("resume offset %d is beyond end of file (size %d) for %q; rerun with --no-resume to start fresh", offset, fi.Size(), absPath)
-		failSync(resumeErr.Error())
-		return nil, resumeErr
-	}
-	if offset > 0 && offset == fi.Size() {
-		log.Info("resume offset at end of file; no work to do", "file", absPath, "offset", offset, "size", fi.Size())
-	}
-
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			failSync(err.Error())
-			return nil, fmt.Errorf("seek mbox: %w", err)
-		}
-	}
 
 	if offset == 0 && cp.MessagesProcessed == 0 {
 		if err := mbox.Validate(f, 8<<20); err != nil {
@@ -290,9 +261,6 @@ func ImportMbox(
 
 	r := mbox.NewReaderWithMaxMessageBytes(f, opts.MaxMessageBytes)
 
-	// If we resumed at a saved offset, the reader's logical Offset() should now be that.
-	// However, if the offset lands in the middle of a line (corrupt checkpoint), the
-	// reader will scan to the next separator.
 	var lastCheckpointOffset = offset
 	var lastCheckpointSeq = seq
 	checkpointBlocked := false
