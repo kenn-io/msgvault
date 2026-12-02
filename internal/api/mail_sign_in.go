@@ -123,7 +123,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	writeEvent := newCLINDJSONEventWriter[mailSignInEvent](w)
 	present := func(ctx context.Context, url string) error { return writeEvent(mailSignInEvent{Type: "url", URL: url}) }
 	if req.Provider == sourceTypeGmail {
-		err = manager.WithAuthURLHandler(present).Authorize(ctx, req.Email)
+		err = manager.WithAuthURLHandler(present).AuthorizePreservingGrantedScopes(ctx, req.Email)
 	} else {
 		err = microsoft.NewManager(clientID, cfg.Microsoft.EffectiveTenantID(), cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), s.logger).WithAuthURLHandler(present).Authorize(ctx, req.Email)
 	}

@@ -157,15 +157,19 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func TestMailSignInProviderCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, actualEmail string
-		mismatch, changed bool
+		name, actualEmail           string
+		mismatch, changed, calendar bool
 	}{
 		{name: "new client", actualEmail: "reader@example.com"},
+		{name: "existing calendar grant", actualEmail: "reader@example.com", calendar: true},
 		{name: "wrong account", actualEmail: "other@example.com", mismatch: true},
 		{name: "config edited mid sign-in", actualEmail: "reader@example.com", changed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scopes := strings.Join(oauth.Scopes, " ")
+			if tc.calendar {
+				scopes += " " + oauth.ScopeCalendarReadonly
+			}
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/token":
@@ -187,6 +191,10 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.NoError(t, err)
 			if tc.changed {
 				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
+				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
+			}
+			if tc.calendar {
+				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"client","scopes":["https://www.googleapis.com/auth/calendar.readonly"]}`)
 				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
 			}
 			clientJSON, err := json.Marshal(map[string]any{"installed": map[string]any{"client_id": "client", "client_secret": "secret", "auth_uri": provider.URL + "/auth", "token_uri": provider.URL + "/token", "redirect_uris": []string{"http://localhost"}}})
@@ -212,6 +220,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.Equal(t, "url", event.Type, event.Error)
 			authURL, err := url.Parse(event.URL)
 			require.NoError(t, err)
+			if tc.calendar {
+				assert.Contains(t, strings.Fields(authURL.Query().Get("scope")), oauth.ScopeCalendarReadonly)
+			}
 			if tc.changed {
 				require.NoError(t, os.WriteFile(path, []byte("[web]\ntheme = 'dark'\n"), 0600))
 			}
