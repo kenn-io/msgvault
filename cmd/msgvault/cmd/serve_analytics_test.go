@@ -253,6 +253,25 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 	assert.Equal(t, api.AnalyticsModeSQL, mode)
 }
 
+func TestStartDaemonAnalyticsInitializerDuckDBReplacesUpgradeReader(t *testing.T) {
+	c, s := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineDuckDB
+	c.Analytics.AutoBuildCache = true
+	stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
+		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+		return err
+	})
+	initial := query.NewEngine(s.DB(), false)
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeInitializing, Logger: slog.Default()})
+	h := startDaemonAnalyticsInitializer(t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, true)
+	require.True(t, h.WaitContext(t.Context()))
+	require.NoError(t, h.Err())
+	assert.True(t, h.Swapped())
+	assert.Equal(t, api.AnalyticsModeDuckDB, srv.AnalyticsMode())
+	assert.IsType(t, &query.DuckDBEngine{}, srv.QueryEngine())
+	require.NoError(t, closeDaemonAnalyticsEngines(srv, initial, h))
+}
+
 func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *testing.T) {
 	for _, engine := range []string{config.AnalyticsEngineAuto, config.AnalyticsEngineDuckDB} {
 		t.Run(engine, func(t *testing.T) {
@@ -286,8 +305,8 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 				if engine == config.AnalyticsEngineAuto {
 					assert.IsType(t, &query.LiveExploreEngine{}, srv.QueryEngine())
 				} else {
+					assert.Equal(t, api.AnalyticsModeInitializing, srv.AnalyticsMode())
 					for _, tc := range []struct{ method, path, body string }{
-						{http.MethodPost, "/api/v1/explore", `{"limit":1}`},
 						{http.MethodGet, "/api/v1/aggregates?view_type=senders", ""},
 					} {
 						req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
@@ -296,6 +315,11 @@ func TestStartDaemonAnalyticsInitializerServesExploreWhileUpgradePending(t *test
 						srv.Router().ServeHTTP(response, req)
 						assert.Equal(t, http.StatusServiceUnavailable, response.Code, "%s: %s", tc.path, response.Body.String())
 					}
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
+					req.Header.Set("Content-Type", "application/json")
+					response := httptest.NewRecorder()
+					srv.Router().ServeHTTP(response, req)
+					assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 				}
 				close(ready)
 				<-started
@@ -379,7 +403,7 @@ func TestStartDaemonAnalyticsInitializerDuckDBFailureDoesNotInstallSQLFallback(t
 		Logger:        slog.Default(),
 	})
 	h := startDaemonAnalyticsInitializer(
-		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, true,
+		t.Context(), c, s, startupCacheBuildIntentNone, srv, nil, nil, false,
 	)
 	require.True(h.WaitContext(t.Context()))
 	require.ErrorIs(h.Err(), sentinel)

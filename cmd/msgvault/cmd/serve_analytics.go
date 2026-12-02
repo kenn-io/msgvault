@@ -254,9 +254,9 @@ func startDaemonAnalyticsInitializer(
 ) *daemonAnalyticsInitHandle {
 	h := newDaemonAnalyticsInitHandle()
 
-	if liveNow && !s.IsPostgreSQL() && (c.Analytics.Engine == "" || c.Analytics.Engine == config.AnalyticsEngineAuto) {
+	if liveNow && !s.IsPostgreSQL() && (c.Analytics.Engine == "" || c.Analytics.Engine == config.AnalyticsEngineAuto || c.Analytics.Engine == config.AnalyticsEngineDuckDB) {
 		h.liveEngine = query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
-		apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
+		apiServer.SetAnalyticsEngine(h.liveEngine, apiServer.AnalyticsMode())
 	}
 	apiServer.SetAnalyticsInitializationActive(true)
 	go func() {
@@ -332,9 +332,8 @@ func startDaemonAnalyticsInitializer(
 }
 
 // closeDaemonAnalyticsEngines closes the current API engine only after HTTP
-// shutdown and then closes the original fallback when a DuckDB swap occurred.
-// SetAnalyticsEngine intentionally leaves the previous engine open, so both
-// daemon-owned engines must be closed here.
+// shutdown and then closes any engines replaced during initialization.
+// SetAnalyticsEngine intentionally leaves the previous engine open.
 func closeDaemonAnalyticsEngines(
 	apiServer *api.Server,
 	initialEngine query.Engine,
@@ -353,7 +352,7 @@ func closeDaemonAnalyticsEngines(
 			errs = append(errs, fmt.Errorf("close analytics engine: %w", err))
 		}
 	}
-	if initializer != nil && initializer.Swapped() && initialEngine != nil {
+	if initializer != nil && (initializer.Swapped() || initializer.liveEngine != nil) && initialEngine != nil {
 		if err := initialEngine.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close initial analytics engine: %w", err))
 		}
