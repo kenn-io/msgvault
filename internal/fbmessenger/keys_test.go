@@ -186,3 +186,13 @@ func TestImportDYI_InterruptedHTMLMessageRetry(t *testing.T) {
 	require.False(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, before, messageDetails(t, st))
 }
+
+func TestImportDYI_IdenticalReactionsReplay(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	like := `,"reactions":[{"reaction":"like","actor":"Bob"}]`
+	writeJSON(t, root, "alice_T", jsonMessage(0, "Alice", "first", like), jsonMessage(0, "Alice", "second", like))
+	importFixture(t, st, root)
+	before := messageDetails(t, st)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, before, messageDetails(t, st))
+}
