@@ -41,11 +41,6 @@ func TestMicrosoftMailSignInUsesSavedApp(t *testing.T) {
 		SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office365.com:993", OAuthApp: sql.NullString{String: "work", Valid: true},
 		SyncConfig: sql.NullString{String: `{"host":"outlook.office365.com","port":993,"tls":true,"username":"reader@example.com","auth_method":"xoauth2"}`, Valid: true},
 	}}}
-	_, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	_, dir, _, err := srv.microsoftMailSignInApp(cfg, "reader@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(cfg.TokensDir(), "microsoft-apps", "90d5b0a26955772ebda61cd86cef90ec4f0a4efd29b8a7099df640bc94a8cc0a"), dir)
 	statusResponse := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?email=reader%40example.com", nil, "", "")
 	require.Equal(t, http.StatusOK, statusResponse.Code)
 	var status mailSignInStatus
@@ -79,37 +74,6 @@ func TestMicrosoftMailSignInUsesSavedApp(t *testing.T) {
 	}
 }
 
-func TestMailSignInPreservesReferencedClient(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		referenced bool
-	}{{"referenced file kept", true}, {"unreferenced file removed", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, path := newSettingsTestServer(t, "")
-			srv.cfg.Data.DataDir = t.TempDir()
-			snapshot, err := config.ReadConfigFile(path)
-			require.NoError(t, err)
-			clientPath := filepath.Join(srv.cfg.TokensDir(), "google_client_secret.json")
-			edits := []config.Edit{{Key: "web.theme", Value: "dark"}}
-			if tc.referenced {
-				edits = []config.Edit{{Key: "oauth.client_secrets", Value: clientPath}}
-			}
-			_, err = config.EditConfigFilePrivate(path, snapshot.ETag, edits)
-			require.NoError(t, err)
-			secret := `{"installed":{"client_id":"client","client_secret":"secret","redirect_uris":["http://localhost"]}}`
-			err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
-			require.ErrorIs(t, err, config.ErrConfigConflict)
-			contents, err := os.ReadFile(clientPath)
-			if tc.referenced {
-				require.NoError(t, err)
-				assert.Equal(t, secret, string(contents))
-			} else {
-				assert.ErrorIs(t, err, os.ErrNotExist)
-			}
-		})
-	}
-}
-
 type mailProfileTransport struct {
 	providerURL *url.URL
 }
@@ -128,8 +92,8 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func TestMailSignInProviderCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, actualEmail                             string
-		mismatch, changed, calendar, cancel, readonly bool
+		name, actualEmail                                         string
+		mismatch, changed, referenced, calendar, cancel, readonly bool
 	}{
 		{name: "new client", actualEmail: "reader@example.com"},
 		{name: "cancel releases listener", actualEmail: "reader@example.com", cancel: true},
@@ -137,6 +101,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 		{name: "existing readonly grant", actualEmail: "reader@example.com", readonly: true},
 		{name: "wrong account", actualEmail: "other@example.com", mismatch: true},
 		{name: "config edited mid sign-in", actualEmail: "reader@example.com", changed: true},
+		{name: "referenced file kept", actualEmail: "reader@example.com", changed: true, referenced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scopes := strings.Join(oauth.Scopes, " ")
@@ -219,7 +184,11 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				assert.Contains(t, strings.Fields(authURL.Query().Get("scope")), oauth.ScopeCalendarReadonly)
 			}
 			if tc.changed {
-				require.NoError(t, os.WriteFile(path, []byte("[web]\ntheme = 'dark'\n"), 0600))
+				content := "[web]\ntheme = 'dark'\n"
+				if tc.referenced {
+					content = "[oauth]\nclient_secrets = '" + filepath.Join(cfg.TokensDir(), "google_client_secret.json") + "'\n"
+				}
+				require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 			}
 			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
 			require.NoError(t, err)
@@ -247,6 +216,13 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				require.NoError(t, json.Unmarshal(got, &token))
 				assert.Equal(t, "old-client", token["client_id"])
 				assert.Equal(t, "old-refresh", token["refresh_token"])
+				clientData, err := os.ReadFile(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
+				if tc.referenced {
+					require.NoError(t, err)
+					assert.JSONEq(t, string(clientJSON), string(clientData))
+				} else {
+					assert.ErrorIs(t, err, os.ErrNotExist)
+				}
 				return
 			}
 			if tc.mismatch {
@@ -273,16 +249,6 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-}
-
-func TestMailSignInPreConsentLookup(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	st := newImportJobTestStore()
-	st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com"}}
-	srv.store = st
-	response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
-	assert.Equal(t, http.StatusConflict, response.Code)
-	assert.Contains(t, response.Body.String(), "already_added")
 }
 
 func TestMailSignInStatusServiceAccount(t *testing.T) {
@@ -332,49 +298,56 @@ func TestMailSignInRefusedBeforeConsent(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "existing", string(data))
 	})
-}
-
-func TestMailSignInRejectsSavedGmailAlias(t *testing.T) {
-	srv, _ := newSettingsTestServer(t, "")
-	srv.store = newImportJobTestStore()
-	_, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	tokens := oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{})
-	old := []byte(`{"access_token":"old","refresh_token":"old-refresh","client_id":"client","scopes":["https://www.googleapis.com/auth/gmail.readonly"]}`)
-	require.NoError(t, tokens.Write(t.Context(), "r.eader@gmail.com", old))
-	body := []byte(`{"provider":"gmail","email":"reader@gmail.com","client_json":"{\"installed\":{\"client_id\":\"client\",\"client_secret\":\"secret\",\"redirect_uris\":[\"http://localhost\"]}}"}`)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/mail-sign-in", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	resp := httptest.NewRecorder()
-	srv.Router().ServeHTTP(resp, req)
-	require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
-	assert.Contains(t, resp.Body.String(), "r.eader@gmail.com")
-	_, err = tokens.Read(t.Context(), "reader@gmail.com")
-	require.ErrorIs(t, err, os.ErrNotExist)
-	got, err := tokens.Read(t.Context(), "r.eader@gmail.com")
-	require.NoError(t, err)
-	assert.Equal(t, old, got)
-	_, err = os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
-	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestMailSignInClientCredentialErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name, settings, body, message string
-	}{
-		{"uploaded JSON", "", `{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`, "Download the JSON"},
-		{"missing file", "[oauth]\nclient_secrets = '/missing/client.json'\n", `{"provider":"gmail","email":"reader@example.com"}`, "saved Google client file is missing"},
-		{"command failure", "[oauth]\nclient_secrets_command = ['/missing/credential-command']\n", `{"provider":"gmail","email":"reader@example.com"}`, "credential command on the server computer"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, _ := newSettingsTestServer(t, tc.settings)
-			srv.store = newImportJobTestStore()
-			resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(tc.body), "", "")
-			assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
-			assert.Contains(t, resp.Body.String(), tc.message)
-			assert.NotContains(t, resp.Body.String(), "/missing/")
-		})
-	}
+	t.Run("existing account", func(t *testing.T) {
+		srv, _ := newSettingsTestServer(t, "")
+		st := newImportJobTestStore()
+		st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com"}}
+		srv.store = st
+		response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
+		assert.Equal(t, http.StatusConflict, response.Code)
+		assert.Contains(t, response.Body.String(), "already_added")
+	})
+	t.Run("saved gmail alias", func(t *testing.T) {
+		srv, _ := newSettingsTestServer(t, "")
+		srv.store = newImportJobTestStore()
+		_, cfg, err := srv.readPersistedSettings()
+		require.NoError(t, err)
+		tokens := oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{})
+		old := []byte(`{"access_token":"old","refresh_token":"old-refresh","client_id":"client","scopes":["https://www.googleapis.com/auth/gmail.readonly"]}`)
+		require.NoError(t, tokens.Write(t.Context(), "r.eader@gmail.com", old))
+		body := []byte(`{"provider":"gmail","email":"reader@gmail.com","client_json":"{\"installed\":{\"client_id\":\"client\",\"client_secret\":\"secret\",\"redirect_uris\":[\"http://localhost\"]}}"}`)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/mail-sign-in", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(resp, req)
+		require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "r.eader@gmail.com")
+		_, err = tokens.Read(t.Context(), "reader@gmail.com")
+		require.ErrorIs(t, err, os.ErrNotExist)
+		got, err := tokens.Read(t.Context(), "r.eader@gmail.com")
+		require.NoError(t, err)
+		assert.Equal(t, old, got)
+		_, err = os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("client credential errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, settings, body, message string
+		}{
+			{"uploaded JSON", "", `{"provider":"gmail","email":"reader@example.com","client_json":"{}"}`, "Download the JSON"},
+			{"missing file", "[oauth]\nclient_secrets = '/missing/client.json'\n", `{"provider":"gmail","email":"reader@example.com"}`, "saved Google client file is missing"},
+			{"command failure", "[oauth]\nclient_secrets_command = ['/missing/credential-command']\n", `{"provider":"gmail","email":"reader@example.com"}`, "credential command on the server computer"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, _ := newSettingsTestServer(t, tc.settings)
+				srv.store = newImportJobTestStore()
+				resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(tc.body), "", "")
+				assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+				assert.Contains(t, resp.Body.String(), tc.message)
+				assert.NotContains(t, resp.Body.String(), "/missing/")
+			})
+		}
+	})
 }

@@ -16,7 +16,8 @@ vi.mock('./AddSourceDialog.svelte', async importOriginal => {
 
 beforeEach(() => { dialog.onadded = undefined; dialog.onpartial = undefined; });
 
-it.each([false, true])('keeps watching a source until its new sync appears (re-added: %s)', async readded => {
+it.each(['new', 're-added', 'partial'])('refreshes Sources after %s registration', async scenario => {
+  const readded = scenario === 're-added';
   let added = false, reads = 0;
   const oldRun = syncRunStatus({ id: 8, source_id: 42 });
   const client = createCaptureClient(async input => {
@@ -34,34 +35,16 @@ it.each([false, true])('keeps watching a source until its new sync appears (re-a
   try {
     await screen.findByText(readded ? 'Mailbox' : 'Archive');
     await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
-    await waitFor(() => expect(dialog.onadded).toBeDefined());
+    await waitFor(() => expect(scenario === 'partial' ? dialog.onpartial : dialog.onadded).toBeDefined());
     added = true;
-    await act(() => dialog.onadded!(42));
+    if (scenario === 'partial') await act(() => dialog.onpartial!());
+    else await act(() => dialog.onadded!(42));
     expect(onStatusChange).toHaveBeenCalled();
     const row = await screen.findByRole('row', { name: /Mailbox/ });
-    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    await waitFor(() => expect(within(row).getByText('Running')).toBeDefined(), { timeout: 5000 });
-    expect(reads).toBeGreaterThan(1);
+    if (scenario !== 'partial') {
+      await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(within(row).getByText('Running')).toBeDefined(), { timeout: 5000 });
+      expect(reads).toBeGreaterThan(1);
+    }
   } finally { view.unmount(); }
 }, 10_000);
-
-it('refreshes Sources when registration may have saved a mailbox', async () => {
-  let saved = false;
-  const client = createCaptureClient(async input => {
-    const path = new URL((input as Request).url).pathname;
-    if (path.endsWith('/sources/status')) return Response.json({ sources: saved ? [sourceStatus({ id: 42, display_name: 'Mailbox' })] : [sourceStatus({ display_name: 'Archive' })] });
-    if (path.endsWith('/carddav/connections')) return Response.json({ connections: [] });
-    return Response.json({}, { status: 404 });
-  }, []);
-  const onStatusChange = vi.fn();
-  const view = render(SourcesWorkspace, { client, onStatusChange });
-  try {
-    await screen.findByText('Archive');
-    await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
-    await waitFor(() => expect(dialog.onpartial).toBeDefined());
-    saved = true;
-    await act(() => dialog.onpartial!());
-    expect(await screen.findByRole('row', { name: /Mailbox/ })).toBeDefined();
-    expect(onStatusChange).toHaveBeenCalled();
-  } finally { view.unmount(); }
-});

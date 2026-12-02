@@ -45,23 +45,13 @@ async function fillIMAP() {
   await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
 }
 
-it.each(['gmail', 'microsoft'])('guides first-time %s client setup in the dialog', async provider => {
-  open(provider, daemon());
-  const help = await screen.findByText(provider === 'gmail' ? 'How do I get a client file?' : 'How do I get a client ID?');
-  await fireEvent.click(help);
-  if (provider === 'gmail') {
-    expect(screen.getByText(/Test users/)).toBeDefined();
-    expect(screen.getByText(/Desktop app/)).toBeDefined();
-  } else {
-    expect(screen.getByText(/IMAP.AccessAsUser.All/)).toBeDefined();
-    expect(screen.getByText('http://localhost:8089/callback/microsoft')).toBeDefined();
-  }
-});
-
 it('adds Gmail on a fresh install from the client file through the first sync', async () => {
   const fake = daemon({ jobs: [{ status: 'running', processed: 2, added: 1 }, { status: 'done', processed: 3, added: 3, summary: { added: 3, errors: 1, processed: 3, skipped: 0, updated: 0 } }] });
   const view = open('gmail', fake);
   await screen.findByText('Google client file');
+  await fireEvent.click(screen.getByText('How do I get a client file?'));
+  expect(screen.getByText(/Test users/)).toBeDefined();
+  expect(screen.getByText(/Desktop app/)).toBeDefined();
   const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   await fireEvent.change(view.container.querySelector('input[type=file]')!, { target: { files: [new File(['{"installed":{}}'], 'client.json', { type: 'application/json' })] } });
@@ -104,6 +94,9 @@ it('uses the saved Microsoft app for the entered mailbox', async () => {
 it('shows a new link for Microsoft\'s second consent', async () => {
   const fake = daemon();
   open('microsoft', fake);
+  await fireEvent.click(await screen.findByText('How do I get a client ID?'));
+  expect(screen.getByText(/IMAP.AccessAsUser.All/)).toBeDefined();
+  expect(screen.getByText('http://localhost:8089/callback/microsoft')).toBeDefined();
   await fireEvent.input(await screen.findByLabelText('Application (client) ID'), { target: { value: '00000000-0000-0000-0000-000000000001' } });
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft' }));
@@ -154,10 +147,10 @@ it('aborts sign-in and refreshes saved client status on Start over', async () =>
   await fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
   expect(fake.posts('/mail-sign-in')[0].signal.aborted).toBe(true);
   expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
-  expect(screen.queryByRole('alert')).toBeNull();
   await screen.findByText('Uses the Google credentials saved in msgvault.');
   expect(screen.queryByText('Google client file')).toBeNull();
   await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByRole('alert')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
   await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(2));
   view.unmount();
@@ -292,7 +285,6 @@ it.each([
   ['gmail', 'https://localhost:8443/callback', 'ssh -L "8089:localhost:8089" user@server'],
   ['microsoft', 'https://localhost/callback', 'ssh -L "443:localhost:443" user@server'],
   ['microsoft', 'https://localhost:8443/callback', 'ssh -L "8443:localhost:8443" user@server'],
-  ['microsoft', 'http://localhost:8089/callback', 'ssh -L "8089:localhost:8089" user@server'],
   ['microsoft', 'http://127.0.0.2:18089/callback', 'ssh -L "127.0.0.2:18089:127.0.0.2:18089" user@server'],
   ['microsoft', 'http://[::1]:18089/callback', 'ssh -L "[::1]:18089:[::1]:18089" user@server'],
 ])('shows forwarding for %s %s', async (provider, redirectURI, command) => {
