@@ -1919,12 +1919,7 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 }
 
 func sourceListsUnresolvedItems(sourceType string) bool {
-	switch sourceType {
-	case "gmail", "msmail", "mbox", "pst", "eml", "maildir":
-		return true
-	default:
-		return false
-	}
+	return store.SourceTypeUsesEmailIdentity(sourceType) || sourceType == "google-groups"
 }
 
 // handleTriggerSync manually triggers a sync for an account.
