@@ -509,27 +509,22 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if fullRead {
 				roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
 				if lerr != nil {
-					sum.Errors++
-					if opts.Progress != nil {
-						opts.Progress(fmt.Sprintf("channel %s: read messages: %v", title, lerr))
+					if err := imp.recordChannelError(ctx, syncID, key, title, "read messages", lerr, opts.Progress, sum); err != nil {
+						return err
 					}
 					continue
 				}
 				channelTruncated = rootsTruncated
-				readReplies := func(root ChatMessage) {
+				readReplies := func(root ChatMessage) error {
 					replyLimit := remainingLimit()
 					if opts.Limit > 0 && replyLimit == 0 {
 						channelTruncated = true
-						return
+						return nil
 					}
 					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
 					if rerr != nil {
-						sum.Errors++
 						channelComplete = false
-						if opts.Progress != nil {
-							opts.Progress(fmt.Sprintf("channel %s: read replies: %v", title, rerr))
-						}
-						return
+						return imp.recordChannelError(ctx, syncID, key, title, "read replies", rerr, opts.Progress, sum)
 					}
 					if repliesTruncated {
 						channelTruncated = true
@@ -537,6 +532,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					for i := range replies {
 						addMsg(replies[i])
 					}
+					return nil
 				}
 				for i := range roots {
 					addMsg(roots[i])
@@ -544,14 +540,15 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 						channelTruncated = true
 						break
 					}
-					readReplies(roots[i])
+					if err := readReplies(roots[i]); err != nil {
+						return err
+					}
 				}
 				if channelComplete && !channelTruncated {
 					primeMessages, dl, primeTruncated, perr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
 					if perr != nil {
-						sum.Errors++
-						if opts.Progress != nil {
-							opts.Progress(fmt.Sprintf("channel %s: prime delta: %v", title, perr))
+						if err := imp.recordChannelError(ctx, syncID, key, title, "prime delta", perr, opts.Progress, sum); err != nil {
+							return err
 						}
 					} else {
 						channelTruncated = primeTruncated
@@ -560,7 +557,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 							_, hadRoot := seen[gm.ID]
 							addMsg(gm)
 							if !hadRoot && gm.ReplyToID == "" {
-								readReplies(gm)
+								if err := readReplies(gm); err != nil {
+									return err
+								}
 							}
 						}
 						if channelComplete && !channelTruncated {
@@ -633,10 +632,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					}
 				}
 				if _, err := imp.store.ReconcileConversationMessageSnapshot(ctx, sourceID, convID, present); err != nil {
-					sum.Errors++
 					newDelta = ""
-					if opts.Progress != nil {
-						opts.Progress(fmt.Sprintf("channel %s: reconcile messages: %v", title, err))
+					if err := imp.recordChannelError(ctx, syncID, key, title, "reconcile messages", err, opts.Progress, sum); err != nil {
+						return err
 					}
 				}
 			}
@@ -663,6 +661,18 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 		}
 	}
 	return nil
+}
+
+func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, title, phase string, cause error, progress func(string), sum *ImportSummary) error {
+	sum.Errors++
+	message := fmt.Sprintf("channel %s: %s: %v", title, phase, cause)
+	if progress != nil {
+		progress(message)
+	}
+	return imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: key, Phase: phase,
+		Status: store.SyncRunItemStatusError, ErrorKind: "channel_sync_error", ErrorMessage: message,
+	})
 }
 
 // memberRoster is a membership as resolved from Graph: the raw member count

@@ -3646,6 +3646,12 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			require.NoError(t, err)
 			state, err := LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
+			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark {
+				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				require.NotEmpty(t, items)
+				assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
+			}
 			link := "/freshA"
 			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime {
 				link = "/deltaA"
