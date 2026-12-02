@@ -11,7 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -219,18 +219,15 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.Duration = time.Since(started)
 		summary.Errors = 0
 		summary.Failures = nil
-		seen := make(map[string]bool)
 		for _, items := range pending {
 			for _, item := range items {
 				summary.Errors++
-				if !seen[item.ErrorMessage] {
-					summary.Failures = append(summary.Failures, item.ErrorMessage)
-					seen[item.ErrorMessage] = true
-				}
+				summary.Failures = append(summary.Failures, item.ErrorMessage)
 			}
 		}
 		summary.HardErrors = summary.Errors > 0
-		sort.Strings(summary.Failures)
+		slices.Sort(summary.Failures)
+		summary.Failures = slices.Compact(summary.Failures)
 	}
 	defer func() {
 		if retErr != nil {
@@ -290,19 +287,15 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	rememberFailure := func(filename, phase, kind, failure string) error {
 		key := directoryFileKey(layout.sourceType, filename)
-		path := filename
-		if len(pending[key]) > 0 {
-			path = pending[key][0].SourceMessageID
+		if len(pending[key]) == 0 {
+			pending[key] = []store.SyncRunItem{{SourceMessageID: filename}}
 		}
-		if len(pending[key]) > 0 {
-			pending[key][0].ErrorMessage = failure
-		} else {
-			pending[key] = []store.SyncRunItem{{SourceMessageID: path, ErrorMessage: failure}}
-		}
+		item := &pending[key][0]
+		item.ErrorMessage = failure
 		clearFailed(key)
 		saved.FailedFiles[filename] = true
 		failedByKey[key] = []string{filename}
-		return recordItem(path, phase, store.SyncRunItemStatusError, kind, failure)
+		return recordItem(item.SourceMessageID, phase, store.SyncRunItemStatusError, kind, failure)
 	}
 	lastBox := 0
 	lastPath := ""
