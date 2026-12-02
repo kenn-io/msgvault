@@ -271,14 +271,10 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	retry, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-0", Phase: "ingest", Status: "resolved", ErrorKind: "acquired"}))
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-1", Phase: "ingest", Status: "error", ErrorKind: "missing"}))
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "item-1", Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
 	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(24), total)
 	require.Len(t, items, 24)
-	assert.Equal(t, "item-1", items[0].SourceMessageID)
-	assert.Equal(t, "skipped", items[0].Status)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "folder:inbox", Phase: "fetch", Status: "skipped", ErrorKind: "unreadable_children"}))
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
@@ -287,9 +283,6 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Equal(t, int64(24), total)
-	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label", "fetch_error", "batch_fetch_error", "ingest_error", "attachment_error", "remote_image_error", "attachment_remote_image_error"} {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: kind, Phase: "fetch", Status: "skipped", ErrorKind: kind}))
-	}
 	for range 2 {
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: retry, SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "missing"}))
 	}

@@ -232,7 +232,6 @@ The database rejects a `stored` row without `content_hash` and a
 
 For mail sources, the latest fetch or ingest outcome for each `source_message_id` remains unresolved while its status is `error` or `skipped`. A later `resolved` outcome clears it. Gmail messages that are gone, excluded by the user, or purged after deletion at the source are omitted. Gmail replay uses the latest completed incremental run as its boundary. Importers must use their own error kinds for skips that leave content missing, rather than Gmail's acquisition error kinds.
 
-
 | Table | Purpose |
 |---|---|
 | `sync_runs` | Track each sync operation (start, end, counts, errors) |

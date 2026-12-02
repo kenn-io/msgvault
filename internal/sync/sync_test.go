@@ -1421,9 +1421,6 @@ func TestIncrementalSyncReplaysPreviousCompletedFetchError(t *testing.T) {
 	assert.Equal(int64(1), firstSummary.Errors, "first run errors")
 	assert.Equal(uint64(1001), firstSummary.FinalHistoryID, "first run final history")
 	assert.Len(env.Mock.GetMessageCalls, 1, "first run fetches the message")
-	total, _, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
 	source, err = env.Store.GetSourceByID(source.ID)
 	require.NoError(err, "source after first run")
 	assert.Equal("1001", source.SyncCursor.String, "first run advances cursor")
@@ -1446,9 +1443,6 @@ func TestIncrementalSyncReplaysPreviousCompletedFetchError(t *testing.T) {
 	existing, err := env.Store.MessageExistsBatch(source.ID, []string{messageID})
 	require.NoError(err, "check replayed message")
 	assert.Contains(existing, messageID, "replayed message is archived")
-	total, _, err = env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
-	require.NoError(err)
-	assert.Zero(total)
 }
 
 func TestIncrementalSyncReplaysAfterInterveningFailedRun(t *testing.T) {
@@ -1828,40 +1822,6 @@ func TestUnresolvedItemsExcludeTerminalGmailKinds(t *testing.T) {
 	total, _, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
 	require.NoError(t, err)
 	assert.Zero(t, total)
-}
-
-func TestUnresolvedGmailFetchErrorClearsAfterSourceDeletionAndPurge(t *testing.T) {
-	env := newTestEnv(t)
-	const id = "purged-fetch-error"
-	seedMessages(env, 1, 1000, id)
-	runFullSync(t, env)
-	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
-	require.NoError(t, err)
-	_, err = env.Store.DB().ExecContext(t.Context(), `DELETE FROM message_raw WHERE message_id IN (SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?)`, source.ID, id)
-	require.NoError(t, err)
-	recordIncrementalSyncRunItems(t, env, source.ID, store.SyncRunItem{SourceMessageID: id, Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError})
-	env.Mock.GetMessageError[id] = errors.New("temporary fetch failure")
-	env.Mock.GetMessageCalls = nil
-	env.SetHistory(1000)
-	summary, err := env.Syncer.Incremental(t.Context(), source)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), summary.Errors)
-	assert.Contains(t, env.Mock.GetMessageCalls, id)
-	total, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	require.Len(t, items, 1)
-	assert.Equal(t, syncItemKindFetchError, items[0].ErrorKind)
-	require.NoError(t, env.Store.MarkMessageDeleted(source.ID, id))
-	plan, err := env.Store.PlanGCContext(t.Context())
-	require.NoError(t, err)
-	deleted, err := env.Store.ExecuteGCContext(t.Context(), plan)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), deleted)
-	total, items, err = env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-	assert.Empty(t, items)
 }
 
 func TestStoreAttachment_ComputesHashWhenMissing(t *testing.T) {

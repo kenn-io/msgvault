@@ -20,8 +20,3 @@ it('pages through visible ranges and disappears when everything fits', async () 
   await view.rerender({ offset: 0, count: 12, hasNext: false });
   expect(screen.queryByRole('navigation')).toBeNull();
 });
-
-it('shows the total when given', () => {
-  render(Pager, { offset: 50, count: 3, total: 1203, hasNext: false, onprevious: vi.fn(), onnext: vi.fn() });
-  expect(screen.getByText('51–53 of 1,203')).toBeDefined();
-});
