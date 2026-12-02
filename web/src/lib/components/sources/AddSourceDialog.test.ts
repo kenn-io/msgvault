@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { expect, it } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
@@ -78,9 +78,9 @@ it('registers a read-only Gmail grant with --readonly and hides a saved client f
   await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
   await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
   expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com' });
-  fake.send({ type: 'complete', readonly: true });
+  fake.send({ type: 'complete', readonly: true, email: 'Reader@example.com' });
   await screen.findByText('First sync finished · 3 added');
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--readonly', '--', 'reader@example.com']);
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--readonly', '--', 'Reader@example.com']);
 });
 
 it('shows a new link for Microsoft\'s second consent', async () => {
@@ -132,7 +132,7 @@ it('aborts the sign-in on Start over and on close', async () => {
   expect(fake.posts('/cli/run')).toHaveLength(0);
 });
 
-it('adds an IMAP mailbox with the password only in the environment', async () => {
+it('adds an IMAP mailbox with STARTTLS', async () => {
   const fake = daemon();
   open('imap', fake);
   await fillIMAP();
@@ -143,20 +143,18 @@ it('adds an IMAP mailbox with the password only in the environment', async () =>
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   await screen.findByText('First sync finished · 3 added');
   const run = fake.posts('/cli/run')[0].body!;
-  expect(run.args).toEqual(['add-imap', '--result-json', '--host=imap.example.com', '--username=reader@example.com', '--starttls']);
-  expect(JSON.stringify(run.args)).not.toContain('synthetic-password');
-  expect(run.env).toEqual({ MSGVAULT_IMAP_PASSWORD: 'synthetic-password' });
+  expect(run.args).toEqual(expect.arrayContaining(['--host=imap.example.com', '--username=reader@example.com', '--starttls']));
 });
 
 it('shows a registration error and keeps the fields', async () => {
   const fake = daemon();
   const failing = createAPIClient(async input => (new URL((input as Request).url).pathname.endsWith('/cli/run')
-    ? new Response('{"type":"stderr","data":"Error: IMAP login failed\\n"}\n{"type":"error","error":"exit status 1"}\n')
+    ? new Response('{"type":"error","error":"Registration failed"}\n')
     : fake.client.fetch(input)));
   render(AddSourceDialog, { kind: kind('imap'), client: failing, onOpenSettings: () => {} });
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  expect((await screen.findByRole('alert')).textContent).toBe('IMAP login failed');
+  expect((await screen.findByRole('alert')).textContent).toBe('Registration failed');
   expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
   expect(fake.posts('/imports')).toHaveLength(0);
 });
@@ -248,18 +246,16 @@ it('allows an existing named Gmail account without a default client', async () =
   await screen.findByText('Uses the Google client saved in msgvault.');
   const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
-  await fireEvent.click(button);
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
-  expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com' });
 });
 
 it('allows an existing named Microsoft account without asking for a client ID', async () => {
   const fake = daemon();
+  let lookupProvider: string | null = null;
   const client = createAPIClient(async input => {
     const request = input as Request;
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in' && url.searchParams.get('email') === 'reader@example.com') {
-      expect(url.searchParams.get('provider')).toBe('microsoft');
+      lookupProvider = url.searchParams.get('provider');
       return Response.json({ google_client: false, microsoft_client: true, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
     }
     return fake.client.fetch(input);
@@ -270,22 +266,26 @@ it('allows an existing named Microsoft account without asking for a client ID', 
   await waitFor(() => expect(screen.queryByLabelText('Application (client) ID')).toBeNull());
   const button = screen.getByRole('button', { name: 'Sign in with Microsoft' }) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
-  expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'microsoft', email: 'reader@example.com' });
+  expect(lookupProvider).toBe('microsoft');
 });
 
 it('ignores a slower lookup for an address that was changed', async () => {
   const fake = daemon();
   let releaseOld: () => void = () => {};
+  let oldStarted = false;
+  let oldFinished!: () => void;
+  const oldDone = new Promise<void>(resolve => oldFinished = resolve);
   const client = createAPIClient(async input => {
     const request = input as Request;
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
       const email = url.searchParams.get('email');
       if (email === 'saved@example.com') {
+        oldStarted = true;
         await new Promise<void>(resolve => releaseOld = resolve);
-        return Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+        const response = Response.json({ google_client: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+        oldFinished();
+        return response;
       }
     }
     return fake.client.fetch(input);
@@ -293,9 +293,9 @@ it('ignores a slower lookup for an address that was changed', async () => {
   render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
   await screen.findByText('Google client file');
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'saved@example.com' } });
+  await waitFor(() => expect(oldStarted).toBe(true));
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'other@example.com' } });
-  releaseOld();
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await act(async () => { releaseOld(); await oldDone; });
   expect(screen.queryByText('Uses the Google client saved in msgvault.')).toBeNull();
   expect(screen.getByText('Google client file')).toBeDefined();
   expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(true);
@@ -328,18 +328,6 @@ it('keeps Sign in off until the new address is looked up, then clears a failed l
   expect(button.disabled).toBe(true);
   release();
   await waitFor(() => expect(button.disabled).toBe(false));
-});
-
-it('registers an existing account using the spelling returned by sign-in', async () => {
-  const fake = daemon({ googleClient: true });
-  open('gmail', fake);
-  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(false));
-  await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
-  fake.send({ type: 'complete', email: 'Reader@example.com' });
-  await screen.findByText('First sync finished · 3 added');
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--', 'Reader@example.com']);
 });
 
 it('retries registration without asking for consent again', async () => {

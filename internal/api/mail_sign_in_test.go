@@ -28,7 +28,6 @@ func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "save", true: "changed"}[changed], func(t *testing.T) {
 			srv, path := newSettingsTestServer(t, "")
-			srv.store = newImportJobTestStore()
 			srv.cfg.Data.DataDir = t.TempDir()
 			snapshot, err := config.ReadConfigFile(path)
 			require.NoError(t, err)
@@ -142,12 +141,13 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func TestMailSignInProviderCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, actualEmail         string
-		readonly, mismatch, named bool
+		name, actualEmail                  string
+		readonly, mismatch, named, changed bool
 	}{
 		{name: "new client", actualEmail: "reader@example.com"},
 		{name: "named client", actualEmail: "reader@example.com", named: true},
 		{name: "wrong account", actualEmail: "other@example.com", mismatch: true},
+		{name: "config edited mid sign-in", actualEmail: "reader@example.com", changed: true},
 		{name: "read-only grant", actualEmail: "reader@example.com", readonly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,8 +174,12 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			srv.store = newImportJobTestStore()
 			_, cfg, err := srv.readPersistedSettings()
 			require.NoError(t, err)
-			if tc.readonly {
-				old := []byte(`{"access_token":"old","token_type":"Bearer","scopes":["https://www.googleapis.com/auth/gmail.readonly"],"client_id":"client"}`)
+			var old []byte
+			if tc.readonly || tc.changed {
+				old = []byte(`{"access_token":"old","token_type":"Bearer","scopes":["https://www.googleapis.com/auth/gmail.readonly"],"client_id":"client"}`)
+				if tc.changed {
+					old = []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
+				}
 				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
 			}
 			clientJSON, err := json.Marshal(map[string]any{"installed": map[string]any{"client_id": "client", "client_secret": "secret", "auth_uri": provider.URL + "/auth", "token_uri": provider.URL + "/token", "redirect_uris": []string{"http://localhost"}}})
@@ -215,6 +219,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				assert.Equal(t, "work-client", authURL.Query().Get("client_id"))
 				assert.Equal(t, "Reader@example.com", authURL.Query().Get("login_hint"))
 			}
+			if tc.changed {
+				require.NoError(t, os.WriteFile(path, []byte("[web]\ntheme = 'dark'\n"), 0600))
+			}
 			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
 			require.NoError(t, err)
 			query := callback.Query()
@@ -229,6 +236,14 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.Equal(t, http.StatusOK, callbackResp.StatusCode)
 			event = mailSignInEvent{}
 			require.NoError(t, decoder.Decode(&event))
+			if tc.changed {
+				assert.Equal(t, "error", event.Type)
+				assert.Equal(t, "Settings changed while you signed in; start again.", event.Error)
+				got, err := oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Read(t.Context(), "reader@example.com")
+				require.NoError(t, err)
+				assert.Equal(t, old, got)
+				return
+			}
 			if tc.mismatch {
 				assert.Equal(t, "error", event.Type)
 				assert.Contains(t, event.Error, "You signed in as other@example.com")
@@ -264,68 +279,6 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 		})
 	}
 }
-func TestMailSignInConfigConflictPreservesOldCredential(t *testing.T) {
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/token":
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "replacement", "refresh_token": "replacement-refresh", "token_type": "Bearer", "expires_in": 3600, "scope": strings.Join(oauth.Scopes, " ")})
-		case "/profile":
-			_ = json.NewEncoder(w).Encode(map[string]string{"emailAddress": "reader@example.com"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(provider.Close)
-	providerURL, err := url.Parse(provider.URL)
-	require.NoError(t, err)
-	srv, path := newSettingsTestServer(t, "[oauth.apps.work]\nclient_secrets = 'work.json'\n")
-	srv.store = newImportJobTestStore()
-	_, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
-	tokens := oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{})
-	require.NoError(t, tokens.Write(t.Context(), "reader@example.com", old))
-	clientJSON, err := json.Marshal(map[string]any{"installed": map[string]any{"client_id": "client", "client_secret": "secret", "auth_uri": provider.URL + "/auth", "token_uri": provider.URL + "/token", "redirect_uris": []string{"http://localhost"}}})
-	require.NoError(t, err)
-	body, err := json.Marshal(mailSignInRequest{Provider: "gmail", Email: "reader@example.com", ClientJSON: string(clientJSON)})
-	require.NoError(t, err)
-	providerClient := &http.Client{Transport: mailProfileTransport{providerURL: providerURL}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		srv.Router().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, providerClient)))
-	}))
-	t.Cleanup(server.Close)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/mail-sign-in", bytes.NewReader(body))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	dec := json.NewDecoder(resp.Body)
-	var event mailSignInEvent
-	require.NoError(t, dec.Decode(&event))
-	require.Equal(t, "url", event.Type)
-	require.NoError(t, os.WriteFile(path, []byte("[oauth.apps.work]\nclient_secrets = 'work.json'\n[web]\ntheme = 'dark'\n"), 0600))
-	authURL, err := url.Parse(event.URL)
-	require.NoError(t, err)
-	callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
-	require.NoError(t, err)
-	query := callback.Query()
-	query.Set("state", authURL.Query().Get("state"))
-	query.Set("code", "test-code")
-	callback.RawQuery = query.Encode()
-	callbackReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, callback.String(), nil)
-	require.NoError(t, err)
-	callbackResp, err := http.DefaultClient.Do(callbackReq)
-	require.NoError(t, err)
-	_ = callbackResp.Body.Close()
-	require.NoError(t, dec.Decode(&event))
-	require.Equal(t, "error", event.Type)
-	got, err := tokens.Read(t.Context(), "reader@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, string(old), string(got))
-}
-
 func TestMailSignInRejectsClientForNamedAccount(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "")
 	st := newImportJobTestStore()
@@ -400,12 +353,10 @@ func TestMailSignInRefusesExistingClientFileBeforeConsent(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	assert.Equal(t, http.StatusConflict, resp.StatusCode)
-	if resp.StatusCode == http.StatusConflict {
-		var event map[string]any
-		require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
-		assert.Contains(t, event["message"], "google_client_secret.json")
-	}
+	require.Equal(t, http.StatusConflict, resp.StatusCode)
+	var event map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+	assert.Contains(t, event["message"], "google_client_secret.json")
 	cancel()
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
