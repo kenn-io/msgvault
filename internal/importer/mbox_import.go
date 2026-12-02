@@ -176,7 +176,7 @@ func ImportMbox(
 			if active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var mcp mboxCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &mcp); err == nil {
-					if sameMboxExport(mcp.File, ident, cpFile, log) {
+					if sameMboxExport(mcp.File, ident, cpFile) {
 						summary.WasResumed = true
 						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
 					} else if mcp.File != "" {
@@ -594,7 +594,7 @@ func ImportMbox(
 	return summary, nil
 }
 
-func sameMboxExport(checkpoint, ident, member string, log *slog.Logger) bool {
+func sameMboxExport(checkpoint, ident, member string) bool {
 	if checkpoint == ident {
 		return true
 	}
@@ -612,11 +612,7 @@ func sameMboxExport(checkpoint, ident, member string, log *slog.Logger) bool {
 	if resolved, err := filepath.EvalSymlinks(checkpoint); err == nil {
 		checkpoint = resolved
 	}
-	if filepath.Dir(filepath.Dir(checkpoint)) == filepath.Dir(filepath.Dir(member)) {
-		log.Info("resuming released-format zip checkpoint; archived mail will be skipped", "file", checkpoint)
-		return true
-	}
-	return false
+	return filepath.Dir(filepath.Dir(checkpoint)) == filepath.Dir(filepath.Dir(member))
 }
 
 func saveMboxCheckpoint(st *store.Store, syncID int64, file string, cp *store.Checkpoint) error {
