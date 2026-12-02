@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,34 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
 )
+
+func TestImportEMLInvalidByteFilenameResume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows filenames cannot contain invalid UTF-8")
+	}
+	st, root := openTestStore(t)
+	mailbox := filepath.Join(root, "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(mailbox, 0700))
+	filename := filepath.Join(mailbox, "bad\xff.eml")
+	require.NoError(t, os.WriteFile(filename, []byte("Subject: test\r\n\r\nbody"), 0600))
+	opts := EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
+	first, err := ImportEMLDir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	require.True(t, first.HardErrors)
+	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "eml")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.True(t, utf8.ValidString(items[0].SourceMessageID))
+	assert.Contains(t, items[0].SourceMessageID, `bad\xff.eml`)
+	opts.MaxMessageBytes = 200
+	resumed, err := ImportEMLDir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.True(t, resumed.WasResumed)
+	assert.False(t, resumed.HardErrors)
+	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "eml")
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
 
 func TestImportMaildirReportsFileFailures(t *testing.T) {
 	st := testutil.NewTestStore(t)

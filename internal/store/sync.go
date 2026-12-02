@@ -1232,7 +1232,7 @@ func (s *Store) listUnresolvedSyncItemErrors(ctx context.Context, sourceID, lowe
 // HasDirectoryImportContext reports whether a source has a directory import run.
 func (s *Store) HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error) {
 	var found bool
-	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir'))`), sourceID).Scan(&found)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir'))`, sourceID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("find directory imports: %w", err)
 	}

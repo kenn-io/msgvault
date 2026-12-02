@@ -13,7 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/eml"
 	"go.kenn.io/msgvault/internal/maildir"
@@ -70,6 +73,61 @@ type emlCheckpoint struct {
 	MailboxPath  string          `json:"mailbox_path,omitempty"`
 	LastFile     string          `json:"last_file,omitempty"`
 	FailedFiles  map[string]bool `json:"failed_files,omitempty"`
+}
+
+// Checkpoint JSON and database text must be valid UTF-8, but filenames need not
+// be. encodePath quotes only invalid text. Stored paths are absolute, so they
+// never otherwise start with a quote, and valid paths are saved unchanged.
+func encodePath(path string) string {
+	if utf8.ValidString(path) {
+		return path
+	}
+	return strconv.Quote(path)
+}
+
+func decodePath(stored string) string {
+	if strings.HasPrefix(stored, `"`) {
+		if path, err := strconv.Unquote(stored); err == nil {
+			return path
+		}
+	}
+	return stored
+}
+
+func (c emlCheckpoint) mapPaths(convert func(string) string) emlCheckpoint {
+	c.RootDir, c.MailboxPath, c.LastFile = convert(c.RootDir), convert(c.MailboxPath), convert(c.LastFile)
+	if c.FailedFiles != nil {
+		failed := make(map[string]bool, len(c.FailedFiles))
+		for path, value := range c.FailedFiles {
+			failed[convert(path)] = value
+		}
+		c.FailedFiles = failed
+	}
+	return c
+}
+
+// MarshalJSON escapes paths that JSON cannot represent.
+func (c emlCheckpoint) MarshalJSON() ([]byte, error) {
+	type plain emlCheckpoint
+	return json.Marshal(plain(c.mapPaths(encodePath)), json.Deterministic(true))
+}
+
+// UnmarshalJSON restores the filesystem paths escaped by MarshalJSON.
+func (c *emlCheckpoint) UnmarshalJSON(data []byte) error {
+	type plain emlCheckpoint
+	if err := json.Unmarshal(data, (*plain)(c)); err != nil {
+		return err
+	}
+	*c = c.mapPaths(decodePath)
+	return nil
+}
+
+func listDirectoryFailures(ctx context.Context, st *store.Store, sourceID int64, format string) ([]store.SyncRunItem, error) {
+	items, err := st.ListUnresolvedDirectoryImportErrors(ctx, sourceID, format)
+	for i := range items {
+		items[i].SourceMessageID = decodePath(items[i].SourceMessageID)
+	}
+	return items, err
 }
 
 // ImportEMLDir imports raw RFC 5322 messages from MailMate-style .mailbox
@@ -217,7 +275,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					continue
 				}
 				summary.Errors++
-				summary.Failures = append(summary.Failures, item.ErrorMessage)
+				summary.Failures = append(summary.Failures, encodePath(item.ErrorMessage))
 			}
 		}
 		summary.HardErrors = summary.Errors > 0
@@ -239,7 +297,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
 	}
-	unresolved, err := st.ListUnresolvedDirectoryImportErrors(ownershipCtx, source.ID, layout.sourceType)
+	unresolved, err := listDirectoryFailures(ownershipCtx, st, source.ID, layout.sourceType)
 	if err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
@@ -259,8 +317,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 	recordItem := func(filename, phase, status, kind, message string) error {
 		return st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: filename, Phase: phase,
-			Status: status, ErrorKind: kind, ErrorMessage: message,
+			SyncRunID: syncID, SourceMessageID: encodePath(filename), Phase: phase,
+			Status: status, ErrorKind: kind, ErrorMessage: encodePath(message),
 		})
 	}
 	var carried []store.SyncRunItem
@@ -311,10 +369,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		}
 		pending[key] = append(pending[key], store.SyncRunItem{SourceMessageID: filename, ErrorMessage: failure})
 		saved.FailedFiles[filename] = true
-		if err := recordItem(filename, phase, store.SyncRunItemStatusError, kind, failure); err != nil {
-			return err
-		}
-		return nil
+		return recordItem(filename, phase, store.SyncRunItemStatusError, kind, failure)
 	}
 	lastBox := 0
 	lastPath := ""
@@ -457,13 +512,9 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 
 	if ctx.Err() == nil {
-		cleared, err := resolveMissingDirectoryFiles(absRoot, layout.sourceType, mailboxes, pending, recordItem)
-		if err != nil {
+		if err := resolveMissingDirectoryFiles(absRoot, layout.sourceType, mailboxes, pending, saved.FailedFiles, recordItem); err != nil {
 			failSync(err.Error())
 			return nil, fmt.Errorf("resolve missing directory message: %w", err)
-		}
-		for _, path := range cleared {
-			delete(saved.FailedFiles, path)
 		}
 	}
 	finalize()
@@ -522,20 +573,20 @@ func movedDirectoryFailures(ctx context.Context, st *store.Store, root, format s
 }
 
 func directoryReadFailure(filename string, err error) string {
-	if pathErr, ok := err.(*os.PathError); ok && pathErr.Path == filename {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && pathErr.Path == filename {
 		return fmt.Sprintf("%s: %s: %v", filename, pathErr.Op, pathErr.Err)
 	}
 	return fmt.Sprintf("%s: %v", filename, err)
 }
 
-func resolveMissingDirectoryFiles(root, format string, mailboxes []directoryMailbox, pending map[string][]store.SyncRunItem, record func(string, string, string, string, string) error) ([]string, error) {
+func resolveMissingDirectoryFiles(root, format string, mailboxes []directoryMailbox, pending map[string][]store.SyncRunItem, failedFiles map[string]bool, record func(string, string, string, string, string) error) error {
 	discovered := make(map[string]bool)
 	for _, mailbox := range mailboxes {
 		for _, filename := range mailbox.Files {
 			discovered[directoryFileKey(format, filename)] = true
 		}
 	}
-	var cleared []string
 	for key, items := range pending {
 		if discovered[key] {
 			continue
@@ -547,9 +598,9 @@ func resolveMissingDirectoryFiles(root, format string, mailboxes []directoryMail
 				_, err = os.Lstat(item.SourceMessageID)
 				if errors.Is(err, fs.ErrNotExist) {
 					if err := record(item.SourceMessageID, "fetch", store.SyncRunItemStatusResolved, "source_gone", "source_gone"); err != nil {
-						return nil, err
+						return err
 					}
-					cleared = append(cleared, item.SourceMessageID)
+					delete(failedFiles, item.SourceMessageID)
 					continue
 				}
 			}
@@ -561,7 +612,7 @@ func resolveMissingDirectoryFiles(root, format string, mailboxes []directoryMail
 			pending[key] = remaining
 		}
 	}
-	return cleared, nil
+	return nil
 }
 
 func directoryFileKey(format, path string) string {
