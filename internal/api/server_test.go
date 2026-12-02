@@ -1011,13 +1011,13 @@ func TestSchedulerStatusEndpoint(t *testing.T) {
 	assert := assert.New(t)
 	cfg := &config.Config{
 		Server:   config.ServerConfig{APIPort: 8080},
-		Accounts: []config.AccountSchedule{{Email: "Work mail", SourceType: "gmail", Source: "test@gmail.com"}},
+		Accounts: []config.AccountSchedule{{Email: "Work mail", SourceType: "gmail", Source: "test@example.com"}},
 	}
 	sched := newMockScheduler()
 	sched.running = true
 	sched.statuses = []AccountStatus{
 		{
-			Email:    config.ScheduleKey("gmail", "test@gmail.com"),
+			Email:    config.ScheduleKey("gmail", "test@example.com"),
 			Running:  false,
 			Schedule: "0 2 * * *",
 			NextRun:  time.Now().Add(time.Hour),

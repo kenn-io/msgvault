@@ -110,12 +110,12 @@ func newTestServerWithMockStore(t *testing.T) (*Server, *mockStore) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{APIPort: 8080},
 		Accounts: []config.AccountSchedule{
-			{Email: "test@gmail.com", SourceType: "gmail", Source: "test@gmail.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "test@example.com", SourceType: "gmail", Source: "test@example.com", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
 
 	sched := newMockScheduler()
-	sched.scheduled[config.ScheduleKey("gmail", "test@gmail.com")] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@example.com")] = true
 
 	srv := NewServer(cfg, store, sched, testLogger())
 	return srv, store
@@ -4916,14 +4916,14 @@ func TestHandleTriggerSyncConflict(t *testing.T) {
 	}
 
 	sched := newMockScheduler()
-	sched.scheduled[config.ScheduleKey("gmail", "test@gmail.com")] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@example.com")] = true
 	sched.triggerFn = func(email string, _ bool) error {
-		return errors.New("sync already running for test@gmail.com")
+		return errors.New("sync already running for test@example.com")
 	}
 
 	srv := NewServer(cfg, nil, sched, testLogger())
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sync/test@gmail.com", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sync/test@example.com", nil)
 	w := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(w, req)
@@ -5305,7 +5305,7 @@ func TestHandleAddAccount(t *testing.T) {
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
-	body := `{"email": "new@gmail.com", "schedule": "0 3 * * *"}`
+	body := `{"email": "new@example.com", "schedule": "0 3 * * *"}`
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -5316,11 +5316,11 @@ func TestHandleAddAccount(t *testing.T) {
 
 	// Verify account was added to config
 	require.Len(cfg.Accounts, 1, "expected 1 account")
-	assert.Equal("new@gmail.com", cfg.Accounts[0].Email, "email")
+	assert.Equal("new@example.com", cfg.Accounts[0].Email, "email")
 
 	// Verify scheduler was notified
 	require.Len(sched.addedAccts, 1, "scheduler.AddAccount not called, addedAccts = %v", sched.addedAccts)
-	assert.Equal(config.ScheduleKey("gmail", "new@gmail.com"), sched.addedAccts[0], "scheduler.AddAccount account")
+	assert.Equal(config.ScheduleKey("gmail", "new@example.com"), sched.addedAccts[0], "scheduler.AddAccount account")
 }
 
 func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
@@ -5349,14 +5349,14 @@ func TestHandleAddAccountDuplicate(t *testing.T) {
 		HomeDir: t.TempDir(),
 		Server:  config.ServerConfig{APIPort: 8080},
 		Accounts: []config.AccountSchedule{
-			{Email: "existing@gmail.com", SourceType: "gmail", Source: "existing@gmail.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "existing@example.com", SourceType: "gmail", Source: "existing@example.com", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@gmail.com\"\nsource_type = \"gmail\"\nsource = \"existing@gmail.com\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@example.com\"\nsource_type = \"gmail\"\nsource = \"existing@example.com\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0o600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
-	body := `{"email": "existing@gmail.com"}`
+	body := `{"email": "existing@example.com"}`
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -9364,7 +9364,7 @@ func TestOperationGateStillGatesAccountSyncTrigger(t *testing.T) { //nolint:para
 	require := require.New(t)
 	gate := NewSerialOperationGate()
 	sched := newMockScheduler()
-	sched.scheduled[config.ScheduleKey("gmail", "test@gmail.com")] = true
+	sched.scheduled[config.ScheduleKey("gmail", "test@example.com")] = true
 	srv := NewServerWithOptions(ServerOptions{
 		Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Scheduler:     sched,
@@ -9378,7 +9378,7 @@ func TestOperationGateStillGatesAccountSyncTrigger(t *testing.T) { //nolint:para
 	operationGateWaitLimit = time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = orig })
 
-	resp := servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/test@gmail.com")
+	resp := servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/test@example.com")
 
 	require.Equal(http.StatusServiceUnavailable, resp.Code, resp.Body.String())
 }

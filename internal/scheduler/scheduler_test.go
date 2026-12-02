@@ -94,10 +94,10 @@ func TestAddAccountsFromConfig(t *testing.T) {
 
 	cfg := &config.Config{
 		Accounts: []config.AccountSchedule{
-			{Email: "user1@gmail.com", SourceType: "gmail", Source: "user1@gmail.com", Schedule: "0 1 * * *", Enabled: true},
-			{Email: "user2@gmail.com", SourceType: "gmail", Source: "user2@gmail.com", Schedule: "0 2 * * *", Enabled: true},
-			{Email: "disabled@gmail.com", SourceType: "gmail", Source: "disabled@gmail.com", Schedule: "0 3 * * *", Enabled: false},
-			{Email: "noschedule@gmail.com", SourceType: "gmail", Source: "noschedule@gmail.com", Schedule: "", Enabled: true},
+			{Email: "user1@example.com", SourceType: "gmail", Source: "user1@example.com", Schedule: "0 1 * * *", Enabled: true},
+			{Email: "user2@example.com", SourceType: "gmail", Source: "user2@example.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "disabled@example.com", SourceType: "gmail", Source: "disabled@example.com", Schedule: "0 3 * * *", Enabled: false},
+			{Email: "noschedule@example.com", SourceType: "gmail", Source: "noschedule@example.com", Schedule: "", Enabled: true},
 		},
 	}
 
@@ -110,10 +110,10 @@ func TestAddAccountsFromConfig(t *testing.T) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	assert.Contains(s.jobs, "gmail:user1@gmail.com", "user1@gmail.com should be scheduled")
-	assert.Contains(s.jobs, "gmail:user2@gmail.com", "user2@gmail.com should be scheduled")
-	assert.NotContains(s.jobs, "gmail:disabled@gmail.com", "disabled@gmail.com should not be scheduled")
-	assert.NotContains(s.jobs, "gmail:noschedule@gmail.com", "noschedule@gmail.com should not be scheduled")
+	assert.Contains(s.jobs, "gmail:user1@example.com", "user1@example.com should be scheduled")
+	assert.Contains(s.jobs, "gmail:user2@example.com", "user2@example.com should be scheduled")
+	assert.NotContains(s.jobs, "gmail:disabled@example.com", "disabled@example.com should not be scheduled")
+	assert.NotContains(s.jobs, "gmail:noschedule@example.com", "noschedule@example.com should not be scheduled")
 }
 
 func TestAddAccountsFromConfigWithErrors(t *testing.T) {
@@ -123,8 +123,8 @@ func TestAddAccountsFromConfigWithErrors(t *testing.T) {
 
 	cfg := &config.Config{
 		Accounts: []config.AccountSchedule{
-			{Email: "valid@gmail.com", SourceType: "gmail", Source: "valid@gmail.com", Schedule: "0 1 * * *", Enabled: true},
-			{Email: "invalid@gmail.com", SourceType: "gmail", Source: "invalid@gmail.com", Schedule: "not a cron", Enabled: true},
+			{Email: "valid@example.com", SourceType: "gmail", Source: "valid@example.com", Schedule: "0 1 * * *", Enabled: true},
+			{Email: "invalid@example.com", SourceType: "gmail", Source: "invalid@example.com", Schedule: "not a cron", Enabled: true},
 		},
 	}
 
