@@ -123,6 +123,7 @@ func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
 // block belonging to its second attachment.
 type failPSTRead struct {
 	pstlib.Reader
+
 	offsets []int64
 	failAt  int64
 }
@@ -172,7 +173,7 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			assert.Equal(t, want[0], got[0])
 			require.Len(t, omitted, 1)
 			assert.Equal(t, 2, omitted[0].Index)
-			assert.Error(t, omitted[0].Error)
+			require.Error(t, omitted[0].Error)
 			reader.failAt = -1
 			first, err := msg.GetAttachment(0)
 			require.NoError(t, err)
@@ -187,7 +188,7 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			assert.Equal(t, want[1], got[0])
 			require.Len(t, omitted, 1)
 			assert.Equal(t, 1, omitted[0].Index)
-			assert.Error(t, omitted[0].Error)
+			require.Error(t, omitted[0].Error)
 			reader.failAt = -1
 		}
 		return iter.Err()
