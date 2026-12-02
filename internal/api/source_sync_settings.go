@@ -12,6 +12,7 @@ import (
 )
 
 const sourceSyncSettingsRoute = "/sources/{source_id}/sync-settings"
+const sourceSyncSettingsIDParam = "source_id"
 
 type MailSyncSettings struct {
 	Schedule       string    `json:"schedule"`
@@ -48,7 +49,7 @@ func effectiveMailAccount(previous, current config.AccountSchedule) config.Accou
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
 	for _, spec := range []struct{ id, method string }{{"getSourceSyncSettings", http.MethodGet}, {"putSourceSyncSettings", http.MethodPut}} {
 		op := rawAPIV1Operation(spec.id, spec.method, sourceSyncSettingsRoute, "Read or update mail account sync settings")
-		op.Parameters = append(op.Parameters, &huma.Param{Name: "source_id", In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeInteger}})
+		op.Parameters = append(op.Parameters, &huma.Param{Name: sourceSyncSettingsIDParam, In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeInteger}})
 		if spec.method == http.MethodPut {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: ifMatchHeaderName, In: headerParamLocation, Required: true, Schema: &huma.Schema{Type: huma.TypeString}})
 			op.RequestBody = jsonRequestBodyFor[MailSyncUpdate](api)
@@ -63,7 +64,7 @@ func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
 }
 
 func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("source_id"), 10, 64)
+	id, err := strconv.ParseInt(r.PathValue(sourceSyncSettingsIDParam), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, 400, "invalid_source_id", "Source ID must be a positive integer")
 		return

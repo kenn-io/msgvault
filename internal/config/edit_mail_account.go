@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -25,7 +26,7 @@ func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, upd
 			Accounts []AccountSchedule `toml:"accounts"`
 		}
 		if _, err := toml.Decode(string(content), &existing); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode account settings: %w", err)
 		}
 		hasAccount := false
 		for _, account := range existing.Accounts {
@@ -49,7 +50,7 @@ func EditMailAccountSync(path, ifMatch, sourceType, sourceIdentifier string, upd
 			} `toml:"sync"`
 		}
 		if _, err := toml.Decode(string(result), &cfg); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode sync settings: %w", err)
 		}
 		lines := splitTOMLLines(string(result))
 		if tomlPathAssignedAsValue(lines, []string{"sync"}) {
@@ -129,7 +130,7 @@ func editInlineSyncFolders(content []byte, identifier string, folders []string) 
 		Sync map[string]any `toml:"sync"`
 	}
 	if _, err := toml.Decode(string(content), &cfg); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode inline sync settings: %w", err)
 	}
 	values, _ := cfg.Sync["imap_skip_folders"].(map[string]any)
 	if values == nil {
@@ -244,7 +245,7 @@ func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, a
 			Account map[string]any `toml:"account"`
 		}
 		if _, err := toml.Decode("account = "+raw[span[0]:span[1]], &parsed); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode inline account: %w", err)
 		}
 		if matches(parsed.Account) {
 			selected, selectedStart, selectedEnd = parsed.Account, span[0], span[1]
@@ -260,7 +261,7 @@ func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, a
 	if err != nil {
 		return nil, err
 	}
-	value := raw[start : closeAt+1]
+	var value string
 	if selectedStart >= 0 {
 		value = raw[start:selectedStart] + encoded + raw[selectedEnd:closeAt+1]
 	} else if len(spans) > 0 {
@@ -277,7 +278,7 @@ func editInlineMailAccounts(content []byte, matches func(map[string]any) bool, a
 // brackets, braces, or comments inside TOML strings.
 func inlineAccountSpans(raw string, start int) ([][2]int, int, error) {
 	if start < 0 || start >= len(raw) || raw[start] != '[' {
-		return nil, 0, fmt.Errorf("invalid accounts array")
+		return nil, 0, errors.New("invalid accounts array")
 	}
 	var spans [][2]int
 	arrayDepth, braceDepth, elementStart := 0, 0, -1
@@ -342,7 +343,7 @@ func inlineAccountSpans(raw string, start int) ([][2]int, int, error) {
 			}
 		}
 	}
-	return nil, 0, fmt.Errorf("unterminated accounts array")
+	return nil, 0, errors.New("unterminated accounts array")
 }
 
 func encodeInlineTOML(value reflect.Value) (string, error) {

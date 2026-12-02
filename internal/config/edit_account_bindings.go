@@ -1,8 +1,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -26,10 +28,10 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 				return nil, err
 			}
 			if len(spans) != len(bindings) {
-				return nil, fmt.Errorf("account count changed")
+				return nil, errors.New("account count changed")
 			}
 			value := raw[start : closeAt+1]
-			for n := len(spans) - 1; n >= 0; n-- {
+			for n := range slices.Backward(spans) {
 				if bindings[n] == nil {
 					continue
 				}
@@ -37,7 +39,7 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 					Account map[string]any `toml:"account"`
 				}
 				if _, err := toml.Decode("account = "+raw[spans[n][0]:spans[n][1]], &parsed); err != nil {
-					return nil, err
+					return nil, fmt.Errorf("decode account: %w", err)
 				}
 				parts := make([]string, 0, len(bindings[n]))
 				for _, account := range bindings[n] {
@@ -66,9 +68,9 @@ func BindAccountSchedules(path, etag string, bindings [][]AccountSchedule) (Conf
 			}
 		}
 		if len(starts) != len(bindings) {
-			return nil, fmt.Errorf("account count changed")
+			return nil, errors.New("account count changed")
 		}
-		for n := len(starts) - 1; n >= 0; n-- {
+		for n := range slices.Backward(starts) {
 			if bindings[n] == nil {
 				continue
 			}

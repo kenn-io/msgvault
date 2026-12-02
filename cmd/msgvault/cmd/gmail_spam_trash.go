@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/config"
@@ -10,9 +11,8 @@ import (
 )
 
 func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store, src *store.Source) (bool, error) {
-	for i := len(cfg.Accounts) - 1; i >= 0; i-- {
-		account := cfg.Accounts[i]
-		if account.SourceType == "gmail" && account.Source == src.Identifier {
+	for _, account := range slices.Backward(cfg.Accounts) {
+		if account.SourceType == sourceTypeGmail && account.Source == src.Identifier {
 			return account.GmailSkipSpamTrash, nil
 		}
 		// Remove with the startup conversion after the second tagged release containing source-bound schedules.

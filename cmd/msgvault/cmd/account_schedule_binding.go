@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -47,14 +48,14 @@ func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Confi
 		}
 		if len(sources) == 0 {
 			bound := account
-			bound.SourceType, bound.Source = "gmail", account.Email
+			bound.SourceType, bound.Source = sourceTypeGmail, account.Email
 			bindings[i] = append(bindings[i], bound)
 		} else {
 			for _, source := range sources {
 				bound := account
 				bound.SourceType, bound.Source = source.SourceType, source.Identifier
 				if bound.SourceType == "" {
-					bound.SourceType = "gmail"
+					bound.SourceType = sourceTypeGmail
 				}
 				bindings[i] = append(bindings[i], bound)
 			}
@@ -74,10 +75,10 @@ func bindAccountSchedules(ctx context.Context, s *store.Store, cfg *config.Confi
 		Accounts []config.AccountSchedule `toml:"accounts"`
 	}
 	if _, err := toml.Decode(string(snapshot.Content), &disk); err != nil {
-		return err
+		return fmt.Errorf("decode account schedules: %w", err)
 	}
 	if !slices.Equal(original, disk.Accounts) {
-		return fmt.Errorf("account schedules changed during startup")
+		return errors.New("account schedules changed during startup")
 	}
 	backup, err := os.OpenFile(snapshot.Path+".pre-source-bound", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil && !os.IsExist(err) {

@@ -392,8 +392,7 @@ func ScheduleKey(sourceType, identifier string) string {
 
 // ScheduleLabel returns the configured label for a scheduler key.
 func (c *Config) ScheduleLabel(key string) string {
-	for i := len(c.Accounts) - 1; i >= 0; i-- {
-		account := c.Accounts[i]
+	for _, account := range slices.Backward(c.Accounts) {
 		if ScheduleKey(account.SourceType, account.Source) == key {
 			return account.Email
 		}

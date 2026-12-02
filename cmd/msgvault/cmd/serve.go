@@ -4579,7 +4579,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 		}
 	}
 	identifier = sourceIdentifier
-	if srcErr != nil {
+	if srcErr != nil && !errors.Is(srcErr, store.ErrSourceNotFound) {
 		return fmt.Errorf("look up sources for %s: %w", identifier, srcErr)
 	}
 
@@ -4774,9 +4774,6 @@ func scheduledSource(ctx context.Context, s *store.Store, sourceType, identifier
 			return nil, legacyErr
 		}
 	}
-	if errors.Is(err, store.ErrSourceNotFound) {
-		return nil, nil
-	}
 	return source, err
 }
 
@@ -4790,7 +4787,7 @@ func scheduledSyncPreemptible(ctx context.Context, s *store.Store, identifier st
 		return false
 	}
 	source, err := scheduledSource(ctx, s, sourceType, sourceIdentifier)
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
 		logger.Warn("could not determine scheduled sync preemption safety; allowing current pass to finish",
 			"identifier", identifier,
 			"error", err,

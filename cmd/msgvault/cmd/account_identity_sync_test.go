@@ -315,7 +315,7 @@ func TestScheduledSyncRunsLegacyEmptyTypeSourceOnce(t *testing.T) {
 	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
 		var body string
 		switch {
-		case req.Method == "POST" && req.URL.String() == "https://token.example.com/oauth2":
+		case req.Method == http.MethodPost && req.URL.String() == "https://token.example.com/oauth2":
 			body = `{"access_token":"synthetic-token","token_type":"Bearer","expires_in":3600}`
 		case req.URL.Path == "/gmail/v1/users/me/profile":
 			profileCalls++
@@ -360,9 +360,9 @@ func TestScheduledSyncRunsLegacyEmptyTypeSourceOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "100", legacy.SyncCursor.String)
 	_, err = st.GetSourceByTypeAndIdentifier(ctx, sourceTypeGmail, legacy.Identifier)
-	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+	require.ErrorIs(t, err, store.ErrSourceNotFound)
 	_, err = st.GetSourceByTypeAndIdentifier(ctx, sourceTypeGmail, "Legacy mail")
-	assert.ErrorIs(t, err, store.ErrSourceNotFound)
+	require.ErrorIs(t, err, store.ErrSourceNotFound)
 	typed, err := st.GetOrCreateSource(sourceTypeGmail, legacy.Identifier)
 	require.NoError(t, err)
 	require.NoError(t, st.UpdateSourceSyncCursor(typed.ID, "99"))
