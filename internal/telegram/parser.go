@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -27,6 +29,7 @@ type ExportReader struct {
 	file       *os.File
 	ownerID    int64
 	ownerName  string
+	digest     string
 	single     bool
 	containers map[string]int64
 }
@@ -37,7 +40,8 @@ func OpenExport(ctx context.Context, root string) (*ExportReader, error) {
 		return nil, fmt.Errorf("telegram: open result.json: %w", err)
 	}
 	r := &ExportReader{file: f, containers: map[string]int64{}}
-	dec := jsontext.NewDecoder(&export.ContextReader{Context: ctx, Reader: f})
+	h := sha256.New()
+	dec := jsontext.NewDecoder(&export.ContextReader{Context: ctx, Reader: io.TeeReader(f, h)})
 	err = readObject(dec, func(key string, dec *jsontext.Decoder) error {
 		if key == "personal_information" {
 			var info struct {
@@ -78,12 +82,14 @@ func OpenExport(ctx context.Context, root string) (*ExportReader, error) {
 		}
 		return nil, fmt.Errorf("telegram: trailing content: %w", err)
 	}
+	r.digest = hex.EncodeToString(h.Sum(nil))
 	return r, nil
 }
 
 func (r *ExportReader) Close() error      { return r.file.Close() }
 func (r *ExportReader) OwnerID() int64    { return r.ownerID }
 func (r *ExportReader) OwnerName() string { return r.ownerName }
+func (r *ExportReader) Digest() string    { return r.digest }
 
 // Chats visits chats.list, then left_chats.list, or the single-chat root.
 func (r *ExportReader) Chats(ctx context.Context, visit func(*Chat) error) error {
