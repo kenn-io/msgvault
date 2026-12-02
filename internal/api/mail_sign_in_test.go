@@ -189,12 +189,8 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			srv.store = newImportJobTestStore()
 			_, cfg, err := srv.readPersistedSettings()
 			require.NoError(t, err)
-			var old []byte
 			if tc.changed {
-				old = []byte(`{"access_token":"old","token_type":"Bearer","scopes":["https://www.googleapis.com/auth/gmail.readonly"],"client_id":"client"}`)
-				if tc.changed {
-					old = []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
-				}
+				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
 				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
 			}
 			clientJSON, err := json.Marshal(map[string]any{"installed": map[string]any{"client_id": "client", "client_secret": "secret", "auth_uri": provider.URL + "/auth", "token_uri": provider.URL + "/token", "redirect_uris": []string{"http://localhost"}}})

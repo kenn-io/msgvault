@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -88,8 +89,6 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
-	msApp := cfg.Microsoft
-
 	if req.Provider == sourceTypeGmail && req.ClientJSON != "" {
 		if _, statErr := os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json")); statErr == nil {
 			writeError(w, http.StatusConflict, "client_file_exists", "Remove or move the existing google_client_secret.json in the tokens directory, then try again.")
@@ -100,6 +99,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var manager *oauth.Manager
+	clientID := cmp.Or(req.ClientID, cfg.Microsoft.ClientID)
 	if req.Provider == sourceTypeGmail {
 		if req.ClientJSON != "" {
 			manager, err = oauth.NewManagerFromClientJSON([]byte(req.ClientJSON), cfg.TokensDir(), cfg.OAuth.Tokens, s.logger, oauth.Scopes)
@@ -114,15 +114,9 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_client", "Download the JSON of a Desktop app client.")
 			return
 		}
-	} else {
-		id := req.ClientID
-		if id == "" {
-			id = msApp.ClientID
-		}
-		if !mailClientIDPattern.MatchString(id) {
-			writeError(w, http.StatusBadRequest, "bad_client_id", "Paste the Application (client) ID from Overview.")
-			return
-		}
+	} else if !mailClientIDPattern.MatchString(clientID) {
+		writeError(w, http.StatusBadRequest, "bad_client_id", "Paste the Application (client) ID from Overview.")
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
@@ -131,11 +125,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	if req.Provider == sourceTypeGmail {
 		err = manager.WithAuthURLHandler(present).Authorize(ctx, req.Email)
 	} else {
-		id := req.ClientID
-		if id == "" {
-			id = msApp.ClientID
-		}
-		err = microsoft.NewManager(id, msApp.EffectiveTenantID(), msApp.EffectiveRedirectURI(), cfg.TokensDir(), s.logger).WithAuthURLHandler(present).Authorize(ctx, req.Email)
+		err = microsoft.NewManager(clientID, cfg.Microsoft.EffectiveTenantID(), cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), s.logger).WithAuthURLHandler(present).Authorize(ctx, req.Email)
 	}
 	if err == nil && (req.ClientJSON != "" || req.ClientID != "") {
 		s.cfgMu.Lock()

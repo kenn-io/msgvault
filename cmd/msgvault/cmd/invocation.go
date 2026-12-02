@@ -79,7 +79,9 @@ func withInvocation(ctx context.Context, inv *invocation) context.Context {
 }
 
 func invocationBoundJobRun(inv *invocation, run func(context.Context) error) func(context.Context) error {
-	return func(ctx context.Context) error { return run(withInvocation(ctx, inv)) }
+	return func(ctx context.Context) error {
+		return run(withInvocation(ctx, inv))
+	}
 }
 
 func liveMailInvocation(inv *invocation) *invocation {

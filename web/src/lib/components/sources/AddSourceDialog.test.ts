@@ -267,12 +267,12 @@ it('refreshes Sources when registration finishes after closing', async () => {
 });
 
 it.each([
-  ['gmail', 'https://localhost:8443/callback', 'ssh -L 8089:localhost:8089 user@server', false],
-  ['microsoft', 'https://localhost/callback', 'ssh -L 443:localhost:443 user@server', true],
-  ['microsoft', 'https://localhost:8443/callback', 'ssh -L 8443:localhost:8443 user@server', true],
-  ['microsoft', 'http://localhost:8089/callback', 'ssh -L 8089:localhost:8089 user@server', false],
-  ['microsoft', 'http://127.0.0.2:18089/callback', 'ssh -L 127.0.0.2:18089:127.0.0.2:18089 user@server', false],
-  ['microsoft', 'http://[::1]:18089/callback', 'ssh -L [::1]:18089:[::1]:18089 user@server', false],
+  ['gmail', 'https://localhost:8443/callback', 'ssh -L 8089:localhost:8089 user@server'],
+  ['microsoft', 'https://localhost/callback', 'ssh -L 443:localhost:443 user@server'],
+  ['microsoft', 'https://localhost:8443/callback', 'ssh -L 8443:localhost:8443 user@server'],
+  ['microsoft', 'http://localhost:8089/callback', 'ssh -L 8089:localhost:8089 user@server'],
+  ['microsoft', 'http://127.0.0.2:18089/callback', 'ssh -L 127.0.0.2:18089:127.0.0.2:18089 user@server'],
+  ['microsoft', 'http://[::1]:18089/callback', 'ssh -L [::1]:18089:[::1]:18089 user@server'],
 ])('shows forwarding for %s %s', async (provider, redirectURI, command) => {
   const original = window.location;
   Object.defineProperty(window, 'location', { configurable: true, value: { ...original, hostname: 'archive.example.com' } });

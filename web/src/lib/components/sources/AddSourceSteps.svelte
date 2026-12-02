@@ -69,7 +69,6 @@
     try {
       if (kind.id !== 'imap' && !(kind.id === 'gmail' && status?.google_service_account)) {
         urls = [];
-        account = email.trim();
         stage = 'waiting';
         await signIn(client, { provider: kind.id === 'gmail' ? 'gmail' : 'microsoft', email: email.trim(), ...(!savedClient && kind.id === 'gmail' ? { client_json: clientJSON } : {}), ...(!savedClient && kind.id === 'microsoft' ? { client_id: clientID.trim() } : {}) }, url => urls = [...urls, url], signal);
         if (!savedClient && status) status = { ...status, [kind.id === 'gmail' ? 'google_client' : 'microsoft_client']: true };
