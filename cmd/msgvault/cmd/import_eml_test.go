@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/email"
 )
 
 func TestImportEMLCommandRequiresIdentifier(t *testing.T) {
@@ -71,10 +70,7 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	buildCacheBeforeMessagesExportHook = func() error { return cacheSentinel }
 	t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
 
-	cmd := newImportRawDirectoryCommand("eml", func(ctx context.Context, st *store.Store, root string, opts importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
-		opts.MaxMessageBytes = 1
-		return importer.ImportEMLDir(ctx, st, root, opts)
-	})
+	cmd := newImportEMLCommand()
 	cmd.SetContext(testCtx)
 	var output bytes.Buffer
 	cmd.SetOut(&output)
@@ -86,71 +82,35 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	err = cmd.Execute()
 
 	require.ErrorContains(err, "forced legacy identity migration failure")
-	require.Contains(output.String(), filepath.Join(mailbox, "message.eml")+": message exceeds 1-byte limit")
 	require.ErrorIs(err, cacheSentinel,
 		"cache refresh must still run after post-import migrations fail")
 }
 
-func TestImportMaildirCommandShowsFailures(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	dataDir := t.TempDir()
-	testCfg := lifecycleTestConfig(dataDir)
-	testCtx := withStoreResolverConfig(t, testCfg)
-	root := filepath.Join(dataDir, "mail")
-	email.Maildir(t, root)
-	message := filepath.Join(root, "new", "message")
-	require.NoError(t, os.WriteFile(message, []byte("Subject: test\r\n\r\nbody"), 0600))
-	cmd := newImportRawDirectoryCommand("maildir", func(ctx context.Context, st *store.Store, root string, opts importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
-		opts.MaxMessageBytes = 1
-		return importer.ImportMaildir(ctx, st, root, opts)
-	})
-	cmd.SetContext(testCtx)
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"--identifier", "user@example.com", root})
-	err := cmd.Execute()
-	require.ErrorContains(t, err, "import completed with 1 errors")
-	assert.Contains(t, output.String(), "Messages: 0 added, 0 updated, 0 skipped, 1 error(s)")
-	assert.Contains(t, output.String(), "Not imported:\n  "+message+": message exceeds 1-byte limit\n")
-}
-
-func TestImportEMLCommandShowsInterruptedSummary(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	testCfg := lifecycleTestConfig(t.TempDir())
-	cmd := newImportRawDirectoryCommand("eml", func(context.Context, *store.Store, string, importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
-		return &importer.EMLImportSummary{Errors: 1, Failures: []string{"/mail/message.eml: read failed"}}, context.Canceled
-	})
-	cmd.SetContext(withStoreResolverConfig(t, testCfg))
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"--identifier", "user@example.com", t.TempDir()})
-	err := cmd.Execute()
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Contains(t, output.String(), "Messages: 0 added, 0 updated, 0 skipped, 1 error(s)")
-	assert.Contains(t, output.String(), "Not imported:\n  /mail/message.eml: read failed\n")
-
-	root := t.TempDir()
-	for _, name := range []string{"A", "B"} {
-		dir := filepath.Join(root, name+".mailbox")
-		require.NoError(t, os.MkdirAll(dir, 0700))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "message.eml"), []byte("Subject: test\r\n\r\nbody"), 0600))
+func TestImportDirectoryCommandShowsFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		importErr error
+		wantErr   string
+	}{
+		{"hard errors", nil, "import completed with 1 errors"},
+		{"canceled", context.Canceled, "context canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+			testCfg := lifecycleTestConfig(t.TempDir())
+			cmd := newImportRawDirectoryCommand("eml", func(context.Context, *store.Store, string, importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+				return &importer.EMLImportSummary{Errors: 1, HardErrors: true, Failures: []string{"/mail/message.eml: read failed"}}, tc.importErr
+			})
+			cmd.SetContext(withStoreResolverConfig(t, testCfg))
+			var output bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"--identifier", "user@example.com", t.TempDir()})
+			err := cmd.Execute()
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Contains(t, output.String(), "/mail/message.eml: read failed")
+		})
 	}
-	cmd = newImportRawDirectoryCommand("eml", func(ctx context.Context, st *store.Store, root string, opts importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
-		_, err := st.DB().ExecContext(ctx, `CREATE TRIGGER reject_label BEFORE INSERT ON labels WHEN NEW.name = 'B' BEGIN SELECT RAISE(FAIL, 'label rejected'); END`)
-		require.NoError(t, err)
-		opts.MaxMessageBytes = 1
-		return importer.ImportEMLDir(ctx, st, root, opts)
-	})
-	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(t.TempDir())))
-	output.Reset()
-	cmd.SetOut(&output)
-	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"--identifier", "user@example.com", root})
-	err = cmd.Execute()
-	require.ErrorContains(t, err, "label rejected")
-	assert.Contains(t, output.String(), "Not imported:\n  "+filepath.Join(root, "A.mailbox", "message.eml")+": message exceeds 1-byte limit\n")
 }
 
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {

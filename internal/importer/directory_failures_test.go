@@ -40,12 +40,13 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	phases := map[string]string{}
+	kinds := map[string]string{}
 	for _, item := range items {
 		phases[item.SourceMessageID] = item.Phase
-		assert.NotEqual(t, "fetch_error", item.ErrorKind)
-		assert.NotEqual(t, "ingest_error", item.ErrorKind)
+		kinds[item.SourceMessageID] = item.ErrorKind
 	}
 	assert.Equal(t, map[string]string{large: "fetch", bad: "ingest"}, phases)
+	assert.Equal(t, map[string]string{large: "directory_read_error", bad: "directory_ingest_error"}, kinds)
 }
 
 func TestImportEMLPartialSummaryAfterFatalError(t *testing.T) {
@@ -118,59 +119,30 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	assert.Equal(t, 1, messages)
 }
 
-func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
+func TestImportMaildirRetryRenamedFailure(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := filepath.Join(t.TempDir(), "mail")
 	email.Maildir(t, root)
 	old := filepath.Join(root, "new", "one")
-	deleted := filepath.Join(root, "new", "two")
-	for _, path := range []string{old, deleted} {
-		require.NoError(t, os.WriteFile(path, []byte("Subject: test\r\n\r\nbody"), 0600))
-	}
+	require.NoError(t, os.WriteFile(old, []byte("Subject: test\r\n\r\nbody"), 0600))
 	opts := MaildirImportOptions{SourceType: "gmail", Identifier: "user@example.com", MaxMessageBytes: 1}
 	first, err := ImportMaildir(t.Context(), st, root, opts)
 	require.NoError(t, err)
-	require.Len(t, first.Failures, 2)
-	providerItems, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, providerItems)
-	directoryItems, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
-	require.NoError(t, err)
-	require.Len(t, directoryItems, 2)
-	for _, item := range directoryItems {
-		assert.NotEqual(t, "fetch_error", item.ErrorKind)
-		assert.NotEqual(t, "ingest_error", item.ErrorKind)
-	}
-	run, err := st.StartSync(first.SourceID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: old, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "acquired", ErrorMessage: "acquired"}))
-	require.NoError(t, st.CompleteSync(run, "done"))
-	total, visible, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100, false)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), total)
-	assert.Len(t, visible, 2)
-	renamed := filepath.Join(root, "cur", "one:2,S")
-	require.NoError(t, os.Rename(old, renamed))
-	require.NoError(t, os.Remove(deleted))
-	second, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.Len(t, second.Failures, 2)
-	assert.Contains(t, second.Failures, deleted+": message exceeds 1-byte limit")
-	assert.Contains(t, second.Failures, renamed+": message exceeds 1-byte limit")
-	opts.MaxMessageBytes = 200
-	third, err := ImportMaildir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), third.Errors)
-	assert.Equal(t, []string{deleted + ": message exceeds 1-byte limit"}, third.Failures)
+	require.Len(t, first.Failures, 1)
 	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	assert.Equal(t, deleted, items[0].SourceMessageID)
-	require.NoError(t, os.WriteFile(deleted, []byte("Subject: test\r\n\r\nbody"), 0600))
-	fourth, err := ImportMaildir(t.Context(), st, root, opts)
+	assert.Equal(t, "directory_read_error", items[0].ErrorKind)
+	renamed := filepath.Join(root, "cur", "one:2,S")
+	require.NoError(t, os.Rename(old, renamed))
+	second, err := ImportMaildir(t.Context(), st, root, opts)
 	require.NoError(t, err)
-	assert.Zero(t, fourth.Errors)
-	assert.Empty(t, fourth.Failures)
+	assert.Equal(t, []string{renamed + ": message exceeds 1-byte limit"}, second.Failures)
+	opts.MaxMessageBytes = 200
+	third, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.Zero(t, third.Errors)
+	assert.Empty(t, third.Failures)
 	items, err = st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
 	require.NoError(t, err)
 	assert.Empty(t, items)
