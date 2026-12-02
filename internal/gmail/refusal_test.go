@@ -15,6 +15,7 @@ func TestIsRefusal(t *testing.T) {
 	}{
 		{"forbidden", 403, `{"error":{"errors":[{"reason":"forbidden"}]}}`, true},
 		{"unauthorized", 401, "", false},
+		{"request timeout", 408, "", false},
 		{"scope", 403, `insufficient authentication scopes`, false},
 		{"server", 501, "", false},
 		{"quota", 403, `{"error":{"errors":[{"reason":"dailyLimitExceeded"}]}}`, false},
