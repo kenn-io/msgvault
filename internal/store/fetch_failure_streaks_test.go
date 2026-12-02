@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +11,7 @@ import (
 )
 
 func TestRecentFetchRefusals(t *testing.T) {
+	sameMessage := func(a, b string) bool { return strings.TrimPrefix(a, "set aside after 5 refusals: ") == b }
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "user@example.com")
 	require.NoError(t, err)
@@ -41,7 +43,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 				require.NoError(t, st.RecordSyncRunItem(item))
 				require.NoError(t, st.CompleteSync(item.SyncRunID, ""))
 			}
-			count, err := st.RecentFetchRefusals(t.Context(), run, 0, tc.name, refusal, tc.limit)
+			count, err := st.RecentFetchRefusals(t.Context(), run, 0, tc.name, refusal, tc.limit, sameMessage)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, count)
 		})
@@ -59,7 +61,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, st.CompleteSync(prior, ""))
 		current, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
-		count, err := st.RecentFetchRefusals(t.Context(), current, prior, "recovery", refusal, 4)
+		count, err := st.RecentFetchRefusals(t.Context(), current, prior, "recovery", refusal, 4, func(a, b string) bool { return a == b })
 		require.NoError(t, err)
 		assert.Equal(t, 1, count)
 		require.NoError(t, st.CompleteSync(current, ""))
@@ -87,7 +89,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, err)
 		item.SyncRunID = current
 		require.NoError(t, st.RecordSyncRunItem(item))
-		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "shared", refusal, 4)
+		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "shared", refusal, 4, func(a, b string) bool { return a == b })
 		require.NoError(t, err)
 		assert.Equal(t, 1, count)
 	})

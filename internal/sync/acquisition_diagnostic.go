@@ -36,6 +36,8 @@ const (
 
 func acquisitionOperationOf(item store.SyncRunItem) acquisitionOperation {
 	switch {
+	case item.Phase == syncItemPhaseFetch && item.ErrorKind == syncItemKindSetAside:
+		return acquisitionDownload
 	case !isAcquisitionReplayCandidate(item):
 		return acquisitionUnknown
 	case materializationFromKind(item.ErrorKind) != 0:
@@ -91,6 +93,7 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		case outcome.Status != store.SyncRunItemStatusError && outcome.Status != store.SyncRunItemStatusSkipped:
 		case outcome.ErrorKind == syncItemKindSetAside && !seenLater[outcome.SourceMessageID]:
 			state = AcquisitionSetAside
+		case op == acquisitionDownload && representatives[[2]string{outcome.SourceMessageID, AcquisitionSetAside}]:
 		case outcome.Status == store.SyncRunItemStatusSkipped && op != acquisitionUnknown && !resolved:
 			state = AcquisitionHistorical
 		case op != acquisitionUnknown && resolved:
