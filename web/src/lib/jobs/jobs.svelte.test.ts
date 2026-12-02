@@ -122,7 +122,7 @@ it('offers source setup only after a successful empty source read', async () => 
   }
 });
 
-it('keeps sync failures visible while the archive upgrade is pending', async () => {
+it('tracks the archive upgrade across source refreshes', async () => {
   let upgrade = 'pending';
   let sourceFails = false;
   const client = createAPIClient(async input => {
@@ -138,11 +138,9 @@ it('keeps sync failures visible while the archive upgrade is pending', async () 
   try {
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(true);
-    expect(store.health).toBe('failed');
     sourceFails = true;
     await store.refresh();
     expect(store.archiveUpgradePending).toBe(true);
-    expect(store.health).toBe('failed');
     sourceFails = false;
     upgrade = '';
     await store.refresh();

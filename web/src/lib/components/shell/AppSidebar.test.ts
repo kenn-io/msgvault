@@ -93,6 +93,7 @@ describe('AppSidebar', () => {
     renderSidebar({ jobs: { ...jobs, items: [failedJob], health: 'failed', archiveUpgradePending: true } });
     await fireEvent.click(screen.getByRole('button', { name: /Sync status: Needs attention/ }));
     expect(screen.getByText(/Saved results may be out of date/)).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Work Gmail/ }).textContent).toContain('Gmail sign-in expired');
   });
 
   it('keeps focus on the toggle when the parent switches the sidebar to the rail', async () => {

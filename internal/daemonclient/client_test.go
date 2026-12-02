@@ -1031,17 +1031,35 @@ func TestArchiveUpgradeObserver(t *testing.T) {
 		want         int
 	}{{"pending", "pending", 1}, {"absent", "", 0}, {"other", "other", 0}} {
 		t.Run(tc.name, func(t *testing.T) {
-			var observed, notified int
-			ctx := WithArchiveUpgradeObserver(t.Context(), func() { observed++ })
-			client := &Client{}
-			client.SetArchiveUpgradeNotifier(func() { notified++ })
-			header := http.Header{}
-			if tc.header != "" {
-				header.Set("X-Msgvault-Archive-Upgrade", tc.header)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("X-Msgvault-Archive-Upgrade", tc.header)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(server.Close)
+			for _, transport := range []string{"typed", "raw"} {
+				t.Run(transport, func(t *testing.T) {
+					var observed, notified int
+					ctx := WithArchiveUpgradeObserver(t.Context(), func() { observed++ })
+					client, err := New(Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
+					require.NoError(t, err)
+					client.SetArchiveUpgradeNotifier(func() { notified++ })
+					if transport == "typed" {
+						apiClient, err := client.GeneratedClient()
+						require.NoError(t, err)
+						_, err = apiClient.GetMessage(ctx, &generated.GetMessageRequestOptions{PathParams: &generated.GetMessagePath{ID: 1}})
+						require.NoError(t, err)
+					} else {
+						response, err := client.DoGeneratedRequestWithContext(ctx, http.MethodGet, "/api/v1/messages/1", &generated.RunCLIRequestOptions{})
+						require.NoError(t, err)
+						require.NoError(t, response.Body.Close())
+					}
+					assert.Equal(t, tc.want, observed)
+					assert.Equal(t, tc.want, notified)
+				})
 			}
-			client.observeArchiveUpgrade(ctx, &http.Response{Header: header})
-			assert.Equal(t, tc.want, observed)
-			assert.Equal(t, tc.want, notified)
 		})
 	}
 }
