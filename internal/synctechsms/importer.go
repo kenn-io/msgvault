@@ -1,10 +1,12 @@
 package synctechsms
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -332,6 +334,12 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 	}
 	stored := rows[expected.SourceMessageID]
 	expected.ConversationID = stored.ConversationID
+	if !bytes.Equal(stored.Raw, rawJSON) && stored.Raw != nil {
+		oldRaw, newRaw := jsontext.Value(bytes.Clone(stored.Raw)), jsontext.Value(rawJSON)
+		if oldRaw.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)) == nil && newRaw.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)) == nil && bytes.Equal(oldRaw, newRaw) {
+			rawJSON = stored.Raw
+		}
+	}
 	if !stored.Matches(expected, rawJSON) || stored.HasAttachments != expected.HasAttachments {
 		return false, nil
 	}

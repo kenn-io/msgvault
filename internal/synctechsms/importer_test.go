@@ -1,6 +1,7 @@
 package synctechsms
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -371,4 +372,24 @@ func TestImporterRepairsOldMMSMissingAttachment(t *testing.T) {
 	assert.Equal(t, 1, summary.MMSImported)
 	assert.Equal(t, 1, summary.AttachmentsImported)
 	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
+}
+
+func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="a &lt; b &amp; c" /></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	first, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, first.MessageIDs, 1)
+	id := first.MessageIDs[0]
+	raw, err := f.Store.GetMessageRawContext(t.Context(), id)
+	require.NoError(t, err)
+	raw = bytes.ReplaceAll(raw, []byte("<"), []byte(`\u003c`))
+	raw = bytes.ReplaceAll(raw, []byte("&"), []byte(`\u0026`))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(t.Context(), id, raw, RawFormat))
+	repeated, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, repeated.SMSImported)
+	assert.Empty(t, repeated.MessageIDs)
 }
