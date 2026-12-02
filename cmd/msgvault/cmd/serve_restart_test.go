@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -16,8 +17,54 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/carddav"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/pgvector"
 )
+
+func TestRestartJobValidation(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	st := testutil.NewTestStore(t)
+	logger := slog.New(slog.DiscardHandler)
+	validate := func() error { return validateRestartJobs(t.Context(), cfg, st, cfg.DatabaseDSN(), logger) }
+	cfg.CardDAV = config.CardDAVConfig{BaseURL: "https://contacts.example.test", Username: "person@example.test", Enabled: true, Schedule: "0 2 * * ,"}
+	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username, PrincipalURL: "https://contacts.example.test/principal/", HomeURL: "https://contacts.example.test/home/"})
+	require.NoError(t, err)
+	require.NoError(t, carddav.SaveCredential(cfg.TokensDir(), carddav.Credential{BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username, Password: "synthetic", ConnectionGeneration: 1}))
+	require.ErrorContains(t, validate(), "schedule CardDAV")
+	cfg.CardDAV.Enabled = false
+	require.NoError(t, validate())
+	named := cfg.CardDAV
+	named.Enabled = true
+	named.Username = "work@example.test"
+	cfg.CardDAVConnections = map[string]config.CardDAVConfig{"work": named}
+	_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{ConnectionName: "work", BaseURL: named.BaseURL, Username: named.Username, PrincipalURL: "https://contacts.example.test/principal/", HomeURL: "https://contacts.example.test/home/"})
+	require.NoError(t, err)
+	tokenDir, err := carddav.ConnectionTokenDir(cfg.TokensDir(), "work")
+	require.NoError(t, err)
+	require.NoError(t, carddav.SaveCredential(tokenDir, carddav.Credential{BaseURL: named.BaseURL, Username: named.Username, Password: "synthetic", ConnectionGeneration: 1}))
+	require.ErrorContains(t, validate(), "schedule CardDAV connection work")
+	delete(cfg.CardDAVConnections, "work")
+	cfg.People.Enrichment.Enabled = true
+	cfg.People.Enrichment.Schedule = "0 2 * * ,"
+	require.ErrorContains(t, validate(), "cron")
+	cfg.People.Enrichment.Schedule = "0 2 * * *"
+	cfg.People.Enrichment.Providers = []personenrichment.ProviderConfig{{
+		Name: "example", Kind: personenrichment.ProviderExa, Enabled: true,
+		Endpoint: "https://provider.example.test/search", APIKeyEnv: "TEST_PROVIDER_KEY", Mode: "deep", NumResults: 1,
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierEmail},
+		TargetKeys:         []string{"attribute:missing"}, RetentionPosture: "zero_retention", TrainingPosture: "no_training",
+		RefreshInterval: time.Hour, RequestTimeout: time.Minute, PollInterval: time.Minute,
+		MaxJobAge: time.Hour, MaxRetries: 2, MaxRequestsPerRun: 100, MaxRequestsPerDay: 1000,
+	}}
+	require.ErrorContains(t, validate(), "attribute:missing")
+	cfg.People.Enrichment.Enabled = false
+	require.NoError(t, validate())
+}
 
 func TestRestartArgumentsPreserveFlags(t *testing.T) {
 	t.Setenv(daemonStartupCacheBuildEnv, string(startupCacheBuildIntentFull))
@@ -90,7 +137,7 @@ func TestServeRestartValidatesAndReexecutes(t *testing.T) {
 }
 
 func TestServeRestartRejectsSavedConfig(t *testing.T) {
-	for _, name := range []string{"backend", "schedule", "suppression"} {
+	for _, name := range []string{"backend", "schedule", "suppression", "enrichment schedule", "enrichment target"} {
 		t.Run(name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, false, name) })
 	}
 }
@@ -173,8 +220,12 @@ allowed_sources = ["conversation_text"]
 source_since = "2026-01-01"
 allow_sensitive = true`, 1)
 			message = "cron"
-		case "suppression":
-			t.Setenv("TEST_RESTART_SUPPRESSION_KEY", "short")
+		case "suppression", "enrichment schedule", "enrichment target":
+			key := "a-long-enough-synthetic-suppression-key"
+			if invalid == "suppression" {
+				key = "short"
+			}
+			t.Setenv("TEST_RESTART_SUPPRESSION_KEY", key)
 			changed = content + `
 [people.enrichment]
 enabled = true
@@ -194,6 +245,13 @@ max_requests_per_run = 5
 max_requests_per_day = 20
 `
 			message = "suppression key"
+			if invalid == "enrichment schedule" {
+				changed = strings.Replace(changed, "[people.enrichment]\n", "[people.enrichment]\nschedule = '0 2 * * ,'\n", 1)
+				message = "cron"
+			} else if invalid == "enrichment target" {
+				changed = strings.Replace(changed, `target_keys = ["example"]`, `target_keys = ["attribute:missing"]`, 1)
+				message = "attribute:missing"
+			}
 		}
 		require.NoError(t, os.WriteFile(configPath, []byte(changed), 0o600))
 		require.Equal(t, http.StatusBadRequest, request(), responseBody)

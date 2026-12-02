@@ -1176,6 +1176,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 					return err
 				}
 			}
+			if err := validateRestartJobs(cmd.Context(), fresh, s, dbPath, logger); err != nil {
+				return err
+			}
 			if err := fresh.ValidateRemoteClientKeys(); err != nil {
 				return err
 			}
@@ -1458,6 +1461,52 @@ func runServe(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func validateRestartJobs(ctx context.Context, cfg *config.Config, current *store.Store, currentDSN string, logger *slog.Logger) error {
+	cardDAVScheduled := cfg.CardDAV.Enabled && cfg.CardDAV.Schedule != ""
+	for _, connection := range cfg.CardDAVConnections {
+		cardDAVScheduled = cardDAVScheduled || (connection.Enabled && connection.Schedule != "")
+	}
+	if !cardDAVScheduled && !cfg.People.Enrichment.Enabled {
+		return nil
+	}
+	archive := current
+	if cfg.DatabaseDSN() != currentDSN {
+		var err error
+		archive, err = store.OpenReadOnlyContext(ctx, cfg.DatabaseDSN())
+		if err != nil {
+			return fmt.Errorf("open replacement archive: %w", err)
+		}
+		defer archive.Close()
+	}
+	controller, err := api.NewCardDAVValidationController(cfg, archive, logger)
+	if err != nil {
+		return fmt.Errorf("configure CardDAV: %w", err)
+	}
+	controller.SetConnectionScheduleReconciler(func(name string, c config.CardDAVConfig, service api.CardDAVOperations) error {
+		return validateCardDAVSchedule(name, c, service)
+	})
+	if err := controller.ReconcileSchedule(ctx); err != nil {
+		return err
+	}
+	if cfg.People.Enrichment.Enabled {
+		if err := scheduler.ValidateCronExpr(cfg.People.Enrichment.Schedule); err != nil {
+			return err
+		}
+		catalog, err := archive.BuildPersonFactCatalogContext(ctx, true)
+		if err != nil {
+			return fmt.Errorf("build person enrichment target catalog: %w", err)
+		}
+		for _, provider := range cfg.People.Enrichment.Providers {
+			if provider.Enabled {
+				if _, err := provider.Profile(catalog); err != nil {
+					return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func snapshotIMAPDraftPolicy(cfg *config.Config) []config.IMAPDraftSource {
 	if cfg == nil {
 		return nil
@@ -1502,6 +1551,9 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 			"connection", name, "hint", hint)
 		return nil
 	}
+	if err := validateCardDAVSchedule(name, cardDAVConfig, service); err != nil {
+		return err
+	}
 	if err := sched.AddJob(scheduler.Job{
 		Name: jobName, Schedule: cardDAVConfig.Schedule,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
@@ -1514,6 +1566,15 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 		}),
 	}); err != nil {
 		return fmt.Errorf("schedule CardDAV connection %s: %w", name, err)
+	}
+	return nil
+}
+
+func validateCardDAVSchedule(name string, c config.CardDAVConfig, service api.CardDAVOperations) error {
+	if c.Enabled && c.Schedule != "" && service != nil {
+		if err := scheduler.ValidateCronExpr(c.Schedule); err != nil {
+			return fmt.Errorf("schedule CardDAV connection %s: %w", name, err)
+		}
 	}
 	return nil
 }
