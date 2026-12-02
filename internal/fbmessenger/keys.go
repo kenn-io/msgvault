@@ -96,5 +96,158 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 			keys[i] = fmt.Sprintf("%s__%sv1-%x-%d", threadKey, prefix, sha256.Sum256([]byte(class)), n)
 		}
 	}
+	if thread.Format != "html" {
+		if err := matchReactionGroups(ctx, st, sourceID, threadKey, prefix, thread, keys); err != nil {
+			return nil, err
+		}
+	}
 	return keys, nil
+}
+
+// matchReactionGroups preserves rows when a same-timestamp group changes size.
+func matchReactionGroups(ctx context.Context, st *store.Store, sourceID int64, threadKey, prefix string, thread *Thread, keys []string) error {
+	type storedMessage struct {
+		key       string
+		reactions []string
+	}
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT m.source_message_id, m.sent_at, COALESCE(p.email_address, ''), COALESCE(r.reaction_value, '')
+ FROM conversations c JOIN messages m ON m.conversation_id = c.id
+ LEFT JOIN reactions r ON r.message_id = m.id LEFT JOIN participants p ON p.id = r.participant_id
+ WHERE m.source_id = ? AND c.source_conversation_id = ? ORDER BY m.id, r.id`), sourceID, threadKey)
+	if err != nil {
+		return fmt.Errorf("query stored reactions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	groups := make(map[string][]storedMessage)
+	keyPrefix := threadKey + "__" + prefix
+	for rows.Next() {
+		var key, actor, value string
+		var sent sql.NullTime
+		if err := rows.Scan(&key, &sent, &actor, &value); err != nil {
+			return fmt.Errorf("scan stored reactions: %w", err)
+		}
+		if !strings.HasPrefix(key, keyPrefix) {
+			continue
+		}
+		suffix := strings.TrimPrefix(key, keyPrefix)
+		class := messageClass(thread.Format, sent.Time, "", "", nil)
+		if _, err := strconv.Atoi(suffix); err != nil && !strings.HasPrefix(suffix, fmt.Sprintf("v1-%x-", sha256.Sum256([]byte(class)))) {
+			continue
+		}
+		group := groups[class]
+		if len(group) == 0 || group[len(group)-1].key != key {
+			group = append(group, storedMessage{key: key})
+		}
+		if value != "" {
+			group[len(group)-1].reactions = append(group[len(group)-1].reactions, fmt.Sprintf("%q %q", actor, value))
+		}
+		groups[class] = group
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read stored reactions: %w", err)
+	}
+	incoming := make(map[string][]int)
+	for i, m := range thread.Messages {
+		class := messageClass(thread.Format, m.SentAt, "", "", nil)
+		incoming[class] = append(incoming[class], i)
+	}
+	for class, indexes := range incoming {
+		old := groups[class]
+		if len(old) == 0 || (len(old) == 1 && len(indexes) == 1) {
+			continue
+		}
+		used := make([]bool, len(old))
+		matched := make([]bool, len(indexes))
+		signatures := make([][]string, len(indexes))
+		for j, index := range indexes {
+			for _, r := range thread.Messages[index].Reactions {
+				signatures[j] = append(signatures[j], fmt.Sprintf("%q %q", Address(r.Actor).Email, r.Reaction))
+			}
+			slices.Sort(signatures[j])
+		}
+		for j, index := range indexes {
+			reactions := signatures[j]
+			incomingCount := 0
+			for _, signature := range signatures {
+				if slices.Equal(signature, reactions) {
+					incomingCount++
+				}
+			}
+			candidate, count := -1, 0
+			for k, m := range old {
+				slices.Sort(m.reactions)
+				if !used[k] && slices.Equal(m.reactions, reactions) {
+					candidate, count = k, count+1
+				}
+			}
+			if count == 1 && incomingCount == 1 {
+				keys[index], used[candidate], matched[j] = old[candidate].key, true, true
+			}
+		}
+		var oldLeft, newLeft []int
+		for i := range old {
+			if !used[i] {
+				oldLeft = append(oldLeft, i)
+			}
+		}
+		for i := range indexes {
+			if !matched[i] {
+				newLeft = append(newLeft, i)
+			}
+		}
+		// A same-size replay can finish rows interrupted before reactions were saved.
+		if len(old) == len(indexes) && len(oldLeft) > 1 {
+			incomplete := true
+			for _, k := range oldLeft {
+				if len(old[k].reactions) != 0 {
+					incomplete = false
+				}
+			}
+			if incomplete {
+				for _, j := range newLeft {
+					for _, k := range oldLeft {
+						if !used[k] && old[k].key == keys[indexes[j]] {
+							used[k] = true
+							matched[j] = true
+							break
+						}
+					}
+				}
+				oldLeft, newLeft = nil, nil
+				for k := range old {
+					if !used[k] {
+						oldLeft = append(oldLeft, k)
+					}
+				}
+				for j := range indexes {
+					if !matched[j] {
+						newLeft = append(newLeft, j)
+					}
+				}
+			}
+		}
+		if len(oldLeft) == 1 && len(newLeft) == 1 {
+			keys[indexes[newLeft[0]]] = old[oldLeft[0]].key
+			newLeft = nil
+			oldLeft = nil
+		}
+		if len(oldLeft) > 0 && len(newLeft) > 0 {
+			return fmt.Errorf("ambiguous Messenger messages at %s", class)
+		}
+		reserved := make(map[string]bool)
+		for _, m := range old {
+			reserved[m.key] = true
+		}
+		for _, j := range newLeft {
+			for n := 0; ; n++ {
+				key := fmt.Sprintf("%s__%sv1-%x-%d", threadKey, prefix, sha256.Sum256([]byte(class)), n)
+				if !reserved[key] {
+					keys[indexes[j]] = key
+					reserved[key] = true
+					break
+				}
+			}
+		}
+	}
+	return nil
 }
