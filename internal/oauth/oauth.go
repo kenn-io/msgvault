@@ -273,6 +273,7 @@ func (e *TokenMismatchError) Error() string {
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
 	authURLHandler        func(context.Context, string) error
+	beforeTokenSave       func() error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
 	config                *oauth2.Config
@@ -299,6 +300,13 @@ type Manager struct {
 func (m *Manager) WithAuthURLHandler(handler func(context.Context, string) error) *Manager {
 	selected := *m
 	selected.authURLHandler = handler
+	return &selected
+}
+
+// WithBeforeTokenSave runs after authorization is verified and before the token is saved.
+func (m *Manager) WithBeforeTokenSave(fn func() error) *Manager {
+	selected := *m
+	selected.beforeTokenSave = fn
 	return &selected
 }
 
@@ -1144,7 +1152,7 @@ func (m *Manager) saveTokenComparedContext(
 	if expected != nil {
 		snapshot = &tokenSnapshot{data: expected.snapshot, exists: expected.snapshotExists}
 	}
-	if err := m.tokenStore.replace(ctx, email, data, snapshot); err != nil {
+	if err := m.tokenStore.replace(ctx, email, data, snapshot, m.beforeTokenSave); err != nil {
 		return err
 	}
 	tf.snapshot = data

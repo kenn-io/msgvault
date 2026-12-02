@@ -111,12 +111,13 @@ func (e *TokenMismatchError) Error() string {
 }
 
 type Manager struct {
-	authURLHandler func(context.Context, string) error
-	clientID       string
-	tenantID       string
-	redirectURI    string
-	tokensDir      string
-	logger         *slog.Logger
+	authURLHandler  func(context.Context, string) error
+	beforeTokenSave func() error
+	clientID        string
+	tenantID        string
+	redirectURI     string
+	tokensDir       string
+	logger          *slog.Logger
 	// deviceCode selects the device-code flow instead of the browser flow.
 	deviceCode bool
 	// signInName is the Microsoft sign-in name when it differs from the mailbox.
@@ -134,6 +135,13 @@ type Manager struct {
 func (m *Manager) WithAuthURLHandler(handler func(context.Context, string) error) *Manager {
 	selected := *m
 	selected.authURLHandler = handler
+	return &selected
+}
+
+// WithBeforeTokenSave runs after authorization is verified and before the token is saved.
+func (m *Manager) WithBeforeTokenSave(fn func() error) *Manager {
+	selected := *m
+	selected.beforeTokenSave = fn
 	return &selected
 }
 
@@ -189,6 +197,16 @@ func (m *Manager) oauthConfigWithTenant(tenantID string, scopes []string) *oauth
 }
 
 func (m *Manager) Authorize(ctx context.Context, email string) error {
+	var previous []byte
+	var existed bool
+	if m.beforeTokenSave != nil {
+		var err error
+		previous, err = os.ReadFile(m.TokenPath(email))
+		existed = err == nil
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	scopes := scopesForEmail(email)
 	hint := email
 	if m.signInName != "" {
@@ -233,7 +251,42 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	if claims != nil {
 		tenantID = claims.TenantID
 	}
-	return m.saveToken(email, token, scopes, tenantID)
+	if m.beforeTokenSave == nil {
+		return m.saveToken(email, token, scopes, tenantID)
+	}
+	current, readErr := os.ReadFile(m.TokenPath(email))
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	if (readErr == nil) != existed || !bytes.Equal(current, previous) {
+		return errors.New("saved Microsoft credentials changed during sign-in")
+	}
+	if err := m.beforeTokenSave(); err != nil {
+		return err
+	}
+	err = m.saveToken(email, token, scopes, tenantID)
+	if err == nil {
+		return nil
+	}
+	current, readErr = os.ReadFile(m.TokenPath(email))
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return errors.Join(err, readErr)
+	}
+	if (readErr == nil) == existed && bytes.Equal(current, previous) {
+		return err
+	}
+	newData, marshalErr := json.Marshal(tokenFile{Token: *token, Scopes: scopes, TenantID: tenantID}, jsontext.WithIndent("  "), json.Deterministic(true))
+	if marshalErr != nil || (readErr == nil && !bytes.Equal(current, newData)) {
+		return errors.Join(err, marshalErr, errors.New("saved Microsoft credentials changed during sign-in"))
+	}
+	if existed {
+		return errors.Join(err, fileutil.SecureReplaceFile(m.TokenPath(email), previous, 0600))
+	}
+	removeErr := os.Remove(m.TokenPath(email))
+	if errors.Is(removeErr, os.ErrNotExist) {
+		removeErr = nil
+	}
+	return errors.Join(err, removeErr)
 }
 
 // signInHint explains a mismatch that came from the sign-in name, since that

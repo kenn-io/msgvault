@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
 
@@ -40,7 +42,7 @@ func TestMailSignInSavesClientAndRejectsChangedSettings(t *testing.T) {
 				require.NoError(t, err)
 			}
 			secret := `{"installed":{"client_id":"client","client_secret":"secret","redirect_uris":["http://localhost"]}}`
-			err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
+			_, err = srv.saveMailClient(mailSignInRequest{Provider: "gmail", ClientJSON: secret}, srv.cfg, snapshot.ETag)
 			if mode == "referenced" {
 				require.ErrorIs(t, err, config.ErrConfigConflict)
 				contents, readErr := os.ReadFile(clientPath)
@@ -157,11 +159,12 @@ func (t mailProfileTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 func TestMailSignInProviderCompletion(t *testing.T) {
 	for _, tc := range []struct {
-		name, actualEmail           string
-		mismatch, changed, calendar bool
+		name, actualEmail                      string
+		mismatch, changed, calendar, tokenFail bool
 	}{
 		{name: "new client", actualEmail: "reader@example.com"},
 		{name: "existing calendar grant", actualEmail: "reader@example.com", calendar: true},
+		{name: "token write fails", actualEmail: "reader@example.com", tokenFail: true},
 		{name: "wrong account", actualEmail: "other@example.com", mismatch: true},
 		{name: "config edited mid sign-in", actualEmail: "reader@example.com", changed: true},
 	} {
@@ -185,10 +188,21 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			t.Cleanup(provider.Close)
 			providerURL, err := url.Parse(provider.URL)
 			require.NoError(t, err)
-			srv, path := newSettingsTestServer(t, "")
+			settings := ""
+			var commands config.OAuthTokenCommands
+			if tc.tokenFail {
+				commands = config.OAuthTokenCommands(testutil.SecretStoreFixture(t))
+				exe := commands.ReadCommand[0]
+				settings = fmt.Sprintf("[oauth.tokens]\nread_command = [%q, 'read']\nwrite_command = [%q, 'write-fail-once']\ndelete_command = [%q, 'delete']\nlist_command = [%q, 'list']\n", exe, exe, exe, exe)
+			}
+			srv, path := newSettingsTestServer(t, settings)
 			srv.store = newImportJobTestStore()
 			_, cfg, err := srv.readPersistedSettings()
 			require.NoError(t, err)
+			if tc.tokenFail {
+				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
+				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), commands).Write(t.Context(), "reader@example.com", old))
+			}
 			if tc.changed {
 				old := []byte(`{"access_token":"old","refresh_token":"old-refresh","token_type":"Bearer","client_id":"old-client"}`)
 				require.NoError(t, oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{}).Write(t.Context(), "reader@example.com", old))
@@ -247,10 +261,23 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 				require.NoError(t, err)
 				var token map[string]any
 				require.NoError(t, json.Unmarshal(got, &token))
-				assert.Equal(t, "client", token["client_id"])
+				assert.Equal(t, "old-client", token["client_id"])
+				assert.Equal(t, "old-refresh", token["refresh_token"])
 				saved, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Equal(t, "[web]\ntheme = 'dark'\n", string(saved))
+				return
+			}
+			if tc.tokenFail {
+				assert.Equal(t, "error", event.Type)
+				got, err := oauth.NewTokenStore(cfg.TokensDir(), commands).Read(t.Context(), "reader@example.com")
+				require.NoError(t, err)
+				assert.Contains(t, string(got), "old-refresh")
+				saved, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, settings, string(saved))
+				_, err = os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
+				require.ErrorIs(t, err, os.ErrNotExist)
 				return
 			}
 			if tc.mismatch {

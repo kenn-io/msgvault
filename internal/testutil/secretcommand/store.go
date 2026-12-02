@@ -47,7 +47,7 @@ func Run(ctx context.Context) {
 			os.Exit(2)
 		}
 		_, _ = os.Stdout.Write(data)
-	case "write":
+	case "write", "write-fail-once":
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			os.Exit(2)
@@ -57,6 +57,13 @@ func Run(ctx context.Context) {
 		}
 		_ = os.WriteFile(path+".account", []byte(os.Getenv("MSGVAULT_ACCOUNT")), 0600) //nolint:gosec // path uses a SHA-256 key beneath the fixture's private temp directory.
 		_ = os.WriteFile(path+".namespace", []byte(namespace), 0600)                   //nolint:gosec // path uses a SHA-256 key beneath the fixture's private temp directory.
+		if mode == "write-fail-once" {
+			marker := path + ".write-failed"
+			if _, err := os.Stat(marker); os.IsNotExist(err) { //nolint:gosec // marker is inside the fixture directory.
+				_ = os.WriteFile(marker, nil, 0600) //nolint:gosec // path is inside the fixture's private directory.
+				os.Exit(7)
+			}
+		}
 	case "delete":
 		_ = os.Remove(path)                //nolint:gosec // path uses a SHA-256 key beneath the fixture's private temp directory.
 		_ = os.Remove(path + ".account")   //nolint:gosec // path uses a SHA-256 key beneath the fixture's private temp directory.
