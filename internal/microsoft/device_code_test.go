@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,4 +178,19 @@ func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 	assert.Equal("access-device-a", tf.AccessToken)
 	assert.Equal("org-tid", tf.TenantID)
 	assert.Equal(GraphScopes(), tf.Scopes)
+}
+
+func TestGraphManager_DeviceCodePresenter(t *testing.T) {
+	idToken := makeIDToken(t, map[string]any{"email": "user@example.com", "tid": "org-tid"})
+	srv := newFakeDeviceCodeServer(t, "test-client", idToken)
+	m := NewGraphContactsManager("test-client", "common", "", t.TempDir(), slog.Default())
+	m.authorityURL = srv.URL
+	m.verifyIDTokenFn = testVerifyFn
+	var uri, code string
+	var expires time.Time
+	m.UseDeviceCodePresenter(func(u, c string, e time.Time) { uri, code, expires = u, c, e })
+	require.NoError(t, m.Authorize(t.Context(), "user@example.com"))
+	assert.NotEmpty(t, uri)
+	assert.NotEmpty(t, code)
+	assert.True(t, expires.After(time.Now()))
 }

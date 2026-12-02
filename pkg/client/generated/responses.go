@@ -293,6 +293,30 @@ type CompleteGoogleCardDAVAuthorizationErrorResponseJSON = ErrorResponse
 
 type CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
 
+type BeginMicrosoftCardDAVAuthorizationResponse = CardDAVMicrosoftAuthorizeResponse
+
+type BeginMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
+
+type BeginMicrosoftCardDAVAuthorizationErrorResponseJSON = ErrorResponse
+
+type BeginMicrosoftCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
+
+type CancelMicrosoftCardDAVAuthorizationResponse = StatusMessageResponse
+
+type CancelMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
+
+type CancelMicrosoftCardDAVAuthorizationErrorResponseJSON = ErrorResponse
+
+type CancelMicrosoftCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
+
+type GetMicrosoftCardDAVAuthorizationResponse = CardDAVMicrosoftAuthorizationStatus
+
+type GetMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
+
+type GetMicrosoftCardDAVAuthorizationErrorResponseJSON = ErrorResponse
+
+type GetMicrosoftCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
+
 type ReconcileCardDAVParticipantBindingsResponse = CardDAVParticipantBindingResult
 
 type ReconcileCardDAVParticipantBindingsErrorResponse = ErrorResponse
@@ -4670,6 +4694,41 @@ type CompleteGoogleCardDAVAuthorizationResp struct {
 	JSON503      *CompleteGoogleCardDAVAuthorizationErrorResponseJSON
 	Headers503   *CompleteGoogleCardDAVAuthorizationResp503Headers
 	JSONDefault  *CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type BeginMicrosoftCardDAVAuthorizationResp503Headers struct {
+	RetryAfter string `header:"Retry-After"`
+}
+
+type BeginMicrosoftCardDAVAuthorizationResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *BeginMicrosoftCardDAVAuthorizationResponse
+	JSON400      *BeginMicrosoftCardDAVAuthorizationErrorResponse
+	JSON503      *BeginMicrosoftCardDAVAuthorizationErrorResponseJSON
+	Headers503   *BeginMicrosoftCardDAVAuthorizationResp503Headers
+	JSONDefault  *BeginMicrosoftCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type CancelMicrosoftCardDAVAuthorizationResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *CancelMicrosoftCardDAVAuthorizationResponse
+	JSON404      *CancelMicrosoftCardDAVAuthorizationErrorResponse
+	JSON503      *CancelMicrosoftCardDAVAuthorizationErrorResponseJSON
+	JSONDefault  *CancelMicrosoftCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type GetMicrosoftCardDAVAuthorizationResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetMicrosoftCardDAVAuthorizationResponse
+	JSON404      *GetMicrosoftCardDAVAuthorizationErrorResponse
+	JSON503      *GetMicrosoftCardDAVAuthorizationErrorResponseJSON
+	JSONDefault  *GetMicrosoftCardDAVAuthorizationErrorResponseJSONDefault
 }
 
 type ReconcileCardDAVParticipantBindingsResp503Headers struct {

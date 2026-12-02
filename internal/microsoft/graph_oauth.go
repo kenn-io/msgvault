@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/msgraph"
 	"golang.org/x/oauth2"
@@ -81,12 +82,13 @@ func GraphCalendarScopes() []string {
 // internal *Manager delegate; only token storage (filename prefix) and the
 // scope set differ. This keeps Manager's external behavior unchanged.
 type GraphManager struct {
-	clientID    string
-	tenantID    string
-	redirectURI string
-	tokensDir   string
-	logger      *slog.Logger
-	deviceCode  bool
+	clientID            string
+	tenantID            string
+	redirectURI         string
+	tokensDir           string
+	logger              *slog.Logger
+	deviceCode          bool
+	deviceCodePresenter func(string, string, time.Time)
 
 	// scopes, tokenPrefix and reauthCmd differ per capability: Teams or mail.
 	// reauthCmd is a format string that takes the account email.
@@ -168,20 +170,27 @@ func (m *GraphManager) UseDeviceCode() {
 	m.deviceCode = true
 }
 
+// UseDeviceCodePresenter sends the sign-in instructions to the caller.
+func (m *GraphManager) UseDeviceCodePresenter(presenter func(string, string, time.Time)) {
+	m.deviceCode = true
+	m.deviceCodePresenter = presenter
+}
+
 // delegate builds an internal *Manager used only for its reusable browser-flow
 // and ID-token verification logic. Token storage is handled by GraphManager
 // itself (with its own prefix), so the delegate's tokensDir is irrelevant.
 func (m *GraphManager) delegate() *Manager {
 	return &Manager{
-		clientID:        m.clientID,
-		tenantID:        m.tenantID,
-		redirectURI:     m.redirectURI,
-		tokensDir:       m.tokensDir,
-		logger:          m.logger,
-		deviceCode:      m.deviceCode,
-		authorityURL:    m.authorityURL,
-		browserFlowFn:   m.browserFlowFn,
-		verifyIDTokenFn: m.verifyIDTokenFn,
+		clientID:            m.clientID,
+		tenantID:            m.tenantID,
+		redirectURI:         m.redirectURI,
+		tokensDir:           m.tokensDir,
+		logger:              m.logger,
+		deviceCode:          m.deviceCode,
+		deviceCodePresenter: m.deviceCodePresenter,
+		authorityURL:        m.authorityURL,
+		browserFlowFn:       m.browserFlowFn,
+		verifyIDTokenFn:     m.verifyIDTokenFn,
 	}
 }
 
@@ -216,6 +225,9 @@ func (m *GraphManager) Authorize(ctx context.Context, email string) error {
 	tenantID := ""
 	if claims != nil {
 		tenantID = claims.TenantID
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return m.saveToken(email, token, scopes, tenantID)
 }

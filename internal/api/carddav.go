@@ -65,6 +65,9 @@ type CardDAVController struct {
 	connections                 map[string]*CardDAVController
 	createdConfigTable          bool
 	mu                          sync.RWMutex
+	microsoftAuthMu             sync.Mutex
+	microsoftAuthorization      *cardDAVMicrosoftAuthorization
+	microsoftAuthorize          func(context.Context, string, func(string, string, time.Time)) error
 	googleAuthMu                sync.Mutex
 	googleAuthorizations        map[string]cardDAVGoogleAuthorization
 	googleTokens                googleAccessTokens
@@ -907,7 +910,7 @@ func cardDAVRunPublicFailure(code string) (string, string) {
 	case "google_authorization_required":
 		return code, "Google Contacts authorization is required. Check the selected OAuth app's client settings. Connect Google in CardDAV account settings."
 	case "microsoft_authorization_required":
-		return code, "Microsoft contacts authorization is required. Run msgvault carddav authorize-microsoft with your account email."
+		return code, "Microsoft contacts authorization is required. Connect Microsoft again, then test the connection."
 	case "microsoft_contact_too_large":
 		return code, operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message
 	case "upstream_failed":
@@ -1070,6 +1073,7 @@ func (c *CardDAVController) Runs(ctx context.Context, limit int, beforeID *int64
 
 func (s *Server) registerCardDAVRoutes(api huma.API) {
 	s.registerCardDAVParticipantBindingRoutes(api)
+	s.registerMicrosoftCardDAVAuthorization(api)
 	authorize := rawAPIV1Operation("beginGoogleCardDAVAuthorization", http.MethodPost, "/carddav/google/authorize", "Start Google Contacts authorization in a browser")
 	authorize.Description = "Start sign-in from the msgvault Web UI. The Origin header must match the redirect_uri origin, and redirect_uri must be the Web UI's root URL. For terminal authorization, use msgvault carddav authorize-google."
 	authorize.Parameters = append(authorize.Parameters, &huma.Param{Name: "Origin", In: "header", Required: true,
@@ -1340,7 +1344,7 @@ func (s *Server) writeCardDAVAccountError(
 	case errors.Is(err, carddav.ErrGoogleAuthorizationRequired):
 		writeError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
 	case errors.Is(err, carddav.ErrMicrosoftAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Run msgvault carddav authorize-microsoft with your account email, then try again")
+		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Connect Microsoft again, then test the connection")
 	case errors.Is(err, errCardDAVValidation):
 		writeError(w, http.StatusBadRequest, "bad_request", message)
 	case errors.Is(err, store.ErrCardDAVCredentialChangePending),
@@ -1372,7 +1376,7 @@ func (s *Server) writeCardDAVOperationError(
 	case errors.Is(err, carddav.ErrGoogleAuthorizationRequired):
 		writeError(w, http.StatusBadGateway, "google_authorization_required", "Check the selected OAuth app's client settings. Connect Google in CardDAV settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again")
 	case errors.Is(err, carddav.ErrMicrosoftAuthorizationRequired):
-		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Run msgvault carddav authorize-microsoft with your account email, then try again")
+		writeError(w, http.StatusBadGateway, "microsoft_authorization_required", "Connect Microsoft again, then test the connection")
 	case errors.Is(err, carddav.ErrConnectionUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV connection is unavailable")
 	case errors.Is(err, errCardDAVValidation):

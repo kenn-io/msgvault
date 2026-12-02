@@ -55,7 +55,6 @@ describe('CardDAVAccountSettings', () => {
 
   it.each([
     ['google', `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`, 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"'],
-    ['microsoft', `msgvault carddav authorize-microsoft 'bob@example.com'`, 'msgvault carddav authorize-microsoft "bob@example.com"'],
   ])('shows labeled commands for both shells for %s', (provider, posixCommand, cmdCommand) => {
     const oauthValues = { ...values, provider, oauthApp: 'Work App', username: 'bob@example.com' };
     render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values: oauthValues });
@@ -65,6 +64,33 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.getByText(posixCommand)).toBeDefined();
     expect(screen.getByText(cmdCommand)).toBeDefined();
     expect(screen.getByText(/Start Command Prompt with/).textContent).toBe('Start Command Prompt with cmd /d /v:off, then paste:');
+  });
+
+  it('shows the Microsoft code and cancels sign-in', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      return Response.json({ status: 'ok' });
+    });
+    render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
+    expect(await screen.findByText('ABCD')).toBeDefined();
+    expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://microsoft.com/devicelogin');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());
+  });
+
+  it('shows when Microsoft sign-in succeeds', async () => {
+    const client = createAPIClient(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      return Response.json({ status: request.method === 'GET' ? 'authorized' : 'ok' });
+    });
+    render(CardDAVAccountSettings, { client, values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
+    await screen.findByText('ABCD');
+    await screen.findByText('Microsoft contacts authorized. Test and save the connection.', {}, { timeout: 5000 });
   });
 
   it('refreshes a clean account form when settings props change', async () => {

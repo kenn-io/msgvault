@@ -119,7 +119,8 @@ type Manager struct {
 	tokensDir       string
 	logger          *slog.Logger
 	// deviceCode selects the device-code flow instead of the browser flow.
-	deviceCode bool
+	deviceCode          bool
+	deviceCodePresenter func(string, string, time.Time)
 	// signInName is the Microsoft sign-in name when it differs from the mailbox.
 	signInName string
 	// authorityURL overrides the Microsoft identity host for testing.
@@ -166,6 +167,12 @@ func NewManager(clientID, tenantID, redirectURI, tokensDir string, logger *slog.
 // localhost callback is needed.
 func (m *Manager) UseDeviceCode() {
 	m.deviceCode = true
+}
+
+// UseDeviceCodePresenter sends the sign-in instructions to the caller.
+func (m *Manager) UseDeviceCodePresenter(presenter func(string, string, time.Time)) {
+	m.deviceCode = true
+	m.deviceCodePresenter = presenter
 }
 
 // UseSignInName accepts name as the signed-in account for the mailbox, for
@@ -283,8 +290,12 @@ func (m *Manager) deviceFlow(ctx context.Context, scopes []string) (*oauth2.Toke
 	if err != nil {
 		return nil, "", fmt.Errorf("request device code: %w", err)
 	}
-	fmt.Printf("To sign in, open %s on any device and enter the code %s\n", da.VerificationURI, da.UserCode)
-	fmt.Printf("Waiting for authorization...\n\n")
+	if m.deviceCodePresenter != nil {
+		m.deviceCodePresenter(da.VerificationURI, da.UserCode, da.Expiry)
+	} else {
+		fmt.Printf("To sign in, open %s on any device and enter the code %s\n", da.VerificationURI, da.UserCode)
+		fmt.Printf("Waiting for authorization...\n\n")
+	}
 	token, err := cfg.DeviceAccessToken(ctx, da)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return nil, "", errors.New("the device code expired before sign-in finished; run the command again")
