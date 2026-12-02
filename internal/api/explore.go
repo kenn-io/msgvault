@@ -348,7 +348,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if semanticPage {
 		prepared.query.Page = query.PageSpec{Limit: exploreMaxLimit}
 	}
-	if live && s.archiveUpgradePending() && prepared.request.Cursor == "" {
+	if live && s.archiveUpgradePending() {
 		prepared.query.Page.Limit = min(prepared.query.Page.Limit, 50)
 	}
 	if entries == nil {

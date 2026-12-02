@@ -170,7 +170,7 @@ func TestLiveExploreWarnings(t *testing.T) {
 
 func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	srv, st, _ := liveExploreTestServer(t)
-	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<69)
+	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<129)
 	 INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT n,1,'page-' || n,1,'email','2026-07-01T00:00:00Z' FROM ids`)
 	require.NoError(t, err)
 	srv.archiveUpgradePendingFunc = func() bool { return true }
@@ -184,18 +184,25 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
 	var second ExploreHTTPResponse
 	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &second))
-	require.Len(t, second.Rows, 12)
-	keys := make(map[string]struct{}, 62)
-	for _, row := range append(page.Rows, second.Rows...) {
+	require.Len(t, second.Rows, 50)
+	require.NotEmpty(t, second.NextCursor)
+	last := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+second.NextCursor+`"}`)
+	require.Equal(t, http.StatusOK, last.Code, last.Body.String())
+	var third ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(last.Body.Bytes(), &third))
+	require.Len(t, third.Rows, 22)
+	assert.Empty(t, third.NextCursor)
+	keys := make(map[string]struct{}, 122)
+	for _, row := range append(append(page.Rows, second.Rows...), third.Rows...) {
 		keys[row.Key] = struct{}{}
 	}
-	assert.Len(t, keys, 62)
+	assert.Len(t, keys, 122)
 	srv.archiveUpgradePendingFunc = func() bool { return false }
 	normal := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
 	require.Equal(t, http.StatusOK, normal.Code, normal.Body.String())
 	var normalPage ExploreHTTPResponse
 	require.NoError(t, json.Unmarshal(normal.Body.Bytes(), &normalPage))
-	require.Len(t, normalPage.Rows, 62)
+	require.Len(t, normalPage.Rows, 122)
 }
 
 func liveExploreTestServer(t *testing.T) (*Server, *store.Store, string) {
