@@ -3,6 +3,5 @@
  */
 
 export interface CardDAVMicrosoftAuthorizeRequest {
-  connection?: string;
   email: string;
 }

@@ -2108,8 +2108,6 @@ components:
     CardDAVMicrosoftAuthorizeRequest:
       additionalProperties: false
       properties:
-        connection:
-          type: string
         email:
           type: string
       required:

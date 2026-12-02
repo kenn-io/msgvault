@@ -193,4 +193,12 @@ func TestGraphManager_DeviceCodePresenter(t *testing.T) {
 	assert.NotEmpty(t, uri)
 	assert.NotEmpty(t, code)
 	assert.True(t, expires.After(time.Now()))
+	hasScopes, err := m.HasScopes("user@example.com")
+	require.NoError(t, err)
+	assert.True(t, hasScopes)
+	source, err := m.TokenSource(t.Context(), "user@example.com")
+	require.NoError(t, err)
+	token, err := source(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "access-device-a", token)
 }

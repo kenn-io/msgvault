@@ -23,8 +23,8 @@ export const cardDAVRepairCopy: Record<NonNullable<CardDAVStatusResponse['repair
     'CardDAV is configured but unavailable in this daemon session. Test and save the account again, or restart the daemon.',
 };
 
-export async function authorizeMicrosoftContacts(client: APIClient, email: string, signal: AbortSignal, showCode: (uri: string, code: string) => void, connection?: string): Promise<void> {
-  const start = await beginMicrosoftCardDAVAuthorization({ connection, email }, { ...client, signal });
+export async function authorizeMicrosoftContacts(client: APIClient, email: string, signal: AbortSignal, showCode: (uri: string, code: string) => void): Promise<void> {
+  const start = await beginMicrosoftCardDAVAuthorization({ email }, { ...client, signal });
   if (!start.data) throw new Error(typeof start.error?.message === 'string' ? start.error.message : 'Unable to start Microsoft sign-in.');
   const { state, verification_uri, user_code, expires_at } = start.data;
   try {

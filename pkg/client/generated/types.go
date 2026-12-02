@@ -1979,8 +1979,7 @@ func (c CardDAVMicrosoftAuthorizationStatus) Validate() error {
 }
 
 type CardDAVMicrosoftAuthorizeRequest struct {
-	Connection *string `json:"connection,omitzero"`
-	Email      string  `json:"email" validate:"required"`
+	Email string `json:"email" validate:"required"`
 }
 
 func (c CardDAVMicrosoftAuthorizeRequest) Validate() error {

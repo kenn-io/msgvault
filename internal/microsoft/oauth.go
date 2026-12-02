@@ -169,12 +169,6 @@ func (m *Manager) UseDeviceCode() {
 	m.deviceCode = true
 }
 
-// UseDeviceCodePresenter sends the sign-in instructions to the caller.
-func (m *Manager) UseDeviceCodePresenter(presenter func(string, string, time.Time)) {
-	m.deviceCode = true
-	m.deviceCodePresenter = presenter
-}
-
 // UseSignInName accepts name as the signed-in account for the mailbox, for
 // accounts whose sign-in name differs from their address. It is also the
 // browser login hint.

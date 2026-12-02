@@ -10,13 +10,11 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/microsoft"
 )
 
 type CardDAVMicrosoftAuthorizeRequest struct {
-	Connection string `json:"connection,omitempty"`
-	Email      string `json:"email"`
+	Email string `json:"email"`
 }
 type CardDAVMicrosoftAuthorizeResponse struct {
 	State           string    `json:"state"`
@@ -29,9 +27,9 @@ type CardDAVMicrosoftAuthorizationStatus struct {
 	Message string `json:"message,omitempty"`
 }
 type cardDAVMicrosoftAuthorization struct {
-	state  string
-	cancel context.CancelFunc
-	status CardDAVMicrosoftAuthorizationStatus
+	expires time.Time
+	cancel  context.CancelFunc
+	status  CardDAVMicrosoftAuthorizationStatus
 }
 
 func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +42,10 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	if !decodeCardDAV(w, r, &req) {
 		return
 	}
-	if req.Connection == "" {
-		req.Connection = config.DefaultCardDAVConnection
-	}
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	address, err := mail.ParseAddress(req.Email)
-	if config.ValidateCardDAVConnectionName(req.Connection) != nil || err != nil || address.Address != req.Email {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide a valid connection and account email")
+	if err != nil || address.Address != req.Email {
+		writeError(w, http.StatusBadRequest, "bad_request", "Provide a valid account email")
 		return
 	}
 	if c.cfg.Microsoft.ClientID == "" {
@@ -64,12 +59,24 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	}
 	state := hex.EncodeToString(id[:])
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	pending := &cardDAVMicrosoftAuthorization{state: state, cancel: cancel, status: CardDAVMicrosoftAuthorizationStatus{Status: "pending"}}
+	pending := &cardDAVMicrosoftAuthorization{expires: time.Now().Add(15 * time.Minute), cancel: cancel, status: CardDAVMicrosoftAuthorizationStatus{Status: "pending"}}
 	c.microsoftAuthMu.Lock()
-	if c.microsoftAuthorization != nil {
-		c.microsoftAuthorization.cancel()
+	if c.microsoftAuthorizations == nil {
+		c.microsoftAuthorizations = make(map[string]*cardDAVMicrosoftAuthorization)
 	}
-	c.microsoftAuthorization = pending
+	for key, old := range c.microsoftAuthorizations {
+		if time.Now().After(old.expires) {
+			old.cancel()
+			delete(c.microsoftAuthorizations, key)
+		}
+	}
+	if len(c.microsoftAuthorizations) >= 16 {
+		c.microsoftAuthMu.Unlock()
+		cancel()
+		writeError(w, http.StatusServiceUnavailable, "oauth_busy", "Too many pending sign-ins. Wait fifteen minutes and try again")
+		return
+	}
+	c.microsoftAuthorizations[state] = pending
 	c.microsoftAuthMu.Unlock()
 	ready := make(chan CardDAVMicrosoftAuthorizeResponse, 1)
 	done := make(chan error, 1)
@@ -85,7 +92,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		}
 		err := authorize(ctx, req.Email)
 		c.microsoftAuthMu.Lock()
-		if c.microsoftAuthorization == pending {
+		if c.microsoftAuthorizations[state] == pending {
 			if err == nil {
 				pending.status = CardDAVMicrosoftAuthorizationStatus{Status: "authorized"}
 			} else {
@@ -100,9 +107,15 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	case response := <-ready:
 		writeJSON(w, http.StatusOK, response)
 	case <-done:
+		c.microsoftAuthMu.Lock()
+		delete(c.microsoftAuthorizations, state)
+		c.microsoftAuthMu.Unlock()
 		writeError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
 	case <-r.Context().Done():
 		cancel()
+		c.microsoftAuthMu.Lock()
+		delete(c.microsoftAuthorizations, state)
+		c.microsoftAuthMu.Unlock()
 	}
 }
 
@@ -114,14 +127,19 @@ func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *h
 	}
 	c.microsoftAuthMu.Lock()
 	defer c.microsoftAuthMu.Unlock()
-	pending := c.microsoftAuthorization
-	if pending == nil || pending.state != r.PathValue("state") {
+	state := r.PathValue("state")
+	pending := c.microsoftAuthorizations[state]
+	if pending == nil || time.Now().After(pending.expires) {
+		if pending != nil {
+			pending.cancel()
+			delete(c.microsoftAuthorizations, state)
+		}
 		writeError(w, http.StatusNotFound, "oauth_expired", "Microsoft sign-in expired or was cancelled")
 		return
 	}
 	if r.Method == http.MethodDelete {
 		pending.cancel()
-		c.microsoftAuthorization = nil
+		delete(c.microsoftAuthorizations, state)
 		writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Microsoft sign-in cancelled"})
 		return
 	}

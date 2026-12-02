@@ -66,7 +66,7 @@ type CardDAVController struct {
 	createdConfigTable          bool
 	mu                          sync.RWMutex
 	microsoftAuthMu             sync.Mutex
-	microsoftAuthorization      *cardDAVMicrosoftAuthorization
+	microsoftAuthorizations     map[string]*cardDAVMicrosoftAuthorization
 	microsoftAuthorize          func(context.Context, string, func(string, string, time.Time)) error
 	googleAuthMu                sync.Mutex
 	googleAuthorizations        map[string]cardDAVGoogleAuthorization
