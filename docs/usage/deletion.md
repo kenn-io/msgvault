@@ -229,12 +229,13 @@ msgvault gc --label SPAM
 `gc` does not contact providers or execute pending deletion batches. It has no account filter, date filter, or dry-run flag, and it is not available for PostgreSQL archives.
 
 1. If you need a recoverable copy, back up the archive database **and attachment storage** before purging. The automatic GC backup contains only SQLite data and cannot restore attachment bytes removed during cleanup.
-2. Run the command and confirm the local purge. Include the same `--label` flags you chose above; without a `--label` flag, `gc` purges every source-deleted message:
+2. Run the command with the `--label` flags you chose and confirm the local purge:
 
    ```bash
-   msgvault gc
    msgvault gc --label SPAM
    ```
+
+   To purge every source-deleted message instead, run `msgvault gc` with no `--label` flag.
 
 3. After a purge, rebuild each cache you use:
 
