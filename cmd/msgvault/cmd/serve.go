@@ -1178,6 +1178,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 					return err
 				}
 			}
+			connections := make(map[string]config.CardDAVConfig, len(fresh.CardDAVConnections)+1)
+			connections[config.DefaultCardDAVConnection] = fresh.CardDAV
+			for name, connection := range fresh.CardDAVConnections {
+				connections[name] = connection
+			}
+			for name, connection := range connections {
+				if connection.Enabled && connection.Schedule != "" {
+					if err := scheduler.ValidateCronExpr(connection.Schedule); err != nil {
+						return fmt.Errorf("CardDAV connection %q: %w", name, err)
+					}
+				}
+			}
+			if fresh.People.Enrichment.Enabled {
+				hasher, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv)
+				if err != nil {
+					return err
+				}
+				hasher.Clear()
+			}
 			if cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr) != bindAddr {
 				return restartListenerChangedError("server.bind_addr")
 			}
@@ -4334,6 +4353,20 @@ type personEnrichmentRuntimeCredentials struct {
 	Provider    personenrichment.ProviderCredentialLookup
 }
 
+func personEnrichmentScheduleSuppressionHasher(lookup personenrichment.CredentialLookup, keyEnv string) (*personenrichment.SuppressionHasher, error) {
+	suppressionKey, ok := lookup(keyEnv)
+	if !ok || suppressionKey == "" {
+		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", keyEnv)
+	}
+	keyBytes := []byte(suppressionKey)
+	defer clear(keyBytes)
+	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
+	if err != nil {
+		return nil, fmt.Errorf("load person enrichment suppression key: %w", err)
+	}
+	return hasher, nil
+}
+
 func registerPersonEnrichmentJob(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
@@ -4359,14 +4392,9 @@ func registerPersonEnrichmentJob(
 	if credentials.Suppression == nil || credentials.Provider == nil {
 		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
 	}
-	suppressionKey, ok := credentials.Suppression(enrichmentConfig.SuppressionKeyEnv)
-	if !ok || suppressionKey == "" {
-		return fmt.Errorf("person enrichment suppression key environment %q is not set",
-			enrichmentConfig.SuppressionKeyEnv)
-	}
-	hasher, err := personenrichment.NewSuppressionHasher([]byte(suppressionKey))
+	hasher, err := personEnrichmentScheduleSuppressionHasher(credentials.Suppression, enrichmentConfig.SuppressionKeyEnv)
 	if err != nil {
-		return fmt.Errorf("load person enrichment suppression key: %w", err)
+		return err
 	}
 	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
 	if err != nil {

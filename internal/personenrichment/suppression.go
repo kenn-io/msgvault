@@ -28,6 +28,11 @@ type SuppressionHasher struct {
 	keyID string
 }
 
+// Clear erases the hasher's key when it is no longer needed.
+func (h *SuppressionHasher) Clear() {
+	clear(h.key)
+}
+
 func NewSuppressionHasher(key []byte) (*SuppressionHasher, error) {
 	if len(key) < minimumSuppressionKeyBytes {
 		return nil, fmt.Errorf("suppression key must contain at least %d bytes", minimumSuppressionKeyBytes)
