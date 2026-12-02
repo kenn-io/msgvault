@@ -40,22 +40,23 @@ type fakeGraph struct {
 	version    map[string]int      // message ID -> content version
 	categories map[string][]string // present entries are authoritative category snapshots
 
-	withAttachment map[string]bool   // message IDs whose MIME carries a file
-	shifted        map[string]bool   // message IDs whose file moves to another part
-	attachmentBody map[string]string // message ID -> base64 file content
-	broken         map[string]bool   // message IDs whose MIME does not parse
-	goneOnValue    map[string]bool   // message IDs deleted just before their $value
-	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
-	valueStatus    map[string]int
-	badValue       map[string]bool // message IDs whose $value answers 400
-	attachDir      string          // attachments directory; a fresh one when empty
-	throttle       bool            // answer the next $value with 429 once
-	denied         bool            // answer move and permanentDelete with 403
-	pageSize       int
-	stopAt         int    // fail the delta page at this skip offset, when non-zero
-	stopStatus     int    // HTTP status returned by stopAt
-	stopInDelta    bool   // stopAt applies to incremental pages instead of a walk
-	changeOnWalk   string // change this message's MIME when the next walk starts
+	withAttachment   map[string]bool   // message IDs whose MIME carries a file
+	shifted          map[string]bool   // message IDs whose file moves to another part
+	attachmentBody   map[string]string // message ID -> base64 file content
+	broken           map[string]bool   // message IDs whose MIME does not parse
+	goneOnValue      map[string]bool   // message IDs deleted just before their $value
+	badLookup        map[string]bool   // message IDs whose metadata lookup answers 400
+	valueStatus      map[string]int
+	badValue         map[string]bool // message IDs whose $value answers 400
+	attachDir        string          // attachments directory; a fresh one when empty
+	throttle         bool            // answer the next $value with 429 once
+	denied           bool            // answer move and permanentDelete with 403
+	pageSize         int
+	stopAt           int    // fail the delta page at this skip offset, when non-zero
+	stopStatus       int    // HTTP status returned by stopAt
+	stopInDelta      bool   // stopAt applies to incremental pages instead of a walk
+	changeOnWalk     string // change this message's MIME when the next walk starts
+	changeAfterValue string
 
 	valueCalls    map[string]int
 	mimeCalls     atomic.Int32
@@ -185,6 +186,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 				"Content-Type: multipart mixed; boundary=b\r\n\r\n--b\r\n\r\nbody\r\n--b--\r\n"
 		}
 		_, _ = w.Write([]byte(body)) //nolint:gosec // local test server returns fixture MIME
+		if f.changeAfterValue == id {
+			f.changeAfterValue = ""
+			f.version[id]++
+			f.log = append(f.log, change{id, f.folder[id]})
+		}
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/me/messages/"):
 		f.write(w, r)
 	case strings.HasPrefix(p, "/me/messages/"):
@@ -1047,34 +1053,29 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 	f := newFakeGraph(t)
 	f.put("bad", "inbox")
 	f.badValue["bad"] = true
-	f.put("good-inbox", "inbox")
-	f.put("good-archive", "archive")
+	f.put("good", "archive")
 	for i := 1; i <= 5; i++ {
-		id := fmt.Sprintf("good-%d", i)
-		f.put(id, "archive")
 		if i == 4 {
 			f.expired["inbox"] = true
 		}
+		if i > 3 {
+			f.put("bad", "inbox")
+		}
 		sum, err := f.sync(t, st)
 		require.NoError(t, err)
-		assert.Equal(t, "Archive", state(t, st)[id])
-		assert.Equal(t, "Inbox", state(t, st)["good-inbox"])
-		assert.Equal(t, "Archive", state(t, st)["good-archive"])
-		run, err := st.GetLastSuccessfulSyncContext(t.Context(), sum.SourceID)
+		assert.Equal(t, "Archive", state(t, st)["good"])
+		total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
 		require.NoError(t, err)
-		items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-		require.NoError(t, err)
-		if i < 3 {
-			assert.Empty(t, items)
-			continue
-		}
+		assert.Equal(t, int64(1), total)
 		require.Len(t, items, 1)
 		assert.Equal(t, "bad", items[0].SourceMessageID)
 		assert.Contains(t, items[0].ErrorMessage, "2024-01-01T10:00:00Z")
 		assert.Contains(t, items[0].ErrorMessage, "Graph 400 ErrorInvalidMessage: Cannot download message")
-		require.Len(t, sum.SetAside, 1)
-		assert.Equal(t, 1, sum.Errors)
-		assert.Equal(t, int64(1), run.ErrorsCount)
+		if i <= 3 {
+			assert.Positive(t, sum.Errors)
+		} else {
+			assert.Zero(t, sum.Errors)
+		}
 	}
 	assert.Equal(t, 3, f.valueCalls["bad"])
 }
@@ -1095,11 +1096,21 @@ func TestImportRefusedMessageRecovery(t *testing.T) {
 			} else {
 				f.badValue["bad"] = true
 			}
-			for range 3 {
-				_, err := f.sync(t, st)
+			attempts := 3
+			if scenario == "changed" {
+				attempts = 1
+			}
+			for range attempts {
+				sum, err := f.sync(t, st)
 				require.NoError(t, err)
+				if scenario == "locked" {
+					total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+					require.NoError(t, err)
+					assert.Zero(t, total)
+				}
 			}
 			if scenario == "locked" {
+				assert.Equal(t, 3, f.valueCalls["bad"])
 				f.valueStatus["bad"] = 0
 			} else if scenario == "changed" {
 				f.badValue["bad"] = false
@@ -1112,36 +1123,48 @@ func TestImportRefusedMessageRecovery(t *testing.T) {
 			}
 			sum, err := f.sync(t, st)
 			require.NoError(t, err)
-			assert.Empty(t, sum.SetAside)
-			assert.Zero(t, sum.Errors)
+			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+			require.NoError(t, err)
+			assert.Zero(t, total)
 			if scenario == "changed" || scenario == "locked" {
 				assert.Equal(t, "Inbox", state(t, st)["bad"])
 			}
-			run, err := st.GetLastSuccessfulSyncContext(t.Context(), sum.SourceID)
-			require.NoError(t, err)
-			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-			require.NoError(t, err)
-			assert.Empty(t, items)
 		})
 	}
 }
 
-func TestImportRefusalRemovalSurvivesInterruptedSync(t *testing.T) {
+func TestImportRetryThenNewerDelta(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	f := newFakeGraph(t)
 	f.put("bad", "inbox")
 	f.badValue["bad"] = true
-	for range 3 {
-		_, err := f.sync(t, st)
-		require.NoError(t, err)
-	}
-	f.remove("bad")
-	f.gone["archive"] = true
 	_, err := f.sync(t, st)
-	require.Error(t, err)
-	f.gone["archive"] = false
+	require.NoError(t, err)
+	f.badValue["bad"] = false
+	f.changeAfterValue = "bad"
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
-	assert.Empty(t, sum.SetAside)
-	assert.Zero(t, sum.Errors)
+	assert.Equal(t, "body bad v1", snippets(t, st)["bad"])
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
+
+func TestImportRefusalLedgerFailureStopsPage(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the ledger write")
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_refusal BEFORE INSERT ON sync_run_items BEGIN SELECT RAISE(ABORT, 'ledger failed'); END`)
+	require.NoError(t, err)
+	_, err = f.sync(t, st)
+	require.ErrorContains(t, err, "ledger failed")
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_refusal`)
+	require.NoError(t, err)
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
 }
