@@ -512,7 +512,9 @@ func importPstWithBatchSize(
 					continue
 				}
 				for _, item := range heldAttachments[p.SourceMsgID] {
-					if item.ErrorKind == "pst_attachments_unreadable" && !slices.ContainsFunc(p.Notes, func(n note) bool { return n.kind == item.ErrorKind }) {
+					if item.ErrorKind == "pst_attachments_unreadable" && !slices.ContainsFunc(p.Notes, func(n note) bool {
+						return n.kind == item.ErrorKind && (n.key == item.SourceMessageID || n.key == p.SourceMsgID+"#attachments" || item.SourceMessageID == p.SourceMsgID+"#attachments")
+					}) {
 						_ = resolve(item.SourceMessageID)
 						continue
 					}
@@ -697,7 +699,14 @@ func importPstWithBatchSize(
 				}
 			}
 			if err != nil {
-				notes = append(notes, note{key: sourceMsgID + "#attachments", kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachments couldn't be read: %v", entry.Subject, fr.Entry.Path, err)})
+				var iteratorErr *pstreader.AttachmentIteratorError
+				if errors.As(err, &iteratorErr) {
+					for i := iteratorErr.First; i <= iteratorErr.Last; i++ {
+						notes = append(notes, note{key: fmt.Sprintf("%s#attachments-%d", sourceMsgID, i), kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %d couldn't be read: %v", entry.Subject, fr.Entry.Path, i, err)})
+					}
+				} else {
+					notes = append(notes, note{key: sourceMsgID + "#attachments", kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachments couldn't be read: %v", entry.Subject, fr.Entry.Path, err)})
+				}
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
 			}
 
@@ -741,7 +750,7 @@ func importPstWithBatchSize(
 				RawHash:      rawHash,
 				Notes:        notes,
 				Attachments:  attachments,
-				Description:  fmt.Sprintf("Message %q in %s (%s)", entry.Subject, fr.Entry.Path, humanize.IBytes(uint64(len(raw)))),
+				Description:  fmt.Sprintf("Message %q in %s (%s, %s)", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw)))),
 				SourceMsgID:  sourceMsgID,
 				FallbackDate: fallbackDate,
 				LabelID:      labelID,
@@ -838,10 +847,23 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 // listPstUnresolved lists unresolved items, first moving folder warnings that
 // this unchanged PST recorded at another path to its current path.
 func listPstUnresolved(ctx context.Context, st *store.Store, sourceID, syncID int64, archiveID, folderArchiveID string) ([]store.SyncRunItem, error) {
-	items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
-	if err != nil {
-		return nil, err
+	var items []store.SyncRunItem
+	var before int64
+	for {
+		_, page, err := st.ListUnresolvedSyncItems(ctx, sourceID, before, 100)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) > 100 {
+			page = page[:100]
+		}
+		items = append(items, page...)
+		if len(page) < 100 {
+			break
+		}
+		before = page[len(page)-1].ID
 	}
+	slices.Reverse(items)
 	prefixes := map[string]string{"pst_subfolders_unreadable": "pst-folder-", "pst_messages_unreadable": "pst-folder-messages-"}
 	for i, item := range items {
 		prefix := prefixes[item.ErrorKind]

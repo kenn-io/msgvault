@@ -669,6 +669,10 @@ func TestImportPst_ReportsIngestFailures(t *testing.T) {
 		assert.Equal(t, "pst_ingest_failed", item.ErrorKind)
 		assert.Contains(t, item.ErrorMessage, "test ingestion failure")
 	}
+	assert.Len(t, testutil.MakeSet(summary.FailedItems...), 17)
+	incremental, err := st.StartSync(summary.SourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(incremental, ""))
 	retry, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "failure@example.test"})
 	require.NoError(t, err)
 	require.True(t, retry.WasResumed)
@@ -1036,8 +1040,9 @@ func TestImportPst_AttachmentTableRecoveryLedgerFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "pst_attachments_unreadable", items[0].ErrorKind)
+	assert.Contains(t, items[0].ErrorMessage, "attachment 2")
 	key := items[0].SourceMessageID
-	messageID := strings.TrimSuffix(key, "#attachments")
+	messageID := strings.TrimSuffix(key, "#attachments-2")
 	assert.Equal(t, completeSourceID, messageID)
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`), first.SourceID, messageID).Scan(&id))
