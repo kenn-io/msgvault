@@ -137,6 +137,7 @@
 
   .panel :global(.item-errors ul) {
     display: grid;
+    list-style: disc;
     gap: var(--space-1);
     margin: var(--space-2) 0 0;
     padding-left: var(--space-4);
