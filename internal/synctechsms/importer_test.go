@@ -109,7 +109,7 @@ func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
 	require.NoError(t, err)
 	summary, err = imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
-	assert.Equal(t, 2, summary.SMSImported)
+	assert.Zero(t, summary.SMSImported)
 	_, total, err := f.Store.SearchMessages("hello", 0, 10)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
@@ -168,7 +168,7 @@ func TestImporterReturnsMMSMessageIDWhenAttachmentImportFails(t *testing.T) {
 	imp.opts.MaxAttachmentBytes = 0
 	summary, err = imp.ImportPath(t.Context(), dir)
 	require.NoError(err)
-	assert.Equal(1, summary.MMSImported)
+	assert.Zero(summary.MMSImported)
 	assert.Equal(1, summary.AttachmentsImported)
 }
 
@@ -288,7 +288,7 @@ func TestImporterRetriesEnablingAttachments(t *testing.T) {
 	imp.opts.MaxAttachmentBytes = 0
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
-	assert.Equal(t, 1, summary.MMSImported)
+	assert.Zero(t, summary.MMSImported)
 	assert.Equal(t, 1, summary.AttachmentsImported)
 	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
 }
@@ -327,7 +327,7 @@ func TestImporterRepairsIncompleteOldRawFormat(t *testing.T) {
 	require.NoError(t, err)
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
-	assert.Equal(t, 1, summary.SMSImported)
+	assert.Zero(t, summary.SMSImported)
 	assert.Len(t, summary.MessageIDs, 1)
 	var recipients int
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&recipients))
@@ -369,7 +369,7 @@ func TestImporterRepairsOldMMSMissingAttachment(t *testing.T) {
 	require.NoError(t, err)
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
-	assert.Equal(t, 1, summary.MMSImported)
+	assert.Zero(t, summary.MMSImported)
 	assert.Equal(t, 1, summary.AttachmentsImported)
 	assertAttachmentAtCanonicalPath(t, f.Store, filepath.Join(dir, "attachments"))
 }
