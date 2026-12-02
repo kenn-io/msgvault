@@ -391,3 +391,14 @@ func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {
 		assert.Empty(t, parsed.Header.Get("Bcc"))
 	}
 }
+
+func TestBuildRFC5322_OutlookHeadersAndUnicodeAttachment(t *testing.T) {
+	msg := &MessageEntry{TransportHeaders: "Microsoft Mail Internet Headers Version 2.0\r\nSubject: Example\r\n", BodyText: "Body"}
+	attachments := []AttachmentEntry{{Filename: "Screenshot 10.00\u202fAM.png", Content: []byte("image")}}
+	raw, err := BuildRFC5322(msg, attachments)
+	require.NoError(t, err)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.Attachments, 1)
+	assert.Equal(t, attachments[0].Filename, parsed.Attachments[0].Filename)
+}
