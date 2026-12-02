@@ -80,6 +80,7 @@ Examples:
 			defer stop()
 
 			var syncErrors []string
+			refusedChannels := map[int][]string{} // keyed by index in syncErrors
 			for _, src := range sources {
 				if ctx.Err() != nil {
 					break
@@ -111,6 +112,9 @@ Examples:
 				// One broken workspace must not block the others; collect and
 				// keep syncing (multi-account convention).
 				if serr != nil {
+					if sum != nil {
+						refusedChannels[len(syncErrors)] = sum.RefusedChannels
+					}
 					syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", teamID, serr))
 					continue
 				}
@@ -124,8 +128,11 @@ Examples:
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nInterrupted — re-run sync-slack to resume.")
 			} else if len(syncErrors) > 0 {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nErrors:")
-				for _, e := range syncErrors {
+				for i, e := range syncErrors {
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
+					for _, detail := range refusedChannels[i] {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    %s\n", detail)
+					}
 				}
 			}
 			return slackSyncExit(ctx.Err(), syncErrors, cacheErr)

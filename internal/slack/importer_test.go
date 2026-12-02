@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -636,30 +637,46 @@ func TestBackfillThreadFetchFailureParksDrainDebt(t *testing.T) {
 
 func TestImportHistoryFailureLeavesConversationResumable(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	f := testWorkspace(t)
-	imp, opts := testImporter(t, f)
-	st := imp.store
-
-	f.failHistory["C01"] = true
-	_, err := imp.Import(t.Context(), opts)
-	require.Error(err)
-
-	// The healthy conversations still synced.
-	var n int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "D01:"+ts(20)).Scan(&n))
-	assert.Equal(1, n)
-
-	f.mu.Lock()
-	delete(f.failHistory, "C01")
-	f.mu.Unlock()
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(err)
-	var total int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='slack'`).Scan(&total))
-	assert.Equal(totalWorkspaceMessages, total)
+	for _, refusal := range []bool{false, true} {
+		name := "internal_error"
+		if refusal {
+			name = "not_in_channel"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			f := testWorkspace(t)
+			imp, opts := testImporter(t, f)
+			st := imp.store
+			if refusal {
+				f.notInChannel["C01"] = true
+			} else {
+				f.failHistory["C01"] = true
+			}
+			sum, err := imp.Import(t.Context(), opts)
+			require.Error(err)
+			if refusal {
+				message := "#general: Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
+				assert.Equal([]string{message}, sum.RefusedChannels)
+				var count int
+				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE status = 'error' AND error_message = ?`), message).Scan(&count))
+				assert.Equal(1, count)
+			}
+			var n int
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "D01:"+ts(20)).Scan(&n))
+			assert.Equal(1, n)
+			f.mu.Lock()
+			delete(f.notInChannel, "C01")
+			delete(f.failHistory, "C01")
+			f.mu.Unlock()
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			var total int
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='slack'`).Scan(&total))
+			assert.Equal(totalWorkspaceMessages, total)
+		})
+	}
 }
 
 func TestImportInterruptResumesWithoutDuplicates(t *testing.T) {
@@ -2002,6 +2019,34 @@ func TestMaintenanceRepairsReplyEdits(t *testing.T) {
 	_, err = imp.Import(t.Context(), maint)
 	require.NoError(err)
 	assert.Equal("ancient reply (stealth edit)", readBody(), "--maintenance must repair reply edits, not only top-level messages")
+}
+
+func TestMaintenanceNotInChannelReplies(t *testing.T) {
+	t.Parallel()
+	f, _ := oldThreadWorkspace(t)
+	f.convs = nil
+	for i := range 2 {
+		c := &fakeConv{ID: fmt.Sprintf("C%02d", i), Name: fmt.Sprintf("channel%d", i), Kind: "public", Members: []string{"UME"}}
+		for j := range 12 {
+			root := ts(j + 1)
+			c.Msgs = append(c.Msgs, fakeMsg{TS: root, User: "UME", Text: "root", Replies: []fakeMsg{{TS: ts(j + 100), ThreadTS: root, User: "UME", Text: "reply"}}})
+		}
+		f.convs = append(f.convs, c)
+	}
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	f.mu.Lock()
+	f.onReplies = func(channel, _ string) { f.notInChannel[channel] = true }
+	f.mu.Unlock()
+	opts.Maintenance = true
+	sum, err := imp.Import(t.Context(), opts)
+	require.Error(t, err)
+	assert.Equal(t, 26, sum.FetchErrors)
+	require.Len(t, sum.RefusedChannels, 2)
+	var count int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs) AND status = 'error' AND phase = 'fetch'`).Scan(&count))
+	assert.Equal(t, 2, count)
 }
 
 func TestMaintenanceNoThreadsRepairsOnlyTopLevelMessages(t *testing.T) {

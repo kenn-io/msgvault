@@ -3,6 +3,13 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -328,6 +335,75 @@ func TestSyncSlackCommandUsesDaemonRunner(t *testing.T) {
 	require.NoError(t, cmd.Execute(), "sync-slack")
 	assert.Equal(1, int(requests.Load()), "runner endpoint calls")
 	assert.Contains(stdout.String(), "Syncing Slack workspace T0123456789")
+}
+
+func TestSyncSlackListsRefusedChannelsOnce(t *testing.T) {
+	require := require.New(t)
+	resetSyncSlackRoutingGlobals(t)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	// Only Slack's responses are simulated. The command has no base URL option,
+	// so keep this test nonparallel and restore the transport after it runs.
+	savedTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = savedTransport })
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		// Each workspace's token names the team, so both can share channel IDs.
+		team := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer xoxp-")
+		var body string
+		switch method := path.Base(req.URL.Path); method {
+		case "auth.test":
+			body = fmt.Sprintf(`{"ok":true,"team_id":%q,"user_id":"U01"}`, team)
+		case "users.list":
+			body = `{"ok":true,"members":[{"id":"U01","name":"demo"}]}`
+		case "conversations.list", "users.conversations":
+			channels := make([]string, 2)
+			for i := range channels {
+				channels[i] = fmt.Sprintf(`{"id":"C%02d","name":"channel%d-%s","is_channel":true,"is_member":true}`, i+1, i+1, team)
+			}
+			body = fmt.Sprintf(`{"ok":true,"channels":[%s]}`, strings.Join(channels, ","))
+		case "conversations.members":
+			body = `{"ok":true,"members":["U01"]}`
+		case "conversations.history":
+			body = `{"ok":false,"error":"not_in_channel"}`
+		default:
+			return nil, fmt.Errorf("unexpected Slack method %s", method)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Oauth-Scopes": {"channels:read,channels:history,users:read"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(err)
+	require.NoError(st.InitSchema())
+	for _, team := range []string{"T01", "T02"} {
+		_, err = st.GetOrCreateSource(sourceTypeSlack, team+":U01")
+		require.NoError(err)
+		require.NoError(slack.SaveToken(cfg.TokensDir(), team, "example", "U01", "xoxp-"+team))
+	}
+	require.NoError(st.Close())
+
+	var stdout bytes.Buffer
+	cmd := newSyncSlackCmd()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetOut(&stdout)
+	cmd.SetErr(io.Discard)
+	cmd.SilenceUsage = true // as the root command does
+	cmd.SetArgs([]string{"--no-threads", "--no-media"})
+	err = cmd.Execute()
+
+	require.EqualError(err, "2 workspace(s) failed to sync: T01: partial Slack sync: 2 fetch error(s); T02: partial Slack sync: 2 fetch error(s)")
+	_, errorsText, found := strings.Cut(stdout.String(), "\nErrors:\n")
+	require.True(found, stdout.String())
+	assert.True(t, strings.HasPrefix(errorsText, "  T01: partial Slack sync: 2 fetch error(s)\n"))
+	first, second, found := strings.Cut(errorsText, "  T02: partial Slack sync: 2 fetch error(s)\n")
+	require.True(found, errorsText)
+	for _, workspace := range []struct{ team, output string }{{"T01", first}, {"T02", second}} {
+		for _, channel := range []string{"channel1-", "channel2-"} {
+			assert.Equal(t, 1, strings.Count(workspace.output, "#"+channel+workspace.team+":"))
+		}
+		assert.Equal(t, 2, strings.Count(workspace.output, "    #"))
+	}
 }
 
 func TestAddSlackCommandForwardsTokenEnv(t *testing.T) {
