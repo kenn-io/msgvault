@@ -15,17 +15,31 @@ func TestRecentFetchRefusals(t *testing.T) {
 	require.NoError(t, err)
 	run, err := st.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
-	item := store.SyncRunItem{SyncRunID: run, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_refused"}
-	require.NoError(t, st.RecordSyncRunItem(item))
-	for _, reset := range []store.SyncRunItem{{Phase: "fetch", Status: "resolved", ErrorKind: "acquired"}, {Phase: "ingest", Status: "error", ErrorKind: "ingest_error"}, {Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}} {
-		reset.SyncRunID, reset.SourceMessageID = run, "message"
-		require.NoError(t, st.RecordSyncRunItem(reset))
-		require.NoError(t, st.RecordSyncRunItem(item))
-		item.ErrorKind = "set_aside"
-		require.NoError(t, st.RecordSyncRunItem(item))
-		count, err := st.RecentFetchRefusals(t.Context(), run, "message", "", 5)
-		require.NoError(t, err)
-		assert.Equal(t, 2, count)
-		item.ErrorKind = "fetch_refused"
+	const refusal = "request failed (400): invalid message"
+	refused := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: refusal}
+	setAside := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "set_aside", ErrorMessage: "set aside after 5 refusals: " + refusal}
+	changed := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: "forbidden (403): forbidden"}
+	transient := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "network failure"}
+	for _, tc := range []struct {
+		name  string
+		items []store.SyncRunItem
+		limit int
+		want  int
+	}{
+		{"set aside", []store.SyncRunItem{refused, refused, setAside}, 4, 3},
+		{"resolved", []store.SyncRunItem{refused, {Phase: "fetch", Status: "resolved", ErrorKind: "acquired", ErrorMessage: "acquired"}, refused, setAside}, 4, 2},
+		{"ingest failure", []store.SyncRunItem{refused, {Phase: "ingest", Status: "error", ErrorKind: "ingest_error", ErrorMessage: "ingest failed"}, refused, setAside}, 4, 2},
+		{"changing refusals", []store.SyncRunItem{refused, changed, refused, changed, refused, changed}, 4, 0},
+		{"transient failure", []store.SyncRunItem{refused, refused, refused, refused, transient, refused, refused, refused, refused}, 9, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, item := range tc.items {
+				item.SyncRunID, item.SourceMessageID = run, tc.name
+				require.NoError(t, st.RecordSyncRunItem(item))
+			}
+			count, err := st.RecentFetchRefusals(t.Context(), run, tc.name, refusal, tc.limit)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, count)
+		})
 	}
 }

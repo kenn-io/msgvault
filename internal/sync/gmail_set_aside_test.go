@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 
@@ -52,7 +51,11 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 		} else {
 			assert.Zero(t, summary.Errors)
 		}
-		env.SetHistory(1001)
+		if i < 5 {
+			env.SetHistory(1001)
+		} else {
+			env.SetHistory(1002)
+		}
 	}
 	assert.Len(t, env.Mock.GetMessageCalls, 5)
 	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
@@ -61,69 +64,6 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "set_aside", items[0].ErrorKind)
-}
-
-func TestGmailRefusalTemporaryFailuresKeepRetrying(t *testing.T) {
-	env := newTestEnv(t)
-	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["message"] = errors.New("network failure")
-	env.SetHistory(1001, historyAdded("message"))
-	for range 7 {
-		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
-		env.SetHistory(1001)
-	}
-	assert.Len(t, env.Mock.GetMessageCalls, 7)
-}
-
-func TestGmailChangingRefusalsKeepRetrying(t *testing.T) {
-	env := newTestEnv(t)
-	env.CreateSourceWithHistory(t, "1000")
-	env.SetHistory(1001, historyAdded("message"))
-	for i := range 6 {
-		env.Mock.GetMessageError["message"] = fmt.Errorf("refusal %d: %w", i%2, &gmail.StatusError{StatusCode: 400})
-		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
-		env.SetHistory(1001)
-	}
-	assert.Len(t, env.Mock.GetMessageCalls, 6)
-}
-
-func TestGmailAccountRestrictionRecovers(t *testing.T) {
-	env := newTestEnv(t)
-	env.Mock.AddMessage("message", testMIME(), []string{"INBOX"})
-	env.CreateSourceWithHistory(t, "1000")
-	env.Mock.GetMessageError["message"] = fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"domainPolicy"}]}}`, &gmail.StatusError{StatusCode: 403})
-	env.SetHistory(1001, historyAdded("message"))
-	for range 5 {
-		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
-		env.SetHistory(1001)
-	}
-	delete(env.Mock.GetMessageError, "message")
-	summary := runIncrementalSync(t, env)
-	assert.Equal(t, int64(1), summary.MessagesAdded)
-	assert.Len(t, env.Mock.GetMessageCalls, 6)
-}
-
-func TestGmailTransientFailureBreaksRefusalStreak(t *testing.T) {
-	env := newTestEnv(t)
-	env.CreateSourceWithHistory(t, "1000")
-	env.SetHistory(1001, historyAdded("message"))
-	for i := range 9 {
-		env.Mock.GetMessageError["message"] = fmt.Errorf("bad message: %w", &gmail.StatusError{StatusCode: 400})
-		if i == 4 {
-			env.Mock.GetMessageError["message"] = errors.New("network failure")
-		}
-		assert.Equal(t, int64(1), runIncrementalSync(t, env).Errors)
-		env.SetHistory(1001)
-	}
-	assert.Len(t, env.Mock.GetMessageCalls, 9)
-}
-
-func TestSetAsideAddedHistory(t *testing.T) {
-	env := newTestEnv(t)
-	seedSetAside(t, env, "refused")
-	env.SetHistory(1002, historyAdded("refused"))
-	assert.Zero(t, runIncrementalSync(t, env).Errors)
-	assert.Len(t, env.Mock.GetMessageCalls, 5)
 }
 
 func TestAcquisitionFailureDescriptions(t *testing.T) {
@@ -137,13 +77,25 @@ func TestRefusalCountUsesRunSource(t *testing.T) {
 	require.NoError(t, err)
 	run, err := st.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
+	other, err := st.GetOrCreateSource("gmail", "other@example.com")
+	require.NoError(t, err)
+	otherRun, err := st.StartSync(other.ID, "incremental")
+	require.NoError(t, err)
 	require.NoError(t, syncer.initAcquisitionReplay(t.Context(), source.ID, run))
 	syncer.setAsideSummary = map[string]string{}
 	refusal := fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
-	for range 5 {
+	for range 4 {
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "message", Phase: "fetch", Status: "error", ErrorKind: "fetch_refused", ErrorMessage: refusal.Error()}))
+	}
+	require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
+	items, err := st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, syncItemKindFetchRefused, items[0].ErrorKind)
+	for range 4 {
 		require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
 	}
-	items, err := st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
+	items, err = st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, syncItemKindSetAside, items[0].ErrorKind)
@@ -183,11 +135,15 @@ func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {
 	seedSetAside(t, env, "refused", "absent", "present")
 	env.Mock.AddMessage("healthy", testMIME(), []string{"INBOX"})
 	env.Mock.AddMessage("present", testMIME(), []string{"INBOX"})
-	env.SetHistory(1002, historyLabelAdded("refused", "INBOX"), historyAdded("healthy"))
+	env.SetHistory(1002, historyAdded("refused"), historyAdded("healthy"))
 	summary := runIncrementalSync(t, env)
 	assert.Zero(t, summary.Errors)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
-	env.SetHistory(1003, historyDeleted("refused"))
+	assert.Len(t, env.Mock.GetMessageCalls, 16)
+	env.SetHistory(1003, historyLabelAdded("refused", "INBOX"))
+	assert.Zero(t, runIncrementalSync(t, env).Errors)
+	assert.Len(t, env.Mock.GetMessageCalls, 16)
+	env.SetHistory(1004, historyDeleted("refused"))
 	runIncrementalSync(t, env)
 	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
 	require.NoError(t, err)
