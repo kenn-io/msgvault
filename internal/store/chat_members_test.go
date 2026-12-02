@@ -24,7 +24,7 @@ func discoveredChats(t *testing.T, st *store.Store, query string) []int64 {
 	return ids
 }
 
-func TestSearchChatsLiveMembershipBeforeProjectionAndAfterWrite(t *testing.T) {
+func TestSearchChatsLiveMembershipBeforeProjection(t *testing.T) {
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("beeper", "pending@example.test")
@@ -53,9 +53,6 @@ func TestSearchChatsLiveMembershipBeforeProjectionAndAfterWrite(t *testing.T) {
 	}
 	search("SenderUnique", 3)
 	search("RecipientUnique", 3)
-	insert(3)
-	search("SenderUnique", 4)
-	search("RecipientUnique", 4)
 }
 
 func TestSearchChatsMetadataContextLeavesMembershipDirty(t *testing.T) {

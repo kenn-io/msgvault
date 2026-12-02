@@ -155,7 +155,7 @@ func metadataTrigramVersionOne(t *testing.T, st *Store) {
 	require.NoError(t, err)
 }
 
-func TestPreparedSchema(t *testing.T) {
+func TestPrepareSchemaKeepsVersionUntilFinishSucceeds(t *testing.T) {
 	requirements := require.New(t)
 	st := metadataTrigramStore(t)
 	requirements.NoError(st.InitSchema())

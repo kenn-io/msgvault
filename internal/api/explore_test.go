@@ -139,7 +139,7 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
-func TestLiveExploreNoticeAfterUpgradeFailure(t *testing.T) {
+func TestLiveExploreUpgradeNotice(t *testing.T) {
 	srv, _, _ := liveExploreTestServer(t)
 	pending, failed := true, false
 	srv.archiveUpgradePendingFunc = func() bool { return pending }
