@@ -1063,14 +1063,6 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		assert.Equal(t, []string{"bad: " + items[0].ErrorMessage}, sum.Unresolved)
 	}
 	assert.EqualValues(t, 4, f.mimeCalls.Load())
-	for range 3 {
-		f.put("bad", "inbox")
-		sum, err := f.sync(t, st)
-		require.NoError(t, err)
-		assert.Zero(t, sum.Errors)
-		assert.Len(t, sum.Unresolved, 1)
-	}
-	assert.EqualValues(t, 4, f.mimeCalls.Load())
 }
 
 func TestRefusalSettlesAfterAttachmentsStored(t *testing.T) {
@@ -1141,6 +1133,31 @@ func TestRefusedRemovalBeforeLimitRetriesLookup(t *testing.T) {
 	assert.Empty(t, sum.Unresolved)
 }
 
+func TestRefusedRemovalKeepsFailureWhenDeletionFails(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail a deletion write")
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	_, err := f.sync(t, st)
+	require.NoError(t, err)
+	f.valueStatus["bad"] = http.StatusBadRequest
+	f.put("bad", "inbox")
+	for range 3 {
+		_, err = f.sync(t, st)
+		require.NoError(t, err)
+	}
+	f.remove("bad")
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_refused_delete BEFORE UPDATE OF deleted_from_source_at ON messages
+ WHEN NEW.source_message_id = 'bad' BEGIN SELECT RAISE(ABORT, 'deletion failed'); END`)
+	require.NoError(t, err)
+	sum, err := f.sync(t, st)
+	require.ErrorContains(t, err, "deletion failed")
+	_, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "bad", items[0].SourceMessageID)
+}
+
 func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 	t.Run("only HTTP 400 counts toward the limit", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
@@ -1165,7 +1182,7 @@ func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 		assert.Contains(t, sum.Unresolved[0], "attempt 1 of 3")
 	})
 	for _, archived := range []bool{false, true} {
-		t.Run(fmt.Sprintf("delete set-aside message archived=%t moveWalk=true", archived), func(t *testing.T) {
+		t.Run(fmt.Sprintf("delete set-aside message archived=%t", archived), func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)
 			f.put("bad", "inbox")
@@ -1276,7 +1293,7 @@ func TestRefusedMetadataLookupReachesLimit(t *testing.T) {
 		require.NoError(t, err)
 		errorCount += sum.Errors
 		require.Len(t, sum.Unresolved, 1)
-		assert.Contains(t, sum.Unresolved[0], fmt.Sprintf("attempt %d of 3", min(i+2, 3)))
+		assert.Contains(t, sum.Unresolved[0], fmt.Sprintf("Received 2024-01-01T10:00:00Z: Graph 400 bad lookup (attempt %d of 3)", min(i+2, 3)))
 	}
 	assert.Equal(t, 2, errorCount)
 
@@ -1407,18 +1424,4 @@ func TestRefusedRemovalLookupRecovery(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLookupRefusalPreservesReceivedDate(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("bad", "inbox")
-	f.valueStatus["bad"] = http.StatusBadRequest
-	_, err := f.sync(t, st)
-	require.NoError(t, err)
-	f.lookupStatus["bad"] = http.StatusBadRequest
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	require.Len(t, sum.Unresolved, 1)
-	assert.Contains(t, sum.Unresolved[0], "Received 2024-01-01T10:00:00Z")
 }

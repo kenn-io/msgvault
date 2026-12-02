@@ -566,31 +566,24 @@ func (s *syncer) reconcileWalk(ctx context.Context, folderID string, folderLabel
 // find, or finds in Recoverable Items, is marked deleted.
 func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]int64) error {
 	var gone []string
+	var toSettle []string
 	for id, msgID := range msgs {
 		info, err := s.c.LookupMessage(ctx, id)
 		parent := info.ParentFolderID
 		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
-			if err := s.settle(ctx, id, "message_gone"); err != nil {
-				return err
-			}
+			toSettle = append(toSettle, id)
 			if msgID != 0 {
 				gone = append(gone, id)
 			}
 			continue
 		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			var status *msgraph.StatusError
 			if errors.As(err, &status) && status.StatusCode == http.StatusBadRequest {
 				if _, ok := s.cursors[retryPrefix+id]; !ok {
 					s.cursors[retryPrefix+id] = folderID
 				}
-				if s.refusalCount(id) >= refusalLimit {
-					continue
-				}
-				if _, counted := s.refusedThisRun[id]; !counted {
+				if _, counted := s.refusedThisRun[id]; !counted && s.refusalCount(id) < refusalLimit {
 					if err := s.recordRefusal(ctx, DeltaMessage{ID: id}, status); err != nil {
 						return err
 					}
@@ -618,6 +611,11 @@ func (s *syncer) relocate(ctx context.Context, folderID string, msgs map[string]
 			return err
 		}
 		s.sum.Deleted += len(gone)
+	}
+	for _, id := range toSettle {
+		if err := s.settle(ctx, id, "message_gone"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -668,9 +666,7 @@ func (s *syncer) recordRefusal(ctx context.Context, msg DeltaMessage, status *ms
 	}
 	s.cursors[refusedPrefix+msg.ID] = strconv.Itoa(n)
 	s.unresolved[msg.ID] = message
-	if _, counted := s.refusedThisRun[msg.ID]; !counted {
-		s.refusedThisRun[msg.ID] = false
-	}
+	s.refusedThisRun[msg.ID] = false
 	return nil
 }
 
