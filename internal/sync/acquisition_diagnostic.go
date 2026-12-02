@@ -11,6 +11,7 @@ import (
 // Acquisition diagnostic states.
 const (
 	AcquisitionActive        = "active"
+	AcquisitionSetAside      = "set_aside"
 	AcquisitionResolved      = "resolved"
 	AcquisitionHistorical    = "historical"
 	AcquisitionIndeterminate = "indeterminate"
@@ -75,6 +76,7 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		retries[item.SourceMessageID] = item
 	}
 	resolvedLater := make(map[string]bool)
+	seenLater := make(map[string]bool)
 	representatives := make(map[[2]string]bool)
 	items := make([]AcquisitionDiagnosticItem, 0)
 	// Outcomes arrive newest first, so resolutions are always later.
@@ -87,6 +89,8 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		// this source-wide walk already has the later resolution in hand.
 		case outcome.ErrorMessage == store.SyncRunItemFilesPendingMessage && materializationFromKind(outcome.ErrorKind) != 0 && resolved:
 		case outcome.Status != store.SyncRunItemStatusError && outcome.Status != store.SyncRunItemStatusSkipped:
+		case outcome.ErrorKind == syncItemKindSetAside && !seenLater[outcome.SourceMessageID]:
+			state = AcquisitionSetAside
 		case outcome.Status == store.SyncRunItemStatusSkipped && op != acquisitionUnknown && !resolved:
 			state = AcquisitionHistorical
 		case op != acquisitionUnknown && resolved:
@@ -100,6 +104,7 @@ func DiagnoseAcquisitionContext(ctx context.Context, st *store.Store, sourceID i
 		if outcome.Status == store.SyncRunItemStatusResolved {
 			resolvedLater[outcome.SourceMessageID] = true
 		}
+		seenLater[outcome.SourceMessageID] = true
 		key := [2]string{outcome.SourceMessageID, state}
 		if state == "" || representatives[key] {
 			continue

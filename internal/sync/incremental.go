@@ -95,6 +95,7 @@ func (s *Syncer) incrementalWithRecovery(
 	}
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, syncID)
+	scoped.recoveryPredecessor = predecessorID
 	s = &scoped
 	summary.SyncRunID = syncID
 

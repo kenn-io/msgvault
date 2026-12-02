@@ -93,6 +93,10 @@ func TestRefusalCountUsesRunSource(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, syncItemKindFetchRefused, items[0].ErrorKind)
 	for range 4 {
+		require.NoError(t, st.CompleteSync(run, ""))
+		run, err = st.StartSync(source.ID, "incremental")
+		require.NoError(t, err)
+		require.NoError(t, syncer.initAcquisitionReplay(t.Context(), source.ID, run))
 		require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
 	}
 	items, err = st.ListSyncRunItems(run, store.SyncRunItemStatusError, 1)
@@ -128,6 +132,56 @@ func TestSetAsideFullSyncRetry(t *testing.T) {
 			assert.Len(t, env.Mock.GetMessageCalls, 6)
 		})
 	}
+}
+
+func TestSetAsideSurvivesAutomaticRecovery(t *testing.T) {
+	env := newTestEnv(t)
+	env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
+	seedSetAside(t, env, "refused")
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	summary, err := env.Syncer.RecoverExpiredHistory(t.Context(), source)
+	require.NoError(t, err)
+	assert.Zero(t, summary.Errors)
+	assert.Len(t, env.Mock.GetMessageCalls, 5)
+	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "set_aside", items[0].ErrorKind)
+}
+
+func TestRepeatedRefusalsInOneSyncCountOnce(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.SetHistory(1001, historyLabelAdded("refused", "STARRED"), historyLabelAdded("refused", "IMPORTANT"), historyLabelAdded("refused", "INBOX"), historyLabelAdded("refused", "SENT"), historyLabelAdded("refused", "UNREAD"))
+	runIncrementalSync(t, env)
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "fetch_refused", items[0].ErrorKind)
+}
+
+func TestRecoveryCountsAsOneSync(t *testing.T) {
+	env := newTestEnv(t)
+	env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["refused"] = fmt.Errorf("forbidden (403): %s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
+	env.SetHistory(1001, historyAdded("refused"))
+	for range 3 {
+		runIncrementalSync(t, env)
+		env.SetHistory(1001)
+	}
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	_, err = env.Syncer.RecoverExpiredHistory(t.Context(), source)
+	require.NoError(t, err)
+	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "fetch_refused", items[0].ErrorKind)
 }
 
 func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {

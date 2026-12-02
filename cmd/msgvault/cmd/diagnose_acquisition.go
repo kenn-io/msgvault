@@ -11,6 +11,7 @@ import (
 
 var acquisitionStateLabels = map[string]string{
 	msgsync.AcquisitionActive:        "still failing",
+	msgsync.AcquisitionSetAside:      "set aside",
 	msgsync.AcquisitionResolved:      "fixed",
 	msgsync.AcquisitionHistorical:    "retired",
 	msgsync.AcquisitionIndeterminate: "unknown",
@@ -41,7 +42,7 @@ func newDiagnoseAcquisitionCmd() *cobra.Command {
 			}
 			if !all {
 				items = slices.DeleteFunc(items, func(item msgsync.AcquisitionDiagnosticItem) bool {
-					return item.State != msgsync.AcquisitionActive
+					return item.State != msgsync.AcquisitionActive && item.State != msgsync.AcquisitionSetAside
 				})
 			}
 			if jsonOut {
