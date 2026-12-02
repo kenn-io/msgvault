@@ -138,47 +138,6 @@ func TestMicrosoftCardDAVAuthorizationStopsOnShutdown(t *testing.T) {
 	}, time.Second, time.Millisecond)
 }
 
-func TestMicrosoftCardDAVAuthorizationsCompleteIndependently(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Microsoft.ClientID = "synthetic-client"
-	finish := make(chan struct{})
-	controller := &CardDAVController{cfg: cfg}
-	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
-		select {
-		case <-finish:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	request := func(method, path, body string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(t.Context(), method, "https://archive.example"+path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		srv.Router().ServeHTTP(rec, req)
-		return rec
-	}
-	var states []string
-	for _, email := range []string{"first@example.com", "second@example.com"} {
-		rec := request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"`+email+`"}`)
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		var response CardDAVMicrosoftAuthorizeResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-		states = append(states, response.State)
-	}
-	close(finish)
-	for _, state := range states {
-		path := "/api/v1/carddav/microsoft/authorize/" + state
-		require.Eventually(t, func() bool {
-			rec := request(http.MethodGet, path, "")
-			return rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"status":"authorized"`)
-		}, time.Second, time.Millisecond)
-		assert.Equal(t, http.StatusOK, request(http.MethodDelete, path, "").Code)
-	}
-}
-
 func TestMicrosoftCardDAVAuthorizationCapacity(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Microsoft.ClientID = "synthetic-client"

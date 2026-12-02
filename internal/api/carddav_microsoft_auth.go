@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/mail"
@@ -55,12 +54,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, "oauth_not_configured", "[microsoft] client_id is not configured")
 		return
 	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
-		return
-	}
-	state := hex.EncodeToString(id[:])
+	state := rand.Text()
 	ctx, cancel := context.WithTimeout(s.importContext, 15*time.Minute)
 	pending := &cardDAVMicrosoftAuthorization{expires: time.Now().Add(15 * time.Minute), cancel: cancel, status: CardDAVMicrosoftAuthorizationStatus{Status: "pending"}}
 	c.microsoftAuthMu.Lock()
@@ -69,7 +63,6 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	}
 	for key, old := range c.microsoftAuthorizations {
 		if time.Now().After(old.expires) {
-			old.cancel()
 			delete(c.microsoftAuthorizations, key)
 		}
 	}
@@ -147,10 +140,6 @@ func (s *Server) handleMicrosoftCardDAVAuthorization(w http.ResponseWriter, r *h
 	state := r.PathValue("state")
 	pending := c.microsoftAuthorizations[state]
 	if pending == nil || time.Now().After(pending.expires) {
-		if pending != nil {
-			pending.cancel()
-			delete(c.microsoftAuthorizations, state)
-		}
 		writeError(w, http.StatusNotFound, "oauth_expired", "Microsoft sign-in expired or was cancelled")
 		return
 	}

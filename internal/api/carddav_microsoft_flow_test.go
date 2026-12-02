@@ -168,7 +168,6 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(cfg.TokensDir(), "mscontacts_cancel@example.com.json"))
 
 	mode.Store(3)
-	started := time.Now()
 	var states []string
 	for _, email := range []string{"person@example.com", "second@example.com"} {
 		rec = request(http.MethodPost, path, `{"email":"`+email+`"}`)
@@ -183,6 +182,5 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		}, 15*time.Second, 250*time.Millisecond)
 		assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+state, "").Code)
 	}
-	t.Logf("two account sign-ins completed in %s", time.Since(started))
 	assert.FileExists(t, filepath.Join(cfg.TokensDir(), "mscontacts_second@example.com.json"))
 }

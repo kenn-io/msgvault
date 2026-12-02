@@ -208,8 +208,7 @@ Review the roles of each folder, then run `msgvault sync-carddav`.
 
 `add-carddav --microsoft` opens a browser for Microsoft sign-in, or you can
 pass `--headless` to sign in with a device code. To sign in without saving a
-connection, run `msgvault carddav authorize-microsoft you@example.com`. Running
-`add-carddav` again without `--schedule` clears the connection's schedule.
+connection, run `msgvault carddav authorize-microsoft you@example.com`.
 
 msgvault saves the token as `tokens/mscontacts_<email>.json`, separate from mail
 and Teams tokens. Sign-in from Settings saves it on the daemon. The terminal
