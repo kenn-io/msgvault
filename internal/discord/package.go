@@ -23,6 +23,7 @@ type PackageSummary struct {
 	SourceID                   int64
 	Channels                   int
 	ChannelsSkipped            int
+	ChannelErrors              []string
 	MessagesProcessed          int64
 	MessagesAdded              int64
 	MessagesUpdated            int64
@@ -57,9 +58,9 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 		// the caller cancels the import.
 		cleanup := context.WithoutCancel(ctx)
 		retErr = errors.Join(retErr, st.RecomputeConversationStatsContext(cleanup, source.ID))
-		var errorsCount int64
+		errorsCount := int64(len(summary.ChannelErrors))
 		if retErr != nil {
-			errorsCount = 1
+			errorsCount++
 		}
 		retErr = errors.Join(retErr, st.UpdateSyncCheckpointContext(cleanup, syncID, &store.Checkpoint{
 			MessagesProcessed: summary.MessagesProcessed, MessagesAdded: summary.MessagesAdded,
@@ -77,14 +78,26 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 	}
 	for _, folder := range reader.channels {
 		channelID := strings.TrimPrefix(folder, "c")
+		failChannel := func(err error) error {
+			summary.ChannelErrors = append(summary.ChannelErrors, err.Error())
+			return st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: channelID, Phase: "channel", Status: store.SyncRunItemStatusError, ErrorKind: "channel_unreadable", ErrorMessage: err.Error()})
+		}
 		metadata := map[string]jsontext.Value{}
-		blob, err := reader.readMetadata(ctx, path.Join(reader.messages, folder, "channel.json"))
+		metadataPath := path.Join(reader.messages, folder, "channel.json")
+		blob, err := reader.readMetadata(ctx, metadataPath)
 		if err == nil {
 			if err = json.Unmarshal(blob, &metadata); err != nil {
-				return summary, fmt.Errorf("discord package channel %s: %w", channelID, err)
+				err = fmt.Errorf("%s: %w", metadataPath, err)
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return summary, err
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			if ctx.Err() != nil {
+				return summary, ctx.Err()
+			}
+			if err = failChannel(err); err != nil {
+				return summary, err
+			}
+			continue
 		}
 		kind, title := packageConversation(metadata)
 		// One package spans every guild, so prefer Discord's own label, which
@@ -114,7 +127,7 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			return summary, err
 		}
 		summary.Channels++
-		err = reader.transcript(ctx, folder, func(record packageRecord) error {
+		visit := func(record packageRecord) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -181,9 +194,20 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			}
 			summary.AttachmentLinks += int64(len(writes))
 			return nil
+		}
+		var writeErr error
+		err = reader.transcript(ctx, folder, func(record packageRecord) error {
+			writeErr = visit(record)
+			return writeErr
 		})
 		if err != nil {
-			return summary, err
+			if writeErr != nil || ctx.Err() != nil {
+				return summary, err
+			}
+			if err = failChannel(err); err != nil {
+				return summary, err
+			}
+			continue
 		}
 	}
 	return summary, nil

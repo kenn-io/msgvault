@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-02"
 title: Discord
 description: Import personal Discord data packages or archive guild channels through a read-only bot.
 ---
@@ -44,6 +44,10 @@ DMs. Messages from other people are not in it.
 
 The command reports how many channels and messages it imported, updated, or
 skipped, along with skip reasons, even if it stops partway through.
+
+If a channel's files can't be read, the import finishes the other channels,
+prints a `Failed channel` line with the file or folder and the reason, and exits
+with an error. Sources shows the run as **Partial** and lists up to ten failures.
 
 Re-running the import updates each message to the latest package without
 creating duplicates, and keeps messages missing from a newer package.

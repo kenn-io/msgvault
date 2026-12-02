@@ -172,17 +172,17 @@ func (r *packageReader) transcript(ctx context.Context, channel string, visit fu
 		}
 		return errors.Join(err, f.Close())
 	}
-	return fmt.Errorf("discord package channel %s has no messages.json or messages.csv", channel)
+	return fmt.Errorf("%s: no messages.json or messages.csv", base)
 }
 
 func readPackageJSON(input *io.LimitedReader, name string, visit func(packageRecord) error) error {
 	dec := jsontext.NewDecoder(input)
 	token, err := dec.ReadToken()
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if token.Kind() != '[' {
-		return errors.New("discord package transcript must be a JSON array")
+		return fmt.Errorf("%s: must be a JSON array", name)
 	}
 	for ordinal := 1; dec.PeekKind() != ']'; ordinal++ {
 		input.N = packageRecordLimit + 1
@@ -191,7 +191,7 @@ func readPackageJSON(input *io.LimitedReader, name string, visit func(packageRec
 			if input.N == 0 {
 				return packageRecordLimitError(name, ordinal)
 			}
-			return fmt.Errorf("discord package %s record %d: %w", name, ordinal, err)
+			return fmt.Errorf("%s: record %d: %w", name, ordinal, err)
 		}
 		if len(raw) > packageRecordLimit {
 			return packageRecordLimitError(name, ordinal)
@@ -226,10 +226,10 @@ func readPackageJSON(input *io.LimitedReader, name string, visit func(packageRec
 		}
 	}
 	if _, err = dec.ReadToken(); err != nil {
-		return err
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if _, err = dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return errors.New("discord package transcript has trailing data")
+		return fmt.Errorf("%s: unexpected data after the JSON array", name)
 	}
 	return nil
 }
@@ -249,10 +249,10 @@ func readPackageCSV(ctx context.Context, f *os.File, input *io.LimitedReader, na
 	reader := csv.NewReader(input)
 	header, err := reader.Read()
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if !slices.Equal(header, []string{"ID", "Timestamp", "Contents", "Attachments"}) {
-		return errors.New("unsupported Discord package CSV header")
+		return fmt.Errorf("%s: unsupported CSV header", name)
 	}
 	for ordinal := 1; ; ordinal++ {
 		input.N = packageRecordLimit + 1
@@ -265,7 +265,7 @@ func readPackageCSV(ctx context.Context, f *os.File, input *io.LimitedReader, na
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return fmt.Errorf("discord package %s row %d: %w", name, ordinal, err)
+			return fmt.Errorf("%s: row %d: %w", name, ordinal, err)
 		}
 		size := reader.InputOffset() - start
 		if size > packageRecordLimit {
@@ -282,5 +282,5 @@ func readPackageCSV(ctx context.Context, f *os.File, input *io.LimitedReader, na
 }
 
 func packageRecordLimitError(name string, ordinal int) error {
-	return fmt.Errorf("discord package %s record %d exceeds %d bytes", name, ordinal, packageRecordLimit)
+	return fmt.Errorf("%s: record %d exceeds %d bytes", name, ordinal, packageRecordLimit)
 }

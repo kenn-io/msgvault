@@ -73,12 +73,14 @@ func TestImportDiscordPackagePartialFailureReport(t *testing.T) {
 	root := t.TempDir()
 	testutil.WriteFile(t, root, "account/user.json", []byte(`{"id":"100000000000000001"}`))
 	testutil.WriteFile(t, root, "messages/200000000000000001/messages.json", []byte(`[{"ID":"1","Contents":"persisted before failure"},{"ID":"2","Contents":"invalid attachment shape","Attachments":[]},{"Contents":"missing ID"},{"ID":"3"},{"ID":"4","Attachments":"file:///unsupported"},broken]`))
+	testutil.WriteFile(t, root, "messages/200000000000000003/channel.json", []byte(`{broken`))
 	command := &cobra.Command{Use: "import-discord-package"}
 	command.SetContext(ctx)
 	var output bytes.Buffer
 	command.SetOut(&output)
-	require.Error(runImportDiscordPackage(command, root, false))
+	require.EqualError(runImportDiscordPackage(command, root, false), "import completed with 2 errors")
 	assert.Contains(output.String(), "1 added")
+	assert.Regexp(`Skipped unsupported attachment: 1\nFailed channel messages/200000000000000001/messages\.json: record \d+: .+\nFailed channel messages/200000000000000003/channel\.json: .+\n`, output.String())
 	lines := strings.Split(output.String(), "\n")
 	assert.Contains(lines, "Skipped invalid message: 1")
 	assert.Contains(lines, "Skipped missing ID: 1")

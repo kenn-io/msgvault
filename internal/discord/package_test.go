@@ -178,21 +178,68 @@ func TestPackageLegacyCSV(t *testing.T) {
 	assert.Equal("paper-trails", title)
 }
 
-func TestPackagePartialFailureReplay(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	root := packageFixture(t, `[{"ID":"1","Contents":"committed"},broken]`)
-	summary, err := ImportPackage(t.Context(), st, root)
-	require.Error(err)
-	assert.EqualValues(1, summary.MessagesAdded)
-	checkPackageRunCounts(t, st, summary)
-	testutil.WriteFile(t, root, "Messages/c200000000000000001/messages.json", []byte(`[{"ID":"1","Contents":"committed"},{"ID":"2","Contents":"next"}]`))
-	summary, err = ImportPackage(t.Context(), st, root)
-	require.NoError(err)
-	assert.EqualValues(1, summary.MessagesAdded)
-	assert.EqualValues(1, summary.MessagesUpdated)
-	checkPackageRunCounts(t, st, summary)
+func TestPackageBrokenChannelDoesNotStopLaterChannels(t *testing.T) {
+	for _, kind := range []string{"transcript", "invalid token", "non-array", "metadata", "missing"} {
+		t.Run(kind, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root := packageFixture(t, `[{"ID":"1","Contents":"before"},broken]`)
+			first := "Messages/c200000000000000001/"
+			wantPath := "c200000000000000001/messages.json"
+			switch kind {
+			case "invalid token":
+				testutil.WriteFile(t, root, first+"messages.json", []byte(`broken`))
+			case "non-array":
+				testutil.WriteFile(t, root, first+"messages.json", []byte(`{}`))
+			case "metadata":
+				testutil.WriteFile(t, root, first+"channel.json", []byte(`{broken`))
+				wantPath = "c200000000000000001/channel.json"
+			case "missing":
+				require.NoError(t, os.Remove(filepath.Join(root, first, "messages.json")))
+				wantPath = "c200000000000000001: no messages.json or messages.csv"
+			}
+			testutil.WriteFile(t, root, "Messages/c200000000000000002/messages.json", []byte(`[{"ID":"2","Contents":"later"}]`))
+			summary, err := ImportPackage(t.Context(), st, root)
+			require.NoError(t, err)
+			require.Len(t, summary.ChannelErrors, 1)
+			assert.Contains(t, summary.ChannelErrors[0], wantPath)
+			if kind == "transcript" {
+				assert.EqualValues(t, 2, summary.MessagesAdded)
+				checkPackageRunCounts(t, st, summary)
+			}
+			var runID int64
+			var status string
+			var errorsCount, later int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id,status,errors_count FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&runID, &status, &errorsCount))
+			assert.Equal(t, "completed", status)
+			assert.Equal(t, 1, errorsCount)
+			items, err := st.ListSyncRunItemsContext(t.Context(), runID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, summary.ChannelErrors[0], items[0].ErrorMessage)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM messages WHERE source_message_id='2'`).Scan(&later))
+			assert.Equal(t, 1, later)
+			testutil.WriteFile(t, root, first+"channel.json", []byte(`{"type":1}`))
+			repaired := `[{"ID":"1","Contents":"repaired"}]`
+			if kind == "transcript" {
+				repaired = `[{"ID":"1","Contents":"repaired"},{"ID":"3","Contents":"next"}]`
+			}
+			testutil.WriteFile(t, root, first+"messages.json", []byte(repaired))
+			summary, err = ImportPackage(t.Context(), st, root)
+			require.NoError(t, err)
+			assert.Empty(t, summary.ChannelErrors)
+			assert.Equal(t, 2, summary.Channels)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM messages`).Scan(&count))
+			if kind == "transcript" {
+				assert.EqualValues(t, 1, summary.MessagesAdded)
+				assert.EqualValues(t, 2, summary.MessagesUpdated)
+				checkPackageRunCounts(t, st, summary)
+				assert.Equal(t, 3, count)
+			} else {
+				assert.Equal(t, 2, count)
+			}
+		})
+	}
 }
 
 func TestPackageUnsafeAndOversizedInput(t *testing.T) {
@@ -223,10 +270,16 @@ func TestPackageUnsafeAndOversizedInput(t *testing.T) {
 				testutil.WriteFile(t, root, "Messages/c200000000000000001/messages.json", []byte(`[{"ID":"1","Contents":"`+strings.Repeat("x", 2<<20)+`"}]`))
 			}
 			st := testutil.NewTestStore(t)
-			_, err := ImportPackage(t.Context(), st, root)
-			require.ErrorContains(err, tt.want)
-			if strings.HasPrefix(tt.kind, "large ") && tt.kind != "large metadata" {
-				require.Regexp(`[mM]essages/c200000000000000001/messages\.(json|csv)`, err.Error())
+			summary, err := ImportPackage(t.Context(), st, root)
+			if tt.kind == "large metadata" {
+				require.ErrorContains(err, tt.want)
+			} else {
+				require.NoError(err)
+				require.Len(summary.ChannelErrors, 1)
+				require.Contains(summary.ChannelErrors[0], tt.want)
+				if strings.HasPrefix(tt.kind, "large ") {
+					require.Regexp(`[mM]essages/c200000000000000001/messages\.(json|csv)`, summary.ChannelErrors[0])
+				}
 			}
 		})
 	}
