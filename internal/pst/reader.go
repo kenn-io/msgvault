@@ -114,6 +114,7 @@ type MessageEntry struct {
 
 // AttachmentEntry holds metadata and content for a PST attachment.
 type AttachmentEntry struct {
+	Index     int
 	Filename  string
 	MIMEType  string
 	ContentID string
@@ -281,8 +282,10 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 	var totalBytes int64
 	limitReached := false
 
+	index := 0
 	for iter.Next() {
 		att := iter.Value()
+		index++
 
 		filename := att.GetAttachLongFilename()
 		if filename == "" {
@@ -292,7 +295,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		size := int64(att.GetAttachSize())
 		if limitReached || (maxBytes > 0 && size > 0 && totalBytes+size > maxBytes) {
 			limitReached = true
-			omitted = append(omitted, AttachmentEntry{Filename: filename, Size: int32(size)})
+			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size)})
 			continue
 		}
 
@@ -312,10 +315,10 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		if err != nil {
 			if errors.Is(err, errAttachmentTooLarge) {
 				limitReached = true
-				omitted = append(omitted, AttachmentEntry{Filename: filename, Size: int32(size)})
+				omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size)})
 				continue
 			}
-			return nil, nil, fmt.Errorf("read attachment %q: %w", filename, err)
+			return attachments, omitted, fmt.Errorf("read attachment %q: %w", filename, err)
 		}
 		totalBytes += written
 
