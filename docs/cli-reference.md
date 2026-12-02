@@ -2675,7 +2675,7 @@ msgvault import-mbox <identifier> <export-file>
 ```
 
 The export file can be a plain mbox file with any extension, or a `.zip` archive
-containing one or more `.mbox` or `.mbx` files.
+containing one or more `.mbox` or `.mbx` files. A resumed import rereads the file and skips mail already archived.
 
 | Flag | Default | Description |
 |---|---|---|

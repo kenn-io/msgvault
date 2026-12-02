@@ -775,7 +775,7 @@ func TestImportMbox_CheckpointDoesNotAdvancePastFailedIngest(t *testing.T) {
 	}
 }
 
-func TestImportMbox_InvalidResumeOffsetBeyondEOF_FailsSync(t *testing.T) {
+func TestImportMbox_InvalidResumeOffsetBeyondEOF_Restarts(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	tmp := t.TempDir()
@@ -805,16 +805,11 @@ func TestImportMbox_InvalidResumeOffsetBeyondEOF_FailsSync(t *testing.T) {
 		Identifier: "me@example.com",
 		NoResume:   false,
 	})
-	require.Error(err)
-	require.ErrorContains(err, "beyond end of file")
-
-	var status string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs WHERE id = ?`, syncID).Scan(&status), "select sync")
-	require.Equal(store.SyncStatusFailed, status)
+	require.NoError(err)
 
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
-	require.Equal(0, messageCount, "messageCount")
+	require.Equal(1, messageCount, "messageCount")
 }
 
 func TestImportMbox_RejectsLiveSyncOwner(t *testing.T) {
@@ -869,7 +864,7 @@ func TestImportMbox_ResumesCheckpointAfterWorkerExit(t *testing.T) {
 	})
 	require.NoError(err)
 	assert.True(summary.WasResumed)
-	assert.Equal(int64(len(mboxData)), summary.ResumedOffset)
+	assert.Equal(int64(1), summary.MessagesAdded)
 }
 
 func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
