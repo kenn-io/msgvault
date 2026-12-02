@@ -1193,6 +1193,15 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	if last != nil {
 		lowerBound = last.ID
 	}
+	return s.listUnresolvedSyncItemErrors(ctx, sourceID, lowerBound)
+}
+
+// ListAllUnresolvedSyncItemErrors includes failures from before incremental runs.
+func (s *Store) ListAllUnresolvedSyncItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
+	return s.listUnresolvedSyncItemErrors(ctx, sourceID, 0)
+}
+
+func (s *Store) listUnresolvedSyncItemErrors(ctx context.Context, sourceID, lowerBound int64) ([]SyncRunItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sync_run_id, source_message_id, phase, status,
 		       error_kind, error_message, created_at
@@ -1205,6 +1214,16 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	}
 	defer func() { _ = rows.Close() }()
 	return scanSyncRunItems(rows)
+}
+
+// HasDirectoryImportContext reports whether a source has a directory import run.
+func (s *Store) HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir'))`), sourceID).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("find directory imports: %w", err)
+	}
+	return found, nil
 }
 
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.

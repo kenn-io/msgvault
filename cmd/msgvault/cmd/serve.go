@@ -4901,3 +4901,7 @@ func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q 
 func (a *storeAPIAdapter) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []store.SyncRunItem, error) {
 	return a.store.ListUnresolvedSyncItems(ctx, sourceID, beforeID, limit)
 }
+
+func (a *storeAPIAdapter) HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error) {
+	return a.store.HasDirectoryImportContext(ctx, sourceID)
+}

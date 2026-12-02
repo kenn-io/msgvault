@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -12,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/email"
 )
 
 func TestImportEMLCommandRequiresIdentifier(t *testing.T) {
@@ -67,9 +71,13 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	buildCacheBeforeMessagesExportHook = func() error { return cacheSentinel }
 	t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
 
-	cmd := newImportEMLCommand()
+	cmd := newImportRawDirectoryCommand("eml", func(ctx context.Context, st *store.Store, root string, opts importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+		opts.MaxMessageBytes = 1
+		return importer.ImportEMLDir(ctx, st, root, opts)
+	})
 	cmd.SetContext(testCtx)
-	cmd.SetOut(io.Discard)
+	var output bytes.Buffer
+	cmd.SetOut(&output)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{
 		"--identifier", "archive@example.com",
@@ -78,8 +86,33 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	err = cmd.Execute()
 
 	require.ErrorContains(err, "forced legacy identity migration failure")
+	require.Contains(output.String(), filepath.Join(mailbox, "message.eml")+": message exceeds 1-byte limit")
 	require.ErrorIs(err, cacheSentinel,
 		"cache refresh must still run after post-import migrations fail")
+}
+
+func TestImportMaildirCommandShowsFailures(t *testing.T) {
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	dataDir := t.TempDir()
+	testCfg := lifecycleTestConfig(dataDir)
+	testCtx := withStoreResolverConfig(t, testCfg)
+	root := filepath.Join(dataDir, "mail")
+	email.Maildir(t, root)
+	message := filepath.Join(root, "new", "message")
+	require.NoError(t, os.WriteFile(message, []byte("Subject: test\r\n\r\nbody"), 0600))
+	cmd := newImportRawDirectoryCommand("maildir", func(ctx context.Context, st *store.Store, root string, opts importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+		opts.MaxMessageBytes = 1
+		return importer.ImportMaildir(ctx, st, root, opts)
+	})
+	cmd.SetContext(testCtx)
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--identifier", "user@example.com", root})
+	err := cmd.Execute()
+	assert.ErrorContains(t, err, "import completed with 1 errors")
+	assert.Contains(t, output.String(), "Messages: 0 added, 0 updated, 0 skipped, 1 error(s)")
+	assert.Contains(t, output.String(), "Not imported:\n  "+message+": message exceeds 1-byte limit\n")
 }
 
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {

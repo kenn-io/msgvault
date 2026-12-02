@@ -82,13 +82,6 @@ duplicate messages receive every mailbox label where they appear.`,
 				return errors.Join(importErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 			}
 
-			if err := runEMLPostImportMigrations(
-				ctx,
-				cmd.OutOrStdout(), st, summary, flags, state,
-			); err != nil {
-				return errors.Join(err, rebuildCacheAfterWrite(ctx, dbPath, state))
-			}
-
 			out := cmd.OutOrStdout()
 			_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
 			_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
@@ -96,6 +89,13 @@ duplicate messages receive every mailbox label where they appear.`,
 			printDirectoryFailures(out, summary.Failures)
 			if summary.WasResumed {
 				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
+			}
+
+			if err := runEMLPostImportMigrations(
+				ctx,
+				cmd.OutOrStdout(), st, summary, flags, state,
+			); err != nil {
+				return errors.Join(err, rebuildCacheAfterWrite(ctx, dbPath, state))
 			}
 
 			resultErr := ctx.Err()

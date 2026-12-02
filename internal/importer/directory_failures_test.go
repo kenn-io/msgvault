@@ -86,3 +86,46 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
 	assert.Equal(t, 1, messages)
 }
+
+func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := filepath.Join(t.TempDir(), "mail")
+	email.Maildir(t, root)
+	old := filepath.Join(root, "new", "one")
+	deleted := filepath.Join(root, "new", "two")
+	for _, path := range []string{old, deleted} {
+		require.NoError(t, os.WriteFile(path, []byte("Subject: test\r\n\r\nbody"), 0600))
+	}
+	opts := MaildirImportOptions{SourceType: "imap", Identifier: "user@example.com", MaxMessageBytes: 1}
+	first, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	require.Len(t, first.Failures, 2)
+	run, err := st.StartSync(first.SourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(run, "done"))
+	renamed := filepath.Join(root, "cur", "one:2,S")
+	require.NoError(t, os.Rename(old, renamed))
+	require.NoError(t, os.Remove(deleted))
+	second, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.Len(t, second.Failures, 2)
+	assert.Contains(t, second.Failures, deleted+": message exceeds 1-byte limit")
+	assert.Contains(t, second.Failures, renamed+": message exceeds 1-byte limit")
+	opts.MaxMessageBytes = 200
+	third, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), third.Errors)
+	assert.Equal(t, []string{deleted + ": message exceeds 1-byte limit"}, third.Failures)
+	items, err := st.ListAllUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, deleted, items[0].SourceMessageID)
+	require.NoError(t, os.WriteFile(deleted, []byte("Subject: test\r\n\r\nbody"), 0600))
+	fourth, err := ImportMaildir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.Zero(t, fourth.Errors)
+	assert.Empty(t, fourth.Failures)
+	items, err = st.ListAllUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
