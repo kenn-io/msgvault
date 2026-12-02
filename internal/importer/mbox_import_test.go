@@ -822,6 +822,9 @@ func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
 	})
 	require.NoError(err, "ImportMbox file1")
 	require.True(sum1.HardErrors, "expected HardErrors=true for file1")
+	var status string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status))
+	require.Equal(store.SyncStatusFailed, status)
 
 	var msgCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount), "count messages")
