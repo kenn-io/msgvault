@@ -53,6 +53,7 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	var mode atomic.Int32
 	var devices atomic.Int32
 	polling := make(chan struct{}, 1)
+	canceled := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -63,6 +64,7 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": device, "user_code": "ABCD", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1})
 		case "/common/oauth2/v2.0/token":
+			assert.NoError(t, r.ParseForm())
 			if mode.Load() == 1 || mode.Load() == 2 {
 				w.WriteHeader(http.StatusBadRequest)
 				if mode.Load() == 1 {
@@ -72,7 +74,11 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 					case polling <- struct{}{}:
 					default:
 					}
-					_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
+					select {
+					case <-r.Context().Done():
+						canceled <- struct{}{}
+					case <-time.After(15 * time.Second):
+					}
 				}
 				return
 			}
@@ -153,7 +159,12 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		require.FailNow(t, "Microsoft token endpoint was not called")
 	}
-	assert.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
+	require.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "active Microsoft token request was not canceled")
+	}
 	assert.NoFileExists(t, filepath.Join(cfg.TokensDir(), "mscontacts_cancel@example.com.json"))
 
 	mode.Store(3)
