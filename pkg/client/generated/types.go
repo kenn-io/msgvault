@@ -7531,6 +7531,7 @@ func (m MailSignInRequest) Validate() error {
 
 type MailSignInStatus struct {
 	GoogleClient         bool   `json:"google_client"`
+	GoogleServiceAccount bool   `json:"google_service_account"`
 	MicrosoftClient      bool   `json:"microsoft_client"`
 	MicrosoftRedirectURI string `json:"microsoft_redirect_uri" validate:"required"`
 }

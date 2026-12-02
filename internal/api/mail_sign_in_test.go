@@ -441,6 +441,7 @@ func TestMailSignInServiceAccount(t *testing.T) {
 			var result mailSignInStatus
 			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &result))
 			assert.True(t, result.GoogleClient)
+			assert.True(t, result.GoogleServiceAccount)
 			response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var event mailSignInEvent

@@ -7628,12 +7628,15 @@ components:
       properties:
         google_client:
           type: boolean
+        google_service_account:
+          type: boolean
         microsoft_client:
           type: boolean
         microsoft_redirect_uri:
           type: string
       required:
         - google_client
+        - google_service_account
         - microsoft_client
         - microsoft_redirect_uri
       type: object

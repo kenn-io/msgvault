@@ -4,6 +4,7 @@
 
 export interface MailSignInStatus {
   google_client: boolean;
+  google_service_account: boolean;
   microsoft_client: boolean;
   microsoft_redirect_uri: string;
   [key: string]: unknown;

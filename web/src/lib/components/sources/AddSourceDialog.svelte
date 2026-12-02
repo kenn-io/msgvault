@@ -24,7 +24,7 @@
   let primaryLabel = $state(''), primaryDisabled = $state(true), onprimary = $state<() => void>(() => {});
   let added = $state(false);
   const close = () => (added ? ondone() : onclose());
-  const back = () => { if (added) ondone(); else if (onback) onback(); else kind = undefined; };
+  const back = () => { if (onback) onback(); else kind = undefined; };
   const accountAdded = (sourceID: number) => { added = true; onadded(sourceID); };
   const items = ADD_SOURCE_KINDS.map(source => ({ id: source.id, label: source.name, detail: `${source.description}${'settings' in source ? ' · opens Settings' : ''}` }));
   const title = $derived(!kind ? 'Add source' : kind.id === 'gmail' ? 'Add Gmail' : kind.id === 'microsoft' ? 'Add Microsoft account' : 'Add IMAP mailbox');

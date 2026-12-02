@@ -137,7 +137,7 @@
       {#if kind.id === 'gmail'}
         <div class="client">
           {#if status}
-            {#if savedClient}<p>Uses the Google credentials saved in msgvault.</p>
+            {#if savedClient}<p>{status.google_service_account ? "Uses administrator-approved Google Workspace access." : "Uses the Google credentials saved in msgvault."}</p>
             {:else}
               <div class="field">
                 <span id="client-file-label">Google client file</span>

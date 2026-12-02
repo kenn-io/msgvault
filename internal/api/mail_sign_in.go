@@ -31,6 +31,7 @@ type mailSignInRequest struct {
 }
 type mailSignInStatus struct {
 	GoogleClient         bool   `json:"google_client"`
+	GoogleServiceAccount bool   `json:"google_service_account"`
 	MicrosoftClient      bool   `json:"microsoft_client"`
 	MicrosoftRedirectURI string `json:"microsoft_redirect_uri"`
 }
@@ -58,7 +59,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	status := mailSignInStatus{GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
+	status := mailSignInStatus{GoogleServiceAccount: cfg.OAuth.ServiceAccountKeyFor("") != "", GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
 	provider, email := r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))
 	if email != "" && (provider == sourceTypeGmail || provider == "microsoft") {
 		app, _, lookupErr := s.mailAccountApp(provider, email)
@@ -69,7 +70,8 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		if app != "" {
 			if provider == sourceTypeGmail {
 				_, err = cfg.OAuth.CredentialsFor(app)
-				status.GoogleClient = cfg.OAuth.ServiceAccountKeyFor(app) != "" || err == nil
+				status.GoogleServiceAccount = cfg.OAuth.ServiceAccountKeyFor(app) != ""
+				status.GoogleClient = status.GoogleServiceAccount || err == nil
 			} else {
 				var ms config.MicrosoftConfig
 				ms, _, err = microsoft.MailApp(cfg, app)

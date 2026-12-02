@@ -66,7 +66,23 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
   expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--', 'reader@example.com']);
   expect(fake.posts('/imports')[0].body).toEqual({ source_id: 42 });
+  await fireEvent.click(screen.getByRole('button', { name: 'Back to Add source' }));
+  expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
 }, 15_000);
+
+it('shows when Gmail uses administrator-approved Workspace access', async () => {
+  const fake = daemon();
+  const client = createAPIClient(async input => {
+    const request = input as Request;
+    if (request.method === 'GET' && new URL(request.url).pathname === '/api/v1/mail-sign-in') {
+      return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+    }
+    return fake.client.fetch(input);
+  });
+  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+  await screen.findByText('Uses administrator-approved Google Workspace access.');
+  expect(screen.queryByText('Google client file')).toBeNull();
+});
 
 it('registers a read-only Gmail grant with --readonly and hides a saved client file', async () => {
   const fake = daemon({ googleClient: true });
