@@ -3571,7 +3571,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						return
 					}
 					message := `{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"one"}}`
-					if stage == 1 && tc.deletedRoot && strings.Contains(r.URL.Path, "chanA") {
+					if stage > 0 && tc.deletedRoot && strings.Contains(r.URL.Path, "chanA") {
 						message = `{"id":"c1","deletedDateTime":"2025-02-02T00:00:00Z"}`
 					}
 					if strings.Contains(r.URL.Path, "chanB") {
@@ -3661,6 +3661,10 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				var deleted sql.NullTime
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c2")).Scan(&deleted))
 				assert.True(t, deleted.Valid)
+				if tc.deletedRoot {
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chanA", "c1")).Scan(&deleted))
+					assert.True(t, deleted.Valid, "the complete reread applies the explicit deletion")
+				}
 			}
 		})
 	}
