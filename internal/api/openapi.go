@@ -518,20 +518,7 @@ func baseOpenAPIDocument(includeHidden bool) *huma.OpenAPI {
 	hardenActivitySchemas(doc)
 	hardenMeetingSchemas(doc)
 	hardenCalendarControlSchemas(doc)
-	hardenImportJobSchema(doc)
 	return doc
-}
-
-func hardenImportJobSchema(doc *huma.OpenAPI) {
-	if schema := doc.Components.Schemas.Map()["ImportJobRequest"]; schema != nil {
-		schema.Properties["account"].Pattern = `\S`
-		// Keep the selector rule without generating a second union field on the Go client request.
-		schema.Not = &huma.Schema{Not: &huma.Schema{OneOf: []*huma.Schema{
-			{Type: huma.TypeObject, Required: []string{"account"}, Properties: map[string]*huma.Schema{"account": schema.Properties["account"]}},
-			{Type: huma.TypeObject, Required: []string{"source_id"}, Properties: map[string]*huma.Schema{"source_id": schema.Properties["source_id"]}},
-		}}}
-		schema.PrecomputeMessages()
-	}
 }
 
 func hardenCalendarControlSchemas(doc *huma.OpenAPI) {

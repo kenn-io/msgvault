@@ -535,7 +535,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
-		if err := printMailAccountResult(cmd, source.ID); err != nil {
+		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 			return err
 		}
 		fmt.Printf("Account %s authorized via service account.\n", email)
@@ -642,7 +642,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		} else {
 			fmt.Printf("Account %s is already authorized.\n", email)
 		}
-		if err := printMailAccountResult(cmd, source.ID); err != nil {
+		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 			return err
 		}
 		fmt.Println("Next step:")
@@ -701,7 +701,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
 	}
 
-	if err := printMailAccountResult(cmd, source.ID); err != nil {
+	if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 		return err
 	}
 	fmt.Printf("\nAccount %s authorized successfully!\n", email)
@@ -877,21 +877,10 @@ func decideAddAccountGrant(
 // credentials die together — with every duplicate file removed before the
 // single re-add.
 func refuseReadonlyUnderAliasSpelling(ctx context.Context, mgr *oauth.Manager, email, resolvedApp string) error {
-	equivalents, err := mgr.EquivalentTokenEmails(ctx, email)
+	equivalents, err := mgr.SameClientEquivalentTokenEmails(ctx, email)
 	if err != nil {
-		return fmt.Errorf("check equivalent Google credentials: %w", err)
+		return err
 	}
-	var sameClient []string
-	for _, candidate := range equivalents {
-		info, err := mgr.InspectToken(ctx, candidate)
-		if err != nil && mgr.CommandTokens() {
-			return err
-		}
-		if !info.DifferentClient {
-			sameClient = append(sameClient, candidate)
-		}
-	}
-	equivalents = sameClient
 	if len(equivalents) == 0 {
 		return nil
 	}

@@ -350,3 +350,24 @@ func TestMailSignInRefusedBeforeConsent(t *testing.T) {
 
 	})
 }
+
+func TestMailSignInRejectsSavedGmailAlias(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, "")
+	srv.store = newImportJobTestStore()
+	_, cfg, err := srv.readPersistedSettings()
+	require.NoError(t, err)
+	tokens := oauth.NewTokenStore(cfg.TokensDir(), config.OAuthTokenCommands{})
+	old := []byte(`{"access_token":"old","refresh_token":"old-refresh","client_id":"client","scopes":["https://www.googleapis.com/auth/gmail.readonly"]}`)
+	require.NoError(t, tokens.Write(t.Context(), "r.eader@gmail.com", old))
+	body := []byte(`{"provider":"gmail","email":"reader@gmail.com","client_json":"{\"installed\":{\"client_id\":\"client\",\"client_secret\":\"secret\",\"redirect_uris\":[\"http://localhost\"]}}"}`)
+	resp := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", body, "", "")
+	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "r.eader@gmail.com")
+	_, err = tokens.Read(t.Context(), "reader@gmail.com")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	got, err := tokens.Read(t.Context(), "r.eader@gmail.com")
+	require.NoError(t, err)
+	assert.Equal(t, old, got)
+	_, err = os.Stat(filepath.Join(cfg.TokensDir(), "google_client_secret.json"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}

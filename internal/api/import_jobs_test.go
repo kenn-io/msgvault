@@ -415,12 +415,13 @@ func TestImportJobSelectsSourceID(t *testing.T) {
 	t.Parallel()
 	st := newImportJobTestStore()
 	st.sources[43] = &store.Source{ID: 43, SourceType: "imap", Identifier: "imaps://archive%40example.com@imap.example.com:993", DisplayName: sql.NullString{String: "archive@example.com", Valid: true}}
+	st.sourcesByLookup["archive@example.com"] = append(st.sourcesByLookup["archive@example.com"], st.sources[43])
 	srv := NewServer(&config.Config{}, st, nil, testLogger())
 	t.Cleanup(func() {
 		st.releaseMu.Do(func() { close(st.release) })
 		_ = srv.Shutdown(context.WithoutCancel(t.Context()))
 	})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"source_id":43}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com","source_id":43}`))
 	req.Header.Set("Content-Type", applicationJSONMediaType)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
@@ -444,7 +445,7 @@ func TestImportJobRequestValidation(t *testing.T) {
 		{`{}`, "", http.StatusUnsupportedMediaType},
 		{`{`, applicationJSONMediaType, http.StatusBadRequest},
 		{`{}`, applicationJSONMediaType, http.StatusBadRequest},
-		{`{"account":"archive@example.com","source_id":42}`, applicationJSONMediaType, http.StatusBadRequest},
+		{`{"source_id":42}`, applicationJSONMediaType, http.StatusBadRequest},
 		{`{"account":"archive@example.com","after":"yesterday"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
 		{`{"account":"archive@example.com","before":"2024-02-30"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},
 		{`{"account":"archive@example.com","after":"2024-01-01","before":"2024-01-01"}`, applicationJSONMediaType, http.StatusUnprocessableEntity},

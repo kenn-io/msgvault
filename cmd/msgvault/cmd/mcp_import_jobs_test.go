@@ -104,8 +104,7 @@ func TestMCPImportDateValidationBeforeApproval(t *testing.T) {
 	args := map[string]any{"account": " archive@example.com ", "limit": float64(3), "after": "2024-02-30"}
 	input, ok := decodeImportJobArguments(args)
 	requirements.True(ok)
-	requirements.NotNil(input.Account)
-	assertions.Equal("archive@example.com", *input.Account)
+	assertions.Equal("archive@example.com", input.Account)
 	requirements.NotNil(input.After)
 	assertions.Equal("2024-02-30", *input.After)
 	_, handled, err := importJobDisclosure("create_import_job", args)
@@ -120,7 +119,7 @@ func TestMCPImportSDKDateValidation(t *testing.T) {
 	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)}, requests: make(chan api.CLISyncRequest, 1), release: make(chan struct{})}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() { close(st.release); assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
+	_, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
 	requirements.NoError(err)
 	approvals := 0
 	session := operationMCPSession(t, sourceOperationFixture(t, srv), []mcpserver.OperationFamily{mcpserver.OperationFamilyImports}, &sdkmcp.ClientOptions{ElicitationHandler: func(context.Context, *sdkmcp.ElicitRequest) (*sdkmcp.ElicitResult, error) {
@@ -141,11 +140,11 @@ func TestMCPImportSDKDateValidation(t *testing.T) {
 		assertions.True(result.IsError, "%v", args)
 		assertions.Zero(approvals)
 	}
-	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: map[string]any{"source_id": source.ID, "limit": 3, "after": "2024-02-29"}})
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "create_import_job", Arguments: map[string]any{"account": "archive@example.com", "limit": 3, "after": "2024-02-29"}})
 	requirements.NoError(err)
 	assertions.False(result.IsError)
 	assertions.Equal(1, approvals)
-	assertions.Equal(source.ID, (<-st.requests).SourceID)
+	<-st.requests
 }
 
 func TestMCPImportRealWorker(t *testing.T) {

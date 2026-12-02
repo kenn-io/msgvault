@@ -140,7 +140,7 @@ Examples:
 				return fmt.Errorf("post-source-create migrations: %w", err)
 			}
 
-			if err := printMailAccountResult(cmd, source.ID); err != nil {
+			if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 				return err
 			}
 			fmt.Printf("\nIMAP account added successfully!\n")

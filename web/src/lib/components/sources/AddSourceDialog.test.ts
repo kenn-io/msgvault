@@ -27,7 +27,7 @@ function daemon({ googleClient = false, microsoftClient = false, redirectURI = '
         },
       }));
     }
-    if (path === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Account added.\\n{\\"source_id\\":42}\\n"}\n{"type":"complete"}\n');
+    if (path === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Account added.\\n{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n');
     const job = jobs[Math.min(imports++, jobs.length - 1)];
     return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, ...job });
   });
@@ -78,7 +78,7 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   await screen.findByText('First sync finished · 3 added · 1 errors', undefined, { timeout: 4000 });
   expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
   expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--', 'reader@example.com']));
-  expect(fake.posts('/imports')[0].body).toEqual({ source_id: 42 });
+  expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
   await fireEvent.click(screen.getByRole('button', { name: 'Back to Add source' }));
   expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
 }, 15_000);
@@ -212,7 +212,7 @@ it('retries registration after the mailbox was saved but setup failed', async ()
   expect(registrations).toBe(2);
   expect(fake.posts('/mail-sign-in')).toHaveLength(1);
   expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--readonly', '--', 'reader@example.com']));
-  expect(fake.posts('/imports')[0].body).toEqual({ source_id: 42 });
+  expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
 });
 
 it.each(['failed', 'status error'])('retries the first sync after %s', async failure => {
@@ -230,7 +230,7 @@ it.each(['failed', 'status error'])('retries the first sync after %s', async fai
   await fireEvent.click(screen.getByRole('button', { name: 'Retry sync' }));
   await screen.findByText('First sync finished · 0 added', undefined, { timeout: 4000 });
   expect(fake.posts('/cli/run')).toHaveLength(1);
-  expect(fake.posts('/imports').map(call => call.body)).toEqual(failure === 'failed' ? [{ source_id: 42 }, { source_id: 42 }] : [{ source_id: 42 }]);
+  expect(fake.posts('/imports').map(call => call.body)).toEqual(failure === 'failed' ? [{ account: 'reader@example.com', source_id: 42 }, { account: 'reader@example.com', source_id: 42 }] : [{ account: 'reader@example.com', source_id: 42 }]);
 }, 10_000);
 
 it('starts only one retry while the import response is pending', async () => {
@@ -278,7 +278,7 @@ it('refreshes Sources when registration finishes after closing', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   await waitFor(() => expect(finish).toBeDefined());
   view.unmount();
-  finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42}\\n"}\n{"type":"complete"}\n'));
+  finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n'));
   await waitFor(() => expect(refreshed).toBe(1));
 });
 

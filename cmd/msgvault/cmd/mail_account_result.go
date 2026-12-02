@@ -14,7 +14,7 @@ func registerMailAccountResultFlag(cmd *cobra.Command) {
 	cmd.Flags().Bool("result-json", false, "Print the registered source as JSON")
 }
 
-func printMailAccountResult(cmd *cobra.Command, sourceID int64) error {
+func printMailAccountResult(cmd *cobra.Command, sourceID int64, identifier string) error {
 	selected, err := cmd.Flags().GetBool("result-json")
 	if err != nil {
 		return fmt.Errorf("read result-json flag: %w", err)
@@ -23,6 +23,7 @@ func printMailAccountResult(cmd *cobra.Command, sourceID int64) error {
 		return nil
 	}
 	return json.MarshalEncode(jsontext.NewEncoder(os.Stdout), struct {
-		SourceID int64 `json:"source_id"`
-	}{SourceID: sourceID})
+		SourceID   int64  `json:"source_id"`
+		Identifier string `json:"identifier"`
+	}{SourceID: sourceID, Identifier: identifier})
 }

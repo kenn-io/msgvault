@@ -35,19 +35,19 @@ export async function signIn(client: APIClient, body: MailSignInRequest, onURL: 
 }
 
 /** Runs a registration command and returns the new source's ID from its `--result-json` line. */
-export async function registerAccount(client: APIClient, args: string[], password?: string): Promise<number> {
+export async function registerAccount(client: APIClient, args: string[], password?: string): Promise<{ sourceID: number; identifier: string }> {
   const result = await runCLI({ args: [...args.slice(0, 1), '--result-json', ...args.slice(1)], ...(password ? { env: { MSGVAULT_IMAP_PASSWORD: password } } : {}) }, client);
   if (!result.response.ok) throw new Error(result.error?.message || 'Could not add account');
   for (const line of requireCompletedCLIRun(result.data ?? '').split('\n')) {
     if (!line.startsWith('{')) continue;
-    const sourceID = (JSON.parse(line) as { source_id?: unknown }).source_id;
-    if (typeof sourceID === 'number' && Number.isSafeInteger(sourceID) && sourceID > 0) return sourceID;
+    const { source_id: sourceID, identifier } = JSON.parse(line) as { source_id?: unknown; identifier?: unknown };
+    if (typeof sourceID === 'number' && Number.isSafeInteger(sourceID) && sourceID > 0 && typeof identifier === 'string' && identifier) return { sourceID, identifier };
   }
   throw new Error('Account registration did not return a source ID');
 }
 
-export async function startImport(client: APIClient, sourceID: number): Promise<ImportJobResponse> {
-  const result = await createImportJob({ source_id: sourceID }, client);
+export async function startImport(client: APIClient, account: string, sourceID: number): Promise<ImportJobResponse> {
+  const result = await createImportJob({ account, source_id: sourceID }, client);
   if (!result.data) throw new Error(result.error?.message || 'Could not start first sync');
   return result.data;
 }

@@ -7,9 +7,9 @@ describe('mail account setup', () => {
     let body: { args: string[]; env: Record<string, string> } | undefined;
     const client = createAPIClient(async input => {
       body = await (input as Request).json();
-      return new Response('{"type":"stdout","data":"IMAP account added successfully!\\n{\\"source_id\\":42}\\n"}\n{"type":"complete"}\n');
+      return new Response('{"type":"stdout","data":"IMAP account added successfully!\\n{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n');
     });
-    await expect(registerAccount(client, ['add-imap', '--host=imap.example.com', '--username=reader'], 'synthetic-password')).resolves.toBe(42);
+    await expect(registerAccount(client, ['add-imap', '--host=imap.example.com', '--username=reader'], 'synthetic-password')).resolves.toEqual({ sourceID: 42, identifier: 'reader@example.com' });
     expect(body?.env.MSGVAULT_IMAP_PASSWORD).toBe('synthetic-password');
     expect(body?.args).toEqual(['add-imap', '--result-json', '--host=imap.example.com', '--username=reader']);
   });

@@ -615,30 +615,8 @@ func (m *Manager) prepareAuthorizationContext(ctx context.Context, email string,
 	existing.snapshotExists = exists
 	if preserveGrants {
 		m = m.WithScopes(scopesWithPreservedGrants(m.config.Scopes, existing.Scopes))
-		if m, err = m.preserveAliasGrants(ctx, email); err != nil {
-			return nil, nil, err
-		}
 	}
 	return m, &existing, nil
-}
-
-// preserveAliasGrants also keeps scopes held by other stored spellings of the
-// same Google account (Gmail dot aliases), skipping other-client tokens.
-func (m *Manager) preserveAliasGrants(ctx context.Context, email string) (*Manager, error) {
-	aliases, err := m.EquivalentTokenEmails(ctx, email)
-	if err != nil {
-		return nil, err
-	}
-	for _, alias := range aliases {
-		info, err := m.InspectToken(ctx, alias)
-		if err != nil {
-			return nil, err
-		}
-		if !info.DifferentClient {
-			m = m.WithScopes(scopesWithPreservedGrants(m.config.Scopes, info.Scopes))
-		}
-	}
-	return m, nil
 }
 
 // WithScopes reuses client credentials with another requested scope set.
@@ -1543,6 +1521,25 @@ func findEquivalentTokenEmails(tokensDir, email string) []string {
 		}
 	}
 	return equivalents
+}
+
+// SameClientEquivalentTokenEmails returns equivalent account spellings for this client.
+func (m *Manager) SameClientEquivalentTokenEmails(ctx context.Context, email string) ([]string, error) {
+	equivalents, err := m.EquivalentTokenEmails(ctx, email)
+	if err != nil {
+		return nil, fmt.Errorf("check equivalent Google credentials: %w", err)
+	}
+	var sameClient []string
+	for _, candidate := range equivalents {
+		info, err := m.InspectToken(ctx, candidate)
+		if err != nil && m.CommandTokens() {
+			return nil, err
+		}
+		if !info.DifferentClient {
+			sameClient = append(sameClient, candidate)
+		}
+	}
+	return sameClient, nil
 }
 
 // DeleteToken removes the token file for the given email.

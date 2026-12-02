@@ -402,7 +402,7 @@ func runAddO365Local(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	if err := printMailAccountResult(cmd, source.ID); err != nil {
+	if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 		return err
 	}
 	fmt.Printf("\nMicrosoft 365 account added successfully!\n")

@@ -752,8 +752,8 @@ limit is 16 KiB, and the endpoint rejects unknown fields and extra JSON values.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `account` | One of `account` or `source_id` | Exact account identifier or display name, matched case-insensitively, for one Gmail or IMAP source |
-| `source_id` | One of `account` or `source_id` | ID of the Gmail or IMAP source to import |
+| `account` | Required | Exact account identifier or display name, matched case-insensitively, for one Gmail or IMAP source |
+| `source_id` | Optional | Restrict matching accounts to this Gmail or IMAP source ID |
 | `after` | No | Lower date bound in `YYYY-MM-DD` form |
 | `before` | No | Upper date bound in `YYYY-MM-DD` form; must be later than `after` when both are present |
 | `limit` | No | Non-negative message limit; `0` or omission means unlimited |

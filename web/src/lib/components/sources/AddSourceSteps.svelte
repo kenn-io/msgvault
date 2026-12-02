@@ -85,7 +85,9 @@
       const args = kind.id === 'imap'
         ? ['add-imap', `--host=${host.trim()}`, `--username=${username.trim()}`, ...(port ? [`--port=${port}`] : []), ...(security === 'starttls' ? ['--starttls'] : [])]
         : kind.id === 'gmail' ? ['add-account', ...(readonly ? ['--readonly'] : []), '--', account] : ['add-o365', '--oauth-preflighted', '--', account];
-      sourceID = await registerAccount(client, args, kind.id === 'imap' ? password : undefined);
+      const registered = await registerAccount(client, args, kind.id === 'imap' ? password : undefined);
+      sourceID = registered.sourceID;
+      account = registered.identifier;
       registering = false;
       password = '';
       await sync(signal);
@@ -103,7 +105,7 @@
     error = ''; stage = 'adding';
     try {
       if (!job || job.status === 'failed') {
-        try { job = await startImport(client, sourceID); } finally { onadded(sourceID); }
+        try { job = await startImport(client, account, sourceID); } finally { onadded(sourceID); }
       } else if (job.status !== 'pending' && job.status !== 'running') job = await importStatus(client, job.job_id, signal);
       stage = 'syncing';
       while (job.status === 'pending' || job.status === 'running') {

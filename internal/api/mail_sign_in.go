@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"os"
@@ -111,6 +112,22 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_client", "Download the JSON of a Desktop app client.")
 			return
+		}
+		info, inspectErr := manager.InspectToken(r.Context(), req.Email)
+		if inspectErr != nil {
+			writeError(w, http.StatusInternalServerError, "token_lookup_failed", inspectErr.Error())
+			return
+		}
+		if !info.Exists || info.DifferentClient {
+			aliases, aliasErr := manager.SameClientEquivalentTokenEmails(r.Context(), req.Email)
+			if aliasErr != nil {
+				writeError(w, http.StatusInternalServerError, "token_lookup_failed", aliasErr.Error())
+				return
+			}
+			if len(aliases) > 0 {
+				writeError(w, http.StatusConflict, "account_alias", fmt.Sprintf("This Google account is already saved as %s. Enter that address.", aliases[0]))
+				return
+			}
 		}
 	} else if !mailClientIDPattern.MatchString(clientID) {
 		writeError(w, http.StatusBadRequest, "bad_client_id", "Paste the Application (client) ID from Overview.")

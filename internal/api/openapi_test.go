@@ -498,28 +498,6 @@ func TestOpenAPIImportJobContract(t *testing.T) {
 	assertions.Equal("job_id", statusPath.Get.Parameters[0].Name)
 	assertions.Equal("path", statusPath.Get.Parameters[0].In)
 	assertions.True(statusPath.Get.Parameters[0].Required)
-	for _, doc := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
-		schema := doc.Components.Schemas.Map()["ImportJobRequest"]
-		require.NotNil(t, schema)
-		for _, tc := range []struct {
-			name  string
-			value map[string]any
-			valid bool
-		}{
-			{"account", map[string]any{"account": "reader@example.com"}, true},
-			{"source", map[string]any{"source_id": float64(3)}, true},
-			{"neither", map[string]any{}, false},
-			{"both", map[string]any{"account": "reader@example.com", "source_id": float64(3)}, false},
-			{"empty account", map[string]any{"account": ""}, false},
-			{"blank account", map[string]any{"account": "   "}, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				var result huma.ValidateResult
-				huma.Validate(doc.Components.Schemas, schema, huma.NewPathBuffer(nil, 0), huma.ModeWriteToServer, tc.value, &result)
-				assert.Equal(t, tc.valid, len(result.Errors) == 0, "%v", result.Errors)
-			})
-		}
-	}
 }
 
 func TestOpenAPIClientImportJobStatusEnumNamesPreserveExistingConstants(t *testing.T) {

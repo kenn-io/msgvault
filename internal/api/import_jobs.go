@@ -27,7 +27,7 @@ var (
 )
 
 type ImportJobRequest struct {
-	Account  string `json:"account,omitempty"`
+	Account  string `json:"account"`
 	SourceID int64  `json:"source_id,omitzero" minimum:"1"`
 	After    string `json:"after,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Before   string `json:"before,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
@@ -95,14 +95,15 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := req.Account
-	var sources []*store.Source
-	var err error
-	if req.SourceID == 0 {
-		sources, err = jobStore.GetSourcesByIdentifierOrDisplayName(account)
-	} else if source, lookupErr := jobStore.GetSourceByID(req.SourceID); lookupErr == nil {
-		sources, account = []*store.Source{source}, source.Identifier
-	} else if !errors.Is(lookupErr, store.ErrSourceNotFound) {
-		err = lookupErr
+	sources, err := jobStore.GetSourcesByIdentifierOrDisplayName(account)
+	if req.SourceID != 0 {
+		filtered := sources[:0]
+		for _, source := range sources {
+			if source.ID == req.SourceID {
+				filtered = append(filtered, source)
+			}
+		}
+		sources = filtered
 	}
 	if err != nil {
 		s.logger.Error("failed to resolve historical import account", "error", err)
@@ -215,8 +216,8 @@ func decodeImportJobRequest(w http.ResponseWriter, r *http.Request) (ImportJobRe
 		return ImportJobRequest{}, false
 	}
 	req.Account = strings.TrimSpace(req.Account)
-	if (req.Account == "") == (req.SourceID == 0) || req.SourceID < 0 {
-		writeError(w, http.StatusBadRequest, "bad_request", "Provide exactly one of account or source_id")
+	if req.Account == "" || req.SourceID < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "Provide an account and an optional positive source_id")
 		return ImportJobRequest{}, false
 	}
 	if validationErr := validateImportJobRequest(req); validationErr != "" {
