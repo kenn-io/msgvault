@@ -827,6 +827,8 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[
 		{"id":"one","external_url":"https://example.org/one"},
 		{"id":"two","external_url":"https://example.org/two"},
+		{"id":"nul-title","title":"\u0000","external_url":"https://example.org/nul-title"},
+		{"id":"nul-body","content_text":"\u0000","summary":"\u0000","external_url":"https://example.org/nul-body\u0000"},
 		{"title":"Titled","external_url":"https://example.org/titled"},
 		{"external_url":"https://example.org/no-id"},
 		{"id":"\u0000 ","external_url":"https://example.org/blank-id","date_published":"2026-11-06T00:00:00Z"}
@@ -840,11 +842,11 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	summary, err := syncer.Sync(t.Context(), SyncOptions{})
 	require.NoError(t, err)
 	require.Len(t, summary.Feeds, 1)
-	assert.Equal(t, 3, summary.Added())
+	assert.Equal(t, 5, summary.Added())
 	assert.Equal(t, 2, summary.Feeds[0].Skipped)
 	before := archivedItems(t, st)
-	require.Len(t, before, 3)
-	for id, link := range map[string]string{"one": "https://example.org/one", "two": "https://example.org/two"} {
+	require.Len(t, before, 5)
+	for id, link := range map[string]string{"one": "https://example.org/one", "two": "https://example.org/two", "nul-title": "https://example.org/nul-title", "nul-body": "https://example.org/nul-body"} {
 		item := before[id]
 		assert.Equal(t, link, item.Subject)
 		assert.Equal(t, link, item.Body)
@@ -859,7 +861,7 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, summary.Added())
 	after := archivedItems(t, st)
-	require.Len(t, after, 3)
+	require.Len(t, after, 5)
 	for key, original := range before {
 		assert.Equal(t, original.ID, after[key].ID)
 		assert.Equal(t, original.Key, after[key].Key)

@@ -29,6 +29,7 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse feed: %w", err)
 	}
+	dropNUL(feed)
 	switch original := feed.OriginalFeed().(type) {
 	case *atom.Feed:
 		markAtomTextContent(original, feed)
@@ -36,7 +37,6 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	case *gofeedjson.Feed:
 		markJSONText(original, feed)
 	}
-	dropNUL(feed)
 	return feed, nil
 }
 
@@ -184,9 +184,9 @@ func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
 		}
 		markText(feed.Items[i], customDescriptionIsText)
 		parsed := feed.Items[i]
-		if parsed != nil && strings.TrimSpace(strings.ReplaceAll(parsed.GUID, "\x00", "")) != "" && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
+		if parsed != nil && strings.TrimSpace(parsed.GUID) != "" && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
 			if body, _ := itemBody(parsed); body == "" {
-				parsed.Link = item.ExternalURL
+				parsed.Link = strings.ReplaceAll(item.ExternalURL, "\x00", "")
 			}
 		}
 	}
