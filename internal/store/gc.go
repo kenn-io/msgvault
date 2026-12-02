@@ -48,26 +48,26 @@ type GCPlan struct {
 	SourceDeletedIDs      []int64  `json:"-"`
 }
 
-// NormalizeGCLabels trims, validates, deduplicates (case-insensitively), and
-// sorts label names for GC filtering. Blank entries return an error so an
-// invalid flag never widens a filtered purge into an unfiltered one.
+// NormalizeGCLabels validates, deduplicates (case-insensitively), and sorts
+// label names for GC filtering. Names keep their surrounding spaces because
+// stored label names do. Blank entries return an error so an invalid flag
+// never widens a filtered purge into an unfiltered one.
 func NormalizeGCLabels(labels []string) ([]string, error) {
 	if len(labels) == 0 {
 		return nil, nil
 	}
 	seen := make(map[string]struct{}, len(labels))
 	normalized := make([]string, 0, len(labels))
-	for _, raw := range labels {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
+	for _, label := range labels {
+		if strings.TrimSpace(label) == "" {
 			return nil, errors.New("GC label filter must not be empty")
 		}
-		key := strings.ToLower(trimmed)
+		key := strings.ToLower(label)
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
-		normalized = append(normalized, trimmed)
+		normalized = append(normalized, label)
 	}
 	slices.SortFunc(normalized, func(a, b string) int {
 		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
@@ -184,14 +184,8 @@ func commaSeparatedIDs(q querier, query string, args ...any) ([]int64, error) {
 	return ids, nil
 }
 
-func equalGCLabels(a, b []string) bool {
-	return slices.EqualFunc(a, b, func(left, right string) bool {
-		return strings.EqualFold(strings.TrimSpace(left), strings.TrimSpace(right))
-	})
-}
-
 func equalGCPlans(a, b GCPlan) bool {
-	return equalGCLabels(a.Labels, b.Labels) &&
+	return slices.Equal(a.Labels, b.Labels) &&
 		a.SourceDeleted == b.SourceDeleted &&
 		a.SourceDeletedRetained == b.SourceDeletedRetained &&
 		a.DedupHiddenRetained == b.DedupHiddenRetained &&

@@ -437,6 +437,36 @@ func TestExecuteGCWithLabelFilterRejectsLabelChangeAfterPlan(t *testing.T) {
 	assert.ElementsMatch([]int64{first, second}, remainingGCMessageIDs(t, f.Store))
 }
 
+func TestGCLabelFilterKeepsSurroundingSpaces(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newSQLiteGCFixture(t)
+
+	plainLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Label_1", "Spam", "user")
+	require.NoError(err)
+	spacedLabelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Label_2", " Spam", "user")
+	require.NoError(err)
+	plainDeleted := f.NewMessage().WithSourceMessageID("gc-plain-spam").Create(t, f.Store)
+	spacedDeleted := f.NewMessage().WithSourceMessageID("gc-spaced-spam").Create(t, f.Store)
+	_, err = f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO message_labels (message_id, label_id) VALUES (?, ?), (?, ?)
+	`, plainDeleted, plainLabelID, spacedDeleted, spacedLabelID)
+	require.NoError(err)
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-plain-spam"))
+	require.NoError(f.Store.MarkMessageDeleted(f.Source.ID, "gc-spaced-spam"))
+
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{Labels: []string{" Spam"}})
+	require.NoError(err)
+	assert.Equal([]string{" Spam"}, plan.Labels)
+	assert.Equal([]int64{spacedDeleted}, plan.SourceDeletedIDs)
+
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
+	require.NoError(err)
+	assert.Equal(int64(1), deleted)
+	assert.Equal([]int64{plainDeleted}, remainingGCMessageIDs(t, f.Store),
+		"a filter with surrounding spaces must not purge the label without them")
+}
+
 func TestGCRejectsEmptyLabelFilter(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
