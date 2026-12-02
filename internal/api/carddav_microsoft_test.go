@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -19,6 +20,15 @@ func TestCardDAVMicrosoftServiceNeedsContactsToken(t *testing.T) {
 	controller.cfg.Data.DataDir = t.TempDir()
 	_, err := controller.microsoftContactsManager("person@example.com")
 	require.ErrorIs(t, err, carddav.ErrMicrosoftAuthorizationRequired)
+}
+
+func TestCardDAVMicrosoftSeesSavedMailClient(t *testing.T) {
+	srv, path := newSettingsTestServer(t, "")
+	controller := &CardDAVController{cfg: srv.cfg}
+	require.NoError(t, os.WriteFile(path, []byte("[microsoft]\nclient_id = 'synthetic-client'\n"), 0600))
+	_, err := controller.microsoftContactsManager("person@example.com")
+	require.ErrorIs(t, err, carddav.ErrMicrosoftAuthorizationRequired)
+	require.NotContains(t, err.Error(), "client_id is not configured")
 }
 
 func TestMicrosoftContactsTokenErrorMarksRevokedTokenUnauthorized(t *testing.T) {
