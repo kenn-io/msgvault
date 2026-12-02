@@ -267,7 +267,7 @@ func importPstWithBatchSize(
 		}
 	}
 
-	unresolvedItems, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	unresolvedItems, err := st.ListUnresolvedSyncItemErrors(context.WithoutCancel(ctx), src.ID) // Preserve the interrupted import's summary.
 	if err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("list unresolved import items: %w", err)
@@ -349,7 +349,7 @@ func importPstWithBatchSize(
 	}, func(entry pstreader.FolderEntry, err error) {
 		folderID := "pst-folder-" + archiveID + "-" + entry.Path
 		if err == nil {
-			folderResolutions = append(folderResolutions, folderResolution{folderID, entry.Path})
+			resolve(folderID)
 			return
 		}
 		failedFolders[entry.Path] = true
@@ -694,7 +694,7 @@ func importPstWithBatchSize(
 			}
 
 			if opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
-				recordItem(sourceMsgID, "pst_message_oversized", fmt.Sprintf("Message %q in %s: size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
+				recordItem(sourceMsgID, "pst_message_oversized", fmt.Sprintf("Message %q in %s (%s): size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
 				log.Warn("message exceeds size limit; skipping",
 					"entry_id", entry.EntryID,
 					"size", len(raw),
