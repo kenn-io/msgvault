@@ -145,7 +145,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	// Projecting every message's provider state costs a pass over the whole
 	// archive, so count and paging use it only when a filter reads it, and the
 	// page hydration below projects just its own messages.
-	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")")
+	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", "")
 	mailboxState := noMailboxStateSQL
 	if len(request.Context.InboxStates) > 0 || len(request.Context.ReadStates) > 0 {
 		mailboxState = store.MailboxStateSelectSQL("")
