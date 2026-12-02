@@ -37,6 +37,7 @@ func TestClientErrorMapping(t *testing.T) {
 		want     error
 	}{
 		{"not found", "channel_not_found", ErrNotFound},
+		{"not in channel", "not_in_channel", ErrNotInChannel},
 		{"auth", "invalid_auth", ErrAuth},
 		{"missing scope", "missing_scope", ErrAuth},
 		{"invalid cursor", "invalid_cursor", ErrInvalidCursor},
