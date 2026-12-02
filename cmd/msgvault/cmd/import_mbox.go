@@ -132,7 +132,6 @@ Examples:
 			totalErrors        int64
 			totalBytes         int64
 			hadHardErrors      bool
-			ambiguousZip       bool
 			sourceID           int64
 		)
 		type processedFile struct {
@@ -171,7 +170,6 @@ Examples:
 			if summary.HardErrors {
 				hadHardErrors = true
 			}
-			ambiguousZip = ambiguousZip || summary.AmbiguousZip
 
 			var partial bool
 			if fi, err := os.Stat(mboxPath); err == nil && summary.FinalOffset < fi.Size() {
@@ -231,13 +229,8 @@ Examples:
 			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
 		} else if totalErrors > 0 {
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
-		} else if ambiguousZip {
-			_, _ = fmt.Fprintln(out, "Import finished; an earlier ZIP import is still unfinished.")
 		} else {
 			_, _ = fmt.Fprintln(out, "Import complete.")
-		}
-		if ambiguousZip {
-			_, _ = fmt.Fprintln(out, "Import the original ZIP to finish it, or use --no-resume to dismiss it.")
 		}
 		for _, p := range processedFiles {
 			if p.Partial {

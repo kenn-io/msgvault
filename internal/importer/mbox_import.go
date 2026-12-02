@@ -64,7 +64,6 @@ type MboxImportOptions struct {
 type MboxImportSummary struct {
 	SourceID       int64
 	WasResumed     bool
-	AmbiguousZip   bool
 	FinalOffset    int64
 	Duration       time.Duration
 	BytesProcessed int64
@@ -182,10 +181,6 @@ func ImportMbox(
 					}
 					if sameMboxExport(mcp.File, ident, cpFile) {
 						summary.WasResumed = true
-						if ident != cpFile && mcp.File != ident && filepath.Dir(mcp.File) != filepath.Dir(cpFile) {
-							summary.AmbiguousZip = true
-							ident = mcp.File
-						}
 						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
 					} else if mcp.File != "" {
 						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", mcp.File, ident)
@@ -590,13 +585,6 @@ func ImportMbox(
 		}
 		return summary, nil
 	}
-	if summary.AmbiguousZip {
-		if err := st.PauseSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil {
-			return summary, fmt.Errorf("pause sync: %w", err)
-		}
-		return summary, nil
-	}
-
 	finalMsg := fmt.Sprintf("offset:%d", r.Offset())
 	if cp.ErrorsCount > 0 {
 		finalMsg = fmt.Sprintf("offset:%d errors:%d", r.Offset(), cp.ErrorsCount)
