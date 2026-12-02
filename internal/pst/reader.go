@@ -115,6 +115,7 @@ type MessageEntry struct {
 // AttachmentEntry holds metadata and content for a PST attachment.
 type AttachmentEntry struct {
 	Index     int
+	Error     error
 	Filename  string
 	MIMEType  string
 	ContentID string
@@ -267,7 +268,7 @@ func noAttachments(err error) bool {
 // Returns an empty slice (not an error) when there are no attachments,
 // including a message flagged with attachments whose table has no rows.
 // Attachments beyond maxBytes are returned as omitted metadata.
-// Individual attachment read errors are returned as a non-nil error.
+// Individual read errors are included in omitted; iterator errors are returned.
 func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []AttachmentEntry, error) {
 	iter, err := msg.GetAttachmentIterator()
 	if noAttachments(err) {
@@ -280,7 +281,6 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 	var attachments []AttachmentEntry
 	var omitted []AttachmentEntry
 	var totalBytes int64
-	limitReached := false
 
 	index := 0
 	for iter.Next() {
@@ -293,8 +293,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		}
 
 		size := int64(att.GetAttachSize())
-		if limitReached || (maxBytes > 0 && size > 0 && totalBytes+size > maxBytes) {
-			limitReached = true
+		if maxBytes > 0 && size > 0 && totalBytes+size > maxBytes {
 			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size)})
 			continue
 		}
@@ -314,11 +313,11 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, []
 		written, err := att.WriteTo(w)
 		if err != nil {
 			if errors.Is(err, errAttachmentTooLarge) {
-				limitReached = true
 				omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size)})
 				continue
 			}
-			return attachments, omitted, fmt.Errorf("read attachment %q: %w", filename, err)
+			omitted = append(omitted, AttachmentEntry{Index: index, Filename: filename, Size: int32(size), Error: err})
+			continue
 		}
 		totalBytes += written
 

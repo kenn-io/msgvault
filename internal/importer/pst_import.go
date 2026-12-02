@@ -208,7 +208,6 @@ func importPstWithBatchSize(
 			cp.MessagesProcessed = active.MessagesProcessed
 			cp.MessagesAdded = active.MessagesAdded
 			cp.MessagesUpdated = active.MessagesUpdated
-			cp.ErrorsCount = active.ErrorsCount
 			if active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var saved pstCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &saved); err == nil {
@@ -529,10 +528,6 @@ func importPstWithBatchSize(
 			break
 		}
 
-		// Resume: skip folders we've already completed.
-		if summary.WasResumed && fi < resume.FolderIndex {
-			continue
-		}
 		currentMsgIdx = 0
 
 		entry := fr.Entry
@@ -575,11 +570,6 @@ func importPstWithBatchSize(
 
 			currentMsgIdx++
 
-			// Resume: skip messages already processed in the resumed folder.
-			if summary.WasResumed && fi == resume.FolderIndex && currentMsgIdx <= resume.MsgIndex {
-				continue
-			}
-
 			msg := msgIter.Value()
 
 			entry := pstreader.ExtractMessage(msg, folder.Name)
@@ -590,6 +580,10 @@ func importPstWithBatchSize(
 
 			// EntryIDs are unique only within one PST archive.
 			sourceMsgID := fmt.Sprintf("pst-%s-%s", archiveID, entry.EntryID)
+			// Revisit unresolved messages even if the checkpoint passed them.
+			if summary.WasResumed && (fi < resume.FolderIndex || (fi == resume.FolderIndex && currentMsgIdx <= resume.MsgIndex)) && !unresolved[sourceMsgID] {
+				continue
+			}
 			attachments, omitted, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
 			var notes []note
 			for _, attachment := range omitted {
@@ -597,10 +591,12 @@ func importPstWithBatchSize(
 				if attachment.Size > 0 {
 					size = humanize.IBytes(uint64(attachment.Size))
 				}
-				notes = append(notes, note{
-					key: fmt.Sprintf("%s#%d", sourceMsgID, attachment.Index), kind: "pst_attachment_omitted",
-					text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (over the %s limit)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes))),
-				})
+				key := fmt.Sprintf("%s#%d", sourceMsgID, attachment.Index)
+				if attachment.Error != nil {
+					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error)})
+				} else {
+					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (over the %s limit)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes)))})
+				}
 			}
 			if err != nil {
 				notes = append(notes, note{key: sourceMsgID + "#attachments", kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachments couldn't be read: %v", entry.Subject, fr.Entry.Path, err)})
