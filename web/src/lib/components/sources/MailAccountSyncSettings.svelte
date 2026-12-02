@@ -94,33 +94,38 @@
   {#if loading}<span class="muted">Loading…</span>
   {:else if error && !original}<InlineNotice message={error} actionLabel="Retry" onaction={() => void load()} />
   {:else if original}
-    <div class="group">
-      <Toggle label="Sync on a schedule" checked={enabled} onchange={toggleSchedule} disabled={saving || restarting} />
-      {#if enabled}<CronField label="Schedule" bind:value={schedule} required disabled={saving || restarting} />{/if}
-      {#if original.next_sync_at && !original.pending_restart && enabled && schedule === original.schedule}<span class="muted">Next sync <time datetime={original.next_sync_at}>{formatDateTime(original.next_sync_at)}</time></span>{/if}
-    </div>
-    {#if gmail || imap}
+    <div class="groups">
       <div class="group">
-        {#if gmail}
-          <Toggle label="Skip Spam and Trash" bind:checked={skipSpamTrash} disabled={saving || restarting} />
-          <span class="muted">New mail in Spam or Trash isn't archived. Mail already archived stays.</span>
-        {:else}
-          <label for={`${uid}-skip-folders`}>Skip folders</label>
-          <textarea id={`${uid}-skip-folders`} bind:value={folders} disabled={saving || restarting} rows="3"></textarea>
-          <span class="muted">One full folder name per line, such as Junk. Case doesn't matter.</span>
-        {/if}
+        <Toggle label="Sync on a schedule" checked={enabled} onchange={toggleSchedule} disabled={saving || restarting} />
+        {#if enabled}<CronField label="Schedule" bind:value={schedule} required disabled={saving || restarting} />{/if}
+        {#if original.next_sync_at && !original.pending_restart && enabled && schedule === original.schedule}<span class="muted">Next sync <time datetime={original.next_sync_at}>{formatDateTime(original.next_sync_at)}</time></span>{/if}
       </div>
-    {/if}
-    {#if conflict}<InlineNotice message="Settings changed elsewhere." actionLabel="Reload" onaction={() => void load()} />{/if}
-    {#if error}<InlineNotice message={error} />{/if}
-    {#if original.pending_restart}<InlineNotice tone="warning" message={restarting ? 'Restarting…' : 'Changes apply after restart. Scheduled syncs and Sync now use the previous settings until then.'}>{#if !restarting && !dirty && !saving}<Button label="Restart now" onclick={() => void restart()} />{/if}</InlineNotice>{/if}
-    {#if dirty}<div class="actions"><Button label="Cancel" disabled={saving} onclick={() => adopt(original!)} /><Button label={saving ? 'Saving…' : 'Save'} disabled={saving} onclick={() => void save()} /></div>{/if}
+      {#if gmail || imap}
+        <div class="group rule">
+          {#if gmail}
+            <Toggle label="Skip Spam and Trash" bind:checked={skipSpamTrash} disabled={saving || restarting} />
+            <span class="muted">New mail in Spam or Trash isn't archived. Mail already archived stays.</span>
+          {:else}
+            <label for={`${uid}-skip-folders`}>Skip folders</label>
+            <textarea id={`${uid}-skip-folders`} bind:value={folders} disabled={saving || restarting} rows="3"></textarea>
+            <span class="muted">One full folder name per line, such as Junk. Case doesn't matter.</span>
+          {/if}
+        </div>
+      {/if}
+      {#if conflict}<InlineNotice message="Settings changed elsewhere." actionLabel="Reload" onaction={() => void load()} />{/if}
+      {#if error}<InlineNotice message={error} />{/if}
+      {#if original.pending_restart}<InlineNotice tone="warning" message={restarting ? 'Restarting…' : 'Changes apply after restart. Scheduled syncs and Sync now use the previous settings until then.'}>{#if !restarting && !dirty && !saving}<div class="restart"><Button size="sm" tone="info" surface="soft" label="Restart now" onclick={() => void restart()} /></div>{/if}</InlineNotice>{/if}
+      {#if dirty}<div class="actions"><Button label="Cancel" disabled={saving} onclick={() => adopt(original!)} /><Button label={saving ? 'Saving…' : 'Save'} disabled={saving} onclick={() => void save()} /></div>{/if}
+    </div>
   {/if}
 </section>
 
 <style>
-  .block { display: grid; gap: var(--space-7); min-width: 0; }
-  .group { display: grid; gap: var(--field-gap); min-width: 0; }
+  .block, .group { display: grid; gap: var(--field-gap); min-width: 0; }
+  .group.rule { gap: var(--label-gap); }
+  /* Wider than the gaps inside a group, and no wider than the panel's own gap between sections. */
+  .groups { display: grid; gap: var(--section-gap); min-width: 0; }
+  .restart { display: flex; }
   h3 { margin: 0; color: var(--text-primary); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
   .muted { color: var(--text-muted); font-size: var(--font-size-sm); }
   label { color: var(--text-secondary); font-size: var(--font-size-sm); }
