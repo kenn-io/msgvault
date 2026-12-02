@@ -860,17 +860,6 @@
   .restart-notice :global(.kit-notice.kit-notice) {
     border-color: var(--status-warning-ink);
   }
-  .restart-notice :global(.inline-notice:has(.inline-notice__lead)) {
-    --control-h: 28px;
-  }
-  .restart-notice :global(.kit-notice:has(.inline-notice__lead)) {
-    padding-block: 8px;
-  }
-  .restart-notice :global(.inline-notice__lead button) {
-    min-height: 28px;
-    padding: 0 8px;
-    border: 1px solid currentColor;
-  }
   .notice {
     margin: 0;
     padding: var(--space-box);
