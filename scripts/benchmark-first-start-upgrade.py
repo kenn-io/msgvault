@@ -21,8 +21,8 @@ def request(url, path, body=None, timeout=60):
     req = urllib.request.Request(url + path, data=data, headers={"Content-Type": "application/json"} if data else {})
     with urllib.request.urlopen(req, timeout=timeout) as response:
         data = json.load(response)
-        pending = response.headers.get("X-Msgvault-Archive-Upgrade") == "pending"
-    return data, {"seconds": time.monotonic() - started, "pending": pending}
+        upgrade = response.headers.get("X-Msgvault-Archive-Upgrade")
+    return data, {"seconds": time.monotonic() - started, "upgrade": upgrade}
 
 
 def stop(process):
@@ -134,7 +134,7 @@ def probe_write(url, pending):
 
 def check_freshness(results, pending):
     for name in ("explore", "list", "email", "chat"):
-        if results[name]["pending"] != pending:
+        if results[name]["upgrade"] != ("pending" if pending else None):
             raise RuntimeError(f"{name} returned the wrong upgrade header")
 
 
@@ -178,9 +178,9 @@ def run(binary, seed, scratch, name):
                 time.sleep(0.1)
             if health is None:
                 raise RuntimeError(f"health timed out: {name}")
-            result = {"health_seconds": time.monotonic() - started, "health_pending": health_response["pending"]}
+            result = {"health_seconds": time.monotonic() - started, "health_pending": health_response["upgrade"] == "pending"}
             expect_pending = name.startswith("branch-")
-            if result["health_pending"] != expect_pending:
+            if health_response["upgrade"] != ("pending" if expect_pending else None):
                 raise RuntimeError(f"unexpected upgrade state at health: {name}")
             completion = [None if result["health_pending"] else result["health_seconds"]]
             monitor_stop = threading.Event()
@@ -189,7 +189,7 @@ def run(binary, seed, scratch, name):
                 while completion[0] is None and not monitor_stop.wait(0.5):
                     try:
                         _, state = request(url, "/health", timeout=2)
-                        if not state["pending"]:
+                        if state["upgrade"] is None:
                             completion[0] = time.monotonic() - started
                     except (OSError, urllib.error.URLError, TimeoutError):
                         continue
