@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/importer/mboxzip"
 	"go.kenn.io/msgvault/internal/mbox"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -79,6 +81,51 @@ func TestImportMbox_ResumeRereadsReplacedFile(t *testing.T) {
 			require.Equal(t, 1, count)
 		})
 	}
+}
+
+func TestImportMbox_ReplacedZipReleasedCheckpointNeedsNoResume(t *testing.T) {
+	dir := t.TempDir()
+	export := filepath.Join(dir, "export.zip")
+	writeExport := func(subject string) {
+		f, err := os.Create(export)
+		require.NoError(t, err)
+		zw := zip.NewWriter(f)
+		member, err := zw.Create("mail.mbox")
+		require.NoError(t, err)
+		_, err = fmt.Fprintf(member, "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: %s\n\nBody\n", subject)
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+		require.NoError(t, f.Close())
+	}
+	writeExport("Original")
+	old, err := mboxzip.ResolveMboxExport(export, dir, nil)
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
+	src, err := st.GetOrCreateSource("mbox", "owner@example.com")
+	require.NoError(t, err)
+	id, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q,"offset":1}`, old[0])}))
+	require.NoError(t, st.FailSync(id, "interrupted"))
+	writeExport("Replacement")
+	current, err := mboxzip.ResolveMboxExport(export, dir, nil)
+	require.NoError(t, err)
+	require.Len(t, current, 1)
+	opts := MboxImportOptions{Identifier: "owner@example.com", Export: export}
+	_, err = ImportMbox(t.Context(), st, current[0], opts)
+	require.ErrorContains(t, err, "different file")
+	active, err := st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.Equal(t, id, active.ID)
+	opts.NoResume = true
+	_, err = ImportMbox(t.Context(), st, current[0], opts)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = 'Replacement'`).Scan(&count))
+	require.Equal(t, 1, count)
+	_, err = st.GetLatestCheckpointedSyncByType(t.Context(), src.ID, "import-mbox")
+	require.ErrorIs(t, err, store.ErrSyncRunNotFound)
 }
 
 func TestImportMbox_LegacyCheckpointRejectsDifferentZip(t *testing.T) {
