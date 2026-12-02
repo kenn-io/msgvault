@@ -24,7 +24,7 @@ func messageClass(format string, sent time.Time, sender, body string, attachment
 func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey, prefix string, thread *Thread) ([]string, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT m.id, m.source_message_id, m.sent_at,
   COALESCE((SELECT mr.display_name FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), ''),
-  COALESCE(a.source_attachment_id, ''), COALESCE(a.id, 0), COALESCE(p.email_address, ''), COALESCE(r.reaction_value, '')
+  COALESCE(m.snippet, ''), COALESCE(a.source_attachment_id, ''), COALESCE(a.source_part_key, ''), COALESCE(a.content_hash, ''), COALESCE(a.id, 0), COALESCE(p.email_address, ''), COALESCE(r.reaction_value, '')
   FROM conversations c JOIN messages m ON m.conversation_id = c.id LEFT JOIN attachments a ON a.message_id = m.id
   LEFT JOIN reactions r ON r.message_id = m.id LEFT JOIN participants p ON p.id = r.participant_id
   WHERE m.source_id = ? AND c.source_conversation_id = ? ORDER BY m.id, a.id, r.id`), sourceID, threadKey)
@@ -34,7 +34,8 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	defer func() { _ = rows.Close() }()
 	type oldMessage struct {
 		id                     int64
-		key, sender            string
+		key, sender, snippet   string
+		unknownAttachments     bool
 		sent                   time.Time
 		number                 int
 		attachments, reactions []string
@@ -44,9 +45,9 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	keyPrefix := threadKey + "__" + prefix
 	for rows.Next() {
 		var id, attachmentID int64
-		var key, sender, attachment, actor, reaction string
+		var key, sender, snippet, attachment, partKey, contentHash, actor, reaction string
 		var sent sql.NullTime
-		if err := rows.Scan(&id, &key, &sent, &sender, &attachment, &attachmentID, &actor, &reaction); err != nil {
+		if err := rows.Scan(&id, &key, &sent, &sender, &snippet, &attachment, &partKey, &contentHash, &attachmentID, &actor, &reaction); err != nil {
 			return nil, fmt.Errorf("scan stored message: %w", err)
 		}
 		if !strings.HasPrefix(key, keyPrefix) {
@@ -62,12 +63,26 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 			n = -1
 		}
 		if len(old) == 0 || old[len(old)-1].id != id {
-			old = append(old, oldMessage{id: id, key: key, sender: sender, sent: sent.Time, number: n})
+			old = append(old, oldMessage{id: id, key: key, sender: sender, snippet: snippet, sent: sent.Time, number: n})
 			lastAttachment = 0
 		}
 		m := &old[len(old)-1]
-		if attachment != "" && attachmentID != lastAttachment {
-			m.attachments = append(m.attachments, attachment)
+		if attachmentID != 0 && attachmentID != lastAttachment {
+			if attachment == "" {
+				m.unknownAttachments = true
+			}
+			if thread.Format == formatHTML {
+				if attachment != "" {
+					attachment = fbAttachmentHash(Attachment{URI: attachment}, 0)
+				} else if partKey != "" {
+					attachment = partKey
+				} else {
+					attachment = contentHash
+				}
+			}
+			if attachment != "" {
+				m.attachments = append(m.attachments, attachment)
+			}
 			lastAttachment = attachmentID
 		}
 		if reaction != "" {
@@ -88,7 +103,7 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	for _, m := range old {
 		if thread.Format != formatHTML {
 			class := messageClass(thread.Format, m.sent, "", "", nil)
-			groups[class] = append(groups[class], keyReactionEntry{id: m.id, key: m.key, sender: m.sender, attachments: m.attachments, reactions: m.reactions})
+			groups[class] = append(groups[class], keyReactionEntry{id: m.id, key: m.key, sender: m.sender, snippet: m.snippet, unknownAttachments: m.unknownAttachments, attachments: m.attachments, reactions: m.reactions})
 		}
 		if m.number < 0 && thread.Format != formatHTML {
 			continue
@@ -107,8 +122,12 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 	keys := make([]string, len(thread.Messages))
 	for i, m := range thread.Messages {
 		var attachments []string
-		for _, a := range m.Attachments {
-			attachments = append(attachments, a.URI)
+		for i, a := range m.Attachments {
+			if thread.Format == formatHTML {
+				attachments = append(attachments, fbAttachmentHash(a, i))
+			} else {
+				attachments = append(attachments, a.URI)
+			}
 		}
 		class := messageClass(thread.Format, m.SentAt, m.SenderName, m.Body, attachments)
 		n := counts[class]
@@ -128,12 +147,14 @@ func messageKeys(ctx context.Context, st *store.Store, sourceID int64, threadKey
 }
 
 type keyReactionEntry struct {
-	id          int64
-	key         string
-	reactions   []string
-	body        string
-	sender      string
-	attachments []string
+	id                 int64
+	key                string
+	reactions          []string
+	body               string
+	sender             string
+	attachments        []string
+	snippet            string
+	unknownAttachments bool
 }
 
 func messageEvidence(sender, body string, attachments []string) string {
@@ -149,7 +170,27 @@ func matchReactionGroups(ctx context.Context, st *store.Store, threadKey, prefix
 	}
 	for class, indexes := range incoming {
 		old := groups[class]
-		if len(old) == 0 || (len(old) == 1 && len(indexes) == 1) {
+		if len(old) == 0 {
+			continue
+		}
+		if len(old) == 1 && len(indexes) == 1 {
+			body, err := st.GetMessageBodyText(ctx, old[0].id)
+			if err != nil {
+				return fmt.Errorf("read stored message body: %w", err)
+			}
+			m := thread.Messages[indexes[0]]
+			var attachments []string
+			for _, a := range m.Attachments {
+				attachments = append(attachments, a.URI)
+			}
+			var bodyExists bool
+			if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT EXISTS (SELECT 1 FROM message_bodies WHERE message_id = ?)`), old[0].id).Scan(&bodyExists); err != nil {
+				return fmt.Errorf("check stored message body: %w", err)
+			}
+			if (bodyExists && stripReactionSuffix(body) != stripReactionSuffix(m.Body)) || (!bodyExists && old[0].snippet != buildSnippet(m.Body)) || (m.SenderName != "" && old[0].sender != "" && old[0].sender != m.SenderName) || (!old[0].unknownAttachments && !slices.Equal(old[0].attachments, attachments)) {
+				return fmt.Errorf("ambiguous Messenger messages at %s", class)
+			}
+			keys[indexes[0]] = old[0].key
 			continue
 		}
 		allOld := old
