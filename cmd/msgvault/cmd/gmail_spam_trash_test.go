@@ -69,18 +69,26 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 	require.NoError(t, s.UpdateSourceDisplayName(src.ID, "Work Mail"))
 	_, err = s.GetOrCreateSource(sourceTypeGmail, "other@example.com")
 	require.NoError(t, err)
+	legacy, err := s.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
+	require.NoError(t, err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
+	require.NoError(t, err)
+	legacy, err = s.GetSourceByIDContext(t.Context(), legacy.ID)
+	require.NoError(t, err)
 
 	tests := []struct {
 		name, entries string
 		want          bool
+		source        *store.Source
 	}{
-		{"unconverted identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true},
-		{"unconverted display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true},
-		{"matching source", `email = "work mail"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\ngmail_skip_spam_trash = true", true},
-		{"another source", `email = "other@example.com"` + "\nsource_type = \"gmail\"\nsource = \"other@example.com\"\ngmail_skip_spam_trash = true", false},
-		{"setting off", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"", false},
-		{"legacy duplicates aggregate", `email = "work mail"` + "\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"user@example.com\"", true},
-		{"bound false overrides legacy", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\n[[accounts]]\nemail = \"work mail\"\ngmail_skip_spam_trash = true", false},
+		{"unconverted identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true, src},
+		{"unconverted display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true, src},
+		{"matching source", `email = "work mail"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\ngmail_skip_spam_trash = true", true, src},
+		{"another source", `email = "other@example.com"` + "\nsource_type = \"gmail\"\nsource = \"other@example.com\"\ngmail_skip_spam_trash = true", false, src},
+		{"setting off", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"", false, src},
+		{"legacy duplicates aggregate", `email = "work mail"` + "\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"user@example.com\"", true, src},
+		{"bound false overrides legacy", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\n[[accounts]]\nemail = \"work mail\"\ngmail_skip_spam_trash = true", false, src},
+		{"legacy empty source type", `email = "legacy@example.test"` + "\nsource_type = \"gmail\"\nsource = \"legacy@example.test\"\ngmail_skip_spam_trash = true", true, legacy},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,24 +98,9 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 			cfg, err := config.Load(configPath, configDir)
 			require.NoError(t, err)
 
-			got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
+			got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, tt.source)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
-}
-
-func TestGmailSkipsSpamTrashAppliesToLegacyEmptyTypeSource(t *testing.T) {
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
-	legacy, err := st.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), legacy.ID, "Legacy mail"))
-	legacy, err = st.GetSourceByIDContext(t.Context(), legacy.ID)
-	require.NoError(t, err)
-	cfg := &config.Config{Accounts: []config.AccountSchedule{{Email: "Legacy mail", SourceType: "gmail", Source: legacy.Identifier, GmailSkipSpamTrash: true}}}
-	got, err := gmailSkipsSpamTrash(t.Context(), cfg, st, legacy)
-	require.NoError(t, err)
-	assert.True(t, got)
 }
