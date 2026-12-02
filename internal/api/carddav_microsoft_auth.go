@@ -61,7 +61,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		return
 	}
 	state := hex.EncodeToString(id[:])
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(s.importContext, 15*time.Minute)
 	pending := &cardDAVMicrosoftAuthorization{expires: time.Now().Add(15 * time.Minute), cancel: cancel, status: CardDAVMicrosoftAuthorizationStatus{Status: "pending"}}
 	c.microsoftAuthMu.Lock()
 	if c.microsoftAuthorizations == nil {
@@ -96,6 +96,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		err := authorize(ctx, req.Email)
 		c.microsoftAuthMu.Lock()
 		if c.microsoftAuthorizations[state] == pending {
+			pending.expires = time.Now().Add(time.Minute)
 			if err == nil {
 				pending.status = CardDAVMicrosoftAuthorizationStatus{Status: "authorized"}
 			} else {

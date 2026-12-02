@@ -96,6 +96,10 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 				defer controller.microsoftAuthMu.Unlock()
 				return controller.microsoftAuthorizations[response.State].status.Status == tc.want
 			}, time.Second, time.Millisecond)
+			controller.microsoftAuthMu.Lock()
+			expires := controller.microsoftAuthorizations[response.State].expires
+			controller.microsoftAuthMu.Unlock()
+			assert.WithinDuration(t, time.Now().Add(time.Minute), expires, 5*time.Second)
 			req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://archive.example/api/v1/carddav/microsoft/authorize/"+response.State, nil)
 			rec = httptest.NewRecorder()
 			srv.Router().ServeHTTP(rec, req)
@@ -105,6 +109,33 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			assert.NotContains(t, rec.Body.String(), "authorize-microsoft")
 		})
 	}
+}
+
+func TestMicrosoftCardDAVAuthorizationStopsOnShutdown(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Microsoft.ClientID = "synthetic-client"
+	stopped := make(chan struct{})
+	controller := &CardDAVController{cfg: cfg}
+	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
+		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
+		<-ctx.Done()
+		close(stopped)
+		return ctx.Err()
+	}
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/microsoft/authorize", strings.NewReader(`{"email":"person@example.com"}`))
+	rec := httptest.NewRecorder()
+	srv.handleMicrosoftCardDAVAuthorize(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, srv.Shutdown(t.Context()))
+	assert.Eventually(t, func() bool {
+		select {
+		case <-stopped:
+			return true
+		default:
+			return false
+		}
+	}, time.Second, time.Millisecond)
 }
 
 func TestMicrosoftCardDAVAuthorizationsCompleteIndependently(t *testing.T) {
