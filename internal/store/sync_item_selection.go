@@ -1,11 +1,12 @@
 package store
 
-// latestSyncItemIDsQuery selects the greatest fetch/ingest item ID per identity
-// within the replay boundary. Status and kind filters belong to the caller,
-// after this selection: even an unknown outcome supersedes an older error.
+// latestSyncItemIDsQuery selects the latest fetch/ingest outcome per identity.
+// Status and kind filters belong to the caller, after selecting the outcome.
+// The source-wide form keeps each "(unknown)" identity as a separate item.
 //
-// The source-wide form binds (sourceID, lowerBound), retaining the replay
-// reader's separate boundary lookup. The message form binds (sourceID,
+// The source-wide form binds (sourceID, lowerBound); replay supplies its
+// boundary, while the Sources list uses zero to include all runs.
+// The message form binds (sourceID,
 // sourceMessageID, sourceID, "incremental") and reads its boundary in the
 // caller's transaction. Restrict the identity before selecting the latest item;
 // do not compute all of a source's latest outcomes for each image.
