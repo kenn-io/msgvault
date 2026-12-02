@@ -470,7 +470,6 @@ func newMCPServerWithPolicy(
 	)
 	s.AddReceivingMiddleware(
 		errorIsolationMiddleware,
-		archiveUpgradeMiddleware,
 		traceMiddleware,
 		invocationPolicyMiddleware(policy),
 		cachePolicyMiddleware,

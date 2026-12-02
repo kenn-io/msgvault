@@ -55,32 +55,9 @@ type Client struct {
 	httpClient       *http.Client
 	typedClient      *apiclient.Client
 	busyNotify       func(message string)
-	upgradeNotify    func()
 	rootContext      context.Context
 	requestMode      RequestMode
 	localDaemonToken string
-}
-
-type archiveUpgradeObserverKey struct{}
-
-// WithArchiveUpgradeObserver observes pending headers for requests made with ctx.
-func WithArchiveUpgradeObserver(ctx context.Context, notify func()) context.Context {
-	return context.WithValue(ctx, archiveUpgradeObserverKey{}, notify)
-}
-
-// SetArchiveUpgradeNotifier observes pending-upgrade responses.
-func (c *Client) SetArchiveUpgradeNotifier(f func()) { c.upgradeNotify = f }
-
-func (c *Client) observeArchiveUpgrade(ctx context.Context, resp *http.Response) {
-	if resp == nil || resp.Header.Get("X-Msgvault-Archive-Upgrade") != "pending" {
-		return
-	}
-	if notify, ok := ctx.Value(archiveUpgradeObserverKey{}).(func()); ok {
-		notify()
-	}
-	if c.upgradeNotify != nil {
-		c.upgradeNotify()
-	}
 }
 
 // SetBusyNotifier registers a callback invoked when the daemon reports that
@@ -251,7 +228,6 @@ func (c *Client) GeneratedClient() (*apiclient.Client, error) {
 		runtime.WithHTTPClient(httpDoer{
 			client:      c.httpClient,
 			rootContext: c.requestContext(),
-			observe:     c.observeArchiveUpgrade,
 		}),
 		runtime.WithRequestEditorFn(requestEditor(c.apiKey, c.agentToken, c.credential, c.requestMode, c.localDaemonToken)),
 	)
@@ -323,7 +299,6 @@ func (c *Client) doGeneratedRequestWithHTTPClient(
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
-	c.observeArchiveUpgrade(req.Context(), resp)
 	return resp, nil
 }
 
@@ -339,7 +314,6 @@ func httpClientWithoutTimeout(client *http.Client) *http.Client {
 type httpDoer struct {
 	client      *http.Client
 	rootContext context.Context
-	observe     func(context.Context, *http.Response)
 }
 
 func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
@@ -350,11 +324,7 @@ func (d httpDoer) Do(ctx context.Context, req *http.Request) (*http.Response, er
 	if ctx != nil {
 		req = req.WithContext(ctx)
 	}
-	resp, err := doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
-	if d.observe != nil {
-		d.observe(req.Context(), resp)
-	}
-	return resp, err
+	return doRequestWithRootContext(d.rootContext, client, req, maxErrorBodyBytes)
 }
 
 func doRequestWithRootContext(
