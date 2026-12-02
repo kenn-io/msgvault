@@ -54,6 +54,28 @@ func TestBindAccountSchedules(t *testing.T) {
 	}
 }
 
+func TestBindAccountSchedulesDoesNotScheduleSourcesAddedLater(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	_, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, bindAccountSchedules(t.Context(), st, cfg))
+	_, err = st.GetOrCreateSourceContext(t.Context(), "teams", "shared@example.test")
+	require.NoError(t, err)
+	saved, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, bindAccountSchedules(t.Context(), st, saved))
+	sched := scheduler.New(nil)
+	count, errs := sched.AddAccountsFromConfig(saved)
+	assert.Empty(t, errs)
+	assert.Equal(t, 1, count)
+	assert.True(t, sched.IsScheduled(config.ScheduleKey("gmail", "shared@example.test")))
+	assert.False(t, sched.IsScheduled(config.ScheduleKey("teams", "shared@example.test")))
+}
+
 func TestBindRetiredScheduleByDisplayName(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
 	retired, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "old@example.test")

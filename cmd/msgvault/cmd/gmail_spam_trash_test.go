@@ -19,13 +19,24 @@ import (
 )
 
 func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		account config.AccountSchedule
+	}{
+		{"bound", config.AccountSchedule{Email: "user@example.com", SourceType: "gmail", Source: "user@example.com", GmailSkipSpamTrash: true}},
+		{"unconverted", config.AccountSchedule{Email: "user@example.com", GmailSkipSpamTrash: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkSyncFullGmailSkipSpamTrash(t, tc.account) })
+	}
+}
+
+func checkSyncFullGmailSkipSpamTrash(t *testing.T, account config.AccountSchedule) {
+	t.Helper()
 	resetSyncFullFlagsForTest(t)
 	const email = "user@example.com"
 	_, state := setupCommandOAuth(t)
 	state.cfg.Analytics.AutoBuildCache = false
-	state.cfg.Accounts = []config.AccountSchedule{
-		{Email: "user@example.com", SourceType: "gmail", Source: "user@example.com", GmailSkipSpamTrash: true},
-	}
+	state.cfg.Accounts = []config.AccountSchedule{account}
 	putCommandToken(t, state, email, []string{oauth.ScopeGmailReadonly})
 
 	// Only Gmail HTTP responses are simulated. The command starts with a
@@ -61,6 +72,26 @@ func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
 	source, err := s.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeGmail, email)
 	require.NoError(t, err)
 	assert.Equal(t, "100", source.SyncCursor.String)
+}
+
+func TestGmailSkipsSpamTrashWhenConversionCannotWrite(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	src, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), src.ID, "Personal mail"))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[[accounts]]\nemail = \"Personal mail\"\ngmail_skip_spam_trash = true\n"), 0600))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(dir, 0500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	require.Error(t, bindAccountSchedules(t.Context(), st, cfg))
+	manualConfig, err := config.Load(path, "")
+	require.NoError(t, err)
+	skip, err := gmailSkipsSpamTrash(t.Context(), manualConfig, st, src)
+	require.NoError(t, err)
+	assert.True(t, skip)
 }
 
 func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {

@@ -1515,7 +1515,7 @@ Use `[[accounts]]` entries to configure sync for individual sources. Set mail sc
 | `enabled` | `false` | Whether scheduled sync is active for this source |
 | `gmail_skip_spam_trash` | `false` | Skip acquiring messages in Gmail Spam or Trash during full, incremental, and History recovery syncs |
 
-On the first daemon start after upgrading, msgvault binds existing entries to their matching sources and saves the old file as `config.toml.pre-source-bound`. An older release can read the converted file, but per-source schedules sharing a label revert to the old shared behavior. Restore the backup to recover the original configuration.
+On the first daemon start after upgrading, msgvault binds existing entries to their matching sources and saves the old file as `config.toml.pre-source-bound`. A source added later does not inherit an existing schedule, even when it shares a label. An older release can read the converted file, but per-source schedules sharing a label revert to the old shared behavior. Restore the backup to recover the original configuration.
 
 To exclude Spam and Trash for a Gmail account, set the key on its entry:
 
