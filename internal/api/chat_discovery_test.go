@@ -55,6 +55,28 @@ func TestChatDiscoveryHTTPDeniesMissingOwnerAuthentication(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
+func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
+	requirements := require.New(t)
+	oldLimit := operationGateWaitLimit
+	operationGateWaitLimit = 20 * time.Millisecond
+	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
+	srv, conversation, _ := seedConversation(t, "beeper", 1)
+	gate := NewSerialOperationGate()
+	srv.operationGate = gate
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	srv.router = srv.setupRouter()
+	done, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	requirements.True(ok)
+	defer done()
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
+	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+	var page store.ChatDiscoveryPage
+	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &page))
+	requirements.Len(page.Results, 1)
+	assert.Equal(t, conversation, page.Results[0].ConversationID)
+}
+
 func TestChatDiscoveryHTTPDirtyMembershipCannotWriteDuringBackupFreeze(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

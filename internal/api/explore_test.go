@@ -139,6 +139,91 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
+func TestLiveExploreWarnings(t *testing.T) {
+	srv, _, _ := liveExploreTestServer(t)
+	pending, failed := true, false
+	srv.archiveUpgradePendingFunc = func() bool { return pending }
+	srv.archiveUpgradeFailedFunc = func() bool { return failed }
+	for _, tc := range []struct {
+		pending, failed bool
+		mode, message   string
+	}{
+		{true, false, AnalyticsModeSQLFallback, "Grouping, person filters, semantic search, and bulk actions are unavailable during the upgrade."},
+		{true, true, AnalyticsModeSQLFallback, "retry after one minute"},
+		{false, false, AnalyticsModeSQL, ""},
+	} {
+		pending, failed = tc.pending, tc.failed
+		srv.SetAnalyticsEngine(srv.QueryEngine(), tc.mode)
+		response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.NotEmpty(t, page.Rows)
+		if tc.message == "" {
+			assert.Empty(t, page.Warnings)
+		} else {
+			require.NotEmpty(t, page.Warnings)
+			assert.Contains(t, page.Warnings[0], tc.message)
+		}
+	}
+}
+
+func TestLiveExplorePaginationAcrossUpgradeRevisions(t *testing.T) {
+	srv, st, _ := liveExploreTestServer(t)
+	srv.store = st
+	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<129)
+	 INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) SELECT n,1,'page-' || n,1,'email','2026-07-01T00:00:00Z' FROM ids`)
+	require.NoError(t, err)
+	srv.archiveUpgradePendingFunc = func() bool { return true }
+	gate := NewSerialOperationGate()
+	srv.operationGate = gate
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(t, ok)
+	t.Cleanup(release)
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.Len(t, page.Rows, 50)
+	require.NotEmpty(t, page.NextCursor)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET hidden_text_present = TRUE WHERE id = 1`)
+	require.NoError(t, err)
+	next := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+	var second ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(next.Body.Bytes(), &second))
+	require.Len(t, second.Rows, 72)
+	assert.Empty(t, second.NextCursor)
+	keys := make(map[string]struct{}, 122)
+	for _, row := range append(page.Rows, second.Rows...) {
+		keys[row.Key] = struct{}{}
+	}
+	assert.Len(t, keys, 122)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", "cold"))
+	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "thread", ""))
+	first = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.NotEmpty(t, page.NextCursor)
+	release()
+	changed = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	retryRelease, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(t, ok)
+	defer retryRelease()
+	changed = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	retryRelease()
+	srv.archiveUpgradePendingFunc = func() bool { return false }
+	normal := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500}`)
+	require.Equal(t, http.StatusOK, normal.Code, normal.Body.String())
+	var normalPage ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(normal.Body.Bytes(), &normalPage))
+	require.Len(t, normalPage.Rows, 122)
+}
+
 func liveExploreTestServer(t *testing.T) (*Server, *store.Store, string) {
 	t.Helper()
 	requirements := require.New(t)

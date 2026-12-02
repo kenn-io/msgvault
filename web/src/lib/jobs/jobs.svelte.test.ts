@@ -121,3 +121,29 @@ it('offers source setup only after a successful empty source read', async () => 
     operations.destroy();
   }
 });
+
+it('tracks the archive upgrade across source refreshes', async () => {
+  let upgrade = 'pending';
+  let sourceFails = false;
+  const client = createAPIClient(async input => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (path.includes('/sources')) {
+      if (sourceFails) throw new Error('network failure');
+      return Response.json({ sources: [sourceStatus({ scheduler_last_error: 'Token expired' })] }, { headers: upgrade ? { 'X-Msgvault-Archive-Upgrade': upgrade } : {} });
+    }
+    return Response.json({ lanes: operationLanes() });
+  });
+  const operations = new OperationsController(client);
+  const store = new JobsStore(client, operations);
+  try {
+    await store.refresh();
+    expect(store.archiveUpgradePending).toBe(true);
+    sourceFails = true;
+    await store.refresh();
+    expect(store.archiveUpgradePending).toBe(true);
+    sourceFails = false;
+    upgrade = '';
+    await store.refresh();
+    expect(store.archiveUpgradePending).toBe(false);
+  } finally { store.dispose(); operations.destroy(); }
+});

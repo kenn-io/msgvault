@@ -189,7 +189,7 @@ func daemonAnalyticsCacheWorkTracker(idleTracker scheduler.WorkTracker) schedule
 	return combineWorkTrackers(idleTracker)
 }
 
-func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
+func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready, upgradeReady <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
 	var mu sync.Mutex
 	return func(ctx context.Context) error {
 		if s.IsPostgreSQL() || (c.Analytics.Engine != "" && c.Analytics.Engine != config.AnalyticsEngineAuto) {
@@ -199,6 +199,11 @@ func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *
 		case <-ready:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+		select {
+		case <-upgradeReady:
+		default:
+			return nil
 		}
 		h := *initializer
 		if h == nil || !h.WaitContext(ctx) {
@@ -219,6 +224,16 @@ func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *
 	}
 }
 
+func prepareUpgradeSQLReader(c *config.Config, s *store.Store, engine query.Engine, mode string, pending bool) (query.Engine, string, error) {
+	if !pending || s.IsPostgreSQL() || c.Analytics.Engine != config.AnalyticsEngineSQL {
+		return engine, mode, nil
+	}
+	if err := engine.Close(); err != nil {
+		return nil, "", fmt.Errorf("close initial analytics engine: %w", err)
+	}
+	return query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN()), api.AnalyticsModeSQL, nil
+}
+
 // startDaemonAnalyticsInitializer performs final cache selection after the
 // HTTP listener starts. Its tracker keeps an idle-shutdown daemon alive until
 // the worker exits.
@@ -230,30 +245,35 @@ func startDaemonAnalyticsInitializer(
 	apiServer *api.Server,
 	ownership *serveOwnership,
 	tracker scheduler.WorkTracker,
+	liveNow bool,
 ) *daemonAnalyticsInitHandle {
 	h := newDaemonAnalyticsInitHandle()
+
+	if liveNow {
+		h.liveEngine = query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
+		apiServer.SetAnalyticsEngine(h.liveEngine, apiServer.AnalyticsMode())
+	}
 	apiServer.SetAnalyticsInitializationActive(true)
 	go func() {
 		logger := loggerFromContext(ctx)
 		defer close(h.done)
 		defer apiServer.SetAnalyticsInitializationActive(false)
+		close(h.started)
 		if tracker != nil {
 			release, ok := tracker.BeginWorkContext(ctx)
-			close(h.started)
 			if !ok {
 				logger.Info("analytics cache initialization aborted", "reason", "daemon shutting down")
 				return
 			}
 			defer release()
-		} else {
-			close(h.started)
 		}
 
 		logger.Info("daemon startup step", "step", "init_analytics_engine")
 		engine, mode, outcome, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, func() {
-			live := query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
-			h.liveEngine = live
-			apiServer.SetAnalyticsEngine(live, api.AnalyticsModeSQLFallback)
+			if h.liveEngine == nil {
+				h.liveEngine = query.NewLiveExploreEngine(s.DB(), c.DatabaseDSN())
+				apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
+			}
 		})
 		if ctx.Err() != nil {
 			if engine != nil {
