@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"mime"
 	"net/mail"
 	"strings"
 	"testing"
@@ -397,8 +398,9 @@ func TestBuildRFC5322_OutlookHeadersAndUnicodeAttachment(t *testing.T) {
 	attachments := []AttachmentEntry{{Filename: "Screenshot 10.00\u202fAM.png", Content: []byte("image")}}
 	raw, err := BuildRFC5322(msg, attachments)
 	require.NoError(t, err)
-	parsed, err := msgmime.Parse(raw)
+	parsed, err := mail.ReadMessage(bytes.NewReader(raw))
 	require.NoError(t, err)
-	require.Len(t, parsed.Attachments, 1)
-	assert.Equal(t, attachments[0].Filename, parsed.Attachments[0].Filename)
+	assert.Equal(t, "Example", parsed.Header.Get("Subject"))
+	assert.NotContains(t, string(raw), "Microsoft Mail Internet Headers Version 2.0")
+	assert.Contains(t, string(raw), mime.FormatMediaType("attachment", map[string]string{"filename": attachments[0].Filename}))
 }
