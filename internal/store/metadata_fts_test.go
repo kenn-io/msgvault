@@ -120,10 +120,20 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "participants_metadata_fts", "updated participant"))
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "updated@example.test"))
 			case "repair":
-				_, err = st.DB().ExecContext(t.Context(), `DROP TABLE messages_metadata_fts`)
-				requirements.NoError(err)
-				requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
+				t.Run("version 1 missing messages", func(t *testing.T) {
+					_, err := st.DB().ExecContext(t.Context(), `DROP TABLE messages_metadata_fts`)
+					require.NoError(t, err)
+					require.NoError(t, st.ensureMetadataFTS(t.Context(), true))
+					assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "needle"))
+				})
+				t.Run("version 2 missing recipients", func(t *testing.T) {
+					st := metadataTrigramStore(t)
+					require.NoError(t, st.InitSchema())
+					_, err := st.DB().ExecContext(t.Context(), `DROP TABLE recipients_metadata_fts`)
+					require.NoError(t, err)
+					require.NoError(t, st.InitSchema())
+					assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
+				})
 			case "rollback":
 				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_metadata_upgrade BEFORE DELETE ON archive_metadata WHEN old.key='metadata_fts_version' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
 				requirements.NoError(err)
@@ -188,17 +198,6 @@ func TestPrepareSchemaKeepsVersionUntilFinishSucceeds(t *testing.T) {
 	assert.Equal(t, SchemaVersion, version)
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
 	assert.Equal(t, 1, count)
-}
-
-func TestMetadataTrigramRepairsMissingIndex(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := metadataTrigramStore(t)
-	require.NoError(st.InitSchema())
-	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE recipients_metadata_fts`)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 }
 
 func TestMetadataTrigramCapabilityTransition(t *testing.T) {
