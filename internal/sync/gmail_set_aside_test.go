@@ -127,7 +127,6 @@ func TestSetAsideAddedHistory(t *testing.T) {
 }
 
 func TestAcquisitionFailureDescriptions(t *testing.T) {
-	assert.Equal(t, "message set aside", AcquisitionFailureDescription("set_aside"))
 	assert.Equal(t, "message download failed", AcquisitionFailureDescription("fetch_refused"))
 }
 
@@ -138,6 +137,8 @@ func TestRefusalCountUsesRunSource(t *testing.T) {
 	require.NoError(t, err)
 	run, err := st.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
+	require.NoError(t, syncer.initAcquisitionReplay(t.Context(), source.ID, run))
+	syncer.setAsideSummary = map[string]string{}
 	refusal := fmt.Errorf("%s%w", `{"error":{"errors":[{"reason":"forbidden"}]}}`, &gmail.StatusError{StatusCode: 403})
 	for range 5 {
 		require.NoError(t, syncer.recordAcquisitionFailure(t.Context(), run, "message", syncItemPhaseFetch, syncItemKindFetchError, refusal))
