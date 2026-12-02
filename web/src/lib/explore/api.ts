@@ -104,6 +104,20 @@ function messageFor(error: unknown, status: number): string {
     ? String(error.message)
     : `Exploration request failed (${status})`;
 }
+function retryDelay(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, 1000);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 export class ExploreAPIError extends Error {
   readonly code: string | undefined;
   constructor(readonly status: number, error: unknown) {
@@ -174,7 +188,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
           return { status: 'unavailable', unavailable: error };
         }
         if (attempt < 10 && response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          await retryDelay(signal);
           continue;
         }
         throw new ExploreAPIError(response.status, error);

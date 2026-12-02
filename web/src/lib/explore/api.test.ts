@@ -15,6 +15,31 @@ const generatedFileStringContract: [
 ] = [true, true, true, true];
 
 describe('ExploreAPI routing', () => {
+  it('cancels an archive upgrade retry while waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(Response.json(
+        { error: 'query_timeout', message: 'Timed out' },
+        { status: 503, headers: { 'X-Msgvault-Archive-Upgrade': 'pending' } }
+      ));
+      const controller = new AbortController();
+      const api = createExploreAPI(createAPIClient(fetchFn));
+      const result = api.explore({ filters: [], presentation: 'table' }, controller.signal);
+      const reason = new DOMException('Cancelled', 'AbortError');
+      const rejected = expect(result).rejects.toBe(reason);
+      await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      controller.abort(reason);
+      await rejected;
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { header: 'pending', outcome: 'retry' },
     { header: '', outcome: 'error' },
