@@ -415,6 +415,8 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 				continue
 			}
 			identity := mmsAttachmentIdentity(part, index)
+			hash := sha256.Sum256(part.Data)
+			identity.ContentHash = hex.EncodeToString(hash[:])
 			found := false
 			for _, ref := range refs {
 				if ref.SourcePartKey == identity.SourcePartKey && ref.Filename == identity.Filename && ref.MimeType == identity.MIMEType && int64(ref.Size) == identity.Size && ref.ContentHash == identity.ContentHash {
@@ -592,12 +594,10 @@ func mmsAttachmentIdentity(part MMSPart, index int) store.AttachmentWrite {
 	if filename == "" {
 		filename = fmt.Sprintf("mms-part-%d", index)
 	}
-	hash := sha256.Sum256(part.Data)
 	return store.AttachmentWrite{
 		Filename:      filename,
 		MIMEType:      part.ContentType,
 		Size:          int64(len(part.Data)),
-		ContentHash:   hex.EncodeToString(hash[:]),
 		SourcePartKey: fmt.Sprintf("synctech:mms:%d", index),
 	}
 }
@@ -663,6 +663,7 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 			}
 		}
 		identity.StoragePath = storagePath
+		identity.ContentHash = att.ContentHash
 		identity.Role = store.AttachmentRoleStandalone
 		identity.RoleSource = store.AttachmentRoleSourceImporterSemantics
 		if err := i.store.UpsertAttachmentRecord(ctx, messageID, identity); err != nil {
