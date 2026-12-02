@@ -2,10 +2,12 @@ package teams
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -16,6 +18,38 @@ func TestResolveParticipant_EmailUserUsesIDAsEmail(t *testing.T) {
 	pid, err := r.resolve(t.Context(), id)
 	require.NoError(t, err)
 	assert.NotZero(t, pid)
+}
+
+func TestResolveParticipantPreservesSharedEmailHistory(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	a := &Identity{ID: "a", UserIdentityType: "aadUser"}
+	b := &Identity{ID: "b", UserIdentityType: "aadUser"}
+	r := newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"a": "shared@example.com", "b": "shared@example.com"}})
+	shared, err := r.resolve(ctx, a)
+	require.NoError(t, err)
+	other, err := r.resolve(ctx, b)
+	require.NoError(t, err)
+	require.Equal(t, shared, other)
+	src, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "chat", "oneOnOne", "Chat")
+	require.NoError(t, err)
+	message, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: "teams", SenderID: sql.NullInt64{Int64: shared, Valid: true}})
+	require.NoError(t, err)
+	r = newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"a": "new@example.com", "b": "shared@example.com"}})
+	newID, err := r.resolve(ctx, a)
+	require.NoError(t, err)
+	assert.NotEqual(t, shared, newID)
+	ownerA, _, err := st.ParticipantByIdentifierContext(ctx, "teams", "a")
+	require.NoError(t, err)
+	ownerB, _, err := st.ParticipantByIdentifierContext(ctx, "teams", "b")
+	require.NoError(t, err)
+	assert.Equal(t, newID, ownerA)
+	assert.Equal(t, shared, ownerB)
+	var sender int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), message).Scan(&sender))
+	assert.Equal(t, shared, sender)
 }
 
 func TestResolveParticipant_AADUserResolvesMail(t *testing.T) {
@@ -50,4 +84,51 @@ type fakeUserLookup struct {
 func (f *fakeUserLookup) GetUser(_ context.Context, id string) (*GraphUser, error) {
 	f.calls++
 	return &GraphUser{ID: id, Mail: f.mail[id]}, nil
+}
+
+func TestResolveParticipantLookupRecovers(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	id := &Identity{ID: "obj-1", DisplayName: "Bob", UserIdentityType: "aadUser"}
+	fallback, err := newParticipantResolver(st, nil).resolve(t.Context(), id)
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "chat", "oneOnOne", "Chat")
+	require.NoError(t, err)
+	message, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: "teams", SenderID: sql.NullInt64{Int64: fallback, Valid: true}})
+	require.NoError(t, err)
+	emailID, err := st.EnsureParticipantContext(t.Context(), "bob@example.com", "Bob", "example.com")
+	require.NoError(t, err)
+	require.NotEqual(t, fallback, emailID)
+	resolved, err := newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"obj-1": "bob@example.com"}}).resolve(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, emailID, resolved)
+	var sender int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), message).Scan(&sender))
+	assert.Equal(t, emailID, sender)
+	resolved, err = newParticipantResolver(st, nil).resolve(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, emailID, resolved)
+}
+
+func TestResolveParticipantConflictingPersons(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	id := &Identity{ID: "obj-1", DisplayName: "Bob", UserIdentityType: "aadUser"}
+	fallback, err := newParticipantResolver(st, nil).resolve(t.Context(), id)
+	require.NoError(t, err)
+	emailID, err := st.EnsureParticipantContext(t.Context(), "bob@example.com", "Bob", "example.com")
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipant(fallback)
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipant(emailID)
+	require.NoError(t, err)
+	resolved, err := newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"obj-1": "bob@example.com"}}).resolve(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, fallback, resolved)
+	owner, _, err := st.ParticipantByIdentifierContext(t.Context(), "teams", "obj-1")
+	require.NoError(t, err)
+	assert.Equal(t, fallback, owner)
+	resolved, err = newParticipantResolver(st, nil).resolveMember(t.Context(), ChatMember{UserID: "obj-1", Email: "bob@example.com", DisplayName: "Bob"})
+	require.NoError(t, err)
+	assert.Equal(t, fallback, resolved)
 }
