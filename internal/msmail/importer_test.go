@@ -291,7 +291,7 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 			}
 			seen[id] = true
 			if f.folder[id] == folder {
-				item := map[string]any{"id": id}
+				item := map[string]any{"id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
 				if categories, ok := f.categories[id]; ok {
 					item["categories"] = categories
 				}
@@ -1066,10 +1066,29 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 		require.Len(t, items, 1)
 		assert.Equal(t, "bad", items[0].SourceMessageID)
 		assert.Contains(t, items[0].ErrorMessage, "Received 2024-01-01T10:00:00Z: Graph 400 ErrorInvalidMessage: Cannot download message")
-		assert.Equal(t, i <= 3, sum.Errors > 0)
+		assert.Equal(t, i <= 4, sum.Errors > 0)
 		assert.Equal(t, []string{"bad: " + items[0].ErrorMessage}, sum.Refused)
 	}
-	assert.EqualValues(t, 4, f.mimeCalls.Load())
+	assert.EqualValues(t, 5, f.mimeCalls.Load())
+}
+
+func TestSetAsideMessageRecoversAfterChange(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	for range 3 {
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+	}
+	f.badValue["bad"] = false
+	f.put("bad", "inbox")
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Equal(t, "Inbox", state(t, st)["bad"])
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
 }
 
 func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
@@ -1197,7 +1216,7 @@ func TestSetAsideMoveThenFolderWalk(t *testing.T) {
 	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 10)
 	require.NoError(t, err)
 	assert.Zero(t, total)
-	assert.EqualValues(t, 3, f.mimeCalls.Load())
+	assert.EqualValues(t, 4, f.mimeCalls.Load())
 }
 
 func TestRefusalRecoverySurvivesInterruptedSync(t *testing.T) {

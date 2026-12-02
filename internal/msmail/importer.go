@@ -360,6 +360,10 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 	}
 	var todo []DeltaMessage
 	for _, m := range live {
+		// An incremental change permits one more attempt, but a walk does not.
+		if seen == nil && !s.refusedThisRun[m.ID] && s.refusalCount(m.ID) >= refusalLimit {
+			s.cursors[refusedPrefix+m.ID] = strconv.Itoa(refusalLimit - 1)
+		}
 		id, ok := known[m.ID]
 		if ok && folderID != s.trash {
 			if err := s.st.ClearMessageDeletedFromSourceContext(ctx, s.sourceID, m.ID); err != nil {
