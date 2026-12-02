@@ -370,7 +370,6 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 			SentAt:     ts,
 			Body:       body,
 		}
-		msg.HTMLHasSeconds = strings.Count(remaining[end], ":") > 1
 
 		// Attach images whose DOM position falls within this message
 		// block's line range [sender line .. timestamp line].

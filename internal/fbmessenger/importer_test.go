@@ -138,6 +138,34 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
+func TestImportDYI_MultifileNumericSort(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	_ = importFixture(t, st, "testdata/json_multifile")
+	rows, err := st.DB().QueryContext(t.Context(), `
+		SELECT source_message_id, sent_at FROM messages
+		WHERE source_id = (SELECT id FROM sources WHERE source_type='facebook_messenger')
+		ORDER BY sent_at ASC
+	`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	var lastTime time.Time
+	for rows.Next() {
+		var id string
+		var sentAt sql.NullTime
+		require.NoError(rows.Scan(&id, &sentAt))
+		if sentAt.Valid {
+			assert.True(sentAt.Time.After(lastTime), "non-monotonic sent_at at %s", id)
+			lastTime = sentAt.Time
+		}
+		ids = append(ids, id)
+	}
+	require.NoError(rows.Err(), "message rows")
+	require.Len(ids, 4)
+}
+
 func TestImportDYI_Idempotent(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_ = importFixture(t, st, "testdata/json_simple")
@@ -864,14 +892,18 @@ func TestImportDYI_FormatBoth(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{
+	opts := ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        "testdata/mixed",
 		Format:         "both",
 		AttachmentsDir: t.TempDir(),
-	})
-	require.NoError(err)
-	assert.False(summary.HardErrors, "HardErrors")
+	}
+	for range 2 {
+		summary, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		assert.False(summary.HardErrors, "HardErrors")
+	}
+	var err error
 	var n int
 	err = st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&n)
 	require.NoError(err)

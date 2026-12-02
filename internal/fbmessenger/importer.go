@@ -467,7 +467,7 @@ func writeThreadToStore(
 	// the same basename in different sections (e.g. inbox vs archived)
 	// don't collide.
 	threadKey := td.Section + "/" + td.Name
-	matches, err := matchMessages(ctx, st, sourceID, threadKey, prefix, thread)
+	keys, err := messageKeys(ctx, st, sourceID, threadKey, prefix, thread)
 	if err != nil {
 		return err
 	}
@@ -552,10 +552,7 @@ func writeThreadToStore(
 
 		// Build the source_message_id. Section-qualified to avoid
 		// collisions across sections with the same thread basename.
-		in, srcMsgID := matches[mi], matches[mi].key
-		if in.match != nil && in.coarse {
-			m.SentAt = in.match.sent // keep the more precise stored time
-		}
+		srcMsgID := keys[mi]
 
 		// If we couldn't resolve a sender this run but a previous import
 		// of the same message already recorded one, preserve it — the
