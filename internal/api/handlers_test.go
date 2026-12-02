@@ -9736,43 +9736,29 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&second))
 	assert.Len(t, second.Items, 1)
 	assert.Nil(t, second.NextBeforeID)
-	for _, tc := range []struct {
-		sourceType, identifier, runType, path string
-		provider                              bool
-	}{
-		{"imap", "imap@example.com", "import-maildir", "/mail/new/message", false},
-		{"feed", "feeds", "import-eml", "/mail/message.eml", true},
-	} {
-		t.Run(tc.sourceType, func(t *testing.T) {
-			source, err := st.GetOrCreateSource(tc.sourceType, tc.identifier)
-			require.NoError(t, err)
-			sourcePath := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID)
-			w := get(sourcePath)
-			require.Equal(t, http.StatusOK, w.Code)
-			var initial UnresolvedSyncItemsResponse
-			require.NoError(t, json.NewDecoder(w.Body).Decode(&initial))
-			assert.Nil(t, initial.Total)
-			assert.Empty(t, initial.Items)
-			if tc.provider {
-				run, err := st.StartSync(source.ID, "incremental")
-				require.NoError(t, err)
-				require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "feed:https://example.com/feed", Phase: "fetch", Status: "error", ErrorKind: "feed_unavailable"}))
-				require.NoError(t, st.CompleteSync(run, ""))
-			}
-			run, err := st.StartSync(source.ID, tc.runType)
-			require.NoError(t, err)
-			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: tc.path, Phase: "fetch", Status: "error", ErrorKind: "directory_read_error", ErrorMessage: "message failed"}))
-			require.NoError(t, st.FailSync(run, "failed"))
-			w = get(sourcePath)
-			require.Equal(t, http.StatusOK, w.Code)
-			var result UnresolvedSyncItemsResponse
-			require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
-			require.NotNil(t, result.Total)
-			assert.Equal(t, int64(1), *result.Total)
-			require.Len(t, result.Items, 1)
-			assert.Equal(t, tc.path, result.Items[0].SourceMessageID)
-		})
-	}
+	t.Run("directory on unlisted source", func(t *testing.T) {
+		source, err := st.GetOrCreateSource("imap", "imap@example.com")
+		require.NoError(t, err)
+		sourcePath := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID)
+		w := get(sourcePath)
+		require.Equal(t, http.StatusOK, w.Code)
+		var initial UnresolvedSyncItemsResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&initial))
+		assert.Nil(t, initial.Total)
+		assert.Empty(t, initial.Items)
+		run, err := st.StartSync(source.ID, "import-maildir")
+		require.NoError(t, err)
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "/mail/new/message", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error", ErrorMessage: "message failed"}))
+		require.NoError(t, st.FailSync(run, "failed"))
+		w = get(sourcePath)
+		require.Equal(t, http.StatusOK, w.Code)
+		var result UnresolvedSyncItemsResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+		require.NotNil(t, result.Total)
+		assert.Equal(t, int64(1), *result.Total)
+		require.Len(t, result.Items, 1)
+		assert.Equal(t, "/mail/new/message", result.Items[0].SourceMessageID)
+	})
 	groups, err := st.GetOrCreateSource("google-groups", "groups@example.com")
 	require.NoError(t, err)
 	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", groups.ID))

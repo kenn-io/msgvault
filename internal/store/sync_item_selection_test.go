@@ -293,7 +293,7 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 		directory, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-maildir")
 		require.NoError(t, err)
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: directory, SourceMessageID: "/mail/new/one", Phase: "fetch", Status: "error", ErrorKind: "directory_read_error"}))
-		require.NoError(t, f.Store.CompleteSyncContext(t.Context(), directory, ""))
+		require.NoError(t, f.Store.FailSync(directory, "failed"))
 		provider, err := f.Store.StartSyncContext(t.Context(), source.ID, "incremental")
 		require.NoError(t, err)
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: provider, SourceMessageID: "feed:https://example.com/feed", Phase: "fetch", Status: "error", ErrorKind: "feed_unavailable"}))
