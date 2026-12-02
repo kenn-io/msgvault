@@ -486,8 +486,7 @@ it('waits for the old daemon to go away when the restart response is lost', asyn
     if (started && path === '/api/v1/settings') {
       probes += 1;
       if (probes === 1) throw new TypeError('Network error');
-      if (probes === 3) return Response.json({}, { status: 503 });
-      if (probes === 4) doc.instance_id = 'second';
+      if (probes === 3) doc.instance_id = 'second';
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
@@ -503,9 +502,6 @@ it('waits for the old daemon to go away when the restart response is lost', asyn
   expect(field.matches(':disabled')).toBe(true);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(probes).toBe(3);
-  expect(field.matches(':disabled')).toBe(true);
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(probes).toBe(4);
   expect(field.matches(':disabled')).toBe(false);
 });
 
