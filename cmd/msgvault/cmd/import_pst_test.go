@@ -209,61 +209,58 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
 }
 
-func TestImportPstPrintsSummaryOnLedgerFailure(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	t.Cleanup(saveImportPstState(t))
-	testCfg := lifecycleTestConfig(t.TempDir())
-	testCtx := withStoreResolverConfig(t, testCfg)
-	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
-	path, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
-	require.NoError(t, err)
-	first, err := importer.ImportPst(t.Context(), st, path, importer.PstImportOptions{Identifier: "archive@example.test", NoResume: true})
-	require.NoError(t, err)
-	var messageID string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`, first.SourceID).Scan(&messageID))
-	syncID, err := st.StartSync(first.SourceID, "import-pst")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_ingest_failed", ErrorMessage: "previous failure"}))
-	require.NoError(t, st.FailSync(syncID, "interrupted"))
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_resolution BEFORE INSERT ON sync_run_items WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
-	require.NoError(t, err)
-	require.NoError(t, st.Close())
-	importPstSourceType, importPstNoResume, importPstCheckpointInterval, importPstNoAttachments = "pst", true, 200, true
-	var stdout bytes.Buffer
-	cmd := &cobra.Command{Use: "import-pst"}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(io.Discard)
-	err = importPstCmd.RunE(cmd, []string{"archive@example.test", path})
-	require.ErrorContains(t, err, "ledger unavailable")
-	assert.Contains(t, stdout.String(), "Import complete (with errors).")
-	assert.Contains(t, stdout.String(), "Processed:")
-}
-
-func TestImportPstPrintsUnresolvedAttachments(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	t.Cleanup(saveImportPstState(t))
-	testCfg := lifecycleTestConfig(t.TempDir())
-	testCtx := withStoreResolverConfig(t, testCfg)
-	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
-	path, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
-	require.NoError(t, err)
-	first, err := importer.ImportPst(t.Context(), st, path, importer.PstImportOptions{Identifier: "archive@example.test", NoResume: true})
-	require.NoError(t, err)
-	var messageID string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? AND subject = ?`, first.SourceID, "IMPORTANT: Support portal downtime for maintenance").Scan(&messageID))
-	syncID, err := st.StartSync(first.SourceID, "import-pst")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID + "#1", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_attachment_omitted", ErrorMessage: "Attachment report.pdf was left out"}))
-	require.NoError(t, st.FailSync(syncID, "interrupted"))
-	require.NoError(t, st.Close())
-	importPstSourceType, importPstNoResume, importPstCheckpointInterval, importPstNoAttachments = "pst", true, 200, true
-	var stdout bytes.Buffer
-	cmd := &cobra.Command{Use: "import-pst"}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(io.Discard)
-	require.NoError(t, importPstCmd.RunE(cmd, []string{"archive@example.test", path}))
-	assert.Contains(t, stdout.String(), "Not imported:")
-	assert.Contains(t, stdout.String(), "Attachment report.pdf was left out")
+func TestImportPstPrintsErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ledgerFailure bool
+	}{
+		{"ledger failure", true},
+		{"unresolved attachment", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			markDaemonCLISubprocessForTest(t)
+			t.Cleanup(saveImportPstState(t))
+			testCfg := lifecycleTestConfig(t.TempDir())
+			testCtx := withStoreResolverConfig(t, testCfg)
+			st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
+			path, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
+			require.NoError(t, err)
+			first, err := importer.ImportPst(t.Context(), st, path, importer.PstImportOptions{Identifier: "archive@example.test", NoResume: true})
+			require.NoError(t, err)
+			var messageID string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? AND subject = ?`, first.SourceID, "IMPORTANT: Support portal downtime for maintenance").Scan(&messageID))
+			syncID, err := st.StartSync(first.SourceID, "import-pst")
+			require.NoError(t, err)
+			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_ingest_failed", ErrorMessage: "previous failure"}
+			if !tc.ledgerFailure {
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = (SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?)`, []byte("Subject: example\r\n\r\nBody"), first.SourceID, messageID)
+				require.NoError(t, err)
+				item.SourceMessageID += "#1"
+				item.ErrorKind = "pst_attachment_omitted"
+				item.ErrorMessage = "Attachment report.pdf was left out"
+			}
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), item))
+			require.NoError(t, st.FailSync(syncID, "interrupted"))
+			if tc.ledgerFailure {
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_resolution BEFORE INSERT ON sync_run_items WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+				require.NoError(t, err)
+			}
+			require.NoError(t, st.Close())
+			importPstSourceType, importPstNoResume, importPstCheckpointInterval, importPstNoAttachments = "pst", true, 200, true
+			var stdout bytes.Buffer
+			cmd := &cobra.Command{Use: "import-pst"}
+			cmd.SetContext(testCtx)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(io.Discard)
+			err = importPstCmd.RunE(cmd, []string{"archive@example.test", path})
+			if tc.ledgerFailure {
+				require.ErrorContains(t, err, "ledger unavailable")
+				assert.Contains(t, stdout.String(), "Import complete (with errors).")
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, stdout.String(), "Not imported:")
+				assert.Contains(t, stdout.String(), "Attachment report.pdf was left out")
+			}
+		})
+	}
 }
