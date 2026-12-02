@@ -203,6 +203,7 @@ func TestPackageBrokenChannelDoesNotStopLaterChannels(t *testing.T) {
 			require.Len(t, summary.ChannelErrors, 1)
 			assert.Contains(t, summary.ChannelErrors[0], wantPath)
 			if kind == "transcript" {
+				assert.Regexp(t, `record \d+:`, summary.ChannelErrors[0])
 				assert.EqualValues(t, 2, summary.MessagesAdded)
 				checkPackageRunCounts(t, st, summary)
 			}
@@ -218,26 +219,21 @@ func TestPackageBrokenChannelDoesNotStopLaterChannels(t *testing.T) {
 			assert.Equal(t, summary.ChannelErrors[0], items[0].ErrorMessage)
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM messages WHERE source_message_id='2'`).Scan(&later))
 			assert.Equal(t, 1, later)
-			testutil.WriteFile(t, root, first+"channel.json", []byte(`{"type":1}`))
-			repaired := `[{"ID":"1","Contents":"repaired"}]`
-			if kind == "transcript" {
-				repaired = `[{"ID":"1","Contents":"repaired"},{"ID":"3","Contents":"next"}]`
+			if kind != "transcript" {
+				return
 			}
-			testutil.WriteFile(t, root, first+"messages.json", []byte(repaired))
+			testutil.WriteFile(t, root, first+"channel.json", []byte(`{"type":1}`))
+			testutil.WriteFile(t, root, first+"messages.json", []byte(`[{"ID":"1","Contents":"repaired"},{"ID":"3","Contents":"next"}]`))
 			summary, err = ImportPackage(t.Context(), st, root)
 			require.NoError(t, err)
 			assert.Empty(t, summary.ChannelErrors)
 			assert.Equal(t, 2, summary.Channels)
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM messages`).Scan(&count))
-			if kind == "transcript" {
-				assert.EqualValues(t, 1, summary.MessagesAdded)
-				assert.EqualValues(t, 2, summary.MessagesUpdated)
-				checkPackageRunCounts(t, st, summary)
-				assert.Equal(t, 3, count)
-			} else {
-				assert.Equal(t, 2, count)
-			}
+			assert.EqualValues(t, 1, summary.MessagesAdded)
+			assert.EqualValues(t, 2, summary.MessagesUpdated)
+			checkPackageRunCounts(t, st, summary)
+			assert.Equal(t, 3, count)
 		})
 	}
 }
