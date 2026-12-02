@@ -42,6 +42,8 @@ func TestImportMaildirReportsFileFailures(t *testing.T) {
 	phases := map[string]string{}
 	for _, item := range items {
 		phases[item.SourceMessageID] = item.Phase
+		assert.NotEqual(t, "fetch_error", item.ErrorKind)
+		assert.NotEqual(t, "ingest_error", item.ErrorKind)
 	}
 	assert.Equal(t, map[string]string{large: "fetch", bad: "ingest"}, phases)
 }
@@ -91,6 +93,9 @@ func TestImportEMLDirResolvesFileFailures(t *testing.T) {
 	recovered, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), recovered.MessagesAdded)
+	assert.Equal(t, int64(1), recovered.Errors)
+	assert.True(t, recovered.HardErrors)
+	assert.Equal(t, []string{second + ": message exceeds 1-byte limit"}, recovered.Failures)
 	items, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), failed.SourceID, "eml")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
@@ -129,6 +134,13 @@ func TestImportMaildirRetryRenamedAndDeletedFailures(t *testing.T) {
 	providerItems, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
 	require.NoError(t, err)
 	assert.Empty(t, providerItems)
+	directoryItems, err := st.ListUnresolvedDirectoryImportErrors(t.Context(), first.SourceID, "maildir")
+	require.NoError(t, err)
+	require.Len(t, directoryItems, 2)
+	for _, item := range directoryItems {
+		assert.NotEqual(t, "fetch_error", item.ErrorKind)
+		assert.NotEqual(t, "ingest_error", item.ErrorKind)
+	}
 	run, err := st.StartSync(first.SourceID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: old, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "acquired", ErrorMessage: "acquired"}))

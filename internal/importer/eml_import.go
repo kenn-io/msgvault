@@ -217,18 +217,19 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	pending := make(map[string][]store.SyncRunItem)
 	finalize := func() {
 		summary.Duration = time.Since(started)
-		summary.Errors = int64(len(saved.FailedFiles))
-		summary.HardErrors = summary.Errors > 0
+		summary.Errors = 0
 		summary.Failures = nil
 		seen := make(map[string]bool)
-		for key := range failedByKey {
-			for _, item := range pending[key] {
+		for _, items := range pending {
+			for _, item := range items {
+				summary.Errors++
 				if !seen[item.ErrorMessage] {
 					summary.Failures = append(summary.Failures, item.ErrorMessage)
 					seen[item.ErrorMessage] = true
 				}
 			}
 		}
+		summary.HardErrors = summary.Errors > 0
 		sort.Strings(summary.Failures)
 	}
 	defer func() {
@@ -275,7 +276,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		}
 	}
 	for _, item := range carried {
-		if err := recordItem(item.SourceMessageID, "fetch", store.SyncRunItemStatusError, "fetch_error", item.ErrorMessage); err != nil {
+		if err := recordItem(item.SourceMessageID, "fetch", store.SyncRunItemStatusError, "directory_read_error", item.ErrorMessage); err != nil {
 			failSync(err.Error())
 			return nil, fmt.Errorf("record saved directory failure: %w", err)
 		}
@@ -332,7 +333,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			raw, err := layout.read(filename, opts.MaxMessageBytes)
 			if err != nil {
 				failure := fmt.Sprintf("%s: %v", filename, err)
-				if recordErr := rememberFailure(filename, "fetch", "fetch_error", failure); recordErr != nil {
+				if recordErr := rememberFailure(filename, "fetch", "directory_read_error", failure); recordErr != nil {
 					failSync(recordErr.Error())
 					return nil, fmt.Errorf("record directory read failure: %w", recordErr)
 				}
@@ -391,7 +392,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
 				); err != nil {
 					failure := fmt.Sprintf("%s: %v", filename, err)
-					if recordErr := rememberFailure(filename, "ingest", "ingest_error", failure); recordErr != nil {
+					if recordErr := rememberFailure(filename, "ingest", "directory_ingest_error", failure); recordErr != nil {
 						failSync(recordErr.Error())
 						return nil, fmt.Errorf("record directory ingest failure: %w", recordErr)
 					}
