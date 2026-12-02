@@ -13,7 +13,7 @@ import (
 )
 
 // ToolSkills lists and reads the guides bundled with this binary.
-const ToolSkills = "msgvault.skills"
+const ToolSkills = "msgvault_skills"
 
 // cliSkillNote opens each CLI skill so MCP-only clients do not try to run it.
 const cliSkillNote = "> This guide teaches the msgvault CLI. In an MCP session, use the matching " +

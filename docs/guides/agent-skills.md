@@ -59,11 +59,11 @@ through `jq`. CI validates skill content against the CLI's command tree, so
 examples stay accurate as the CLI evolves.
 
 MCP clients can read the same guides without installing files on disk. Call
-`msgvault.skills {}` to list them, and `msgvault.skills {"name":"workflow"}` to
+`msgvault_skills {}` to list them, and `msgvault_skills {"name":"workflow"}` to
 read the [agent quickstart](agent-quickstart.md). The list contains `workflow`
 followed by every skill bundled with the running binary, so new skills appear
 without extra configuration. Skills installed on disk do not change what
-`msgvault.skills` returns. The tool is read-only, reads no archive data, and
+`msgvault_skills` returns. The tool is read-only, reads no archive data, and
 works in delegated sessions.
 
 ## Follow through on feedback

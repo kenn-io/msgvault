@@ -62,8 +62,8 @@ may be too narrow or a write class may be disabled. Ask the owner to review
 access instead of trying to bypass it. A grant without `stats.read` cannot use
 `get_stats` as a universal connection check.
 
-Call `msgvault.skills {}` to list the bundled guides, and
-`msgvault.skills {"name":"<guide-name>"}` to read one. They include this
+Call `msgvault_skills {}` to list the bundled guides, and
+`msgvault_skills {"name":"<guide-name>"}` to read one. They include this
 quickstart as `workflow` along with every [agent skill](../guides/agent-skills.md).
 The tool works in every session, including delegated ones, and reads no archive
 data.
@@ -332,7 +332,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_saved_views` | read | — | owner-only |
 | `list_source_status` | read | — | owner-only |
 | `list_thread` | read | — | message.read |
-| `msgvault.skills` | read | — | guidance-only |
+| `msgvault_skills` | read | — | guidance-only |
 | `prepare_kata_evidence` | read | — | owner-only |
 | `preview_carddav_publication` | read | — | owner-only |
 | `preview_person_tiers` | read | — | owner-only |
