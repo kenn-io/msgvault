@@ -24,7 +24,7 @@ func TestWalkFoldersRecursive_SearchFolderRecord(t *testing.T) {
 		err := walkFoldersRecursive(&folder, "ROOT_FOLDER/Search Root", func(entry FolderEntry, _ *pstlib.Folder) error {
 			got = append(got, entry)
 			return nil
-		})
+		}, nil)
 		require.NoError(err)
 		assert.Empty(got)
 
@@ -45,7 +45,7 @@ func TestWalkFoldersRecursive_SearchFolderRecord(t *testing.T) {
 		err := walkFoldersRecursive(&folder, "ROOT_FOLDER/Search Root", func(entry FolderEntry, _ *pstlib.Folder) error {
 			got = append(got, entry)
 			return nil
-		})
+		}, nil)
 		require.NoError(err)
 		require.Len(got, 1)
 		assert.Equal("ROOT_FOLDER/Search Root/All Messages", got[0].Path)
@@ -64,7 +64,7 @@ func TestWalkFolders_MatchesLibraryTraversalWithoutSearchFolders(t *testing.T) {
 	err = f.WalkFolders(func(_ FolderEntry, folder *pstlib.Folder) error {
 		got = append(got, folder.Identifier)
 		return nil
-	})
+	}, nil)
 	require.NoError(err, "WalkFolders")
 
 	var all, want []pstlib.Identifier
@@ -89,4 +89,30 @@ func TestExtractMessage_ThreadingProperties(t *testing.T) {
 	assert.Equal(id, entry.MessageID)
 	assert.Equal(parent, entry.InReplyTo)
 	assert.Equal(refs, entry.References)
+}
+
+func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
+	f, err := Open(filepath.Join("testdata", "support.pst"))
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+
+	var visited []string
+	var unreadable []FolderEntry
+	corrupted := false
+	err = f.WalkFolders(func(entry FolderEntry, folder *pstlib.Folder) error {
+		visited = append(visited, entry.Path)
+		if !corrupted && !folder.HasSubFolders {
+			corrupted = true
+			folder.HasSubFolders = true
+			folder.Identifier = 0x7fffffe2
+		}
+		return nil
+	}, func(entry FolderEntry, err error) {
+		assert.Error(t, err)
+		unreadable = append(unreadable, entry)
+	})
+	require.NoError(t, err)
+	require.Len(t, unreadable, 1)
+	assert.Contains(t, visited, unreadable[0].Path)
+	assert.NotEqual(t, unreadable[0].Path, visited[len(visited)-1])
 }
