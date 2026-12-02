@@ -2142,6 +2142,9 @@ func TestReconcileSourceMessageSnapshotIsSourceScopedAndGenerationFenced(t *test
 	require.NoError(err)
 	insertStoreTestMessage(t, st, source.ID, conversationID, "missing")
 	insertStoreTestMessage(t, st, source.ID, conversationID, "present")
+	secondConversationID, err := st.EnsureConversationWithType(source.ID, "second-thread", "email_thread", "Second")
+	require.NoError(err)
+	insertStoreTestMessage(t, st, source.ID, secondConversationID, "other")
 
 	otherSource, err := st.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(err)
@@ -2154,13 +2157,20 @@ func TestReconcileSourceMessageSnapshotIsSourceScopedAndGenerationFenced(t *test
 	syncID, err := st.StartSync(source.ID, "full")
 	require.NoError(err)
 	scoped := st.ScopedToSync(source.ID, syncID)
-	reconciled, err := scoped.ReconcileSourceMessageSnapshot(
+	reconciled, err := scoped.ReconcileConversationMessageSnapshot(t.Context(), source.ID, conversationID, map[string]struct{}{"present": {}})
+	require.NoError(err)
+	assert.Equal(int64(1), reconciled)
+	assertMessageDeletedFromSource(t, st, source.ID, "missing", true)
+	assertMessageDeletedFromSource(t, st, source.ID, "present", false)
+	assertMessageDeletedFromSource(t, st, source.ID, "other", false)
+	reconciled, err = scoped.ReconcileSourceMessageSnapshot(
 		t.Context(), source.ID, map[string]struct{}{"present": {}},
 	)
 	require.NoError(err)
 	assert.Equal(int64(1), reconciled)
 	assertMessageDeletedFromSource(t, st, source.ID, "missing", true)
 	assertMessageDeletedFromSource(t, st, source.ID, "present", false)
+	assertMessageDeletedFromSource(t, st, source.ID, "other", true)
 	assertMessageDeletedFromSource(t, st, otherSource.ID, "missing", false)
 	require.NoError(st.CompleteSync(syncID, "initial"))
 
@@ -2587,25 +2597,4 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 		`SELECT COALESCE(display_name, '') FROM participants WHERE id = ?`),
 		participantID).Scan(&name))
 	assert.Empty(t, name, "cancelled name backfill must roll back")
-}
-
-func TestReconcileConversationMessageSnapshotScopesConversation(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("teams", "primary@example.com")
-	require.NoError(t, err)
-	first, err := st.EnsureConversationWithType(source.ID, "first", "channel", "First")
-	require.NoError(t, err)
-	second, err := st.EnsureConversationWithType(source.ID, "second", "channel", "Second")
-	require.NoError(t, err)
-	insertStoreTestMessage(t, st, source.ID, first, "missing")
-	insertStoreTestMessage(t, st, source.ID, first, "present")
-	insertStoreTestMessage(t, st, source.ID, second, "other")
-	syncID, err := st.StartSync(source.ID, "full")
-	require.NoError(t, err)
-	count, err := st.ScopedToSync(source.ID, syncID).ReconcileConversationMessageSnapshot(t.Context(), source.ID, first, map[string]struct{}{"present": {}})
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, count)
-	assertMessageDeletedFromSource(t, st, source.ID, "missing", true)
-	assertMessageDeletedFromSource(t, st, source.ID, "present", false)
-	assertMessageDeletedFromSource(t, st, source.ID, "other", false)
 }
