@@ -2985,14 +2985,6 @@ components:
       required:
         - token
       type: object
-    CliOutputAckResponse:
-      additionalProperties: true
-      properties:
-        acknowledged:
-          type: boolean
-      required:
-        - acknowledged
-      type: object
     CliRebuildFTSEvent:
       additionalProperties: true
       properties:
@@ -21441,7 +21433,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CliOutputAckResponse"
+                $ref: "#/components/schemas/StatusMessageResponse"
           description: OK
         default:
           content:

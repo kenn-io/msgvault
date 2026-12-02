@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,12 +59,12 @@ func runDaemonCLISubprocessStreamWithEnv(
 	}
 	var dedupInput io.WriteCloser
 	if len(args) > 0 && (args[0] == "deduplicate" || args[0] == "dedup" || args[0] == "dedupe") {
-		cmd.Env = append(slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, dedupAckEnv+"=") }), dedupAckEnv+"=1")
+		cmd.Env = append(cmd.Env, dedupAckEnv+"=1")
 		dedupInput, err = cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open dedup subprocess input: %w", err)
 		}
-		defer dedupInput.Close()
+		defer func() { _ = dedupInput.Close() }()
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -119,8 +118,8 @@ func streamDedupCLIPipe(stdout io.Reader, input io.WriteCloser, emit func(string
 	for {
 		line, err := r.ReadString('\n')
 		if line != "" && firstErr == nil {
-			if strings.HasPrefix(line, dedupAckPrefix) {
-				firstErr = emit("dedup-undo", strings.TrimPrefix(line, dedupAckPrefix))
+			if undo, ok := strings.CutPrefix(line, dedupAckPrefix); ok {
+				firstErr = emit("dedup-undo", undo)
 				if firstErr == nil {
 					_, firstErr = input.Write([]byte{1})
 				}
@@ -141,7 +140,7 @@ func streamDedupCLIPipe(stdout io.Reader, input io.WriteCloser, emit func(string
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return err
+			return fmt.Errorf("read dedup subprocess output: %w", err)
 		}
 	}
 }

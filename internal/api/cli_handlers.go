@@ -635,9 +635,6 @@ type CLIRunEvent struct {
 type cliOutputAckRequest struct {
 	Token string `json:"token"`
 }
-type cliOutputAckResponse struct {
-	Acknowledged bool `json:"acknowledged"`
-}
 
 func (s *Server) handleCLIOutputAck(w http.ResponseWriter, r *http.Request) {
 	var req cliOutputAckRequest
@@ -650,8 +647,13 @@ func (s *Server) handleCLIOutputAck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "acknowledgement not found")
 		return
 	}
-	close(value.(chan struct{}))
-	writeJSON(w, http.StatusOK, cliOutputAckResponse{Acknowledged: true})
+	ack, ok := value.(chan struct{})
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal_error", "invalid acknowledgement state")
+		return
+	}
+	close(ack)
+	writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "ok", Message: "Output acknowledged"})
 }
 
 type cliDeleteDedupedScopeRequest struct {
@@ -1475,11 +1477,7 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		if !req.OutputAck {
 			return errors.New("client cannot acknowledge dedup undo output")
 		}
-		var token [24]byte
-		if _, err := rand.Read(token[:]); err != nil {
-			return err
-		}
-		event.AckToken = fmt.Sprintf("%x", token)
+		event.AckToken = rand.Text()
 		ack := make(chan struct{})
 		s.cliOutputAcks.Store(event.AckToken, ack)
 		defer s.cliOutputAcks.Delete(event.AckToken)

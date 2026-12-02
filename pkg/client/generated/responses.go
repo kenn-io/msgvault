@@ -695,7 +695,7 @@ type ExportCLIMessagesErrorResponseJSON503 = ErrorResponse
 
 type ExportCLIMessagesErrorResponseJSONDefault = ErrorResponse
 
-type AckCLIOutputResponse = CliOutputAckResponse
+type AckCLIOutputResponse = StatusMessageResponse
 
 type AckCLIOutputErrorResponse = ErrorResponse
 

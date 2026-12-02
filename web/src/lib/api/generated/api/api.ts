@@ -76,6 +76,7 @@ import type {
   CliInitDBResponse,
   CliMessageResponse,
   CliOriginalMessageResponse,
+  CliOutputAckRequest,
   CliRebuildFTSEvent,
   CliSearchResponse,
   CliStatsResponse,
@@ -1303,6 +1304,23 @@ export const exportCLIMessages = (
       method: "GET",
       params,
       responseType: "blob",
+    },
+    options,
+  );
+};
+/**
+ * @summary Acknowledge CLI output
+ */
+export const ackCLIOutput = (
+  cliOutputAckRequest: CliOutputAckRequest,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/cli/output-ack`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cliOutputAckRequest,
     },
     options,
   );

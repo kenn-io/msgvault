@@ -17,7 +17,8 @@ import (
 func TestCLIOutputAckWaitsForClient(t *testing.T) {
 	released := make(chan error, 1)
 	s, _ := newDelegatedTestServerWithGate(t, NewSerialOperationGate())
-	stub := s.store.(*stubSourceStore)
+	stub, ok := s.store.(*stubSourceStore)
+	require.True(t, ok)
 	stub.runFunc = func(_ context.Context, _ CLIRunRequest, emit func(CLIRunEvent) error) error {
 		err := emit(CLIRunEvent{Type: "dedup-undo", Data: "To undo: example\n"})
 		released <- err
@@ -33,7 +34,7 @@ func TestCLIOutputAckWaitsForClient(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := srv.Client().Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	line, err := bufio.NewReader(resp.Body).ReadBytes('\n')
 	require.NoError(t, err)
 	var event CLIRunEvent
@@ -54,7 +55,7 @@ func TestCLIOutputAckWaitsForClient(t *testing.T) {
 	ackReq.Header.Set("Content-Type", "application/json")
 	ackResp, err := srv.Client().Do(ackReq)
 	require.NoError(t, err)
-	defer ackResp.Body.Close()
+	defer func() { _ = ackResp.Body.Close() }()
 	assert.Equal(t, http.StatusOK, ackResp.StatusCode)
 	if !premature {
 		select {

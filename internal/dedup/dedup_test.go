@@ -345,6 +345,8 @@ func TestEngine_BeforeMergeRunsOnceBeforeHiding(t *testing.T) {
 	f := storetest.New(t)
 	first := addMessage(t, f.Store, f.Source, "first", "hook@example.test", false)
 	second := addMessage(t, f.Store, f.Source, "second", "hook@example.test", false)
+	third := addMessage(t, f.Store, f.Source, "third", "other@example.test", false)
+	fourth := addMessage(t, f.Store, f.Source, "fourth", "other@example.test", false)
 	var calls []string
 	engine := dedup.NewEngine(f.Store, dedup.Config{
 		AccountSourceIDs: []int64{f.Source.ID},
@@ -352,18 +354,21 @@ func TestEngine_BeforeMergeRunsOnceBeforeHiding(t *testing.T) {
 			calls = append(calls, batch)
 			assertSoftDeleted(t, f.Store, first, false)
 			assertSoftDeleted(t, f.Store, second, false)
+			assertSoftDeleted(t, f.Store, third, false)
+			assertSoftDeleted(t, f.Store, fourth, false)
 			return nil
 		},
 	}, nil)
 	report, err := engine.Scan(t.Context())
 	require.NoError(t, err)
-	require.Len(t, report.Groups, 1)
+	require.Len(t, report.Groups, 2)
 	_, err = engine.Execute(t.Context(), report, "hook-batch")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"hook-batch"}, calls)
-	group := report.Groups[0]
-	for i, message := range group.Messages {
-		assertSoftDeleted(t, f.Store, message.ID, i != group.Survivor)
+	for _, group := range report.Groups {
+		for i, message := range group.Messages {
+			assertSoftDeleted(t, f.Store, message.ID, i != group.Survivor)
+		}
 	}
 }
 

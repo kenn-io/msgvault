@@ -47,7 +47,7 @@ func TestDeduplicateOutputFailureDoesNotHideMessages(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		result <- runDaemonCLISubprocessStreamWithEnv(ctx, []string{"deduplicate", "--yes", "--no-backup", "--delete-dups-from-source-server"}, nil, "", func(stream, data string) error {
-			if stream == cliStreamStdout || stream == "dedup-undo" {
+			if stream == "dedup-undo" {
 				output.WriteString(data)
 				if strings.Contains(output.String(), "To undo:") {
 					close(seen)

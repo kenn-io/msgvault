@@ -161,6 +161,7 @@ export * from "./cliMessageAddress";
 export * from "./cliMessageAttachment";
 export * from "./cliMessageResponse";
 export * from "./cliOriginalMessageResponse";
+export * from "./cliOutputAckRequest";
 export * from "./cLIQueryMessageSummary";
 export * from "./cliRebuildFTSEvent";
 export * from "./cLIRepairEncodingEvent";

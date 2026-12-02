@@ -3,6 +3,7 @@
  */
 
 export interface CLIRunEvent {
+  ack_token?: string;
   data?: string;
   error?: string;
   type: string;

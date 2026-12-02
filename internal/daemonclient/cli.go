@@ -591,20 +591,6 @@ func (c *Client) RunCLICommand(
 	req CLIRunRequest,
 	output func(stream, data string) error,
 ) error {
-	if len(req.Args) > 0 && (req.Args[0] == "deduplicate" || req.Args[0] == "dedup" || req.Args[0] == "dedupe") {
-		for _, arg := range req.Args[1:] {
-			if arg == "--delete-dups-from-source-server" || strings.HasPrefix(arg, "--delete-dups-from-source-server=") {
-				health, err := c.Health(ctx)
-				if err != nil {
-					return err
-				}
-				if health == nil || health.APISchemaVersion == nil || !apiSchemaVersionAtLeast(*health.APISchemaVersion, "5.36.0") {
-					return errors.New("upgrade the daemon before staging dedup deletions")
-				}
-				break
-			}
-		}
-	}
 	if req.GrantDecided {
 		if c.localDaemonToken == "" {
 			return errors.New("grant preflight proof is unavailable for this daemon")
@@ -850,7 +836,7 @@ func (c *Client) runCLIStream(
 			if err != nil {
 				return false, err
 			}
-			defer ack.Body.Close()
+			defer func() { _ = ack.Body.Close() }()
 			if ack.StatusCode != http.StatusOK {
 				return false, fmt.Errorf("acknowledge dedup undo output: HTTP %d", ack.StatusCode)
 			}

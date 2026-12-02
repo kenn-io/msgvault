@@ -7,4 +7,5 @@ export interface CLIRunRequest {
   args: string[];
   cwd?: string;
   env?: CLIRunRequestEnv;
+  output_ack?: boolean;
 }

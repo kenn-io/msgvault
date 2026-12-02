@@ -2911,10 +2911,6 @@ func (c CliOutputAckRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
-type CliOutputAckResponse struct {
-	Acknowledged bool `json:"acknowledged"`
-}
-
 type CliRebuildFTSEvent struct {
 	Done      *int64  `json:"done,omitempty"`
 	ErrorData *string `json:"error,omitzero"`

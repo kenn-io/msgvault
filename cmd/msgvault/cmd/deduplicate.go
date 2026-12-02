@@ -190,7 +190,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	config.BeforeMerge = func(batchID string) error {
 		if config.DeleteDupsFromSourceServer && os.Getenv(dedupAckEnv) == "1" {
 			if _, err := fmt.Fprintf(os.Stdout, "\n%sTo undo: msgvault deduplicate --undo %s\n", dedupAckPrefix, batchID); err != nil {
-				return err
+				return fmt.Errorf("write dedup undo instructions: %w", err)
 			}
 			var ack [1]byte
 			if _, err := io.ReadFull(os.Stdin, ack[:]); err != nil {
@@ -241,7 +241,8 @@ func checkDeletionsDir(dir string) error {
 		if err != nil {
 			return err
 		}
-		_, err = f.Write([]byte("probe"))
+		_, err = f.WriteString("probe")
+		// #nosec G703 -- the path comes from the temporary file just created above.
 		return errors.Join(err, f.Close(), os.Remove(f.Name()))
 	}
 	if err := check(); err != nil {
