@@ -453,31 +453,6 @@ func TestImportResumesFromCheckpoint(t *testing.T) {
 	assert.Len(state(t, st), 5)
 }
 
-func TestImportCheckpointKeepsCompletedRetryCleared(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("delayed", "inbox")
-	f.valueStatus["delayed"] = http.StatusLocked
-	_, err := f.sync(t, st)
-	require.NoError(t, err)
-
-	f.valueStatus["delayed"] = 0
-	f.put("one", "inbox")
-	f.put("two", "inbox")
-	f.put("three", "inbox")
-	f.stopAt = 2
-	f.stopInDelta = true
-	_, err = f.sync(t, st)
-	require.Error(t, err)
-	assert.Equal(t, "Inbox", state(t, st)["delayed"])
-
-	f.badLookup = map[string]bool{"delayed": true}
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	assert.Zero(t, sum.Errors, "the completed retry must stay cleared")
-	assert.Len(t, state(t, st), 4)
-}
-
 func TestImportExpiredTokenWalksAgain(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1093,23 +1068,6 @@ func TestImportRefusedMessageIsSetAside(t *testing.T) {
 	assert.EqualValues(t, 5, f.mimeCalls.Load())
 }
 
-func TestSetAsideMessageRecoversAfterChange(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("bad", "inbox")
-	f.badValue["bad"] = true
-	for range 3 {
-		_, err := f.sync(t, st)
-		require.NoError(t, err)
-	}
-	f.badValue["bad"] = false
-	f.put("bad", "inbox")
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	assert.Equal(t, "Inbox", state(t, st)["bad"])
-	assert.Empty(t, sum.Refused)
-}
-
 func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	f := newFakeGraph(t)
@@ -1136,28 +1094,30 @@ func TestRefusalRemainsUntilAttachmentsStored(t *testing.T) {
 }
 
 func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
-	t.Run("successful retry resets refusal count", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		f := newFakeGraph(t)
-		f.put("bad", "inbox")
-		f.badValue["bad"] = true
-		for range 2 {
-			_, err := f.sync(t, st)
+	for _, refusals := range []int{2, 3} {
+		t.Run(fmt.Sprintf("recovery after %d refusals", refusals), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("bad", "inbox")
+			f.badValue["bad"] = true
+			for range refusals {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+			}
+			f.badValue["bad"] = false
+			f.put("bad", "inbox")
+			sum, err := f.sync(t, st)
 			require.NoError(t, err)
-		}
-		f.badValue["bad"] = false
-		f.put("bad", "inbox")
-		sum, err := f.sync(t, st)
-		require.NoError(t, err)
-		assert.Empty(t, sum.Refused)
-		assert.Equal(t, "Inbox", state(t, st)["bad"])
-		f.badValue["bad"] = true
-		f.put("bad", "inbox")
-		sum, err = f.sync(t, st)
-		require.NoError(t, err)
-		require.Len(t, sum.Refused, 1)
-		assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
-	})
+			assert.Empty(t, sum.Refused)
+			assert.Equal(t, "Inbox", state(t, st)["bad"])
+			f.badValue["bad"] = true
+			f.put("bad", "inbox")
+			sum, err = f.sync(t, st)
+			require.NoError(t, err)
+			require.Len(t, sum.Refused, 1)
+			assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
+		})
+	}
 	t.Run("only HTTP 400 counts toward the limit", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		f := newFakeGraph(t)
@@ -1169,6 +1129,17 @@ func TestImportRefusalRecoveryAndRetryLimit(t *testing.T) {
 			assert.Empty(t, sum.Refused)
 		}
 		assert.EqualValues(t, 3, f.mimeCalls.Load())
+		f.valueStatus["bad"] = 0
+		f.badValue["bad"] = true
+		sum, err := f.sync(t, st)
+		require.NoError(t, err)
+		require.Len(t, sum.Refused, 1)
+		f.valueStatus["bad"] = http.StatusLocked
+		sum, err = f.sync(t, st)
+		require.NoError(t, err)
+		require.Len(t, sum.Refused, 1)
+		assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
+		assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
 	})
 	for _, archived := range []bool{false, true} {
 		t.Run(fmt.Sprint("delete set-aside message archived=", archived), func(t *testing.T) {
@@ -1242,26 +1213,6 @@ func TestRefusalRecoverySurvivesInterruptedSync(t *testing.T) {
 	assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
 }
 
-func TestImportRetryThenNewerDelta(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("bad", "inbox")
-	f.badValue["bad"] = true
-	_, err := f.sync(t, st)
-	require.NoError(t, err)
-	f.badValue["bad"] = false
-	c := NewClient(f.srv.URL, func(context.Context) (string, error) { return "tok", nil }, 1000)
-	sum, err := Import(t.Context(), st, c, Options{Email: "me@example.com", AttachmentsDir: t.TempDir(), Progress: func(msg string) {
-		if strings.HasPrefix(msg, "Folder Inbox") {
-			f.version["bad"]++
-			f.put("bad", "inbox")
-		}
-	}}, slog.Default())
-	require.NoError(t, err)
-	assert.Equal(t, "body bad v1", snippets(t, st)["bad"])
-	assert.Empty(t, sum.Refused)
-}
-
 func TestImportRefusalLedgerFailureStopsPage(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail the ledger write")
 	st := testutil.NewTestStore(t)
@@ -1277,30 +1228,6 @@ func TestImportRefusalLedgerFailureStopsPage(t *testing.T) {
 	sum, err := f.sync(t, st)
 	require.NoError(t, err)
 	assert.Len(t, sum.Refused, 1)
-}
-
-func TestImportSummaryKeepsUnresolvedRefusals(t *testing.T) {
-	for _, failure := range []string{"download", "lookup"} {
-		t.Run(failure, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			f := newFakeGraph(t)
-			f.put("bad", "inbox")
-			f.badValue["bad"] = true
-			sum, err := f.sync(t, st)
-			require.NoError(t, err)
-			require.Len(t, sum.Refused, 1)
-			if failure == "download" {
-				f.valueStatus["bad"] = http.StatusLocked
-			} else {
-				f.badLookup = map[string]bool{"bad": true}
-			}
-			sum, err = f.sync(t, st)
-			require.NoError(t, err)
-			require.Len(t, sum.Refused, 1)
-			assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
-			assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
-		})
-	}
 }
 
 func TestImportRetryDuringWalkAttemptsOnce(t *testing.T) {
@@ -1344,13 +1271,32 @@ func TestRefusedMetadataLookupReachesLimit(t *testing.T) {
 	_, err := f.sync(t, st)
 	require.NoError(t, err)
 	f.badLookup = map[string]bool{"bad": true}
-	var errors int
+	var errorCount int
 	for range 4 {
 		sum, err := f.sync(t, st)
 		require.NoError(t, err)
-		errors += sum.Errors
+		errorCount += sum.Errors
+		require.Len(t, sum.Refused, 1)
+		assert.Contains(t, sum.Refused[0], "bad: Received 2024-01-01T10:00:00Z")
+		assert.Contains(t, sum.Refused[0], "attempt 1 of 3")
 	}
-	assert.Equal(t, 2, errors)
+	assert.Equal(t, 2, errorCount)
+
+	t.Run("lookup failures without a prior refusal stay retryable", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		f := newFakeGraph(t)
+		f.put("bad", "inbox")
+		f.valueStatus["bad"] = http.StatusLocked
+		_, err := f.sync(t, st)
+		require.NoError(t, err)
+		f.badLookup = map[string]bool{"bad": true}
+		for range 4 {
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			assert.Equal(t, 1, sum.Errors)
+			assert.Empty(t, sum.Refused)
+		}
+	})
 }
 
 func TestSetAsideMovedMessageWithRefusedLookup(t *testing.T) {

@@ -1002,6 +1002,7 @@ func TestSyncFullGraphAccountPointsToSync(t *testing.T) {
 
 func TestMSMailSyncSummaryRefused(t *testing.T) {
 	var out bytes.Buffer
-	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{Refused: []string{"message-1: Graph refused"}})
-	assert.Contains(t, out.String(), "message-1: Graph refused")
+	refusal := "message-1: Received 2024-01-01T10:00:00Z: Graph 400 ErrorInvalidMessage: Cannot download message"
+	writeMSMailSyncSummary(&out, "me@example.com", &msmail.Summary{Refused: []string{refusal}})
+	assert.Contains(t, out.String(), refusal)
 }
