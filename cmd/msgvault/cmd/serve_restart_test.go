@@ -85,17 +85,18 @@ func TestServeRestartValidatesAndReexecutes(t *testing.T) {
 		name  string
 		fixed bool
 	}{{"automatic port", false}, {"same fixed port", true}} {
-		t.Run(tc.name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, tc.fixed, "") })
+		t.Run(tc.name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, tc.fixed, "", false) })
 	}
+	t.Run("command line overrides", func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, false, "", true) })
 }
 
 func TestServeRestartRejectsSavedConfig(t *testing.T) {
-	for _, name := range []string{"backend", "activity schedule"} {
-		t.Run(name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, false, name) })
+	for _, name := range []string{"backend", "activity schedule", "missing key", "log level", "bind address", "port"} {
+		t.Run(name, func(t *testing.T) { testServeRestartValidatesAndReexecutes(t, false, name, false) })
 	}
 }
 
-func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid string) {
+func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid string, overrides bool) {
 	t.Helper()
 	home := t.TempDir()
 	configPath := filepath.Join(home, "custom.toml")
@@ -105,7 +106,11 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid st
 	leaf := markStrictConfig(&cobra.Command{Use: "serve", RunE: runServe})
 	addServeConfigFlags(leaf)
 	root.AddCommand(leaf)
-	root.SetArgs([]string{"--home", home, "--config", configPath, "serve"})
+	args := []string{"--home", home, "--config", configPath, "serve"}
+	if overrides {
+		args = append(args, "--bind", "127.0.0.1", "--port", "0")
+	}
+	root.SetArgs(args)
 	replaced := make(chan []string, 1)
 	original := reexecServe
 	reexecServe = func(_ context.Context, _ []string, env []string) error {
@@ -145,6 +150,22 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid st
 	if invalid != "" {
 		var changed, message string
 		switch invalid {
+		case "missing key":
+			changed = strings.Replace(content, "api_key = 'test-restart-api-key'", "api_key_file = 'missing-key'", 1)
+			message = "server API key"
+		case "log level":
+			changed = content + "\n[log]\nlevel = 'invalid'\n"
+			message = "invalid"
+		case "bind address":
+			changed = strings.Replace(content, "bind_addr = '127.0.0.1'", "bind_addr = '127.0.0.2'", 1)
+			message = "server.bind_addr"
+		case "port":
+			port := runtime.Port + 1
+			if port > 65535 {
+				port = runtime.Port - 1
+			}
+			changed = strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", port), 1)
+			message = "server.api_port"
 		case "activity schedule":
 			changed = content + "\n[activity]\nschedule = '0 2 * * ,'\n"
 			message = "cron"
@@ -164,6 +185,9 @@ func testServeRestartValidatesAndReexecutes(t *testing.T, fixed bool, invalid st
 	if fixed {
 		content = strings.Replace(content, "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", runtime.Port), 1)
 		content += "\n[activity]\nschedule = ''\n"
+	}
+	if overrides {
+		content = strings.Replace(content, "bind_addr = '127.0.0.1'", "bind_addr = '127.0.0.2'\napi_port = 12345", 1)
 	}
 	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
 	require.Equal(t, http.StatusAccepted, request())

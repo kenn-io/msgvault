@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -40,6 +41,7 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -1157,6 +1159,26 @@ func runServe(cmd *cobra.Command, args []string) error {
 			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, serveRuntimeOverrides(cmd))
 			if err != nil {
 				return err
+			}
+			if err := prepareServeConfig(fresh); err != nil {
+				return err
+			}
+			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
+				return err
+			}
+			currentHost, err := resolveServeBind(bindAddr)
+			if err != nil {
+				return err
+			}
+			freshHost, err := resolveServeBind(cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr))
+			if err != nil {
+				return err
+			}
+			if freshHost != currentHost {
+				return errors.New("server.bind_addr changed; msgvault is still running. Restore it in config.toml before restarting")
+			}
+			if fresh.Server.APIPort != 0 && fresh.Server.APIPort != boundPort {
+				return errors.New("server.api_port changed; msgvault is still running. Restore it in config.toml before restarting")
 			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
