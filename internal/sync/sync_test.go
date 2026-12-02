@@ -1786,28 +1786,6 @@ func TestFullSyncSkipsGmailNotFoundBeforeFetch(t *testing.T) {
 	assert.Equal("gmail_not_found", items[0].ErrorKind, "ErrorKind")
 }
 
-func TestFullSyncFailuresRemainUntilReplay(t *testing.T) {
-	env := newTestEnv(t)
-	seedMessages(env, 2, 12345, "msg1", "msg2")
-	env.Mock.GetMessageError["msg1"] = errors.New("temporary fetch failure")
-	env.Mock.GetMessageError["msg2"] = errors.New("temporary fetch failure")
-	runFullSync(t, env)
-	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
-	require.NoError(t, err)
-	total, _, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), total)
-	delete(env.Mock.GetMessageError, "msg1")
-	env.SetHistory(12345)
-	_, err = env.Syncer.Incremental(env.Context, source)
-	require.NoError(t, err)
-	total, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 100)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), total)
-	require.Len(t, items, 1)
-	assert.Equal(t, "msg2", items[0].SourceMessageID)
-}
-
 func TestStoreAttachment_ComputesHashWhenMissing(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

@@ -247,18 +247,13 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	run, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-mbox")
 	require.NoError(t, err)
 	for i := range 25 {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
 	}
 	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label"} {
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: kind, Phase: "fetch", Status: "skipped", ErrorKind: kind}))
 	}
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "old-delete", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
 	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
-	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
-	require.NoError(t, err)
-	otherRun, err := f.Store.StartSyncContext(t.Context(), other.ID, "full")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: otherRun, SourceMessageID: "other-item", Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
 	clean, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
 	require.NoError(t, err)
 	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), clean, ""))

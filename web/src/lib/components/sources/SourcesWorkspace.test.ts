@@ -67,70 +67,75 @@ const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 describe('SourcesWorkspace', () => {
   it('pages through unresolved mail items', async () => {
     let fail = true;
+    let shrink = false;
+    let emptyNext = false;
+    const requested: string[] = [];
     const latest = run('completed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_failed', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
     const fetchFn = api([source({ latest_sync: latest })], url => {
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');
-      if (before === '100' && fail) { fail = false; return Response.json({ error: 'unavailable' }, { status: 500 }); }
-      const id = before === null ? 'first' : before === '100' ? 'second' : 'third';
-      return Response.json({ total: 250, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-18T10:00:00Z' }], next_before_id: before === null ? 100 : before === '100' ? 50 : null });
+      requested.push(before ?? 'first');
+      if (before === '151' && fail) { fail = false; return Response.json({ error: 'unavailable' }, { status: 500 }); }
+      if (before === '151' && emptyNext) { shrink = true; return Response.json({ total: 99, items: [], next_before_id: null }); }
+      const id = before === null ? 'first' : before === '151' ? 'second' : 'third';
+      const count = shrink ? 99 : before === '51' ? 50 : 100;
+      const start = before === null ? 250 : Number(before) - 1;
+      const items = Array.from({ length: count }, (_, i) => ({ id: start - i, source_message_id: `${id}-${i}`, phase: 'fetch', error_kind: 'fetch_error', error_message: id, created_at: '2026-07-18T10:00:00Z' }));
+      return Response.json({ total: shrink ? 99 : 250, items, next_before_id: shrink ? null : before === null ? 151 : before === '151' ? 51 : null });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const unresolvedSummary = await screen.findByText('250 items still unresolved after the latest run');
-    expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText('250 items still unresolved after the latest run')).toBe(unresolvedSummary);
+    const runs = screen.getByRole('region', { name: 'Runs' });
+    const unresolvedRegion = screen.getByRole('region', { name: 'Unresolved items' });
+    expect(runs.compareDocumentPosition(unresolvedRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(runs).queryByText('1 item failed')).toBeNull();
     await fireEvent.click(unresolvedSummary);
-    expect(within(screen.getByRole('region', { name: 'Runs' })).queryByText('250 items still unresolved after the latest run')).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Unresolved items' })).getByText(formatDateTime('2026-07-18T10:00:00Z'))).toBeDefined();
-    expect(screen.getAllByText('first').length).toBeGreaterThan(0);
+    expect(within(unresolvedRegion).getAllByText(formatDateTime('2026-07-18T10:00:00Z')).length).toBe(100);
+    expect(screen.getAllByText('first').length).toBe(100);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByRole('alert');
-    expect(screen.getAllByText('first').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('first').length).toBe(100);
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findAllByText('second')).length).toBe(100);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findAllByText('second');
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findAllByText('third');
+    expect((await screen.findAllByText('third')).length).toBe(50);
     await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await screen.findAllByText('second');
+    requested.length = 0;
+    await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    await screen.findAllByText('first');
+    emptyNext = true;
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(requested).toEqual(['first', '151', 'first']));
+    expect(screen.getAllByText('first').length).toBe(99);
   });
 
   it('does not refetch when a poll leaves run fields unchanged', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const active = run('running', 10);
     let revision = 0;
+    let statusReads = 0;
     const requested: string[] = [];
     const fetchFn = api([source({ active_sync: active, latest_sync: active })], url => {
+      if (url.pathname.endsWith('/sources/status')) statusReads++;
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');
       requested.push(before ?? 'first');
       const id = before ? `page-two-${revision}` : 'page-one';
-      return Response.json({ total: 200, items: [{ source_message_id: id, phase: 'fetch', error_kind: 'missing', error_message: id, created_at: '2026-07-19T10:00:00Z' }], next_before_id: before ? null : 100 });
+      const items = Array.from({ length: 100 }, (_, i) => ({ id: (before ? 100 : 200) - i, source_message_id: `${id}-${i}`, phase: 'fetch', error_kind: 'fetch_error', error_message: id, created_at: '2026-07-19T10:00:00Z' }));
+      return Response.json({ total: 200, items, next_before_id: before ? null : 101 });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     await fireEvent.click(await screen.findByText('200 items still unresolved after the latest run'));
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findAllByText('page-two-0');
+    const readsBeforePoll = statusReads;
     revision = 1;
     await vi.advanceTimersByTimeAsync(9000);
-    expect(requested).toEqual(['first', '100']);
-  });
-
-  it('returns to the first page when a later page becomes empty', async () => {
-    const requested: string[] = [];
-    const fetchFn = api([source({ latest_sync: run('completed', 10) })], url => {
-      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
-      const before = url.searchParams.get('before_id');
-      requested.push(before ?? 'first');
-      if (before) return Response.json({ total: 101, items: [], next_before_id: null });
-      return Response.json({ total: 101, items: [{ source_message_id: 'first', phase: 'fetch', error_kind: 'missing', error_message: 'first', created_at: '2026-07-19T10:00:00Z' }], next_before_id: 100 });
-    });
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    await fireEvent.click(await screen.findByText('101 items still unresolved after the latest run'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await waitFor(() => expect(requested).toEqual(['first', '100', 'first']));
-    expect(screen.getAllByText('first').length).toBeGreaterThan(0);
+    expect(statusReads).toBeGreaterThan(readsBeforePoll);
+    expect(requested).toEqual(['first', '101']);
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {

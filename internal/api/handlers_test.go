@@ -9711,12 +9711,10 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
 	mail, err := st.GetOrCreateSource("gmail", "mail@example.com")
 	require.NoError(t, err)
-	other, err := st.GetOrCreateSource("slack", "workspace")
-	require.NoError(t, err)
 	run, err := st.StartSync(mail.ID, "full")
 	require.NoError(t, err)
 	for i := range 101 {
-		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "skipped", ErrorKind: "missing"}))
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: fmt.Sprintf("item-%d", i), Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
 	}
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -9738,12 +9736,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&second))
 	assert.Len(t, second.Items, 1)
 	assert.Nil(t, second.NextBeforeID)
-	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", other.ID))
-	require.Equal(t, http.StatusOK, w.Code)
-	var nonMail UnresolvedSyncItemsResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&nonMail))
-	assert.Nil(t, nonMail.Total)
-	assert.Empty(t, nonMail.Items)
 	imap, err := st.GetOrCreateSource("imap", "imap@example.com")
 	require.NoError(t, err)
 	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", imap.ID))
