@@ -70,7 +70,7 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
 it('registers a read-only Gmail grant with --readonly and hides a saved client file', async () => {
   const fake = daemon({ googleClient: true });
   open('gmail', fake);
-  await screen.findByText('Uses the Google client saved in msgvault.');
+  await screen.findByText('Uses the Google credentials saved in msgvault.');
   expect(screen.queryByText('Google client file')).toBeNull();
   expect(screen.queryByText('Which password?')).toBeNull();
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
@@ -290,7 +290,7 @@ it('allows an existing named Gmail account without a default client', async () =
   render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
   await screen.findByText('Google client file');
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await screen.findByText('Uses the Google client saved in msgvault.');
+  await screen.findByText('Uses the Google credentials saved in msgvault.');
   const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
 });
@@ -343,7 +343,7 @@ it('ignores a slower lookup for an address that was changed', async () => {
   await waitFor(() => expect(oldStarted).toBe(true));
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'other@example.com' } });
   await act(async () => { releaseOld(); await oldDone; });
-  expect(screen.queryByText('Uses the Google client saved in msgvault.')).toBeNull();
+  expect(screen.queryByText('Uses the Google credentials saved in msgvault.')).toBeNull();
   expect(screen.getByText('Google client file')).toBeDefined();
   expect((screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -363,14 +363,14 @@ it('keeps Sign in off until the new address is looked up, then clears a failed l
     return fake.client.fetch(input);
   });
   render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
-  await screen.findByText('Uses the Google client saved in msgvault.');
+  await screen.findByText('Uses the Google credentials saved in msgvault.');
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'broken@example.com' } });
   await screen.findByRole('alert');
   failing = false;
   await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
   expect(screen.queryByRole('alert')).toBeNull();
   // The saved-client line stays put while the new address is checked, but Sign in waits for it.
-  expect(screen.getByText('Uses the Google client saved in msgvault.')).toBeDefined();
+  expect(screen.getByText('Uses the Google credentials saved in msgvault.')).toBeDefined();
   const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   release();

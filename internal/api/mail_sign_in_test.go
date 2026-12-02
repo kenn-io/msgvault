@@ -423,6 +423,34 @@ func TestMailSignInStatusFindsNamedGmailClient(t *testing.T) {
 	assert.True(t, status.GoogleClient)
 }
 
+func TestMailSignInServiceAccount(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default", true: "named"}[named], func(t *testing.T) {
+			settings := "[oauth]\nservice_account_key = 'service.json'\n"
+			if named {
+				settings = "[oauth.apps.work]\nservice_account_key = 'service.json'\n"
+			}
+			srv, _ := newSettingsTestServer(t, settings)
+			st := newImportJobTestStore()
+			if named {
+				st.sourcesByLookup["reader@example.com"] = []*store.Source{{SourceType: "gmail", Identifier: "Reader@example.com", OAuthApp: sql.NullString{String: "work", Valid: true}}}
+			}
+			srv.store = st
+			status := performSettingsRequest(t, srv, http.MethodGet, "/api/v1/mail-sign-in?provider=gmail&email=reader%40example.com", nil, "", "")
+			require.Equal(t, http.StatusOK, status.Code)
+			var result mailSignInStatus
+			require.NoError(t, json.Unmarshal(status.Body.Bytes(), &result))
+			assert.True(t, result.GoogleClient)
+			response := performSettingsRequest(t, srv, http.MethodPost, "/api/v1/mail-sign-in", []byte(`{"provider":"gmail","email":"reader@example.com"}`), "", "")
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var event mailSignInEvent
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &event))
+			assert.Equal(t, cliStreamEventTypeComplete, event.Type)
+			assert.Equal(t, map[bool]string{false: "reader@example.com", true: "Reader@example.com"}[named], event.Email)
+		})
+	}
+}
+
 func TestMailSignInRefusesExistingClientFileBeforeConsent(t *testing.T) {
 	srv, _ := newSettingsTestServer(t, "")
 	srv.store = newImportJobTestStore()

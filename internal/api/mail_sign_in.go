@@ -58,7 +58,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	status := mailSignInStatus{GoogleClient: cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
+	status := mailSignInStatus{GoogleClient: cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0, MicrosoftClient: cfg.Microsoft.ClientID != "", MicrosoftRedirectURI: cfg.Microsoft.EffectiveRedirectURI()}
 	provider, email := r.URL.Query().Get("provider"), strings.TrimSpace(r.URL.Query().Get("email"))
 	if email != "" && (provider == sourceTypeGmail || provider == "microsoft") {
 		app, _, lookupErr := s.mailAccountApp(provider, email)
@@ -69,7 +69,7 @@ func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 		if app != "" {
 			if provider == sourceTypeGmail {
 				_, err = cfg.OAuth.CredentialsFor(app)
-				status.GoogleClient = err == nil
+				status.GoogleClient = cfg.OAuth.ServiceAccountKeyFor(app) != "" || err == nil
 			} else {
 				var ms config.MicrosoftConfig
 				ms, _, err = microsoft.MailApp(cfg, app)
@@ -98,7 +98,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	if (req.Provider == "gmail" && req.ClientJSON != "" && (cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && cfg.Microsoft.ClientID != "") {
+	if (req.Provider == "gmail" && req.ClientJSON != "" && (cfg.OAuth.ServiceAccountKeyFor("") != "" || cfg.OAuth.ClientSecrets != "" || len(cfg.OAuth.ClientSecretsCommand) > 0)) || (req.Provider == "microsoft" && req.ClientID != "" && cfg.Microsoft.ClientID != "") {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
 		return
 	}
@@ -110,6 +110,11 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	req.Email = canonicalEmail
 	if app != "" && (req.ClientJSON != "" || req.ClientID != "") {
 		writeError(w, http.StatusConflict, "client_configured", "A client is already configured")
+		return
+	}
+	if req.Provider == "gmail" && cfg.OAuth.ServiceAccountKeyFor(app) != "" {
+		// Registration validates the delegated account before creating the source.
+		_ = newCLINDJSONEventWriter[mailSignInEvent](w)(mailSignInEvent{Type: cliStreamEventTypeComplete, Email: req.Email})
 		return
 	}
 	msApp, tokenDir, err := microsoft.MailApp(cfg, appIfMicrosoft(req.Provider, app))
