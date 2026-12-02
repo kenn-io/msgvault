@@ -34,35 +34,42 @@ func (s *microsoftMailSignInStore) ListSources(string) ([]*store.Source, error) 
 }
 
 func TestMicrosoftMailSignInUsesSavedApp(t *testing.T) {
-	settings := "[microsoft.apps.work]\nclient_id = '00000000-0000-0000-0000-000000000002'\ntenant_id = 'work-tenant'\n"
-	srv, _ := newSettingsTestServer(t, settings)
-	srv.store = &microsoftMailSignInStore{mockStore: &mockStore{}, sources: []*store.Source{{
-		SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office365.com:993", OAuthApp: sql.NullString{String: "work", Valid: true},
-		SyncConfig: sql.NullString{String: `{"host":"outlook.office365.com","port":993,"tls":true,"username":"reader@example.com","auth_method":"xoauth2"}`, Valid: true},
-	}}}
-	_, cfg, err := srv.readPersistedSettings()
-	require.NoError(t, err)
-	_, dir, _, err := srv.microsoftMailSignInApp(cfg, "reader@example.com")
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(cfg.TokensDir(), "microsoft-apps", "90d5b0a26955772ebda61cd86cef90ec4f0a4efd29b8a7099df640bc94a8cc0a"), dir)
-	server := httptest.NewServer(srv.Router())
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", strings.NewReader(`{"provider":"microsoft","email":"reader@example.com"}`))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var event mailSignInEvent
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
-	require.Equal(t, "url", event.Type, event.Error)
-	authURL, err := url.Parse(event.URL)
-	require.NoError(t, err)
-	assert.Equal(t, "00000000-0000-0000-0000-000000000002", authURL.Query().Get("client_id"))
-	assert.Contains(t, authURL.Path, "/work-tenant/")
+	for _, tc := range []struct{ name, client string }{
+		{"saved app", ""},
+		{"entered matching client", `,"client_id":"00000000-0000-0000-0000-000000000002"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := "[microsoft.apps.work]\nclient_id = '00000000-0000-0000-0000-000000000002'\ntenant_id = 'work-tenant'\n"
+			srv, _ := newSettingsTestServer(t, settings)
+			srv.store = &microsoftMailSignInStore{mockStore: &mockStore{}, sources: []*store.Source{{
+				SourceType: "imap", Identifier: "imaps://reader%40example.com@outlook.office365.com:993", OAuthApp: sql.NullString{String: "work", Valid: true},
+				SyncConfig: sql.NullString{String: `{"host":"outlook.office365.com","port":993,"tls":true,"username":"reader@example.com","auth_method":"xoauth2"}`, Valid: true},
+			}}}
+			_, cfg, err := srv.readPersistedSettings()
+			require.NoError(t, err)
+			_, dir, err := srv.microsoftMailSignInApp(cfg, &mailSignInRequest{Email: "reader@example.com"})
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(cfg.TokensDir(), "microsoft-apps", "90d5b0a26955772ebda61cd86cef90ec4f0a4efd29b8a7099df640bc94a8cc0a"), dir)
+			server := httptest.NewServer(srv.Router())
+			t.Cleanup(server.Close)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/mail-sign-in", strings.NewReader(`{"provider":"microsoft","email":"reader@example.com"`+tc.client+`}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			var event mailSignInEvent
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&event))
+			require.Equal(t, "url", event.Type, event.Error)
+			authURL, err := url.Parse(event.URL)
+			require.NoError(t, err)
+			assert.Equal(t, "00000000-0000-0000-0000-000000000002", authURL.Query().Get("client_id"))
+			assert.Contains(t, authURL.Path, "/work-tenant/")
+		})
+	}
 }
 
 func TestMailSignInPreservesReferencedClient(t *testing.T) {

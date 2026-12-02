@@ -85,7 +85,7 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	app, tokenDir := cfg.Microsoft, cfg.TokensDir()
 	if req.Provider == "microsoft" {
-		app, tokenDir, req.Email, err = s.microsoftMailSignInApp(cfg, req.Email)
+		app, tokenDir, err = s.microsoftMailSignInApp(cfg, &req)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "account_lookup_failed", err.Error())
 			return
@@ -185,35 +185,38 @@ func (s *Server) handleStartMailSignIn(w http.ResponseWriter, r *http.Request) {
 	_ = writeEvent(mailSignInEvent{Type: cliStreamEventTypeComplete, Readonly: readonly})
 }
 
-func (s *Server) microsoftMailSignInApp(cfg *config.Config, email string) (config.MicrosoftConfig, string, string, error) {
+func (s *Server) microsoftMailSignInApp(cfg *config.Config, req *mailSignInRequest) (config.MicrosoftConfig, string, error) {
 	st, ok := s.store.(interface {
 		ListSources(string) ([]*store.Source, error)
 	})
 	if !ok {
-		return config.MicrosoftConfig{}, "", "", errors.New("mail sign-in is unavailable")
+		return config.MicrosoftConfig{}, "", errors.New("mail sign-in is unavailable")
 	}
 	sources, err := st.ListSources("imap")
 	if err != nil {
-		return config.MicrosoftConfig{}, "", "", err
+		return config.MicrosoftConfig{}, "", err
 	}
-	account, unknown, err := microsoftmail.SelectAccount(microsoftmail.Accounts(sources), email, false)
+	account, unknown, err := microsoftmail.SelectAccount(microsoftmail.Accounts(sources), req.Email, false)
 	if err != nil {
-		return config.MicrosoftConfig{}, "", "", err
+		return config.MicrosoftConfig{}, "", err
 	}
 	if unknown {
-		return config.MicrosoftConfig{}, "", "", errors.New("cannot determine the IMAP authentication method")
+		return config.MicrosoftConfig{}, "", errors.New("cannot determine the IMAP authentication method")
 	}
 	name := ""
 	if account != nil {
 		name = account.OAuthApp
 		parsed, parseErr := imapclient.ParseIdentifier(account.Identifier)
 		if parseErr != nil {
-			return config.MicrosoftConfig{}, "", "", parseErr
+			return config.MicrosoftConfig{}, "", parseErr
 		}
-		email = parsed.Username
+		req.Email = parsed.Username
 	}
 	app, dir, err := microsoftmail.App(cfg, name)
-	return app, dir, email, err
+	if err == nil && name != "" && strings.EqualFold(req.ClientID, app.ClientID) {
+		req.ClientID = ""
+	}
+	return app, dir, err
 }
 
 func writeMailAccountError(w http.ResponseWriter, err error) {
