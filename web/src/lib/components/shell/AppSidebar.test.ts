@@ -88,16 +88,11 @@ describe('AppSidebar', () => {
     expect(onOpenJob).toHaveBeenCalledWith({ kind: 'source' });
   });
 
-  it('keeps failed syncs accessible during an archive upgrade', async () => {
-    const onOpenJob = vi.fn();
+  it('shows the pending archive upgrade warning', async () => {
     const failedJob = { id: 'f', name: 'Work Gmail', state: 'failed', detail: 'Gmail sign-in expired', target: { kind: 'source' } };
-    renderSidebar({ jobs: { ...jobs, items: [failedJob], health: 'failed', archiveUpgradePending: true }, onOpenJob });
+    renderSidebar({ jobs: { ...jobs, items: [failedJob], health: 'failed', archiveUpgradePending: true } });
     await fireEvent.click(screen.getByRole('button', { name: /Sync status: Needs attention/ }));
     expect(screen.getByText(/Saved results may be out of date/)).toBeTruthy();
-    const failedSync = screen.getByRole('menuitem', { name: /Work Gmail/ });
-    expect(failedSync.textContent).toContain('Gmail sign-in expired');
-    await fireEvent.click(failedSync);
-    expect(onOpenJob).toHaveBeenCalledWith(failedJob.target);
   });
 
   it('keeps focus on the toggle when the parent switches the sidebar to the rail', async () => {

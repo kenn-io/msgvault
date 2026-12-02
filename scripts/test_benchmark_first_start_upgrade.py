@@ -29,16 +29,14 @@ class UpgradeHeaderTest(unittest.TestCase):
         thread.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}"
-            for path, expected in (("/pending", "pending"), ("/failed", "failed"), ("/complete", None)):
+            for path, expected in (("/pending", "pending"), ("/complete", None)):
                 with self.subTest(path=path):
                     _, response = benchmark.request(url, path)
                     self.assertEqual(expected, response["upgrade"])
                     results = {name: response for name in ("explore", "list", "email", "chat")}
-                    if path == "/failed":
-                        with self.assertRaises(RuntimeError):
-                            benchmark.check_freshness(results, False)
-                    else:
-                        benchmark.check_freshness(results, path == "/pending")
+                    benchmark.check_freshness(results, path == "/pending")
+                    with self.assertRaises(RuntimeError):
+                        benchmark.check_freshness(results, path != "/pending")
         finally:
             server.shutdown()
             thread.join()

@@ -205,8 +205,6 @@ func TestLiveExplorePagesWithBrowserLimit(t *testing.T) {
 	}
 	assert.Len(t, keys, 122)
 	release()
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at = '2026-07-03' WHERE id = 1`)
-	require.NoError(t, err)
 	changed := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":500,"cursor":"`+page.NextCursor+`"}`)
 	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
 	retryRelease, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
