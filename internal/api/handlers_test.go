@@ -3924,6 +3924,25 @@ func TestHandleSourceStatusUsesLastErrorFreeRun(t *testing.T) {
 	assert.Equal(t, partial, resp.Sources[0].LatestSync.ID)
 }
 
+func TestHandleSourceStatusKeepsCompletedPartialRunForSlack(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	source, err := st.GetOrCreateSource("slack", "workspace")
+	require.NoError(t, err)
+	partial, err := st.StartSync(source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpointContext(t.Context(), partial, &store.Checkpoint{ErrorsCount: 1}))
+	require.NoError(t, st.CompleteSync(partial, "partial"))
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=slack", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp SourceStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	require.Len(t, resp.Sources, 1)
+	require.NotNil(t, resp.Sources[0].LastSuccessfulSync)
+	assert.Equal(t, partial, resp.Sources[0].LastSuccessfulSync.ID)
+}
+
 func TestHandleSourceStatusDoesNotRecoverUnownedRun(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
