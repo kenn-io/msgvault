@@ -397,6 +397,19 @@ func TestImportDYI_JSONThenHTMLPhoto(t *testing.T) {
 	assert.Equal(t, before, attachmentRows(t, st))
 }
 
+func TestImportDYI_LegacyHTMLMissingPhoto(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div><div><div>Alice</div><div>caption</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:26:40 PM</div></div></body></html>`)
+	importMessengerFixture(t, st, root, "html")
+	legacyHash := fbAttachmentHash(Attachment{URI: "photos/a.jpg"}, 0)
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET source_attachment_id = ?, content_hash = ?, source_part_key = ?`), "photos/a.jpg", legacyHash, legacyHash)
+	require.NoError(t, err)
+	importMessengerFixture(t, st, root, "html")
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	assert.Len(t, attachmentRows(t, st), 1)
+}
+
 func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
 	stamp := time.UnixMilli(1000)
 	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true}}

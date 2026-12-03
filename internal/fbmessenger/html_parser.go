@@ -393,7 +393,6 @@ func makeHTMLAttachment(absRoot, htmlDir, src string) Attachment {
 	// We resolve against htmlDir, but require the result to stay inside
 	// absRoot so a malicious export cannot read arbitrary files.
 	abs := ""
-	uri := src
 	if !filepath.IsAbs(src) {
 		cleaned := filepath.Clean(src)
 		if !strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) && cleaned != ".." {
@@ -401,14 +400,11 @@ func makeHTMLAttachment(absRoot, htmlDir, src string) Attachment {
 			absCandidate, err := filepath.Abs(candidate)
 			if err == nil && (absCandidate == absRoot || strings.HasPrefix(absCandidate, absRoot+string(filepath.Separator))) {
 				abs = absCandidate
-				if rel, err := filepath.Rel(absRoot, absCandidate); err == nil {
-					uri = filepath.ToSlash(rel)
-				}
 			}
 		}
 	}
 	return Attachment{
-		URI:      uri,
+		URI:      src,
 		AbsPath:  abs,
 		Kind:     "photo",
 		Filename: filepath.Base(src),

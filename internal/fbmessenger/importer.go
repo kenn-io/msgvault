@@ -516,6 +516,8 @@ func writeThreadToStore(
 		return err
 	}
 	identityMessages := thread.Messages
+	attachmentSources := make(map[string]map[string]string)
+	threadDir := ""
 	if td.Format != "e2ee_json" {
 		threadPath, pathErr := filepath.Abs(td.Path)
 		if pathErr != nil {
@@ -525,7 +527,20 @@ func writeThreadToStore(
 		if relErr != nil {
 			return fmt.Errorf("resolve thread path: %w", relErr)
 		}
-		identityMessages = normalizeAttachmentPaths(thread.Messages, archived, filepath.ToSlash(rel))
+		threadDir = filepath.ToSlash(rel)
+		for _, message := range archived {
+			paths := make(map[string]string)
+			for _, path := range message.paths {
+				normalized := normalizeAttachmentPath(path, threadDir)
+				if _, exists := paths[normalized]; exists {
+					paths[normalized] = ""
+				} else {
+					paths[normalized] = path
+				}
+			}
+			attachmentSources[message.key] = paths
+		}
+		identityMessages = normalizeAttachmentPaths(thread.Messages, archived, threadDir)
 	}
 	assigned, err := assignMessageKeys(identityMessages, archived, keyPrefix)
 	if err != nil {
@@ -721,6 +736,9 @@ func writeThreadToStore(
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
+			if source := attachmentSources[assigned[mi]][normalizeAttachmentPath(att.URI, threadDir)]; source != "" {
+				att.URI = source
+			}
 			summary.AttachmentsFound++
 			storagePath, contentHash, size := handleAttachment(ctx, att, opts.AttachmentsDir)
 			if storagePath != "" {
