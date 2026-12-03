@@ -2,9 +2,6 @@ package config
 
 import (
 	"fmt"
-	"sort"
-	"strings"
-
 	"github.com/BurntSushi/toml"
 )
 
@@ -61,21 +58,7 @@ func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAcco
 		lines := splitTOMLLines(string(result))
 		mapPath := []string{"sync", "imap_skip_folders"}
 		if tomlPathAssignedAsValue(lines, mapPath) {
-			folders := cfg.Sync.IMAPSkipFolders
-			if folders == nil {
-				folders = make(map[string][]string)
-			}
-			if len(*update.SkipFolders) == 0 {
-				delete(folders, sourceIdentifier)
-			} else {
-				folders[sourceIdentifier] = *update.SkipFolders
-			}
-			encoded, err := encodeInlineTOML(folders)
-			if err != nil {
-				return nil, err
-			}
-			lines, err = editTOMLPath(lines, mapPath, encoded, len(folders) == 0)
-			return joinTOMLLines(lines), err
+			return editInlineFolders(lines, sourceIdentifier, *update.SkipFolders)
 		}
 		encoded, err := encodeTOMLValue(*update.SkipFolders)
 		if err != nil {
@@ -134,21 +117,4 @@ func editMailSchedule(content []byte, label string, update MailAccountSync) ([]b
 		schedule, _ := entry["schedule"].(string)
 		return entry["email"] == label && (!hasSchedule || schedule != "") && (!hasActive || entry["enabled"] == true)
 	}, "email", false)
-}
-
-func encodeInlineTOML(value map[string][]string) (string, error) {
-	keys := make([]string, 0, len(value))
-	for key := range value {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		encoded, err := encodeTOMLValue(value[key])
-		if err != nil {
-			return "", err
-		}
-		parts = append(parts, encodeTOMLPathSuffix([]string{key})+" = "+encoded)
-	}
-	return "{ " + strings.Join(parts, ", ") + " }", nil
 }

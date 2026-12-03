@@ -9,6 +9,51 @@ import (
 )
 
 func TestEditMailAccountSync(t *testing.T) {
+	t.Run("preserves inline folder comments", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		input := "[sync]\nimap_skip_folders = {\n  # Keep other folders\n  other = [\"Old\"],\n  \"imap://example.test\" = [\"Spam\"] # Account rule\n}\n"
+		require.NoError(t, os.WriteFile(path, []byte(input), 0600))
+		before, err := ReadConfigFile(path)
+		require.NoError(t, err)
+		folders := []string{"Junk"}
+		written, err := EditMailAccountSync(path, before.ETag, "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
+		require.NoError(t, err)
+		assert.Equal(t, "[sync]\nimap_skip_folders = {\n  # Keep other folders\n  other = [\"Old\"],\n  \"imap://example.test\" = [\"Junk\"] # Account rule\n}\n", string(written.Content))
+		cfg, err := LoadConfigFile(written, "")
+		require.NoError(t, err)
+		assert.Equal(t, folders, cfg.Sync.IMAPSkipFolders["imap://example.test"])
+		assert.Equal(t, []string{"Old"}, cfg.Sync.IMAPSkipFolders["other"])
+	})
+	t.Run("adds and removes inline folder entries", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, input, identifier string
+			folders                 []string
+			want                    map[string][]string
+		}{
+			{"add", "[sync]\nimap_skip_folders = {\n # retained\n other = [\"Old, #1\"] # another\n}\n", "imap://new.example.test", []string{"Junk"}, map[string][]string{"other": {"Old, #1"}, "imap://new.example.test": {"Junk"}}},
+			{"remove first", "[sync]\nimap_skip_folders = {\n # retained\n a = [\"Old\"], b = [\"Keep\"]\n}\n", "a", nil, map[string][]string{"b": {"Keep"}}},
+			{"remove last", "[sync]\nimap_skip_folders = {\n # retained\n a = [\"Keep\"], b = [\"Old\"]\n}\n", "b", nil, map[string][]string{"a": {"Keep"}}},
+			{"remove only", "[sync]\nimap_skip_folders = {\n # retained\n a = [\"Old\"]\n}\n", "a", nil, map[string][]string{}},
+			{"edit commented array", "[sync]\nimap_skip_folders = { a = [\n # retained\n \"Old\"\n] }\n", "a", []string{"New"}, map[string][]string{"a": {"New"}}},
+			{"remove commented array", "[sync]\nimap_skip_folders = { a = [\n # retained\n \"Old\"\n] }\n", "a", nil, map[string][]string{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.input), 0600))
+				before, err := ReadConfigFile(path)
+				require.NoError(t, err)
+				written, err := EditMailAccountSync(path, before.ETag, tc.identifier, MailAccountSync{KeepSchedule: true, SkipFolders: &tc.folders})
+				require.NoError(t, err)
+				assert.Contains(t, string(written.Content), "# retained")
+				if tc.name == "add" {
+					assert.Contains(t, string(written.Content), `other = ["Old, #1"], # another`)
+				}
+				cfg, err := LoadConfigFile(written, "")
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, cfg.Sync.IMAPSkipFolders)
+			})
+		}
+	})
 	t.Run("schedule and documented inline folders", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		input := "[[accounts]]\nemail = \"Work\"\nschedule = \"0 2 * * *\"\nenabled = true\n\n[sync]\nimap_skip_folders = { other = [\"Old\"] }\n"
