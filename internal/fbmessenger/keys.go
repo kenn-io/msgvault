@@ -102,31 +102,37 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 			}
 			old[i].body, old[i].sender = body.String, sender.String
 		}
-		attachments, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(source_attachment_id, ''), COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY source_attachment_id, filename`), old[i].id)
-		if err != nil {
-			return nil, fmt.Errorf("read legacy attachments: %w", err)
-		}
-		for attachments.Next() {
-			var path, name string
-			if err := attachments.Scan(&path, &name); err != nil {
-				_ = attachments.Close()
-				return nil, fmt.Errorf("scan legacy attachment: %w", err)
-			}
-			if path == "" {
-				old[i].names = append(old[i].names, name)
-			} else {
-				old[i].paths = append(old[i].paths, path)
-			}
-		}
-		if err := attachments.Err(); err != nil {
-			_ = attachments.Close()
-			return nil, fmt.Errorf("read legacy attachments: %w", err)
-		}
-		if err := attachments.Close(); err != nil {
-			return nil, fmt.Errorf("close legacy attachments: %w", err)
+		if err := loadArchivedAttachments(ctx, st, &old[i]); err != nil {
+			return nil, err
 		}
 	}
 	return old, nil
+}
+
+func loadArchivedAttachments(ctx context.Context, st *store.Store, message *archivedMessage) error {
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(source_attachment_id, ''), COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY source_attachment_id, filename`), message.id)
+	if err != nil {
+		return fmt.Errorf("read archived attachments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var path, name string
+		if err := rows.Scan(&path, &name); err != nil {
+			return fmt.Errorf("scan archived attachment: %w", err)
+		}
+		if path == "" {
+			message.names = append(message.names, name)
+		} else {
+			message.paths = append(message.paths, path)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read archived attachments: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close archived attachments: %w", err)
+	}
+	return nil
 }
 
 func contentKeySuffix(s string) bool {
@@ -159,7 +165,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 			if !o.bodyFound || o.sender != m.SenderName || o.body != m.Body {
 				return false
 			}
-		} else if !strings.HasPrefix(o.key, prefix+hash+"-") && !(m.SenderName == "" && o.body == m.Body) {
+		} else if !strings.HasPrefix(o.key, prefix+hash+"-") && (m.SenderName != "" || o.body != m.Body) {
 			return false
 		}
 		switch mode {
@@ -188,7 +194,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 			return !o.legacy && !o.bodyFound && len(o.names) == 0 && len(o.paths) == 0
 		}
 	}
-	for mode := 0; mode < 5; mode++ {
+	for mode := range 5 {
 		for i := range messages {
 			if keys[i] != "" || legacy[i] != "" {
 				continue

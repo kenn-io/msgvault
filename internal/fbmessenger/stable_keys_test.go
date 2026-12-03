@@ -65,6 +65,7 @@ func TestImportDYI_ReimportPositionalKeys(t *testing.T) {
 	importFixture(t, st, "testdata/json_simple")
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, c.source_conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id ORDER BY c.source_conversation_id, m.sent_at, m.id`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	type row struct {
 		id     int64
 		thread string
@@ -158,6 +159,7 @@ func TestImportDYI_IdenticalLegacyMessages(t *testing.T) {
 	before := attachmentRows(t, st)
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages ORDER BY id`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
