@@ -552,68 +552,55 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	require.Len(t, expected, 2)
 	assert.EqualValues(t, 3<<30, expected[0].Size)
 
-	for _, scenario := range []string{"reporting", "legacy backfill", "retry persistence", "different archive"} {
-		t.Run(scenario, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-				Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, int64(len(expected)), summary.Errors)
-			assert.Equal(t, int64(17), summary.MessagesAdded)
-			assert.False(t, summary.HardErrors)
-			var syncID int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&syncID))
-			items, err := st.ListSyncRunItems(syncID, "error", 100)
-			require.NoError(t, err)
-			require.NotEmpty(t, items)
-			for _, attachment := range expected {
-				var found bool
-				for _, item := range items {
-					if strings.Contains(item.ErrorMessage, attachment.Filename) {
-						found = true
-						assert.Equal(t, "pst_attachment_omitted", item.ErrorKind)
-						assert.Contains(t, item.ErrorMessage, subject)
-						assert.Contains(t, item.ErrorMessage, humanize.IBytes(uint64(attachment.Size)))
-					}
-				}
-				assert.True(t, found)
+	st := testutil.NewTestStore(t)
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
+		Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(expected)), summary.Errors)
+	assert.Equal(t, int64(17), summary.MessagesAdded)
+	assert.False(t, summary.HardErrors)
+	var syncID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&syncID))
+	items, err := st.ListSyncRunItems(syncID, "error", 100)
+	require.NoError(t, err)
+	require.NotEmpty(t, items)
+	for _, attachment := range expected {
+		var found bool
+		for _, item := range items {
+			if strings.Contains(item.ErrorMessage, attachment.Filename) {
+				found = true
+				assert.Equal(t, "pst_attachment_omitted", item.ErrorKind)
+				assert.Contains(t, item.ErrorMessage, subject)
+				assert.Contains(t, item.ErrorMessage, humanize.IBytes(uint64(attachment.Size)))
 			}
-			if scenario == "reporting" {
-				return
-			}
-			// Simulate an older import that saved the partial raw message without ledger items.
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM sync_run_items WHERE sync_run_id = ?`), syncID)
-			require.NoError(t, err)
-			legacy, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit})
-			require.NoError(t, err)
-			assert.Equal(t, int64(2), legacy.Errors)
-			_, unresolved, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-			require.NoError(t, err)
-			require.Len(t, unresolved, 2)
-			assert.Contains(t, legacy.FailedItems, unresolved[0].ErrorMessage)
-			if scenario == "legacy backfill" {
-				return
-			}
-			if scenario == "retry persistence" {
-				retry, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "pst@example.test", NoResume: true})
-				require.NoError(t, err)
-				assert.Equal(t, int64(2), retry.Errors)
-				assert.Contains(t, retry.FailedItems, unresolved[0].ErrorMessage)
-				_, afterRetry, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-				require.NoError(t, err)
-				require.Len(t, afterRetry, 2)
-				assert.Equal(t, unresolved[0].ErrorMessage, afterRetry[0].ErrorMessage)
-				return
-			}
-			_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "pst@example.test", NoResume: true})
-			require.NoError(t, err)
-			_, afterOther, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-			require.NoError(t, err)
-			require.Len(t, afterOther, 2)
-			assert.Equal(t, unresolved[0].ErrorMessage, afterOther[0].ErrorMessage)
-		})
+		}
+		assert.True(t, found)
 	}
+	// Simulate an older import that saved the partial raw message without ledger items.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM sync_run_items WHERE sync_run_id = ?`), syncID)
+	require.NoError(t, err)
+	legacy, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), legacy.Errors)
+	_, unresolved, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, unresolved, 2)
+	assert.Contains(t, legacy.FailedItems, unresolved[0].ErrorMessage)
+	retry, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "pst@example.test", NoResume: true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), retry.Errors)
+	assert.Contains(t, retry.FailedItems, unresolved[0].ErrorMessage)
+	_, afterRetry, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, afterRetry, 2)
+	assert.Equal(t, unresolved[0].ErrorMessage, afterRetry[0].ErrorMessage)
+	_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "pst@example.test", NoResume: true})
+	require.NoError(t, err)
+	_, afterOther, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, afterOther, 2)
+	assert.Equal(t, unresolved[0].ErrorMessage, afterOther[0].ErrorMessage)
 }
 
 func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
