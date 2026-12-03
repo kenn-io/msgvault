@@ -133,7 +133,7 @@ func readArchivedDetails(ctx context.Context, st *store.Store, message *archived
 func readLegacyIdentity(ctx context.Context, st *store.Store, message *archivedMessage) error {
 	var err error
 	message.body, err = legacyIdentityBody(ctx, st, message.id, message.body)
-	if err != nil || message.body != "[photo]" {
+	if err != nil {
 		return err
 	}
 	details, err := storedDuplicateDetails(ctx, st, message.id)
@@ -144,9 +144,9 @@ func readLegacyIdentity(ctx context.Context, st *store.Store, message *archivedM
 	return err
 }
 
-func legacyMatchKey(stamp int64, sender, body, identity string, attachments []Attachment) string {
-	text := identityText(Message{Body: identity, Attachments: attachments})
-	return contentKey(stamp, sender, body+strings.TrimPrefix(text, identity))
+func legacyMatchKey(stamp int64, sender, body string, attachments []Attachment) string {
+	text := identityText(Message{Body: "[photo]", Attachments: attachments})
+	return contentKey(stamp, sender, body+strings.TrimPrefix(text, "[photo]"))
 }
 
 func legacyIdentityBody(ctx context.Context, st *store.Store, messageID int64, body string) (string, error) {
@@ -168,20 +168,35 @@ func contentKeySuffix(s string) bool {
 	return len(s) > 33 && s[32] == '-' && strings.Trim(s[:32], "0123456789abcdef") == "" && strings.Trim(s[33:], "0123456789") == "" && s[33:] != ""
 }
 
-func senderlessMessageKey(archived []archivedMessage, claimed map[string]bool, prefix string, message Message, identity string) string {
+func senderlessMessageKey(ctx context.Context, st *store.Store, archived []archivedMessage, claimed map[string]bool, prefix string, message Message, identity, fallback string) (string, error) {
+	return matchSenderlessDetails(ctx, st, archived, claimed, prefix, message, identity, fallback)
+}
+
+func matchSenderlessDetails(ctx context.Context, st *store.Store, archived []archivedMessage, claimed map[string]bool, prefix string, message Message, identity, fallback string) (string, error) {
 	var match string
+	incoming := incomingDuplicateDetails(message)
 	for _, candidate := range archived {
 		suffix := strings.TrimPrefix(candidate.key, prefix)
 		key := contentKey(candidate.stamp, candidate.sender, identity)
 		if claimed[candidate.key] || candidate.stamp != messageStamp(message.SentAt) || !strings.HasPrefix(suffix, key+"-") {
 			continue
 		}
+		details, err := storedDuplicateDetails(ctx, st, candidate.id)
+		if err != nil {
+			return "", err
+		}
+		if !slices.Equal(details.paths, incoming.paths) {
+			continue
+		}
 		if match != "" {
-			return ""
+			return fallback, nil
 		}
 		match = candidate.key
 	}
-	return match
+	if match == "" {
+		match = fallback
+	}
+	return match, nil
 }
 
 // duplicateMessageKeys assigns existing rows only when their stored details match.
@@ -325,9 +340,9 @@ func (matches *legacyKeyMatches) add(message archivedMessage) {
 	if message.missingPath {
 		keys, exactKeys = matches.fallback, matches.fallbackExact
 	}
-	key := legacyMatchKey(message.stamp, message.sender, message.body, message.body, message.attachments)
+	key := legacyMatchKey(message.stamp, message.sender, message.body, message.attachments)
 	keys[key] = append(keys[key], message.key)
-	key = legacyMatchKey(message.stamp, message.sender, message.rawBody, message.body, message.attachments)
+	key = legacyMatchKey(message.stamp, message.sender, message.rawBody, message.attachments)
 	exactKeys[key] = append(exactKeys[key], message.key)
 }
 
@@ -349,10 +364,10 @@ func (matches *legacyKeyMatches) candidate(message Message) string {
 	}
 	stamp := messageStamp(message.SentAt)
 	groups := []legacyMatchGroup{
-		{legacyMatchKey(stamp, message.SenderName, message.Body, identity, paths), matches.exactKeys, matches.exactOrdinals, false},
-		{legacyMatchKey(stamp, message.SenderName, message.Body, identity, message.Attachments), matches.fallbackExact, matches.exactOrdinals, true},
-		{legacyMatchKey(stamp, message.SenderName, identity, identity, paths), matches.keys, matches.ordinals, false},
-		{legacyMatchKey(stamp, message.SenderName, identity, identity, message.Attachments), matches.fallback, matches.ordinals, true},
+		{legacyMatchKey(stamp, message.SenderName, message.Body, paths), matches.exactKeys, matches.exactOrdinals, false},
+		{legacyMatchKey(stamp, message.SenderName, message.Body, message.Attachments), matches.fallbackExact, matches.exactOrdinals, true},
+		{legacyMatchKey(stamp, message.SenderName, identity, paths), matches.keys, matches.ordinals, false},
+		{legacyMatchKey(stamp, message.SenderName, identity, message.Attachments), matches.fallback, matches.ordinals, true},
 	}
 	for _, group := range groups {
 		keys := group.keys[group.key]

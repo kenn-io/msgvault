@@ -284,6 +284,32 @@ func TestImportDYI_LegacySameFilenamePhotosKeepOriginalMessages(t *testing.T) {
 	assert.Equal(t, before, messageDetails(t, st))
 }
 
+func TestImportDYI_LegacyNarrowCaptionedPhotosKeepOriginalMessages(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	a := jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"a.jpg"}]`)
+	b := jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"b.jpg"}]`)
+	writeJSON(t, root, a, b)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
+	require.NoError(t, err)
+	before := messageDetails(t, st)
+	writeJSON(t, root, b)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, before, messageDetails(t, st))
+}
+
+func TestImportDYI_SenderlessCaptionedPhotoKeepsOriginalMessage(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	writeJSON(t, root, jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"a.jpg"}]`))
+	require.False(t, importFixture(t, st, root).HardErrors)
+	before := messageDetails(t, st)
+	writeJSON(t, root, jsonMessage(0, "", "ok", `,"photos":[{"uri":"b.jpg"}]`))
+	require.False(t, importFixture(t, st, root).HardErrors)
+	after := messageDetails(t, st)
+	require.Len(t, after, 2)
+	assert.Equal(t, before, after[:1])
+}
+
 func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	like := `,"reactions":[{"reaction":"like","actor":"Bob"}]`
