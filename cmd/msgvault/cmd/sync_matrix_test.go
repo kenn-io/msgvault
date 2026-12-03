@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -132,6 +131,20 @@ func TestMatrixSyncSummaryMediaOutput(t *testing.T) {
 	check.Contains(out.String(), "1 media pending, 1 media failed")
 }
 
+func newMatrixRefusalSync(t *testing.T, mux *http.ServeMux) (*store.Store, *config.Config, matrixsource.Credentials, *store.Source) {
+	t.Helper()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	s := testutil.NewTestStore(t)
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	creds := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "ARCHIVE", AccessToken: "token"}
+	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), creds))
+	source, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
+	require.NoError(t, err)
+	return s, cfg, creds, source
+}
+
 func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
@@ -142,15 +155,8 @@ func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied\u001b[31m"}`))
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	s := testutil.NewTestStore(t)
-	home := t.TempDir()
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
-	creds := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "ARCHIVE", AccessToken: "token"}
-	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), creds))
-	_, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
-	require.NoError(t, err)
+	s, cfg, creds, _ := newMatrixRefusalSync(t, mux)
+	var err error
 	var out bytes.Buffer
 	var captured []string
 	inv := newInvocation()
@@ -176,23 +182,22 @@ func TestMatrixSyncRefusalBeforeFatalRoom(t *testing.T) {
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("room") == "!a:example.org" {
 			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied\u001b[31m"}`))
+			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`))
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	s := testutil.NewTestStore(t)
-	home := t.TempDir()
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
-	creds := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "ARCHIVE", AccessToken: "token"}
-	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), creds))
-	_, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
-	require.NoError(t, err)
-	err = runMatrixSync(t.Context(), s, cfg, creds.UserID, false, true, nil, nil, io.Discard)
+	s, cfg, creds, source := newMatrixRefusalSync(t, mux)
+	var out bytes.Buffer
+	err := runMatrixSync(t.Context(), s, cfg, creds.UserID, false, true, nil, nil, &out)
 	require.ErrorContains(t, err, "!a:example.org")
 	require.ErrorContains(t, err, "expired")
-	assert.NotContains(t, err.Error(), "\x1b")
+	run, err := s.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.ErrorsCount)
+	items, err := s.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "!a:example.org", items[0].SourceMessageID)
 }

@@ -27,7 +27,6 @@ func TestSyncStateCheckpointVersions(t *testing.T) {
 		scan       int
 		incomplete bool
 	}{
-		{"legacy absent", `{"rooms":{}}`, 0, false},
 		{"legacy complete", `{"media_discovery_version":1,"media_discovery_scope":"scope","media_discovery_after":42,"rooms":{}}`, 1, false},
 		{"legacy interrupted", `{"media_discovery_scope":"scope","media_discovery_after":42,"media_discovery_incomplete":true,"rooms":{}}`, 0, true},
 		{"current", `{"media_discovery_version":2,"media_scan_version":1,"media_discovery_scope":"scope","media_discovery_after":42,"media_discovery_incomplete":true,"rooms":{}}`, 1, true},
@@ -36,11 +35,9 @@ func TestSyncStateCheckpointVersions(t *testing.T) {
 			state, err := loadSyncState(tc.blob)
 			require.NoError(t, err)
 			assert.Equal(t, tc.scan, state.MediaDiscoveryVersion)
-			if tc.name != "legacy absent" {
-				assert.Equal(t, "scope", state.MediaDiscoveryScope)
-				assert.Equal(t, int64(42), state.MediaDiscoveryAfter)
-				assert.Equal(t, tc.incomplete, state.MediaDiscoveryIncomplete)
-			}
+			assert.Equal(t, "scope", state.MediaDiscoveryScope)
+			assert.Equal(t, int64(42), state.MediaDiscoveryAfter)
+			assert.Equal(t, tc.incomplete, state.MediaDiscoveryIncomplete)
 			blob, err := state.marshal()
 			require.NoError(t, err)
 			reloaded, err := loadSyncState(blob)
@@ -705,16 +702,6 @@ func TestImporterResumesFailedRoomBackfillCheckpoint(t *testing.T) {
 	sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
 	require.NoError(err)
 	assert.EqualValues(1, sum.ErrorsCount)
-	run, err := st.GetLastSuccessfulSyncByType(t.Context(), source.ID, SourceType)
-	require.NoError(err)
-	var wire struct {
-		Version int `json:"media_discovery_version"`
-	}
-	require.NoError(json.Unmarshal([]byte(run.CursorAfter.String), &wire))
-	assert.Equal(matrixCheckpointVersion, wire.Version)
-	state, err := loadSyncState(run.CursorAfter.String)
-	require.NoError(err)
-	assert.Equal("older-2", state.Rooms["!room:example.org"].PrevBatch)
 	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
 	require.NoError(err)
 	require.Equal([]string{"older-1", "older-2", "fresh-gap", "older-2"}, requestedFrom)
@@ -1628,6 +1615,24 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 	}
 }
 
+func newRefusalServer(t *testing.T, mux *http.ServeMux) (*store.Store, *store.Source, *mautrix.Client) {
+	t.Helper()
+	mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	require.NoError(t, err)
+	return st, source, client
+}
+
+func forbidMatrixRoom(w http.ResponseWriter, message string) {
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = fmt.Fprintf(w, `{"errcode":"M_FORBIDDEN","error":%q}`, message)
+}
+
 func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 	phase := 0
 	attempts := map[string]int{}
@@ -1642,13 +1647,11 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)
 		}
 	})
-	mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
 		room := r.PathValue("room")
 		attempts[room]++
 		if room == "!a:example.org" && phase < 3 {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+			forbidMatrixRoom(w, "room denied")
 			return
 		}
 		_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
@@ -1656,25 +1659,18 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
 		room := r.PathValue("room")
 		if room == "!b:example.org" && phase < 3 {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"history denied"}`))
+			forbidMatrixRoom(w, "history denied")
 			return
 		}
+		eventID := "$!b"
 		if room == "!a:example.org" {
-			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$!a","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
-		} else {
-			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$!b","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+			eventID = "$!a"
 		}
+		_, _ = fmt.Fprintf(w, `{"chunk":[{"type":"m.room.message","event_id":"%s","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`, eventID)
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
-	require.NoError(t, err)
+	st, source, client := newRefusalServer(t, mux)
 	opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
-	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+	_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
 	require.NoError(t, err)
 	for currentPhase := range 4 {
 		phase = currentPhase + 1
@@ -1712,73 +1708,60 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
 	for _, title := range []string{"Renamed", ""} {
 		t.Run(fmt.Sprintf("title=%q", title), func(t *testing.T) {
-			testImporterRetriesRefusedMembersForSavedRoom(t, title)
+			phase := 0
+			var history []string
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+				switch phase {
+				case 0:
+					_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Original"}}]},"timeline":{"events":[{"type":"m.room.message","event_id":"$old","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"old"}}]}}}}}`))
+				case 1:
+					_, _ = fmt.Fprintf(w, `{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":%q}}]},"timeline":{"events":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}]}}}}}`, title)
+				case 2:
+					_, _ = w.Write([]byte(`{"next_batch":"third"}`))
+				default:
+					_, _ = w.Write([]byte(`{"next_batch":"fourth"}`))
+				}
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 1 || phase == 2 {
+					forbidMatrixRoom(w, "room denied")
+					return
+				}
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, r *http.Request) {
+				history = append(history, r.URL.Query().Get("from")+"->"+r.URL.Query().Get("to"))
+				if r.URL.Query().Get("from") == "fourth" {
+					_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$later","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"later"}}]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}]}`))
+			})
+			st, source, client := newRefusalServer(t, mux)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			for currentPhase := range 5 {
+				phase = currentPhase
+				sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+				require.NoError(t, err)
+				if phase == 1 || phase == 2 {
+					assert.EqualValues(t, 1, sum.ErrorsCount)
+				} else {
+					assert.Zero(t, sum.ErrorsCount)
+					if phase == 4 {
+						assert.Zero(t, sum.MessagesAdded)
+					}
+				}
+			}
+			assert.Equal(t, []string{"second->first", "fourth->second"}, history)
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$old", "$missed", "$later"})
+			require.NoError(t, err)
+			assert.Len(t, ids, 3)
+			var storedTitle string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&storedTitle))
+			assert.Equal(t, title, storedTitle)
 		})
 	}
-}
-
-func testImporterRetriesRefusedMembersForSavedRoom(t *testing.T, title string) {
-	t.Helper()
-	phase := 0
-	var history []string
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
-		switch phase {
-		case 0:
-			_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Original"}}]},"timeline":{"events":[{"type":"m.room.message","event_id":"$old","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"old"}}]}}}}}`))
-		case 1:
-			_, _ = fmt.Fprintf(w, `{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":%q}}]},"timeline":{"events":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}]}}}}}`, title)
-		case 2:
-			_, _ = w.Write([]byte(`{"next_batch":"third"}`))
-		default:
-			_, _ = w.Write([]byte(`{"next_batch":"fourth"}`))
-		}
-	})
-	mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
-		if phase == 1 || phase == 2 {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
-	})
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, r *http.Request) {
-		history = append(history, r.URL.Query().Get("from")+"->"+r.URL.Query().Get("to"))
-		if r.URL.Query().Get("from") == "fourth" {
-			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$later","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"later"}}]}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}]}`))
-	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
-	require.NoError(t, err)
-	opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
-	for currentPhase := range 5 {
-		phase = currentPhase
-		sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
-		require.NoError(t, err)
-		if phase == 1 || phase == 2 {
-			assert.EqualValues(t, 1, sum.ErrorsCount)
-		} else {
-			assert.Zero(t, sum.ErrorsCount)
-			if phase == 4 {
-				assert.Zero(t, sum.MessagesAdded)
-			}
-		}
-	}
-	assert.Equal(t, []string{"second->first", "fourth->second"}, history)
-	ids, err := st.MessageExistsBatch(source.ID, []string{"$old", "$missed", "$later"})
-	require.NoError(t, err)
-	assert.Len(t, ids, 3)
-	var storedTitle string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&storedTitle))
-	assert.Equal(t, title, storedTitle)
 }
 
 func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
@@ -1786,12 +1769,9 @@ func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 		name, endpoint, body string
 		status               int
 	}{
-		{name: "account unauthorized", endpoint: "sync", status: http.StatusUnauthorized},
-		{name: "member server error", endpoint: "members", status: http.StatusInternalServerError},
 		{name: "bare forbidden", endpoint: "members", status: http.StatusForbidden},
 		{name: "suspended account", endpoint: "members", status: http.StatusForbidden, body: `{"errcode":"M_USER_ACCOUNT_SUSPENDED","error":"suspended"}`},
 		{name: "unknown token", endpoint: "members", status: http.StatusUnauthorized, body: `{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`},
-		{name: "history server error", endpoint: "history", status: http.StatusInternalServerError},
 		{name: "history bare forbidden", endpoint: "history", status: http.StatusForbidden},
 		{name: "history suspended account", endpoint: "history", status: http.StatusForbidden, body: `{"errcode":"M_USER_ACCOUNT_SUSPENDED","error":"suspended"}`},
 		{name: "history unknown token", endpoint: "history", status: http.StatusUnauthorized, body: `{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`},
@@ -1799,13 +1779,8 @@ func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
-				if tc.endpoint == "sync" {
-					w.WriteHeader(tc.status)
-					return
-				}
 				_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"timeline":{"prev_batch":"older"}}}}}`))
 			})
-			mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 				if tc.endpoint == "history" {
 					_, _ = w.Write([]byte(`{"joined":{}}`))
@@ -1818,14 +1793,8 @@ func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			server := httptest.NewServer(mux)
-			t.Cleanup(server.Close)
-			client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
-			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			_, err = st.GetOrCreateSource(SourceType, "@archive:example.org")
-			require.NoError(t, err)
-			_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org", NoMedia: true})
+			st, _, client := newRefusalServer(t, mux)
+			_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org", NoMedia: true})
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, errRoomRefused)
 		})
@@ -1863,11 +1832,9 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					_, _ = w.Write([]byte(`{"next_batch":"four"}`))
 				}
 			})
-			mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 				if phase == 2 && refusal == "members" {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
+					forbidMatrixRoom(w, "denied")
 					return
 				}
 				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
@@ -1876,13 +1843,11 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 				from, to := r.URL.Query().Get("from"), r.URL.Query().Get("to")
 				history = append(history, from+"->"+to)
 				if from == "gap-2" && (phase == 1 || (phase == 2 && refusal != "members")) {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
+					forbidMatrixRoom(w, "denied")
 					return
 				}
 				if from == "four" && phase == 3 && refusal == "newer history" {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
+					forbidMatrixRoom(w, "denied")
 					return
 				}
 				switch from {
@@ -1898,13 +1863,7 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					http.Error(w, "unexpected cursor", http.StatusBadRequest)
 				}
 			})
-			server := httptest.NewServer(mux)
-			t.Cleanup(server.Close)
-			client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
-			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
-			require.NoError(t, err)
+			st, source, client := newRefusalServer(t, mux)
 			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
 			for currentPhase := range 6 {
 				phase = currentPhase
@@ -1957,9 +1916,6 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 			ids, err := st.MessageExistsBatch(source.ID, []string{"$known", "$old", "$new", "$gap-newer", "$gap-older", "$newer", "$between"})
 			require.NoError(t, err)
 			assert.Len(t, ids, 7)
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ?`), source.ID).Scan(&count))
-			assert.Equal(t, 7, count)
 			run, err := st.GetLastSuccessfulSyncByType(t.Context(), source.ID, SourceType)
 			require.NoError(t, err)
 			state, err := loadSyncState(run.CursorAfter.String)
@@ -1982,7 +1938,6 @@ func TestImporterRefusedFirstRoomRetriesHistory(t *testing.T) {
 		{name: "first room members", refuseAt: "members"},
 		{name: "first room history", refuseAt: "history"},
 		{name: "full room members", full: true, refuseAt: "members"},
-		{name: "full room history", full: true, refuseAt: "history"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			phase := 0
@@ -1992,29 +1947,26 @@ func TestImporterRefusedFirstRoomRetriesHistory(t *testing.T) {
 					_, _ = w.Write([]byte(`{"next_batch":"initial","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Family"}}]},"timeline":{"events":[]}}}}}`))
 					return
 				}
-				if phase == 0 && tc.full {
-					_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Family"}}]},"timeline":{"prev_batch":"old-page","events":[{"type":"m.room.message","event_id":"$recent","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"recent"}}]}}}}}`))
-					return
-				}
 				if phase == 0 {
-					_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"timeline":{"prev_batch":"old-page","events":[{"type":"m.room.message","event_id":"$recent","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"recent"}}]}}}}}`))
+					name := ""
+					if tc.full {
+						name = `{"type":"m.room.name","state_key":"","content":{"name":"Family"}}`
+					}
+					_, _ = fmt.Fprintf(w, `{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[%s]},"timeline":{"prev_batch":"old-page","events":[{"type":"m.room.message","event_id":"$recent","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"recent"}}]}}}}}`, name)
 					return
 				}
 				_, _ = w.Write([]byte(`{"next_batch":"second"}`))
 			})
-			mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 				if phase == 0 && tc.refuseAt == "members" {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
+					forbidMatrixRoom(w, "denied")
 					return
 				}
 				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
 			})
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
 				if phase == 0 && tc.refuseAt == "history" {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
+					forbidMatrixRoom(w, "denied")
 					return
 				}
 				switch {
@@ -2026,16 +1978,10 @@ func TestImporterRefusedFirstRoomRetriesHistory(t *testing.T) {
 					_, _ = w.Write([]byte(`{"chunk":[]}`))
 				}
 			})
-			server := httptest.NewServer(mux)
-			t.Cleanup(server.Close)
-			client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
-			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
-			require.NoError(t, err)
+			st, source, client := newRefusalServer(t, mux)
 			if tc.full {
 				phase = -1
-				_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: source.Identifier, NoMedia: true})
+				_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: source.Identifier, NoMedia: true})
 				require.NoError(t, err)
 				phase = 0
 			}

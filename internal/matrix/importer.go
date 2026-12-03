@@ -101,14 +101,12 @@ func newlyIncluded(old, current roomSelection) (roomSelection, bool) {
 }
 
 func newSyncState() *SyncState {
-	return &SyncState{CheckpointVersion: matrixCheckpointVersion, Rooms: map[string]*RoomState{}}
+	return &SyncState{Rooms: map[string]*RoomState{}}
 }
 
 func loadSyncState(blob string) (*SyncState, error) {
 	state := newSyncState()
 	if blob != "" {
-		// A missing version is a legacy checkpoint, not the current format.
-		state.CheckpointVersion = 0
 		if err := json.Unmarshal([]byte(blob), state); err != nil {
 			return nil, fmt.Errorf("decode Matrix sync state: %w", err)
 		}
@@ -121,7 +119,6 @@ func loadSyncState(blob string) (*SyncState, error) {
 		if state.MediaDiscoveryVersion > mediaDiscoveryVersion {
 			return nil, fmt.Errorf("unsupported Matrix media discovery version %d", state.MediaDiscoveryVersion)
 		}
-		state.CheckpointVersion = matrixCheckpointVersion
 	}
 	if state.Rooms == nil {
 		state.Rooms = map[string]*RoomState{}
@@ -324,17 +321,10 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 		resp.Rooms.Join = make(map[id.RoomID]*mautrix.SyncJoinedRoom)
 	}
 	for roomID, rs := range state.Rooms {
-		id := id.RoomID(roomID)
-		if rs == nil || (rs.GapFrom == "" && rs.Backfilled) || !roomIncluded(roomID, opts.Rooms, opts.ExcludeRooms) {
-			continue
+		rid := id.RoomID(roomID)
+		if rs != nil && (rs.GapFrom != "" || !rs.Backfilled) && resp.Rooms.Join[rid] == nil {
+			resp.Rooms.Join[rid] = &mautrix.SyncJoinedRoom{}
 		}
-		if _, exists := resp.Rooms.Join[id]; exists {
-			continue
-		}
-		if snapshot != nil && snapshot.Rooms.Join[id] != nil {
-			continue
-		}
-		resp.Rooms.Join[id] = &mautrix.SyncJoinedRoom{}
 	}
 	for _, response := range []*mautrix.RespSync{snapshot, resp} {
 		if response == nil {
@@ -369,6 +359,9 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 				}
 				sum.ErrorsCount++
 				sum.RefusedRooms = append(sum.RefusedRooms, textutil.SanitizeTerminal(err.Error()))
+				if err := imp.checkpoint(syncID, state, sum); err != nil {
+					return err
+				}
 			}
 		}
 	}
