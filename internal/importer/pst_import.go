@@ -294,7 +294,10 @@ func importPstWithBatchSize(
 	}
 	var checkpointBlocked, hardErrors bool
 	var ledgerErr error
+	reported := make(map[string]bool)
+	resolved := make(map[string]bool)
 	recordItem := func(key, kind, message string) error {
+		reported[key] = true
 		cp.ErrorsCount++
 		summary.Errors++
 		summary.FailedItems = append(summary.FailedItems, message)
@@ -316,6 +319,8 @@ func importPstWithBatchSize(
 		if err != nil {
 			checkpointBlocked, hardErrors = true, true
 			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("resolve import item %s: %w", key, err))
+		} else {
+			resolved[key] = true
 		}
 		return err
 	}
@@ -467,6 +472,7 @@ func importPstWithBatchSize(
 				}
 			}
 			if exists {
+				matchedHeld := make(map[string]bool)
 				if len(p.Notes) > 0 || len(p.Attachments) > 0 {
 					archivedRaw, err := st.GetMessageRawContext(ctx, existingID)
 					if err == nil {
@@ -480,14 +486,24 @@ func importPstWithBatchSize(
 							for _, attachment := range parsed.Attachments {
 								counts[attachment.Filename]++
 							}
+							// Match known present positions first, so a missing attachment
+							// cannot take a same-named attachment's archived copy.
 							for _, attachment := range p.Attachments {
 								key := fmt.Sprintf("%s#%d", p.SourceMsgID, attachment.Index)
-								if !takePstAttachment(counts, attachment.Filename) && !unresolved[key] {
+								if !unresolved[key] && !takePstAttachment(counts, attachment.Filename) {
 									_ = recordItem(key, "pst_attachment_omitted", fmt.Sprintf("%s: attachment %q is missing from the archived message", p.Description, attachment.Filename))
 								}
 							}
+							for _, attachment := range p.Attachments {
+								key := fmt.Sprintf("%s#%d", p.SourceMsgID, attachment.Index)
+								if unresolved[key] && takePstAttachment(counts, attachment.Filename) {
+									matchedHeld[key] = true
+								}
+							}
 							for _, n := range p.Notes {
-								if !unresolved[n.key] && (n.kind == "pst_attachments_unreadable" || !takePstAttachment(counts, n.filename)) {
+								if n.kind != "pst_attachments_unreadable" && takePstAttachment(counts, n.filename) {
+									matchedHeld[n.key] = true
+								} else if !unresolved[n.key] {
 									_ = recordItem(n.key, n.kind, n.text)
 								}
 							}
@@ -512,6 +528,12 @@ func importPstWithBatchSize(
 					continue
 				}
 				for _, item := range heldAttachments[p.SourceMsgID] {
+					if matchedHeld[item.SourceMessageID] {
+						if resolve(item.SourceMessageID) != nil {
+							break
+						}
+						continue
+					}
 					if item.ErrorKind == "pst_attachments_unreadable" && !slices.ContainsFunc(p.Notes, func(n note) bool {
 						return n.kind == item.ErrorKind && (n.key == item.SourceMessageID || n.key == p.SourceMsgID+"#attachments" || item.SourceMessageID == p.SourceMsgID+"#attachments")
 					}) {
@@ -792,6 +814,14 @@ func importPstWithBatchSize(
 		for _, path := range readFolders {
 			if !failedFolders[path] && resolve("pst-folder-messages-"+folderArchiveID+"-"+path) != nil {
 				break
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		for _, item := range unresolvedItems {
+			key := item.SourceMessageID
+			if !resolved[key] && !reported[key] && (strings.HasPrefix(key, "pst-"+archiveID+"-") || strings.HasPrefix(key, "pst-folder-"+folderArchiveID+"-") || strings.HasPrefix(key, "pst-folder-messages-"+folderArchiveID+"-")) {
+				_ = recordItem(key, item.ErrorKind, item.ErrorMessage)
 			}
 		}
 	}
