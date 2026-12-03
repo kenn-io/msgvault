@@ -1422,15 +1422,13 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 		interrupted bool
 		active      bool
 		retry       bool
-		incremental bool
 		overlap     bool
 	}{
 		{name: "new quiet room"},
 		{name: "archived quiet room", archived: true},
-		{name: "archived room with new message", archived: true, active: true},
+		{name: "snapshot timeline without a gap", archived: true, active: true},
 		{name: "snapshot and incremental overlap", archived: true, overlap: true},
 		{name: "retry interrupted room catch-up", archived: true, retry: true},
-		{name: "keep incremental updates in other rooms", archived: true, interrupted: true, incremental: true},
 		{name: "selection restored after interrupted discovery", archived: true, interrupted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1471,7 +1469,7 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 						_, _ = w.Write([]byte(`{"next_batch":"returned","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":"incremental-history","events":[{"type":"m.room.message","event_id":"$later","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"later"}}]}}}}}`))
 						return
 					}
-					if tc.incremental {
+					if tc.interrupted {
 						_, _ = w.Write([]byte(`{"next_batch":"returned","rooms":{"join":{"!other:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$other-new","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
 						return
 					}
@@ -1544,7 +1542,7 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 			}
 			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
 			if tc.retry {
-				require.Error(t, err)
+				require.ErrorContains(t, err, "list Matrix room !room:example.org members")
 				sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
 			}
 			require.NoError(t, err)
@@ -1563,7 +1561,7 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 			ids, err := st.MessageExistsBatch(source.ID, []string{"$missed"})
 			require.NoError(t, err)
 			assert.Contains(t, ids, "$missed")
-			if tc.incremental {
+			if tc.interrupted {
 				ids, err = st.MessageExistsBatch(source.ID, []string{"$other-new"})
 				require.NoError(t, err)
 				assert.Contains(t, ids, "$other-new")
