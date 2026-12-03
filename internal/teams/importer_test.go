@@ -1079,6 +1079,45 @@ func TestImportChannelsEndToEnd(t *testing.T) {
 	assert.Contains(state.ChannelDelta("team1/chanA"), "token=next")
 }
 
+func TestChannelRosterKeepsMergedTeamMember(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		case r.URL.Path == "/me/joinedTeams":
+			_, _ = w.Write([]byte(`{"value":[{"id":"team1","displayName":"Team"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/channels"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"first","membershipType":"standard"},{"id":"private","membershipType":"private"},{"id":"last","membershipType":"standard"}]}`))
+		case strings.Contains(r.URL.Path, "/channels/") && strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"member","userId":"user1","email":"alice@example.com"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"member","userId":"user1"}]}`))
+		case strings.Contains(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	emailID, err := st.EnsureParticipantContext(t.Context(), "alice@example.com", "Alice", "example.com")
+	require.NoError(t, err)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	for _, channel := range []string{"first", "private", "last"} {
+		var participantID int64
+		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cp.participant_id FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id WHERE c.source_conversation_id = ?`), "team1/"+channel).Scan(&participantID)
+		require.NoError(t, err, channel)
+		assert.Equal(t, emailID, participantID, channel)
+	}
+}
+
 // TestChannelMediaPolicyUsesTeamParticipantCount verifies that channel imports
 // evaluate media_max_participants against the team's membership. Channels
 // carried no participant count at all, so the threshold silently never applied

@@ -464,11 +464,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err != nil {
 				return err
 			}
-			for _, pid := range roster.participantIDs {
-				if cerr := imp.store.EnsureConversationParticipantContext(ctx, convID, pid, "member"); cerr != nil {
-					sum.Errors++
-				}
-			}
+			imp.archiveRosterMembers(ctx, convID, roster, sum)
 			if err := imp.recordRosterOutcome(ctx, convID, roster); err != nil {
 				return fmt.Errorf("record channel roster: %w", err)
 			}
@@ -698,13 +694,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 }
 
 // memberRoster is a membership as resolved from Graph: the raw member count
-// media policy evaluates, and the participant IDs to archive on the
+// media policy evaluates, and the members to archive on the
 // conversations it governs. A non-nil err means the roster could not be read,
 // which callers must treat as unknown membership rather than as an empty one.
 type memberRoster struct {
-	participantIDs []int64
-	memberCount    int
-	err            error
+	members     []ChatMember
+	memberCount int
+	err         error
 }
 
 // policyCount is the participant count media policy evaluates this roster
@@ -751,7 +747,7 @@ func (imp *Importer) resolveTeamRoster(ctx context.Context, teamID string) *memb
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return newMemberRoster(members)
 }
 
 // resolveChannelRoster fetches the members of a private or shared channel.
@@ -760,7 +756,7 @@ func (imp *Importer) resolveChannelRoster(ctx context.Context, teamID, channelID
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return newMemberRoster(members)
 }
 
 // resolveChatRoster fetches a chat's members.
@@ -769,22 +765,25 @@ func (imp *Importer) resolveChatRoster(ctx context.Context, chatID string) *memb
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return newMemberRoster(members)
 }
 
-func (imp *Importer) resolveRosterMembers(ctx context.Context, members []ChatMember) *memberRoster {
-	roster := &memberRoster{
-		participantIDs: make([]int64, 0, len(members)),
-		memberCount:    len(members),
-	}
-	for _, m := range members {
+func newMemberRoster(members []ChatMember) *memberRoster {
+	return &memberRoster{members: members, memberCount: len(members)}
+}
+
+// Resolve members when archiving each roster: a later roster can merge a
+// fallback participant and delete an ID resolved for an earlier channel.
+func (imp *Importer) archiveRosterMembers(ctx context.Context, convID int64, roster *memberRoster, sum *ImportSummary) {
+	for _, m := range roster.members {
 		pid, rerr := imp.res.resolveMember(ctx, m)
 		if rerr != nil || pid == 0 {
 			continue
 		}
-		roster.participantIDs = append(roster.participantIDs, pid)
+		if cerr := imp.store.EnsureConversationParticipantContext(ctx, convID, pid, "member"); cerr != nil {
+			sum.Errors++
+		}
 	}
-	return roster
 }
 
 // teamChannels is one team's channel list, which decides whether a channel is
@@ -918,11 +917,7 @@ func (imp *Importer) refreshMembership(
 	if roster.err != nil {
 		return unknownMembership
 	}
-	for _, pid := range roster.participantIDs {
-		if cerr := imp.store.EnsureConversationParticipantContext(ctx, ref.ConversationID, pid, "member"); cerr != nil {
-			sum.Errors++
-		}
-	}
+	imp.archiveRosterMembers(ctx, ref.ConversationID, roster, sum)
 	// Keep the conversation's own stats in step with the refreshed roster; the
 	// archived record above is what policy evaluates.
 	if rerr := imp.store.RecomputeConversationStatsForMessageContext(ctx, messageID); rerr != nil {
