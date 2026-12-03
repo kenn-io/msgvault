@@ -221,19 +221,6 @@ func ImportMbox(
 		}
 		return nil
 	}
-	recordItem := func(id, status, message string) error {
-		if err := startRun(); err != nil {
-			return err
-		}
-		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status,
-			ErrorKind: "mbox_ingest", ErrorMessage: message,
-		}); err != nil {
-			return fmt.Errorf("record mbox item outcome: %w", err)
-		}
-		openErrors[id] = status == store.SyncRunItemStatusError
-		return nil
-	}
 	failSync := func(msg string) {
 		if err := startRun(); err != nil {
 			log.Warn("failed to start sync", "error", err)
@@ -242,6 +229,20 @@ func ImportMbox(
 		if fsErr := st.FailSync(syncID, msg); fsErr != nil {
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
+	}
+	recordItem := func(id, status, message string) error {
+		if err := startRun(); err != nil {
+			return err
+		}
+		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status,
+			ErrorKind: "mbox_ingest", ErrorMessage: message,
+		}); err != nil {
+			failSync(err.Error())
+			return fmt.Errorf("record mbox item outcome: %w", err)
+		}
+		openErrors[id] = status == store.SyncRunItemStatusError
+		return nil
 	}
 	if active != nil {
 		if err := startRun(); err != nil {
@@ -535,12 +536,8 @@ func ImportMbox(
 		return false
 	}
 
-	idKey := cpFile
-	if ident != cpFile {
-		// ZIP cache directories change when the export changes.
-		idKey = ident + "\x00" + filepath.Base(cpFile)
-	}
-	fileHash := sha256.Sum256([]byte(idKey))
+	// A ZIP member's extraction directory changes when the export changes.
+	fileHash := sha256.Sum256([]byte(ident + "\x00" + filepath.Base(cpFile)))
 	for {
 		if err := ctx.Err(); err != nil {
 			stopCancelled()
@@ -561,7 +558,6 @@ func ImportMbox(
 			summary.Errors++
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
 			if err := recordItem(readID, store.SyncRunItemStatusError, err.Error()); err != nil {
-				failSync(err.Error())
 				return summary, err
 			}
 			continue
@@ -579,9 +575,6 @@ func ImportMbox(
 		for _, p := range pending {
 			if p.RawHash == rawHash {
 				if flushPending() {
-					if runErr != nil && syncID != 0 {
-						failSync(runErr.Error())
-					}
 					return summary, runErr
 				}
 				break
@@ -609,18 +602,12 @@ func ImportMbox(
 
 		if len(pending) >= existsCheckBatchSize || pendingBytes >= existsCheckBatchBytes {
 			if flushPending() {
-				if runErr != nil && syncID != 0 {
-					failSync(runErr.Error())
-				}
 				return summary, runErr
 			}
 		}
 	}
 
 	if flushPending() {
-		if runErr != nil && syncID != 0 {
-			failSync(runErr.Error())
-		}
 		return summary, runErr
 	}
 
