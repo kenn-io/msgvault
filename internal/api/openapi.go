@@ -452,7 +452,8 @@ import (
 // 5.37.0 adds mail sign-in and source-scoped imports.
 // 5.38.0 adds daemon restart and a Settings instance ID.
 // 5.39.0 adds Microsoft contacts device authorization.
-const APISchemaVersion = "5.39.0"
+// 5.40.0 adds mail account sync settings.
+const APISchemaVersion = "5.40.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
