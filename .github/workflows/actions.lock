@@ -22,8 +22,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
         - 'kenn-io/kit@v0.62.0'
-    '.github/workflows/delete-waiting-runs.yml':
-        - 'kenn-io/actions@main'
     '.github/workflows/docker-pr.yml': []
     '.github/workflows/docker.yml':
         - 'actions/checkout@v7.0.1'
