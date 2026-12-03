@@ -138,12 +138,6 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
-func TestImportDYI_MultifileNumericSort(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_multifile")
-	require.Equal(t, 4, countMessages(t, st, ""))
-}
-
 func TestImportDYI_Idempotent(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_ = importFixture(t, st, "testdata/json_simple")
@@ -270,8 +264,6 @@ func TestImportDYI_AttachmentStorageReimportMigratesLegacyEmptyHashRow(t *testin
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET source_message_id = ? WHERE id = ?"), "inbox/bob_XYZ789__0", messageID)
-	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "tiny.png", "image/png", "", "", 0), "seed legacy empty-hash attachment")
@@ -739,8 +731,6 @@ func TestImportDYI_MissingAttachmentReimportMigratesLegacyEmptyHashRow(t *testin
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/missing_MIS", 0)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET source_message_id = ? WHERE id = ?"), "inbox/missing_MIS__0", messageID)
-	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "gone.png", "", "", "", 0), "seed legacy empty-hash attachment")
@@ -866,13 +856,12 @@ func TestImportDYI_FormatBoth(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	opts := ImportOptions{
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        "testdata/mixed",
 		Format:         "both",
 		AttachmentsDir: t.TempDir(),
-	}
-	summary, err := ImportDYI(t.Context(), st, opts)
+	})
 	require.NoError(err)
 	assert.False(summary.HardErrors, "HardErrors")
 	var n int

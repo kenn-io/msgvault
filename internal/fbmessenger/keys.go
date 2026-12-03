@@ -33,6 +33,7 @@ type messageEvidence struct {
 	key, sender, body, identity string
 	stamp                       int64
 	paths, missing              []string
+	incomplete                  bool
 }
 
 func incomingEvidence(m Message) messageEvidence {
@@ -102,16 +103,19 @@ func archivedEvidence(ctx context.Context, st *store.Store, sourceID, convID int
 }
 
 func loadEvidence(ctx context.Context, st *store.Store, e *messageEvidence, actors map[string]string) error {
-	body, err := st.GetMessageBodyText(ctx, e.id)
-	if err != nil {
+	var body sql.NullString
+	err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), e.id).Scan(&body)
+	missingBody := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !missingBody {
 		return fmt.Errorf("read message body: %w", err)
 	}
-	e.body, e.identity = body, body
+	e.body, e.identity = body.String, body.String
 	var sender sql.NullString
 	err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), e.id).Scan(&sender)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read message sender: %w", err)
 	}
+	e.incomplete = missingBody && errors.Is(err, sql.ErrNoRows)
 	e.sender = sender.String
 	if err := loadEvidenceAttachments(ctx, st, e); err != nil {
 		return err
@@ -201,7 +205,7 @@ func samePaths(old, incoming messageEvidence) bool {
 }
 
 func sameClass(old, incoming messageEvidence) bool {
-	return old.stamp == incoming.stamp && old.sender == incoming.sender && old.identity == incoming.identity && samePaths(old, incoming)
+	return !old.incomplete && old.stamp == incoming.stamp && old.sender == incoming.sender && old.identity == incoming.identity && samePaths(old, incoming)
 }
 
 // matchMessages keeps exact evidence first, then accepts only mutually unique changes.
@@ -249,7 +253,7 @@ func matchTimestamp(old, incoming []messageEvidence, senders map[string]bool) []
 	used := make([]bool, len(old))
 	for i, m := range incoming {
 		for j, o := range old {
-			if !used[j] && m.stamp == o.stamp && m.sender == o.sender && m.body == o.body && samePaths(o, m) {
+			if !used[j] && !o.incomplete && m.stamp == o.stamp && m.sender == o.sender && m.body == o.body && samePaths(o, m) {
 				keys[i], used[j] = o.key, true
 				break
 			}
@@ -293,10 +297,10 @@ func matchUniqueChanges(old, incoming []messageEvidence, keys []string, used []b
 			if used[j] || o.stamp != m.stamp || !attachmentSubset(o, m) {
 				continue
 			}
-			if o.sender != m.sender && m.sender != "" && senders[o.sender] {
+			if !o.incomplete && o.sender != m.sender && m.sender != "" && senders[o.sender] {
 				continue
 			}
-			if o.sender != m.sender && o.identity != m.identity {
+			if !o.incomplete && o.sender != m.sender && o.identity != m.identity {
 				continue
 			}
 			if ambiguousClass(old, incoming, o, m) {
