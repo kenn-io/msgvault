@@ -380,6 +380,7 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 		}
 		if len(blockImages) > 0 && body == "" {
 			msg.Body = "[photo]"
+			msg.IdentityBody = msg.Body
 		}
 
 		messages = append(messages, msg)

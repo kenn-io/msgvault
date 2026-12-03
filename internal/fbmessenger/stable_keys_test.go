@@ -298,6 +298,7 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 		{"unchanged senderless message", unnamed, "", unnamed, false},
 		{"missing sender retains saved sender", named, "", unnamed, false},
 		{"missing body stays incomplete", named, `DELETE FROM message_bodies`, named, true},
+		{"missing body and retry sender stays incomplete", named, `DELETE FROM message_bodies`, unnamed, true},
 		{"sender metadata without name stays incomplete", self, `DELETE FROM message_recipients WHERE recipient_type = 'from'`, self, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -337,12 +338,31 @@ func TestMessageKeyPartialAttachmentsDoNotMatchShorterMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, old[0].key, keys[0])
 	assert.Equal(t, old[0].key, keys[1])
-	old[0].attachmentCount = 0
 	old[0].paths = nil
+	old[0].names = []string{"a.jpg"}
+	keys, err = assignMessageKeys(messages, old, "thread__")
+	require.NoError(t, err)
+	assert.NotEqual(t, old[0].key, keys[0])
+	old[0].attachmentCount = 0
+	keys, err = assignMessageKeys(messages[:1], old, "thread__")
+	require.NoError(t, err)
+	assert.Equal(t, old[0].key, keys[0])
+	old[0].paths = nil
+	old[0].names = nil
 	keys, err = assignMessageKeys(messages[:1], old, "thread__")
 	require.NoError(t, err)
 	require.NotEmpty(t, keys[0])
 	assert.NotEqual(t, old[0].key, keys[0])
+}
+
+func TestMessageKeyPartialAttachmentsWithChangedReaction(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	key := "thread__" + contentKeyVersion + messageContentKey(1000, "Alice", "ok", []string{"a.jpg", "b.jpg"}) + "-0"
+	old := []archivedMessage{{key: key, stamp: 1000, sender: "Alice", body: "ok\n\n[reacted: x]", bodyFound: true, attachmentCount: 2, paths: []string{"a.jpg"}}}
+	messages := []Message{{SentAt: stamp, SenderName: "Alice", Body: "ok\n\n[reacted: y]", IdentityBody: "ok", Attachments: []Attachment{{URI: "a.jpg"}, {URI: "b.jpg"}}}}
+	keys, err := assignMessageKeys(messages, old, "thread__")
+	require.NoError(t, err)
+	assert.Equal(t, key, keys[0])
 }
 
 func TestImportDYI_JSONThenHTMLPhoto(t *testing.T) {
@@ -353,14 +373,14 @@ func TestImportDYI_JSONThenHTMLPhoto(t *testing.T) {
 			jsonDir := filepath.Join(jsonRoot, messagesDir, "inbox/alice_TEST")
 			require.NoError(t, os.MkdirAll(filepath.Join(jsonDir, "photos"), 0755))
 			require.NoError(t, os.WriteFile(filepath.Join(jsonDir, "photos/a.jpg"), []byte("photo"), 0644))
-			writeMessengerFile(t, jsonDir, "message_1.json", messengerJSON(fmt.Sprintf(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"caption","photos":[{"uri":%q}]}`, messagesDir+"/inbox/alice_TEST/photos/a.jpg")))
+			writeMessengerFile(t, jsonDir, "message_1.json", messengerJSON(fmt.Sprintf(`{"sender_name":"Alice","timestamp_ms":1600000000000,"photos":[{"uri":%q}],"reactions":[{"reaction":"x","actor":"Alice"}]}`, messagesDir+"/inbox/alice_TEST/photos/a.jpg")))
 			importMessengerFixture(t, st, jsonRoot, "json")
 			before := attachmentRows(t, st)
 			require.Len(t, before, 1)
 			htmlRoot, htmlDir := messengerThreadDir(t)
 			require.NoError(t, os.MkdirAll(filepath.Join(htmlDir, "photos"), 0755))
 			require.NoError(t, os.WriteFile(filepath.Join(htmlDir, "photos/a.jpg"), []byte("photo"), 0644))
-			writeMessengerFile(t, htmlDir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div><div><div>Alice</div><div>caption</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:26:40 PM</div></div></body></html>`)
+			writeMessengerFile(t, htmlDir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:26:40 PM</div></div></body></html>`)
 			importMessengerFixture(t, st, htmlRoot, "html")
 			assert.Equal(t, 1, countMessages(t, st, ""))
 			assert.Equal(t, before, attachmentRows(t, st))
