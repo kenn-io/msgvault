@@ -515,7 +515,19 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix)
+	identityMessages := thread.Messages
+	if td.Format != "e2ee_json" {
+		threadPath, pathErr := filepath.Abs(td.Path)
+		if pathErr != nil {
+			return fmt.Errorf("resolve thread path: %w", pathErr)
+		}
+		rel, relErr := filepath.Rel(absRoot, threadPath)
+		if relErr != nil {
+			return fmt.Errorf("resolve thread path: %w", relErr)
+		}
+		identityMessages = normalizeAttachmentPaths(thread.Messages, archived, filepath.ToSlash(rel))
+	}
+	assigned, err := assignMessageKeys(identityMessages, archived, keyPrefix)
 	if err != nil {
 		return err
 	}

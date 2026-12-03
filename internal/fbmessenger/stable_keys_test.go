@@ -384,6 +384,19 @@ func TestMessageKeyPartialAttachmentsDoNotMatchShorterMessage(t *testing.T) {
 	assert.Equal(t, old[0].key, keys[1])
 }
 
+func TestImportDYI_JSONThenHTMLPhoto(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"caption","photos":[{"uri":"your_activity_across_facebook/messages/inbox/alice_TEST/photos/a.jpg"}]}`))
+	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div><div><div>Alice</div><div>caption</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:26:40 PM</div></div></body></html>`)
+	importMessengerFixture(t, st, root, "json")
+	before := attachmentRows(t, st)
+	require.Len(t, before, 1)
+	importMessengerFixture(t, st, root, "html")
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	assert.Equal(t, before, attachmentRows(t, st))
+}
+
 func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
 	stamp := time.UnixMilli(1000)
 	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true}}
