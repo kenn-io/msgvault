@@ -80,6 +80,8 @@ type laneStatus struct {
 	State           string            `json:"state"`
 	Provider        string            `json:"provider,omitempty"`
 	Model           string            `json:"model,omitempty"`
+	Endpoint        string            `json:"endpoint,omitempty"`
+	Dimension       int               `json:"dimension,omitzero"`
 	Schedule        string            `json:"schedule,omitempty"`
 	Consent         string            `json:"consent,omitempty"`
 	ConsentPurposes map[string]string `json:"consent_purposes,omitempty"`
@@ -357,10 +359,14 @@ func buildLaneReport(cfg *config.Config, env setupEnvironment) laneReport {
 func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneTextSearch, Label: "Search by meaning (messages, chats, meetings)"}
 	embeddings := cfg.Vector.Embeddings
+	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" {
+		lane.Provider, lane.Model, lane.Dimension = textEmbeddingProviderName(embeddings), embeddings.Model, embeddings.Dimension
+		if !embeddings.LocalOnly {
+			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
+		}
+	}
 	if cfg.Vector.Enabled {
 		lane.State = laneStateOn
-		lane.Provider = textEmbeddingProviderName(embeddings)
-		lane.Model = embeddings.Model
 		lane.Schedule = embedScheduleSummary(cfg.Vector.Embed.Schedule)
 		if embeddings.EffectiveAPIFormat() == vector.APIFormatVoyageContextual {
 			lane.Reason = "conversation windows and turn-aware meeting chunks share one contextual generation"
@@ -396,11 +402,11 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	switch {
 	case cfg.Vector.Enabled && cfg.Vector.People.Enabled:
 		lane.State = laneStateOn
-		lane.Provider = textEmbeddingProviderName(cfg.Vector.Embeddings)
-		lane.Model = cfg.Vector.Embeddings.Model
+		text := textSearchLane(cfg, env)
+		lane.Provider, lane.Model, lane.Endpoint, lane.Dimension = text.Provider, text.Model, text.Endpoint, text.Dimension
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.PersonSemantic })
 		lane.Reason = "one curated document per person is embedded for search by meaning"
-		if text := textSearchLane(cfg, env); text.State != laneStateOn {
+		if text.State != laneStateOn {
 			lane.State = laneStatePending
 			lane.Reason += "; search by meaning is not ready: " + text.Reason
 		}
@@ -421,10 +427,14 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneVisualSearch, Label: "Visual attachment search"}
 	multimodal := cfg.Vector.Multimodal
-	if multimodal.Enabled {
-		lane.State = laneStateOn
+	if multimodal.Enabled || cfg.MultimodalConfigured {
 		lane.Provider = multimodal.Provider
 		lane.Model = multimodal.Model
+		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
+		lane.Dimension = multimodal.Dimension
+	}
+	if multimodal.Enabled {
+		lane.State = laneStateOn
 		lane.Schedule = embedScheduleSummary(multimodal.Schedule)
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.Visual })
 		if _, unavailable := setupVectorBackend(cfg); unavailable != "" {
@@ -433,7 +443,7 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 			return lane
 		}
 		if multimodal.UsesKit() {
-			lane.Reason = "Endpoint: " + multimodal.Endpoint
+			lane.Reason = "Endpoint: " + lane.Endpoint
 			if multimodal.Provider == "vertex" && env.googleCredentialError() != nil {
 				lane.State = laneStatePending
 				lane.Reason += "; Google Application Default Credentials are unavailable"
@@ -470,12 +480,12 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	}
 	lane.State = laneStateOff
 	if multimodal.UsesKit() {
-		lane.Reason = "Endpoint: " + multimodal.Endpoint
+		lane.Reason = "Endpoint: " + lane.Endpoint
 		return lane
 	}
 	if err := multimodal.Validate(); err != nil {
 		lane.State = laneStatePending
-		lane.Reason = "invalid visual configuration: " + err.Error()
+		lane.Reason = "invalid visual configuration: " + strings.ReplaceAll(err.Error(), fmt.Sprintf("%q", multimodal.Endpoint), fmt.Sprintf("%q", lane.Endpoint))
 		return lane
 	}
 	if !env.hasEnv(multimodal.APIKeyEnv) {

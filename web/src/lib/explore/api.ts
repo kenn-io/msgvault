@@ -104,6 +104,20 @@ function messageFor(error: unknown, status: number): string {
     ? String(error.message)
     : `Exploration request failed (${status})`;
 }
+function retryDelay(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, 1000);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 export class ExploreAPIError extends Error {
   readonly code: string | undefined;
   constructor(readonly status: number, error: unknown) {
@@ -131,7 +145,7 @@ export interface ExploreAPI {
   matchCounts(predicate: ExplorePredicate, rowKeys: string[], signal?: AbortSignal): Promise<VisibleLexicalCounts>;
   runCoverageAction(action: SearchCoverageAction, status: SearchCoverageStatus, signal?: AbortSignal): Promise<void>;
 }
-function requireCompletedCLIRun(stream: string): void {
+export function requireCompletedCLIRun(stream: string): void {
   let completed = false;
   for (const line of stream.split('\n')) {
     if (!line.trim()) continue;
@@ -145,34 +159,40 @@ function requireCompletedCLIRun(stream: string): void {
         error?: unknown;
       };
     } catch {
-      throw new Error('Semantic index action returned an invalid event stream');
+      throw new Error('The operation returned an invalid event stream.');
     }
     if (
       event.type === 'error' ||
       event.type === 'failed' ||
       (event.type === 'complete' && typeof event.error === 'string' && event.error)
     ) {
-      throw new Error(typeof event.error === 'string' && event.error ? event.error : 'Semantic index action failed');
+      throw new Error(typeof event.error === 'string' && event.error ? event.error : 'The operation failed.');
     }
     if (event.type === 'complete') completed = true;
   }
-  if (!completed) throw new Error('Semantic index action did not complete');
+  if (!completed) throw new Error('The operation did not complete.');
 }
 export type TimelineScope = { kind: 'person'; id: number } | { kind: 'domain'; domain: string };
 export function createExploreAPI(client: APIClient, scope?: TimelineScope): ExploreAPI {
   return {
     async explore(predicate, signal) {
       const options = { ...client, signal };
-      const { data, error, response } = await (scope?.kind === 'person'
-        ? getParticipantTimeline({ id: scope.id }, predicate, options)
-        : scope?.kind === 'domain'
-          ? getDomainTimeline({ domain: scope.domain }, predicate, options)
-          : generatedExplore(predicate, options));
-      if (data) return { status: 'ready', result: normalize(data) };
-      if (response.status === 503 && isCacheUnavailable(error)) {
-        return { status: 'unavailable', unavailable: error };
+      for (let attempt = 1; ; attempt++) {
+        const { data, error, response } = await (scope?.kind === 'person'
+          ? getParticipantTimeline({ id: scope.id }, predicate, options)
+          : scope?.kind === 'domain'
+            ? getDomainTimeline({ domain: scope.domain }, predicate, options)
+            : generatedExplore(predicate, options));
+        if (data) return { status: 'ready', result: normalize(data) };
+        if (response.status === 503 && isCacheUnavailable(error)) {
+          return { status: 'unavailable', unavailable: error };
+        }
+        if (attempt < 10 && response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
+          await retryDelay(signal);
+          continue;
+        }
+        throw new ExploreAPIError(response.status, error);
       }
-      throw new ExploreAPIError(response.status, error);
     },
     async groups(predicate, dimension, signal) {
       const body = {

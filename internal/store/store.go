@@ -1641,6 +1641,17 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 }
 
 func (s *Store) initSchemaContext(ctx context.Context) error {
+	return s.initSchemaPhasesContext(ctx, nil)
+}
+
+func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(context.Context) error) error {
+	runOrDefer := func(work func(context.Context) error) error {
+		if deferred != nil {
+			*deferred = append(*deferred, work)
+			return nil
+		}
+		return work(ctx)
+	}
 	// A missing messages table identifies a fresh PostgreSQL schema. Build the
 	// canonical Message-ID expression index inline after the schema files create
 	// the empty table: CREATE INDEX is cheap there, while making every fresh test
@@ -1860,16 +1871,21 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	// the legacy migrations above. PostgreSQL builds them concurrently in
 	// buildLargeIndexesConcurrently.
 	if !s.IsPostgreSQL() {
-		for _, index := range []struct{ name, definition string }{
-			{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
-			{"idx_messages_account", messagesAccountIndexDefinition},
-			{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
-			{"idx_messages_email_linkage_pending", messagesEmailLinkagePendingIndexDefinition},
-		} {
-			if _, err := s.db.ExecContext(ctx,
-				`CREATE INDEX IF NOT EXISTS `+index.name+` `+index.definition); err != nil {
-				return fmt.Errorf("create message index %s: %w", index.name, err)
+		if err := runOrDefer(func(ctx context.Context) error {
+			for _, index := range []struct{ name, definition string }{
+				{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
+				{"idx_messages_account", messagesAccountIndexDefinition},
+				{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
+				{"idx_messages_email_linkage_pending", messagesEmailLinkagePendingIndexDefinition},
+			} {
+				if _, err := s.db.ExecContext(ctx,
+					`CREATE INDEX IF NOT EXISTS `+index.name+` `+index.definition); err != nil {
+					return fmt.Errorf("create message index %s: %w", index.name, err)
+				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	if err := s.runOnceMigration(ctx, "attribute_value_json", 1, false, s.migrateAttributeValueJSON); err != nil {
@@ -2134,8 +2150,13 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 		return fmt.Errorf("ensure activity projection triggers: %w", err)
 	}
 
-	if err := s.runOnceMigration(ctx, migrationMessagesHiddenTextBackfill, 1, false, s.backfillMessagesHiddenText); err != nil {
-		return fmt.Errorf("backfill messages hidden text flags: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationMessagesHiddenTextBackfill, 1, false, s.backfillMessagesHiddenText); err != nil {
+			return fmt.Errorf("backfill messages hidden text flags: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Gmail exposes archived chat transcripts as MIME messages carrying its
@@ -2249,98 +2270,107 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	// one-time index build over a large table is not cut off by the pool-wide
 	// 30s statement_timeout (finding S1). IF NOT EXISTS is idempotent per start.
 	if !s.IsPostgreSQL() {
-		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_calendar_events_ical_uid ON calendar_events(ical_uid)`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id, id)`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
+		indexes := func(ctx context.Context) error {
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_sent_at ON messages(coalesce(source_id, source_id), sent_at)`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_calendar_events_ical_uid ON calendar_events(ical_uid)`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id, id)`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_source_conversation_snowflake
 				    ON messages(source_id, conversation_id, LENGTH(source_message_id), source_message_id)
 			`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_conversation_content_changed
 				    ON messages(conversation_id, content_changed_at)
 			`); err != nil {
-				return err
-			}
-			// Beeper context guards on membership and title triggers seek live messages by conversation.
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				// Beeper context guards on membership and title triggers seek live messages by conversation.
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_beeper_conversation
 				    ON messages(conversation_id, message_type) WHERE deleted_at IS NULL
 			`); err != nil {
-				return err
-			}
-			// Conversation windows retain source-deleted messages and seek by timestamp and ID.
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				// Conversation windows retain source-deleted messages and seek by timestamp and ID.
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_conversation_timeline
 				    ON messages(conversation_id, COALESCE(sent_at, received_at, internal_date), id)
 				    WHERE deleted_at IS NULL
 			`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_conversation_sent_at_julianday
 				    ON messages(conversation_id, NULLIF(julianday(sent_at), `+sqliteutil.ZeroTimeJulianDay+`), id, source_id)
 				    WHERE deleted_at IS NULL
 			`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_live_sent_at
 				    ON messages(COALESCE(sent_at, received_at, internal_date) DESC, id DESC)
 				    WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL
 			`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_sent_at_julianday
 				    ON messages(julianday(sent_at))
 			`); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_live_timestamp_julianday
 				    ON messages(julianday(COALESCE(sent_at, received_at, internal_date)))
 				    WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL
 			`)
-			return err
-		}); err != nil {
-			return fmt.Errorf("create live message timestamp indexes: %w", err)
-		}
+				return err
+			}); err != nil {
+				return fmt.Errorf("create live message timestamp indexes: %w", err)
+			}
 
-		// Partial indexes over the deletion timestamps. The analytics cache
-		// staleness check (cacheNeedsBuild) counts messages source-deleted or
-		// dedup-hidden since the last build on every daemon start, before the
-		// API server binds. Neither predicate is served by an existing index
-		// (idx_messages_deleted leads with source_id), so each COUNT was a
-		// full scan of the messages table — measured at ~4.5s on a cold page
-		// cache over a 2.5M-row archive, which was the entire cold-start
-		// latency of `msgvault search`. The partial form keeps the indexes
-		// proportional to the deleted rows only, so live-message insert and
-		// update paths pay no maintenance for them.
-		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, `
+			// Partial indexes over the deletion timestamps. The analytics cache
+			// staleness check (cacheNeedsBuild) counts messages source-deleted or
+			// dedup-hidden since the last build on every daemon start, before the
+			// API server binds. Neither predicate is served by an existing index
+			// (idx_messages_deleted leads with source_id), so each COUNT was a
+			// full scan of the messages table — measured at ~4.5s on a cold page
+			// cache over a 2.5M-row archive, which was the entire cold-start
+			// latency of `msgvault search`. The partial form keeps the indexes
+			// proportional to the deleted rows only, so live-message insert and
+			// update paths pay no maintenance for them.
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_deleted_from_source_at
 				    ON messages(deleted_from_source_at)
 				    WHERE deleted_from_source_at IS NOT NULL
 			`); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_deleted_at
 				    ON messages(deleted_at)
 				    WHERE deleted_at IS NOT NULL
 			`)
-			return err
-		}); err != nil {
-			return fmt.Errorf("create deletion timestamp indexes: %w", err)
-		}
+				return err
+			}); err != nil {
+				return fmt.Errorf("create deletion timestamp indexes: %w", err)
+			}
 
+			return nil
+		}
+		if err := runOrDefer(indexes); err != nil {
+			return err
+		}
 		if err := s.ensureFromAddressIndex(ctx); err != nil {
 			return fmt.Errorf("create identity From-envelope index: %w", err)
 		}
@@ -2418,21 +2448,24 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	// outside a transaction to avoid blocking writers, and that path also drops
 	// INVALID leftovers before retrying. SQLite has no concurrent DDL and creates
 	// it here. IF NOT EXISTS keeps every path idempotent.
-	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		if _, err := tx.ExecContext(ctx, `
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `
 			CREATE INDEX IF NOT EXISTS idx_messages_rfc822_message_id
 			    ON messages(rfc822_message_id)
-		`); err != nil {
+		`)
 			return err
-		}
-		if s.IsPostgreSQL() {
-			return nil
-		}
-		_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+
-			rfc822CanonicalIndexName+` `+s.dialect.RFC822CanonicalIDIndexDefinition())
-		return err
+		})
 	}); err != nil {
 		return fmt.Errorf("create rfc822 message id index: %w", err)
+	}
+	if !s.IsPostgreSQL() {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+rfc822CanonicalIndexName+` `+s.dialect.RFC822CanonicalIDIndexDefinition())
+			return err
+		}); err != nil {
+			return fmt.Errorf("create canonical rfc822 message id index: %w", err)
+		}
 	}
 
 	// Backfill last_modified for rows that predate the column. SQLite cannot
@@ -2515,23 +2548,24 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	// Created here rather than in the schema files because those run before the
 	// ADD COLUMN migration above (cr2-10). Under runMaintenance: the one-time
 	// build over a large archive can exceed the pool-wide statement_timeout.
-	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx,
-			`CREATE INDEX IF NOT EXISTS idx_messages_content_changed_at
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx,
+				`CREATE INDEX IF NOT EXISTS idx_messages_content_changed_at
 			     ON messages(content_changed_at, id)`)
-		if err != nil {
 			return err
-		}
-		// IMAP capture seeks by source so other sources' changes stay out of its apply transaction.
-		// PostgreSQL's planner already bounds the query by source.
-		if !s.IsPostgreSQL() {
-			_, err = tx.ExecContext(ctx,
-				`CREATE INDEX IF NOT EXISTS idx_messages_source_content_changed
-				     ON messages(source_id, content_changed_at)`)
-		}
-		return err
+		})
 	}); err != nil {
 		return fmt.Errorf("create content_changed_at index: %w", err)
+	}
+	// Incremental IMAP capture names this index, including between retries.
+	if !s.IsPostgreSQL() {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_content_changed ON messages(source_id, content_changed_at)`)
+			return err
+		}); err != nil {
+			return fmt.Errorf("create source content_changed_at index: %w", err)
+		}
 	}
 
 	// Create FTS indexes that depend on columns just added by the legacy
@@ -2568,9 +2602,13 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		_, err := tx.ExecContext(ctx,
 			`DROP INDEX IF EXISTS idx_messages_embed_gen`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_sync_runs_completed`)
 		return err
 	}); err != nil {
-		return fmt.Errorf("drop idx_messages_embed_gen: %w", err)
+		return fmt.Errorf("drop obsolete indexes: %w", err)
 	}
 
 	// Load the optional FTS schema, if the dialect keeps one separate.
@@ -2597,8 +2635,18 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	if err := s.runOnceMigration(ctx, migrationMeetingProjectionV1, meetingProjectionVersion, false, s.backfillMeetingProjectionsContext); err != nil {
 		return fmt.Errorf("initialize meeting projections: %w", err)
 	}
-	if err := s.runOnceMigration(ctx, migrationChatMembers, 1, false, s.rebuildChatMembersContext); err != nil {
-		return fmt.Errorf("initialize chat members projection: %w", err)
+	if deferred != nil {
+		if err := s.runMaintenance(ctx, s.installChatMembers); err != nil {
+			return err
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationChatMembers, 1, false, s.rebuildChatMembersContext); err != nil {
+			return fmt.Errorf("initialize chat members projection: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if err := s.runOnceMigration(ctx, migrationSourceMessageCounts, 1, false, s.initSourceMessageCountsContext); err != nil {
 		return fmt.Errorf("initialize source message counts: %w", err)
@@ -2618,8 +2666,13 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 	}
 	s.fts5Available = available
 
-	if err := s.ensureMetadataFTS(ctx, available); err != nil {
-		return fmt.Errorf("initialize metadata substring index: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.ensureMetadataFTS(ctx, available); err != nil {
+			return fmt.Errorf("initialize metadata substring index: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
@@ -2683,11 +2736,13 @@ func (s *Store) initSchemaContext(ctx context.Context) error {
 		return fmt.Errorf("initialize conversation policy: %w", err)
 	}
 
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
-		VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(SchemaVersion)); err != nil {
-		return fmt.Errorf("record completed archive schema version: %w", err)
-	}
-	return nil
+	return runOrDefer(func(ctx context.Context) error {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
+			VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(SchemaVersion)); err != nil {
+			return fmt.Errorf("record completed archive schema version: %w", err)
+		}
+		return nil
+	})
 }
 
 // runOnceMigration runs fn when the applied_migrations ledger has no entry for

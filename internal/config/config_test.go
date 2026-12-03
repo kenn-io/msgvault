@@ -2126,6 +2126,24 @@ message_types = ["MMS", "beeper", "mms"]
 		cfg.Vector.Multimodal.Scope.BuildScope().MessageTypes)
 }
 
+func TestLoadMultimodalSectionPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		configured    bool
+	}{
+		{"absent", "", false},
+		{"present", "[vector.multimodal]\nenabled = false\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.configured, cfg.MultimodalConfigured)
+		})
+	}
+}
+
 func TestLoadRejectsInvalidEnabledMultimodalConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.toml")

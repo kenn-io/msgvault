@@ -158,3 +158,18 @@ it.each([
     expect(metrics[0]).toEqual({ scope });
   } finally { view.unmount(); }
 });
+
+it('opens Settings Overview for a person message search error', async () => {
+  const client = createAPIClient(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path === '/api/v1/participants/1/timeline') return Response.json({ error: 'index_stale', message: 'Search unavailable' }, { status: 503 });
+    return meetingFixtureResponse(path) ?? Response.json({ rows: [] });
+  });
+  const onOpenSettings = vi.fn();
+  const onMessagesTableChange = vi.fn(table => table?.state.commitSearch('example', 'semantic'));
+  const view = render(PersonMessages, { props: { onMessagesTableChange, client, identityScope: { kind: 'person', id: 1 }, target: 'cluster:1', predicate: {}, onOpenFiles: vi.fn(), onFiltersChange: vi.fn(), onClearPeriod: vi.fn(), onOpenSettings } });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open Settings' }));
+    expect(onOpenSettings).toHaveBeenCalledWith('overview');
+  } finally { view.unmount(); }
+});

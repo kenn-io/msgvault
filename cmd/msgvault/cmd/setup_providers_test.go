@@ -162,7 +162,7 @@ func TestSetupProvidersRejectsUnusableVisualManifest(t *testing.T) {
 func TestSetupProvidersPreservesInvalidDisabledVisualSettings(t *testing.T) {
 	for _, test := range []struct{ name, settings, reason string }{
 		{"provider", `provider = "custom"`, "vector.multimodal.provider"},
-		{"endpoint", `endpoint = "https://custom.example.com/v1"`, "vector.multimodal.endpoint"},
+		{"endpoint", `endpoint = "https://sample-user:sample-password@custom.example.com/v1?key=sample-secret#sample-fragment"`, "vector.multimodal.endpoint"},
 		{"media", "include_images = false\ninclude_video = false\ninclude_animated_gifs = false", "at least one document media type"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -186,6 +186,9 @@ func TestSetupProvidersPreservesInvalidDisabledVisualSettings(t *testing.T) {
 				}
 			}
 			assert.Contains(findLane(t, result.Report, laneVisualSearch).Reason, test.reason)
+			for _, secret := range []string{"sample-user", "sample-password", "sample-secret", "sample-fragment"} {
+				assert.NotContains(output, secret)
+			}
 		})
 	}
 }
@@ -1742,7 +1745,7 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 }
 
 func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
-	sameEndpoint := newSetupProvidersFixture(t, `[vector]
+	sameEndpointConfig := `[vector]
 enabled = true
 [vector.embeddings]
 endpoint = "https://server.example/v1"
@@ -1752,20 +1755,43 @@ dimension = 768
 enabled = true
 retention_posture = "no retention"
 training_posture = "no training"
-`)
-	_, err := runServerSetup(t, sameEndpoint.deps(t), nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--yes")...)
+`
+	otherFormat := newSetupProvidersFixture(t, sameEndpointConfig)
+	otherDeps := otherFormat.deps(t)
+	(&serverSetupSteps{}).install(&otherDeps)
+	_, err := runServerSetup(t, otherDeps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
 	require.ErrorContains(t, err, "--retention-posture")
-	f := newSetupProvidersFixture(t, serverSetupOllamaText+`[vector.people]
+	sameEndpoint := newSetupProvidersFixture(t, strings.Replace(sameEndpointConfig, "[vector.embeddings]\n", "[vector.embeddings]\napi_format = \"kit\"\n", 1))
+	sameDeps := sameEndpoint.deps(t)
+	(&serverSetupSteps{}).install(&sameDeps)
+	_, err = runServerSetup(t, sameDeps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
+	require.NoError(t, err)
+	content := serverSetupOllamaText + `[vector.people]
 enabled = true
 retention_posture = "no retention"
 training_posture = "no training"
-`)
+`
+	f := newSetupProvidersFixture(t, content)
+	beforeConsent := setupConsentFromStore(t.Context(), f.load(t), f.store)
 	deps := f.deps(t)
 	steps := &serverSetupSteps{}
 	steps.install(&deps)
-	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--yes")...)
-	require.ErrorContains(t, err, "--retention-posture")
-	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
+	stdout, err := runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--dry-run", "--json")...)
+	require.NoError(t, err)
+	var preview setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
+	index := slices.IndexFunc(preview.Plan, func(lane setupLanePlan) bool { return lane.Lane == lanePersonSearch })
+	require.NotEqual(t, -1, index)
+	people := preview.Plan[index]
+	assert.Equal(t, []string{"--retention-posture", "--training-posture"}, people.RequiredFlags)
+	assert.Equal(t, content, f.readConfig(t))
+	assert.Equal(t, beforeConsent, setupConsentFromStore(t.Context(), f.load(t), f.store))
+	assert.Empty(t, steps.calls)
+	for _, flags := range [][]string{{"--yes"}, {"--retention-posture", "30 days", "--yes"}, {"--training-posture", "allowed", "--yes"}} {
+		_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, flags...)...)
+		require.ErrorContains(t, err, "--retention-posture")
+	}
+	stdout, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--dry-run", "--json")...)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "retention=30 days, training=allowed")
 	_, err = runServerSetup(t, deps, nil, serverSetupArgs("nomic-embed-text", 768, "--retention-posture", "30 days", "--training-posture", "allowed", "--yes")...)
@@ -1805,6 +1831,64 @@ func TestEmbeddingServerDryRunJSONDisclosesEffects(t *testing.T) {
 	snapshot, err = providercredentials.Read(tokens)
 	require.NoError(t, err)
 	assert.True(t, snapshot.Stored(providercredentials.VectorEmbeddingsID), "dry run deletes nothing")
+}
+
+func TestSetupReportsLaneIdentities(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Enabled = true
+	cfg.Vector.Embeddings = vector.EmbeddingsConfig{Endpoint: "https://old.example/v1/path", Model: "text-model", Dimension: 768}
+	cfg.Vector.Multimodal = vector.MultimodalConfig{Enabled: true, Provider: "kit", Endpoint: "https://visual.example/v1", Model: "visual-model", Dimension: 1024}
+	cfg.MultimodalConfigured = true
+	localText := *cfg
+	localText.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Endpoint: "https://old.example/v1", Model: "nomic-embed-text", Dimension: 768}
+	localText.Vector.ApplyDefaults()
+	require.NoError(t, localText.Vector.Embeddings.Validate())
+	cfg.Vector.People.Enabled = true
+	disabledText := *cfg
+	disabledText.Vector.Enabled = false
+	disabledText.Vector.Embeddings.Endpoint = "https://user:pw@old.example/v1/path?k=v"
+	disabledVisual := *cfg
+	disabledVisual.Vector.Multimodal.Enabled = false
+	disabledVisual.Vector.Multimodal.Endpoint = "https://user:pw@visual.example/v1?key=secret"
+	omittedVisual := disabledVisual
+	omittedVisual.Vector.Multimodal = config.NewDefaultConfig().Vector.Multimodal
+	omittedVisual.MultimodalConfigured = false
+	invalidVisual := disabledVisual
+	invalidVisual.Vector.Multimodal.Provider = "voyage"
+	invalidVisual.Vector.Multimodal.Endpoint = `https://user:secret"password@visual.example/v1`
+	for _, tc := range []struct {
+		name                      string
+		cfg                       *config.Config
+		lane                      func(*config.Config, setupEnvironment) laneStatus
+		provider, model, endpoint string
+		dimension                 int
+		reason                    string
+		redact                    bool
+	}{
+		{"text", cfg, textSearchLane, "custom", "text-model", "https://old.example/v1/path", 768, "", false},
+		{"local text", &localText, textSearchLane, "local", "nomic-embed-text", "", 768, "", false},
+		{"people inherits text identity", cfg, personSearchLane, "custom", "text-model", "https://old.example/v1/path", 768, "", false},
+		{"disabled text", &disabledText, textSearchLane, "custom", "text-model", "https://old.example/v1/path", 768, "", false},
+		{"visual", cfg, visualSearchLane, "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1", false},
+		{"disabled visual", &disabledVisual, visualSearchLane, "kit", "visual-model", "https://visual.example/v1", 1024, "Endpoint: https://visual.example/v1", true},
+		{"omitted visual", &omittedVisual, visualSearchLane, "", "", "", 0, "", false},
+		{"invalid disabled visual", &invalidVisual, visualSearchLane, "voyage", "visual-model", "[configured endpoint omitted: invalid URL]", 1024, "got \"[configured endpoint omitted: invalid URL]\"", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lane := tc.lane(tc.cfg, setupEnvironment{})
+			assert.Equal(t, tc.provider, lane.Provider)
+			assert.Equal(t, tc.model, lane.Model)
+			assert.Equal(t, tc.endpoint, lane.Endpoint)
+			assert.Equal(t, tc.dimension, lane.Dimension)
+			if tc.reason != "" {
+				assert.Contains(t, lane.Reason, tc.reason)
+			}
+			if tc.redact {
+				assert.NotContains(t, lane.Reason, "user:pw")
+				assert.NotContains(t, lane.Reason, "secret")
+			}
+		})
+	}
 }
 
 func TestEmbeddingServerConsentDisclosesUnfinishedBuildLoss(t *testing.T) {

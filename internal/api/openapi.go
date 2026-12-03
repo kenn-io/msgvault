@@ -448,7 +448,9 @@ import (
 // 5.31.0 adds the Kit text embedding format setting.
 // 5.32.0 accepts include:cold in lexical message search to include Cold rooms.
 // 5.33.0 adds the refresh_labels option to CLI full sync.
-const APISchemaVersion = "5.35.0"
+// 5.36.0 adds the read-only doctor fts check to the daemon CLI runner.
+// 5.37.0 adds unresolved sync items for a source.
+const APISchemaVersion = "5.37.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

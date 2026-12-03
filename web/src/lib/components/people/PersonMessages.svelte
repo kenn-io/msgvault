@@ -24,7 +24,7 @@
     { client: APIClient; identityScope: TimelineScope; target: string; predicate: ExplorePredicate; period?: { after: string; before: string } | null;
       onOpenPerson?: (id: number) => void; onOpenMeeting?: (meeting: MeetingRef) => void;
       onMessagesTableChange?: (table: MessagesTable | undefined) => void;
-      onOpenFiles: () => void; onFiltersChange: (filters: ExploreFilter[]) => void; onClearPeriod: () => void; onOpenSettings?: () => void } = $props();
+      onOpenFiles: () => void; onFiltersChange: (filters: ExploreFilter[]) => void; onClearPeriod: () => void; onOpenSettings?: (category?: string) => void } = $props();
   const scope: ExploreFilter = untrack(() => identityScope.kind === 'person'
     ? { dimension: 'participant', values: [String(identityScope.id)] }
     : { dimension: 'domain', values: [identityScope.domain] });
@@ -90,7 +90,7 @@
   async function closeReadingPane(): Promise<void> { navigate({ selectedRow: null }); await tick(); focusGrid(); }
   function focusGrid(): void { root?.querySelector<HTMLElement>('[role="grid"]')?.focus(); }
   function navigate(patch: Partial<ExploreURLState>): void {
-    if (patch.workspace === 'settings') { onOpenSettings?.(); return; }
+    if (patch.workspace === 'settings') { onOpenSettings?.(patch.settingsCategory); return; }
     if (patch.workspace === 'files') { onOpenFiles(); return; }
     if (patch.filters) { onClearPeriod(); onFiltersChange(patch.filters); }
     exploreState.commitNavigation(patch);

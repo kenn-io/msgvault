@@ -1942,9 +1942,9 @@ func (s *Store) GetLastSuccessfulSyncExcludingTypeContext(ctx context.Context, s
 }
 
 // lastSuccessfulSyncQuery reads the newest completed run for a source.
-// idx_sync_runs_completed matches its filter and order, so the lookup stops at
-// the first row instead of sorting every completed run. typeOp is "" for any
-// sync_type, or "=" or "<>" to compare sync_type with a bound type.
+// idx_sync_runs_completed_order matches its filter and order, so the lookup
+// stops at the first row instead of sorting every completed run. typeOp is ""
+// for any sync_type, or "=" or "<>" to compare sync_type with a bound type.
 func lastSuccessfulSyncQuery(typeOp string) string {
 	return `
 		SELECT id, source_id, started_at, completed_at, status,
@@ -1953,8 +1953,8 @@ func lastSuccessfulSyncQuery(typeOp string) string {
 		` + lastSuccessfulSyncSelection(typeOp)
 }
 
-// lastSuccessfulSyncSelection shares the completed-run filter and ordering
-// with the in-transaction boundary lookup used by attachment statistics.
+// lastSuccessfulSyncSelection shares the completed-run filter and ordering by
+// run ID, independent of completion time, with the attachment statistics lookup.
 func lastSuccessfulSyncSelection(typeOp string) string {
 	whereType := ""
 	if typeOp != "" {
@@ -1963,7 +1963,7 @@ func lastSuccessfulSyncSelection(typeOp string) string {
 	return `
 		FROM sync_runs
 		WHERE source_id = ? AND status = 'completed'` + whereType + `
-		ORDER BY completed_at DESC, id DESC
+		ORDER BY id DESC
 		LIMIT 1
 	`
 }

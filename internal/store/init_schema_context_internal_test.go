@@ -143,7 +143,7 @@ func TestHiddenTextBackfillCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	trigger := cancelAtStatement{
-		after: "SELECT id FROM messages ORDER BY id LIMIT", stop: "SELECT body_html FROM message_bodies", cancel: cancel,
+		after: "SELECT b.message_id, b.body_html FROM message_bodies b", stop: "UPDATE messages SET hidden_text_present", cancel: cancel,
 	}
 	trigger.install(st.db)
 	require.ErrorIs(st.InitSchemaContext(ctx), context.Canceled)

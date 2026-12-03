@@ -16,6 +16,7 @@
   } = $props();
 </script>
 
+{#if store.archiveUpgradePending}<p class="empty upgrade">Saved results may be out of date until the archive upgrade finishes.</p>{/if}
 {#if store.error}<p class="empty" role="alert">{store.error}</p>{/if}
 {#if store.items.length === 0 && !store.error}
   <p class="empty">{store.loaded ? 'Nothing running, nothing failed' : 'Loading…'}</p>
@@ -45,6 +46,11 @@
     padding: var(--pane-pad-y) var(--pane-pad-x);
     color: var(--text-muted);
     font-size: var(--font-size-sm);
+  }
+  /* Wraps to the menu's width instead of widening it past the job rows. */
+  .upgrade {
+    min-width: 260px;
+    contain: inline-size;
   }
   .job {
     display: flex;

@@ -282,6 +282,26 @@ func (s *Server) handleExplore(w http.ResponseWriter, r *http.Request) {
 	s.handleExploreWithScope(w, r, nil)
 }
 
+// Upgrade work changes SQLite's data version without changing unsearched page keys.
+// The gate's hold time identifies one attempt; writes can resume between attempts.
+func (s *Server) archiveUpgradeExploreRevision(ctx context.Context) string {
+	label, since, held := s.operationGateHolder()
+	if !held || label != "archive upgrade" || !s.archiveUpgradePending() {
+		return ""
+	}
+	policyStore, ok := s.store.(interface {
+		ConversationPolicyRevision(ctx context.Context) (int64, error)
+	})
+	if !ok {
+		return ""
+	}
+	revision, err := policyStore.ConversationPolicyRevision(ctx)
+	if err != nil {
+		return ""
+	}
+	return "upgrade-" + since.UTC().Format(time.RFC3339Nano) + "-p" + strconv.FormatInt(revision, 10)
+}
+
 func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, scope *ExploreFilter) {
 	var request ExploreHTTPRequest
 	if !decodeExploreJSON(w, r, &request) {
@@ -292,6 +312,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	explorer, _ := engine.(query.Explorer)
 	var entries query.EntryExplorer = explorer
 	reader, live := engine.(*query.LiveExploreEngine)
+	upgradeRevision := s.archiveUpgradeExploreRevision(r.Context())
 	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
@@ -348,6 +369,9 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if semanticPage {
 		prepared.query.Page = query.PageSpec{Limit: exploreMaxLimit}
 	}
+	if live && s.archiveUpgradePending() && prepared.request.Cursor == "" {
+		prepared.query.Page.Limit = min(prepared.query.Page.Limit, 50)
+	}
 	if entries == nil {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
@@ -358,6 +382,9 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		s.writeExploreError(r.Context(), w, err)
 		return
+	}
+	if live && searchSpec.Mode == query.SearchNone && upgradeRevision != "" && upgradeRevision == s.archiveUpgradeExploreRevision(r.Context()) {
+		result.CacheRevision = upgradeRevision
 	}
 	if snapshotID != "" {
 		s.enrichExploreSemanticRows(result.Rows, prepared.request, snapshotID)
@@ -397,11 +424,20 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		response.Warnings = search.LiteralORWarnings(prepared.request.Query)
 	}
 	if live {
-		warning := "Showing live archive data because the analytical cache is unavailable. Grouping, person filters, semantic search, and bulk actions need it: run msgvault build-cache --full-rebuild, then restart msgvault."
-		if s.analyticsCacheInitializingForContext(r.Context()) {
+		warning := ""
+		if s.archiveUpgradePending() {
+			warning = "Showing saved results while the archive upgrade finishes. Grouping, person filters, semantic search, and bulk actions are unavailable during the upgrade."
+			if s.archiveUpgradeFailedFunc != nil && s.archiveUpgradeFailedFunc() {
+				warning = "Archive upgrade failed. The daemon will retry after one minute. Saved results may be out of date. Check the daemon log and resolve the cause."
+			}
+		} else if s.analyticsCacheInitializingForContext(r.Context()) {
 			warning = "Showing live archive data while the analytical cache rebuilds. Grouping, person filters, semantic search, and bulk actions return when it finishes."
+		} else if s.analyticsModeForContext(r.Context()) != AnalyticsModeSQL {
+			warning = "Showing live archive data because the analytical cache is unavailable. Grouping, person filters, semantic search, and bulk actions need it: run msgvault build-cache --full-rebuild, then restart msgvault."
 		}
-		response.Warnings = append(response.Warnings, warning)
+		if warning != "" {
+			response.Warnings = append(response.Warnings, warning)
+		}
 	}
 	response.CandidatePoolSaturated = searchSpec.CandidatePoolSaturated
 	if snapshotID != "" && s.exploreState != nil {

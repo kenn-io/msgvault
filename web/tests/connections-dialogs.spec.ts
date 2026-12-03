@@ -59,6 +59,8 @@ for (const [width, height] of [[1440, 900], [390, 900], [375, 280]]) {
     await dialog.getByRole('button', { name: 'Person', exact: true }).click();
     expect((await dialog.getByRole('combobox', { name: 'Person', exact: true }).boundingBox())!.y).toBe(closedPeople!.y);
     await expect(dialog.getByRole('option', { name: /Synthetic Two/ })).toBeVisible();
+    // The search results grow the panel below the field, and the picker moves it on the next animation frame.
+    await expect.poll(async () => { const box = await panel.boundingBox(); return box!.y + box!.height; }).toBeLessThanOrEqual(height);
     const peopleBounds = await panel.boundingBox();
     expect(peopleBounds!.x).toBeGreaterThanOrEqual(0);
     expect(peopleBounds!.x + peopleBounds!.width).toBeLessThanOrEqual(width);

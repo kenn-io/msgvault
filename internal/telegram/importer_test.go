@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -148,7 +147,7 @@ func TestImportCancelledAfterChatResumes(t *testing.T) {
 }
 
 func TestImportReplacementExportAfterFailure(t *testing.T) {
-	t.Run("changed size, same mtime", func(t *testing.T) {
+	t.Run("changed size, same mtime after failed run", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		st := testutil.NewTestStore(t)
@@ -168,12 +167,13 @@ func TestImportReplacementExportAfterFailure(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id = 'user2:2'").Scan(&n))
 		assert.Equal(1, n)
 	})
-	t.Run("same size, changed mtime", func(t *testing.T) {
+	t.Run("same size, same mtime, new message in completed chat", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		st := testutil.NewTestStore(t)
 		root := t.TempDir()
-		data := `{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]}]}}`
+		newMessage := `,{"id":2,"type":"message","date_unixtime":"1610909872","text":""}`
+		data := `{"personal_information":{"user_id":1},"chats":{"list":[{"id":2,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]},{"id":3,"type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1610909872","text":""}]}]}}` + strings.Repeat(" ", len(newMessage))
 		testutil.WriteFile(t, root, "result.json", []byte(data))
 		info, err := os.Stat(filepath.Join(root, resultFile))
 		require.NoError(err)
@@ -181,13 +181,17 @@ func TestImportReplacementExportAfterFailure(t *testing.T) {
 		defer cancel()
 		_, err = Import(ctx, st, ImportOptions{RootDir: root, Logger: slog.New(slog.NewTextHandler(cancelWriter{cancel}, nil))})
 		require.ErrorIs(err, context.Canceled)
-		testutil.WriteFile(t, root, "result.json", []byte(strings.Replace(data, `"id":1,"type":"message"`, `"id":2,"type":"message"`, 1)))
-		modified := info.ModTime().Add(time.Second)
-		require.NoError(os.Chtimes(filepath.Join(root, resultFile), modified, modified))
+		replacement := strings.Replace(strings.TrimRight(data, " "), `"text":""}]`, `"text":""}`+newMessage+`]`, 1)
+		require.Len(replacement, len(data))
+		testutil.WriteFile(t, root, "result.json", []byte(replacement))
+		require.NoError(os.Chtimes(filepath.Join(root, resultFile), info.ModTime(), info.ModTime()))
 		summary, err := Import(t.Context(), st, ImportOptions{RootDir: root})
 		require.NoError(err)
 		assert.False(summary.WasResumed)
 		assert.EqualValues(2, summary.MessagesAdded)
+		var n int
+		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id IN ('user2:1', 'user2:2')").Scan(&n))
+		assert.Equal(2, n)
 	})
 }
 
@@ -482,7 +486,7 @@ func TestImportFutureCheckpointRefused(t *testing.T) {
 	var payload string
 	var id int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id,cursor_before FROM sync_runs").Scan(&id, &payload))
-	payload = strings.Replace(payload, `"version":1`, `"version":999`, 1)
+	payload = strings.Replace(payload, `"version":2`, `"version":999`, 1)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE sync_runs SET cursor_before = ? WHERE id = ?"), payload, id)
 	require.NoError(err)
 	_, err = Import(t.Context(), st, opts)

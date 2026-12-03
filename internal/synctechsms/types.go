@@ -171,6 +171,7 @@ type ImportSummary struct {
 	FilesSeen           int
 	FilesImported       int
 	FilesSkipped        int
+	RecordsProcessed    int
 	SMSImported         int
 	MMSImported         int
 	CallsImported       int
