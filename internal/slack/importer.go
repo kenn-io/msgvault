@@ -353,7 +353,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			return sum, err
 		}
 		before := sum.MessagesProcessed
-		fetchErrors := sum.FetchErrors - sum.refusedFetches
+		fetchErrors := sum.FetchErrors
 		if !opts.NoThreads && (!searchReplies || (opts.ChannelIDs != nil && !strings.HasPrefix(c.ID, "C"))) {
 			cs := state.EnsureConv(c.ID)
 			// Without usable search, revisit old roots for new replies on every
@@ -369,7 +369,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		var cc *convScope
 		cc, err = imp.syncConversation(ctx, syncID, src.ID, c, opts, state, sum)
 		if state.HistoryPass != nil {
-			state.HistoryPass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
+			state.HistoryPass.FetchErrors += sum.FetchErrors - fetchErrors
 		}
 		if err != nil {
 			return sum, err
@@ -378,14 +378,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, convType: cc.convType, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
-			if cc.refusedRecorded {
-				releaseVisitedAfterSkips(state, convs)
-			} else {
-				// Other failed visits still take their turn. Carry their errors until
-				// this pass ends, then retry them in the next pass so one broken
-				// channel cannot prevent healthy channels from refreshing.
-				state.HistoryPass.Visited[c.ID] = true
-			}
+			state.HistoryPass.Visited[c.ID] = true
 		}
 		sum.ConversationsProcessed++
 		if opts.Progress != nil {
@@ -419,7 +412,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	// among the conversations this run could actually reach.
 	fetchErrors := sum.FetchErrors
 	if state.HistoryPass != nil {
-		fetchErrors = state.HistoryPass.FetchErrors + sum.refusedFetches
+		fetchErrors = state.HistoryPass.FetchErrors
 	}
 	if state.RepairPending && fetchErrors == 0 {
 		eligible := make(map[string]bool, len(convs))
@@ -581,11 +574,20 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	// bounded by a single page's roots. --no-threads runs may still page
 	// (they record conversation-level debt, never list entries).
 	if len(cs.PendingThreads) == 0 || opts.NoThreads {
+		resuming := cs.BackfillLatest != ""
 		if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 			return nil, err
 		}
 		if cc.channelUnreadable {
 			return cc, nil
+		}
+		if resuming && cs.BackfillLatest == "" && (len(cs.PendingThreads) == 0 || opts.NoThreads) && !cc.limitReached() {
+			if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
+				return nil, err
+			}
+			if cc.channelUnreadable {
+				return cc, nil
+			}
 		}
 	}
 	// Second chance for catch-up debt: the run that COMPLETES the initial
@@ -1587,18 +1589,6 @@ func (imp *Importer) checkpointNow(ctx context.Context, syncID int64, state *Syn
 	return nil
 }
 
-// releaseVisitedAfterSkips lets completed channels refresh when repeated
-// interruptions keep a pass open on channels that cannot be read.
-func releaseVisitedAfterSkips(state *SyncState, convs []Conversation) {
-	for _, c := range convs {
-		cs := state.EnsureConv(c.ID)
-		if !state.HistoryPass.Visited[c.ID] && !tsLess(cs.Cursor, cs.LastSkippedAt) {
-			return
-		}
-	}
-	clear(state.HistoryPass.Visited)
-}
-
 // failCheckpoint builds the checkpoint persisted alongside a run failure,
 // so resume granularity is the failure instant, not the last throttled
 // flush. Nil when the state cannot marshal (FailSync alone then).
@@ -1618,8 +1608,6 @@ func (imp *Importer) failCheckpoint(state *SyncState, sum *ImportSummary) *store
 
 func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID, phase string, err error, sum *ImportSummary) {
 	if errors.Is(err, ErrNotInChannel) {
-		cc.cs.LastSkippedAt = tsFormat(imp.now())
-		sum.refusedFetches++
 		cc.refusedRecorded = true
 		if !sum.refusedRecorded[cc.channelID] {
 			if sum.refusedRecorded == nil {

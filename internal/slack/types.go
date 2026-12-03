@@ -354,6 +354,5 @@ type ImportSummary struct {
 	Duration            time.Duration
 	processedMessageIDs map[string]struct{}
 	RefusedChannels     []string
-	refusedFetches      int
 	refusedRecorded     map[string]bool
 }

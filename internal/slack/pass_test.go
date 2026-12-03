@@ -278,6 +278,11 @@ func TestInterruptedRefusalDoesNotStarveHealthyChannel(t *testing.T) {
 	f.convs[1].Msgs = append(f.convs[1].Msgs, fakeMsg{TS: ts(1500), User: "UME", Text: "new activity"})
 	f.mu.Unlock()
 	imp.now = func() time.Time { return tsBase.Add(26 * time.Hour) }
+	// Finish the interrupted pass and report its saved refusal before starting
+	// a new pass, where both channels get another turn.
+	opts.Progress = nil
+	_, err := imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "partial Slack sync: 1 fetch error(s)")
 	refusals := 0
 	for range 2 {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -294,7 +299,9 @@ func TestInterruptedRefusalDoesNotStarveHealthyChannel(t *testing.T) {
 	delete(f.notInChannel, "C01")
 	f.mu.Unlock()
 	opts.Progress = nil
-	_, err := imp.Import(t.Context(), opts)
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "partial Slack sync: 1 fetch error(s)")
+	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+ts(1)).Scan(&count))
 	assert.Equal(t, 1, count)
