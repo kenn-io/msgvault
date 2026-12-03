@@ -3,8 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -225,19 +228,22 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
 			path, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
 			require.NoError(t, err)
-			first, err := importer.ImportPst(t.Context(), st, path, importer.PstImportOptions{Identifier: "archive@example.test", NoResume: true})
+			source, err := st.GetOrCreateSource("pst", "archive@example.test")
 			require.NoError(t, err)
-			var messageID string
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? AND subject = ?`, first.SourceID, "IMPORTANT: Support portal downtime for maintenance").Scan(&messageID))
-			syncID, err := st.StartSync(first.SourceID, "import-pst")
+			syncID, err := st.StartSync(source.ID, "import-pst")
 			require.NoError(t, err)
-			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_ingest_failed", ErrorMessage: "previous failure"}
+			resolvedPath, err := filepath.EvalSymlinks(path)
+			require.NoError(t, err)
+			pathHash := sha256.Sum256([]byte(resolvedPath))
+			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: fmt.Sprintf("pst-folder-%x-ROOT_FOLDER", pathHash[:6]), Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
 			if !tc.ledgerFailure {
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = (SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?)`, []byte("Subject: example\r\n\r\nBody"), first.SourceID, messageID)
+				data, err := os.ReadFile(path)
 				require.NoError(t, err)
-				item.SourceMessageID += "#1"
+				archiveHash := sha256.Sum256(data[:4096])
+				item.SourceMessageID = fmt.Sprintf("pst-%x-missing#1", archiveHash[:6])
 				item.ErrorKind = "pst_attachment_omitted"
 				item.ErrorMessage = "Attachment report.pdf was left out"
+				importPstSkipFolders = []string{"Drafts"}
 			}
 			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), item))
 			require.NoError(t, st.FailSync(syncID, "interrupted"))
@@ -246,7 +252,7 @@ func TestImportPstPrintsErrors(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NoError(t, st.Close())
-			importPstSourceType, importPstNoResume, importPstCheckpointInterval, importPstNoAttachments = "pst", true, 200, true
+			importPstSourceType, importPstNoResume, importPstCheckpointInterval = "pst", true, 200
 			var stdout bytes.Buffer
 			cmd := &cobra.Command{Use: "import-pst"}
 			cmd.SetContext(testCtx)

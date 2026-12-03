@@ -3,6 +3,7 @@ package pst
 import (
 	"io"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -97,7 +98,12 @@ func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
 
-	var visited []string
+	var expected, visited []string
+	var readable []string
+	require.NoError(t, f.WalkFolders(func(entry FolderEntry, _ *pstlib.Folder) error {
+		expected = append(expected, entry.Path)
+		return nil
+	}, nil))
 	var unreadable []FolderEntry
 	corrupted := false
 	err = f.WalkFolders(func(entry FolderEntry, folder *pstlib.Folder) error {
@@ -109,14 +115,18 @@ func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
 		}
 		return nil
 	}, func(entry FolderEntry, err error) {
-		if err != nil {
+		if err == nil {
+			readable = append(readable, entry.Path)
+		} else {
 			unreadable = append(unreadable, entry)
 		}
 	})
 	require.NoError(t, err)
 	require.Len(t, unreadable, 1)
 	assert.Contains(t, visited, unreadable[0].Path)
-	assert.NotEqual(t, unreadable[0].Path, visited[len(visited)-1])
+	assert.Equal(t, expected, visited)
+	assert.NotEmpty(t, readable)
+	assert.NotContains(t, readable, unreadable[0].Path)
 }
 
 // failPSTRead lets the fixture's first attachment load and fails a content
@@ -136,7 +146,7 @@ func (r *failPSTRead) ReadAt(p []byte, off int64) (int, error) {
 	return r.Reader.ReadAt(p, off)
 }
 
-func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
+func TestReadAttachments_ReportsOmissionsAndReadErrors(t *testing.T) {
 	f, err := Open(filepath.Join("testdata", "support.pst"))
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
@@ -179,36 +189,40 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			assert.Equal(t, 1, omitted[0].Index)
 			assert.Equal(t, 2, omitted[1].Index)
 			require.NoError(t, omitted[0].Error)
-			second, err := msg.GetAttachment(1)
-			require.NoError(t, err)
-			reader.offsets = nil
-			_, err = second.WriteTo(io.Discard)
-			require.NoError(t, err)
-			require.NotEmpty(t, reader.offsets)
-			reader.failAt = reader.offsets[len(reader.offsets)-1]
-			got, omitted, err := ReadAttachments(msg, 0)
-			require.NoError(t, err)
-			require.Len(t, got, 1)
-			assert.Equal(t, want[0], got[0])
-			require.Len(t, omitted, 1)
-			assert.Equal(t, 2, omitted[0].Index)
-			require.Error(t, omitted[0].Error)
+			var offsets [2][]int64
+			for i := range offsets {
+				attachment, err := msg.GetAttachment(i)
+				require.NoError(t, err)
+				reader.offsets = nil
+				_, err = attachment.WriteTo(io.Discard)
+				require.NoError(t, err)
+				offsets[i] = append([]int64(nil), reader.offsets...)
+			}
+			for _, tc := range []struct {
+				name  string
+				index int
+			}{{"first read fails", 0}, {"second read fails", 1}} {
+				t.Run(tc.name, func(t *testing.T) {
+					reader.failAt = -1
+					for i := len(offsets[tc.index]) - 1; i >= 0; i-- {
+						offset := offsets[tc.index][i]
+						if !slices.Contains(offsets[1-tc.index], offset) {
+							reader.failAt = offset
+							break
+						}
+					}
+					require.NotEqual(t, int64(-1), reader.failAt)
+					got, omitted, err := ReadAttachments(msg, 0)
+					require.NoError(t, err)
+					require.Len(t, got, 1)
+					assert.Equal(t, want[1-tc.index], got[0])
+					require.Len(t, omitted, 1)
+					assert.Equal(t, tc.index+1, omitted[0].Index)
+					require.Error(t, omitted[0].Error)
+				})
+			}
 			reader.failAt = -1
-			first, err := msg.GetAttachment(0)
-			require.NoError(t, err)
-			reader.offsets = nil
-			_, err = first.WriteTo(io.Discard)
-			require.NoError(t, err)
-			require.NotEmpty(t, reader.offsets)
-			reader.failAt = reader.offsets[len(reader.offsets)-1]
-			got, omitted, err = ReadAttachments(msg, 0)
-			require.NoError(t, err)
-			require.Len(t, got, 1)
-			assert.Equal(t, want[1], got[0])
-			require.Len(t, omitted, 1)
-			assert.Equal(t, 1, omitted[0].Index)
-			require.Error(t, omitted[0].Error)
-			reader.failAt = -1
+
 			table, err := msg.GetAttachmentTableContext()
 			require.NoError(t, err)
 			table.Properties[0] = nil
