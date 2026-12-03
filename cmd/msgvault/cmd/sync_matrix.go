@@ -137,7 +137,14 @@ func runMatrixSync(
 		if skippedRetired {
 			continue
 		}
-		_ = recordSyncAttempt(ctx, sourceTypeMatrix, source.Identifier, syncErr)
+		var refusalErrors []error
+		if summary != nil {
+			for _, room := range summary.RefusedRooms {
+				failures = append(failures, fmt.Sprintf("%s: %s", source.Identifier, room))
+				refusalErrors = append(refusalErrors, errors.New(room))
+			}
+		}
+		_ = recordSyncAttempt(ctx, sourceTypeMatrix, source.Identifier, errors.Join(append(refusalErrors, syncErr)...))
 		if syncErr != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", source.Identifier, syncErr))
 			continue

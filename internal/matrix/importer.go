@@ -28,10 +28,19 @@ const (
 )
 
 var errRelationTargetMissing = errors.New("matrix relation target is not archived yet")
+var errRoomRefused = errors.New("matrix room refused")
+
+func roomRequestError(err error) error {
+	if errors.Is(err, mautrix.MForbidden) {
+		return fmt.Errorf("%w: %w", errRoomRefused, err)
+	}
+	return err
+}
 
 type RoomState struct {
-	Backfilled bool   `json:"backfilled,omitzero"`
-	PrevBatch  string `json:"prev_batch,omitempty"`
+	PendingTitle *string `json:"pending_title,omitempty"`
+	Backfilled   bool    `json:"backfilled,omitzero"`
+	PrevBatch    string  `json:"prev_batch,omitempty"`
 	// SyncedTo is the /sync next_batch through which this room's timeline is
 	// archived; it stops the next gap walk.
 	SyncedTo string `json:"synced_to,omitempty"`
@@ -140,6 +149,7 @@ type ImportSummary struct {
 	AttachmentsFailed     int64
 	Recovered             int64 // Message rows replaced, excluding edits and reactions.
 	BackupFailure         error
+	RefusedRooms          []string
 	PendingEncrypted      int64
 	RoomsProcessed        int64
 	MessagesProcessed     int64
@@ -297,6 +307,22 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 // appended. A limited later response supplies the history boundary, so the walk
 // covers the whole gap back to the room's saved cursor.
 func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int64, snapshot, resp *mautrix.RespSync, directRooms map[id.RoomID]bool, state *SyncState, opts ImportOptions, sum *ImportSummary) error {
+	if resp.Rooms.Join == nil {
+		resp.Rooms.Join = make(map[id.RoomID]*mautrix.SyncJoinedRoom)
+	}
+	for roomID, rs := range state.Rooms {
+		id := id.RoomID(roomID)
+		if rs == nil || (rs.GapFrom == "" && rs.Backfilled) || !roomIncluded(roomID, opts.Rooms, opts.ExcludeRooms) {
+			continue
+		}
+		if _, exists := resp.Rooms.Join[id]; exists {
+			continue
+		}
+		if snapshot != nil && snapshot.Rooms.Join[id] != nil {
+			continue
+		}
+		resp.Rooms.Join[id] = &mautrix.SyncJoinedRoom{}
+	}
 	for _, response := range []*mautrix.RespSync{snapshot, resp} {
 		if response == nil {
 			continue
@@ -322,7 +348,14 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 				delete(resp.Rooms.Join, roomID)
 			}
 			if err := imp.importRoom(ctx, sourceID, syncID, roomID, room, nextBatch, directRooms[roomID], state, opts, sum); err != nil {
-				return err
+				if !errors.Is(err, errRoomRefused) {
+					return err
+				}
+				if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: roomID.String(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "matrix_room_refused", ErrorMessage: textutil.SanitizeTerminal(err.Error())}); recordErr != nil {
+					return recordErr
+				}
+				sum.ErrorsCount++
+				sum.RefusedRooms = append(sum.RefusedRooms, textutil.SanitizeTerminal(err.Error()))
 			}
 		}
 	}
@@ -398,12 +431,11 @@ func (imp *Importer) directRooms(ctx context.Context) (map[id.RoomID]bool, error
 func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roomID id.RoomID, room *mautrix.SyncJoinedRoom, nextBatch string, direct bool, state *SyncState, opts ImportOptions, sum *ImportSummary) error {
 	defer imp.runtime.releaseRoom(roomID)
 	rs := state.Rooms[roomID.String()]
-	hadRoomState := rs != nil
+	hadRoomState := rs != nil && rs.SyncedTo != ""
 	gapTo := ""
-	if rs == nil || opts.Full {
-		// SyncedTo is set before the first checkpoint so an interruption still
-		// bounds the next run's gap walk.
-		rs = &RoomState{PrevBatch: room.Timeline.PrevBatch, SyncedTo: nextBatch}
+	newRoom := rs == nil || opts.Full
+	if newRoom {
+		rs = &RoomState{}
 		state.Rooms[roomID.String()] = rs
 	} else {
 		gapTo = rs.SyncedTo
@@ -417,9 +449,21 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 		title = timelineTitle
 		titlePresent = true
 	}
+	if titlePresent {
+		rs.PendingTitle = &title
+	} else if rs.PendingTitle != nil {
+		title, titlePresent = *rs.PendingTitle, true
+	}
 	members, memberNames, err := imp.members(ctx, roomID)
 	if err != nil {
+		if errors.Is(err, errRoomRefused) && rs.GapFrom == "" {
+			rs.GapFrom, rs.GapTo = nextBatch, nextBatch
+		}
 		return err
+	}
+	if newRoom {
+		// Save the first boundary before checkpointing any archived events.
+		rs.PrevBatch, rs.SyncedTo = room.Timeline.PrevBatch, nextBatch
 	}
 	// Current membership makes a useful initial fallback title, but an
 	// incremental /sync usually omits room state. Do not replace a previously
@@ -436,6 +480,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 			return fmt.Errorf("clear Matrix room %s title: %w", roomID, err)
 		}
 	}
+	rs.PendingTitle = nil
 	if err := imp.store.ReplaceConversationParticipantsContext(ctx, convID, members); err != nil {
 		return fmt.Errorf("replace Matrix room members: %w", err)
 	}
@@ -528,7 +573,8 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 		}
 		return saveProgress(end)
 	}
-	if rs.GapFrom != "" {
+	hadGap := rs.GapFrom != ""
+	if hadGap {
 		// An earlier run stopped inside this gap. Finish it from the saved page;
 		// that run had archived everything after the gap, through GapTo.
 		if err := imp.paginate(ctx, roomID, rs.GapFrom, gapTo, ingest, saveGap); err != nil {
@@ -539,10 +585,14 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 			return err
 		}
 	}
-	if gapTo != "" && room.Timeline.Limited {
+	if gapTo != "" && (hadGap || room.Timeline.Limited) {
 		// The previous sync token stops the walk where this room's archive ends.
-		rs.GapTo = nextBatch
-		if err := imp.paginate(ctx, roomID, room.Timeline.PrevBatch, gapTo, ingest, saveGap); err != nil {
+		start := room.Timeline.PrevBatch
+		if start == "" {
+			start = nextBatch
+		}
+		rs.GapFrom, rs.GapTo = start, nextBatch
+		if err := imp.paginate(ctx, roomID, start, gapTo, ingest, saveGap); err != nil {
 			return err
 		}
 	}
@@ -655,7 +705,7 @@ func (imp *Importer) paginate(ctx context.Context, roomID id.RoomID, from, to st
 	for from != "" {
 		page, err := imp.runtime.Client.Messages(ctx, roomID, from, to, mautrix.DirectionBackward, nil, pageSize)
 		if err != nil {
-			return fmt.Errorf("read Matrix room %s history: %w", roomID, err)
+			return fmt.Errorf("read Matrix room %s history: %w", roomID, roomRequestError(err))
 		}
 		for _, evt := range slices.Backward(page.Chunk) {
 			if err := ingest(evt); err != nil {
@@ -746,7 +796,7 @@ func roomTitle(events []*event.Event) (string, bool) {
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
 	resp, err := imp.runtime.Client.JoinedMembers(ctx, roomID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list Matrix room %s members: %w", roomID, err)
+		return nil, nil, fmt.Errorf("list Matrix room %s members: %w", roomID, roomRequestError(err))
 	}
 	refs := make([]store.ConversationParticipantRef, 0, len(resp.Joined))
 	names := make([]string, 0, len(resp.Joined))
