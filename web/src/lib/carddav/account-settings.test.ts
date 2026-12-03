@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createAPIClient } from '../api/client';
 import { authorizeMicrosoftContacts } from './account-settings';
 
-it.each(['network', 408, 429, 503])('retries %s and stops after repeated failures', async (failure) => {
+it.each(['network', 408, 429, 503] as const)('retries %s and stops after repeated failures', async (failure) => {
   vi.useFakeTimers();
   try {
     let checks = 0;

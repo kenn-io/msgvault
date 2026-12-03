@@ -2,10 +2,10 @@ package microsoft
 
 import (
 	"encoding/json/v2"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -161,7 +161,7 @@ func TestManager_Authorize_DeviceCodeCorrectsPersonalScope(t *testing.T) {
 
 func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 	for _, presenter := range []bool{false, true} {
-		t.Run(fmt.Sprint(presenter), func(t *testing.T) {
+		t.Run(strconv.FormatBool(presenter), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})

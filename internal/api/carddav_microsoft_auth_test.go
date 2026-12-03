@@ -164,7 +164,6 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 		assert.Contains(t, logs.String(), "synthetic provider failure")
 		assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
 	})
-
 }
 
 func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
