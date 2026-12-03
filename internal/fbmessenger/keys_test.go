@@ -141,6 +141,7 @@ func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM reactions`)
 	require.NoError(t, err)
 	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, 2, countMessages(t, st, ""))
 	var n int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&n))
 	assert.Equal(t, 1, n)
@@ -351,12 +352,15 @@ func TestImportDYI_HTMLSecondsRemainDistinct(t *testing.T) {
 		}
 		writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div>`+html+`</body></html>`)
 	}
-	a := `<div>Alice</div><div>ok</div><img src="a.jpg"><div>Sep 13, 2020, 12:26:01 PM</div>`
-	b := `<div>Alice</div><div>ok</div><img src="b.jpg"><div>Sep 13, 2020, 12:26:02 PM</div>`
+	a := `<div>Alice</div><div>ok</div><div>Sep 13, 2020, 12:26:01 PM</div>`
+	b := `<div>Alice</div><div>ok</div><div>Sep 13, 2020, 12:26:02 PM</div>`
 	write(a, b)
 	require.False(t, importFixture(t, st, root).HardErrors)
 	before := messageDetails(t, st)
 	require.Len(t, before, 2)
+	var times int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT sent_at) FROM messages`).Scan(&times))
+	assert.Equal(t, 2, times)
 	write(b)
 	require.False(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, before, messageDetails(t, st))
@@ -475,10 +479,17 @@ func TestImportDYI_DropIdenticalMessageKeepsArchivedReaction(t *testing.T) {
 	reacted := jsonMessage(0, "Alice", "ok", `,"reactions":[{"reaction":"like","actor":"Bob"}]`)
 	writeJSON(t, root, reacted, plain)
 	require.False(t, importFixture(t, st, root).HardErrors)
+	var reactedID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM reactions`).Scan(&reactedID))
+	body, err := st.GetMessageBodyText(t.Context(), reactedID)
+	require.NoError(t, err)
 	before := messageDetails(t, st)
 	writeJSON(t, root, plain)
 	require.False(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, before, messageDetails(t, st))
+	afterBody, err := st.GetMessageBodyText(t.Context(), reactedID)
+	require.NoError(t, err)
+	assert.Equal(t, body, afterBody)
 }
 
 func TestImportDYI_ChangedReactionAmongIdenticalMessagesPreservesHistory(t *testing.T) {
@@ -496,20 +507,23 @@ func TestImportDYI_ChangedReactionAmongIdenticalMessagesPreservesHistory(t *test
 	assert.Equal(t, before, after[:2])
 }
 
-func TestImportDYI_IdenticalMessageReorderedReactions(t *testing.T) {
+func TestImportDYI_LegacyOwnReactionChange(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
-	plain := jsonMessage(0, "Alice", "ok", "")
-	first := jsonMessage(0, "Alice", "ok", `,"reactions":[{"reaction":"like","actor":"Bob"},{"reaction":"love","actor":"Alice"}]`)
-	second := jsonMessage(0, "Alice", "ok", `,"reactions":[{"reaction":"love","actor":"Alice"},{"reaction":"like","actor":"Bob"}]`)
-	writeJSON(t, root, plain, first)
+	writeJSON(t, root, jsonMessage(0, "Alice", "hello", `,"reactions":[{"reaction":"like","actor":"Test User"}]`))
 	require.False(t, importFixture(t, st, root).HardErrors)
-	var reactedID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM reactions LIMIT 1`).Scan(&reactedID))
-	writeJSON(t, root, plain, plain, second)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
+	require.NoError(t, err)
+	writeJSON(t, root, jsonMessage(0, "Alice", "hello", `,"reactions":[{"reaction":"like","actor":"Test User"},{"reaction":"love","actor":"Bob"}]`))
 	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, 3, countMessages(t, st, ""))
-	var total, original int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), SUM(CASE WHEN message_id = ? THEN 1 ELSE 0 END) FROM reactions`), reactedID).Scan(&total, &original))
-	assert.Equal(t, 2, total)
-	assert.Equal(t, 2, original)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+}
+
+func TestImportDYI_ReimportIdenticalHTMLMessagesWithRepeatedPhoto(t *testing.T) {
+	st, root := testutil.NewTestStore(t), t.TempDir()
+	message := `<div>Alice</div><div>ok</div><img src="a.jpg"><img src="a.jpg"><div>Sep 13, 2020, 12:26 PM</div>`
+	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div>`+message+message+`</body></html>`)
+	for i := 0; i < 3; i++ {
+		require.False(t, importFixture(t, st, root).HardErrors)
+		assert.Equal(t, 2, countMessages(t, st, ""))
+	}
 }

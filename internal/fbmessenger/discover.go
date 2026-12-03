@@ -296,7 +296,7 @@ func detectFormat(threadPath string) (string, bool) {
 	case hasJSON:
 		return formatJSON, true
 	case hasHTML:
-		return formatHTML, true
+		return "html", true
 	}
 	return "", false
 }

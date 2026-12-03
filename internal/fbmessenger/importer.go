@@ -106,7 +106,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		format = formatAuto
 	}
 	switch format {
-	case formatAuto, formatJSON, formatHTML, "both":
+	case formatAuto, formatJSON, "html", "both":
 		// valid
 	default:
 		return nil, fmt.Errorf("fbmessenger: unknown --format %q (valid: auto, json, html, both)", format)
@@ -265,15 +265,15 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		if effective != "e2ee_json" {
 			switch format {
 			case formatJSON:
-				if effective == formatHTML {
+				if effective == "html" {
 					continue
 				}
 				effective = formatJSON
-			case formatHTML:
+			case "html":
 				if effective == formatJSON {
 					continue
 				}
-				effective = formatHTML
+				effective = "html"
 			case "both":
 				// Keep as-is; "both" threads get both parsed.
 			case formatAuto:
@@ -432,7 +432,7 @@ func importThread(
 		if err := runJSON(""); err != nil {
 			return err
 		}
-	case effective == formatHTML:
+	case effective == "html":
 		if err := runHTML(""); err != nil {
 			return err
 		}
@@ -521,12 +521,12 @@ func writeThreadToStore(
 	}
 	legacyMatches := newLegacyKeyMatches(archived)
 	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
-	assigned, reserved, err := duplicateMessageKeys(ctx, st, keyPrefix, archived, thread.Messages, existingKeys)
+	assigned, err := duplicateMessageKeys(ctx, st, keyPrefix, archived, thread.Messages, existingKeys)
 	if err != nil {
 		return err
 	}
 	ordinals := make(map[string]int)
-	claimed := preclaimMessageKeys(thread.Messages, keyPrefix, existingKeys, reserved, assigned)
+	claimed := preclaimMessageKeys(thread.Messages, keyPrefix, existingKeys, assigned)
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
@@ -580,7 +580,7 @@ func writeThreadToStore(
 			for _, candidate := range archived {
 				suffix := strings.TrimPrefix(candidate.key, keyPrefix)
 				candidateKey := contentKey(candidate.stamp, candidate.sender, identity)
-				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt) && strings.HasPrefix(suffix, candidateKey+"-") {
+				if !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt) && strings.HasPrefix(suffix, candidateKey+"-") {
 					srcMsgID = candidate.key
 					break
 				}
