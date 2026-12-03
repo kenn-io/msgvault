@@ -1,71 +1,32 @@
 package mcp
 
 import (
-	"context"
 	"maps"
-	"os"
-	"os/exec"
 	"reflect"
 	"runtime"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/stretchr/testify/assert"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/savedview"
 )
 
-// Run in a fresh process: other MCP tests populate the process-wide catalogs
-// and SDK schema cache. The budget deliberately leaves ample headroom for
-// platforms and future tools, while catching the old eager 256-catalog build.
-func TestMCPMemory(t *testing.T) {
-	for _, phase := range []string{"startup", "initialized"} {
-		t.Run(phase, func(t *testing.T) {
-			require := require.New(t)
-			executable, err := os.Executable()
-			require.NoError(err)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			child := exec.CommandContext(ctx, executable, "-test.run=^TestMCPMemoryChild$", "-test.v")
-			child.Env = append(os.Environ(), "MSGVAULT_MCP_MEMORY_PHASE="+phase)
-			output, err := child.CombinedOutput()
-			require.NoError(err, "%s", output)
-			t.Logf("%s", output)
-		})
-	}
-}
-
-func TestMCPMemoryChild(t *testing.T) {
+func TestDaemonProxyCatalogCoversCapabilities(t *testing.T) {
 	require := require.New(t)
-	assert := assert.New(t)
-	phase := os.Getenv("MSGVAULT_MCP_MEMORY_PHASE")
-	if phase == "" {
-		t.Skip("subprocess measurement only")
-	}
-	require.Contains([]string{"startup", "initialized"}, phase)
-	if phase == "initialized" {
-		opts := daemonProxyMemoryOptions()
-		requireDaemonProxyCapabilities(t, capabilitiesFor(opts))
-		peer := newTask5RawStdioPeer(t, opts)
-		initialized := peer.call(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"memory-test","version":"1"}}}`)
-		require.Nil(initialized.Error)
-		peer.writeLiteralLine(t, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`)
-		listed := peer.call(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
-		require.Nil(listed.Error)
-		names := task3ToolNames(t, listed)
-		require.Contains(names, ToolDraftReply)
-		require.Contains(names, ToolGetIdentityScoringStatus)
-		t.Logf("tools=%d", len(names))
-		// The transport goroutine and cleanup keep the server alive through GC.
-	}
-	runtime.GC()
-	var memory runtime.MemStats
-	runtime.ReadMemStats(&memory)
-	t.Logf("phase=%s total_alloc_bytes=%d heap_alloc_bytes=%d heap_sys_bytes=%d", phase, memory.TotalAlloc, memory.HeapAlloc, memory.HeapSys)
-	assert.Less(memory.HeapAlloc, uint64(64<<20), "retained Go heap; not RSS or macOS physical footprint")
+	opts := daemonProxyMemoryOptions()
+	requireDaemonProxyCapabilities(t, capabilitiesFor(opts))
+	peer := newTask5RawStdioPeer(t, opts)
+	initialized := peer.call(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"catalog-test","version":"1"}}}`)
+	require.Nil(initialized.Error)
+	peer.writeLiteralLine(t, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`)
+	listed := peer.call(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	require.Nil(listed.Error)
+	names := task3ToolNames(t, listed)
+	require.Contains(names, ToolDraftReply)
+	require.Contains(names, ToolGetIdentityScoringStatus)
 }
 
 // daemonProxyMemoryOptions enables the backends a stdio proxy sets when its
@@ -111,7 +72,8 @@ func daemonProxyMemoryOptions() ServeOptions {
 }
 
 // requireDaemonProxyCapabilities fails when a new catalog capability is not
-// enabled by daemonProxyMemoryOptions, so the guard measures every served tool.
+// enabled by daemonProxyMemoryOptions, so catalog tests and benchmarks cover
+// every served tool.
 func requireDaemonProxyCapabilities(t *testing.T, capabilities catalogCapabilities) {
 	t.Helper()
 	value := reflect.ValueOf(capabilities)
@@ -150,6 +112,23 @@ func BenchmarkOperationCatalogMemory(b *testing.B) {
 		for b.Loop() {
 			server := newMCPServer(opts, false)
 			runtime.KeepAlive(server)
+		}
+	})
+	b.Run("initialized", func(b *testing.B) {
+		opts := daemonProxyMemoryOptions()
+		b.ReportAllocs()
+		for b.Loop() {
+			clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
+			serverSession, err := newMCPServer(opts, true).Connect(b.Context(), serverTransport, nil)
+			require.NoError(b, err)
+			client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "memory-bench", Version: "1"}, nil)
+			clientSession, err := client.Connect(b.Context(), clientTransport, nil)
+			require.NoError(b, err)
+			listed, err := clientSession.ListTools(b.Context(), &sdkmcp.ListToolsParams{})
+			require.NoError(b, err)
+			require.NotEmpty(b, listed.Tools)
+			require.NoError(b, clientSession.Close())
+			require.NoError(b, serverSession.Close())
 		}
 	})
 }

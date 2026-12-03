@@ -22,14 +22,14 @@ func TestPersonFileMatchCTEsBoundsRoleAggregationToAttachmentMessages(t *testing
 	_, err = db.ExecContext(t.Context(), `
 		CREATE TABLE messages AS
 		SELECT i::BIGINT AS id, 2::BIGINT AS sender_id, 700::BIGINT AS conversation_id, false AS is_from_me
-		FROM generate_series(1, 100000) rows(i);
+		FROM generate_series(1, 10) rows(i);
 		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
 		INSERT INTO conversations VALUES (700, 'channel');
 		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
 		INSERT INTO conversation_participants VALUES (700, 1);
 		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);
 		CREATE TABLE attachments(attachment_id BIGINT, message_id BIGINT);
-		INSERT INTO attachments VALUES (1, 100000);
+		INSERT INTO attachments VALUES (1, 10);
 	`)
 	requirements.NoError(err)
 
@@ -44,6 +44,37 @@ func TestPersonFileMatchCTEsBoundsRoleAggregationToAttachmentMessages(t *testing
 	requirements.NoError(err)
 	requirements.Equal(int64(1), aggregatedMessages,
 		"role aggregation must exclude rostered channel messages without attachments")
+}
+
+func BenchmarkPersonFileMatchCTEs(b *testing.B) {
+	db, err := sql.Open("duckdb", "")
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, db.Close()) })
+
+	_, err = db.ExecContext(b.Context(), `
+		CREATE TABLE messages AS
+		SELECT i::BIGINT AS id, 2::BIGINT AS sender_id, 700::BIGINT AS conversation_id, false AS is_from_me
+		FROM generate_series(1, 100000) rows(i);
+		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
+		INSERT INTO conversations VALUES (700, 'channel');
+		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
+		INSERT INTO conversation_participants VALUES (700, 1);
+		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);
+		CREATE TABLE attachments(attachment_id BIGINT, message_id BIGINT);
+		INSERT INTO attachments VALUES (1, 100000);
+	`)
+	require.NoError(b, err)
+
+	ctes, args := personFileMatchCTEs(PersonFileScope{
+		ParticipantIDs: []int64{1},
+		Directions:     []PersonFileDirection{PersonFileGroup},
+	})
+	stmt := "WITH " + ctes + " SELECT COUNT(*) FROM person_matches_unfiltered"
+	for b.Loop() {
+		var aggregatedMessages int64
+		require.NoError(b, db.QueryRowContext(b.Context(), stmt, args...).Scan(&aggregatedMessages))
+		require.Equal(b, int64(1), aggregatedMessages)
+	}
 }
 
 func TestSearchFilesAppliesCanonicalContextAndFileFilters(t *testing.T) {

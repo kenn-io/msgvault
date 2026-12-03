@@ -665,12 +665,42 @@ func TestDailyMaintenanceRetriesBusyCheckpoint(t *testing.T) {
 
 func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	require := require.New(t)
+	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "archive.db")
 	s, err := OpenForTest(t.Context(), dbPath)
 	require.NoError(err)
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 10)
+	s.db.SetMaxOpenConns(1)
+
+	const deadlineBudget = 200 * time.Millisecond
+	var configuredBusyTimeout int64
+	require.NoError(s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&configuredBusyTimeout))
+	require.Greater(configuredBusyTimeout, deadlineBudget.Milliseconds())
+
+	var (
+		mu              sync.Mutex
+		busyTimeoutSets []int64
+	)
+	conn, err := s.db.Conn(t.Context())
+	require.NoError(err)
+	require.NoError(conn.Raw(func(raw any) error {
+		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		require.True(ok)
+		sqliteConn.RegisterAuthorizer(func(action int, arg1, arg2, _ string) int {
+			if action == sqlite3.SQLITE_PRAGMA && arg1 == "busy_timeout" && arg2 != "" {
+				if value, parseErr := strconv.ParseInt(arg2, 10, 64); parseErr == nil {
+					mu.Lock()
+					busyTimeoutSets = append(busyTimeoutSets, value)
+					mu.Unlock()
+				}
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}))
+	require.NoError(conn.Close())
 
 	reader, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err)
@@ -683,14 +713,23 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	_, err = s.db.DB.ExecContext(t.Context(), `UPDATE messages SET snippet = 'changed after the reader snapshot'`)
 	require.NoError(err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader snapshot keeps the checkpoint busy
+	ctx, cancel := context.WithTimeout(t.Context(), deadlineBudget) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader snapshot keeps the checkpoint busy
 	defer cancel()
-	started := time.Now()
 	err = s.CheckpointWALContext(ctx)
-	assert := assert.New(t)
 	require.Error(err)
-	assert.Less(time.Since(started), time.Second,
-		"busy checkpoint returns within its bounded timeout")
+
+	mu.Lock()
+	recorded := append([]int64(nil), busyTimeoutSets...)
+	mu.Unlock()
+	require.Len(recorded, 2, "checkpoint must bound PRAGMA busy_timeout and restore it afterward")
+	assert.LessOrEqual(recorded[0], deadlineBudget.Milliseconds(),
+		"busy_timeout must be bounded by the remaining context deadline")
+	assert.Equal(configuredBusyTimeout, recorded[1],
+		"busy_timeout must be restored after checkpoint returns")
+
+	var restoredBusyTimeout int64
+	require.NoError(s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&restoredBusyTimeout))
+	assert.Equal(configuredBusyTimeout, restoredBusyTimeout)
 }
 
 func TestCheckpointWALPassiveContextHonorsDeadlineWaitingForPool(t *testing.T) {

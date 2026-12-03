@@ -875,15 +875,27 @@ func TestWaitForDaemonRuntimeCancelsDuringProbe(t *testing.T) {
 	require :=
 		require.New(t)
 
+	prevProbeTimeout := daemonProbeTimeout
+	daemonProbeTimeout = 30 * time.Second
+	t.Cleanup(func() { daemonProbeTimeout = prevProbeTimeout })
+
 	dataDir := t.TempDir()
 	block := make(chan struct{})
+	probeCanceled := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	var cancelProbe sync.Once
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		cancelProbe.Do(func() {
 			cancel()
 		})
-		<-block
+		select {
+		case <-r.Context().Done():
+			select {
+			case probeCanceled <- struct{}{}:
+			default:
+			}
+		case <-block:
+		}
 	}))
 	t.Cleanup(func() {
 		close(block)
@@ -914,13 +926,31 @@ func TestWaitForDaemonRuntimeCancelsDuringProbe(t *testing.T) {
 	require.NoError(
 		err, "write runtime record")
 
-	start := time.Now()
-	rt, ready, err := waitForDaemonRuntime(ctx, dataDir, time.Second, daemonRuntimeReady, nil)
-	elapsed := time.Since(start)
-	require.ErrorIs(err, context.Canceled, "wait error")
-	assert.False(ready, "ready")
-	assert.Nil(rt, "runtime")
-	assert.Less(elapsed, 250*time.Millisecond, "wait should not sit through daemon probe timeout")
+	type waitResult struct {
+		rt    *DaemonRuntime
+		ready bool
+		err   error
+	}
+	done := make(chan waitResult, 1)
+	go func() {
+		rt, ready, err := waitForDaemonRuntime(ctx, dataDir, 30*time.Second, daemonRuntimeReady, nil)
+		done <- waitResult{rt: rt, ready: ready, err: err}
+	}()
+
+	var res waitResult
+	select {
+	case res = <-done:
+	case <-time.After(5 * time.Second):
+		require.FailNow("waitForDaemonRuntime did not abort promptly on cancellation")
+	}
+	require.ErrorIs(res.err, context.Canceled, "wait error")
+	assert.False(res.ready, "ready")
+	assert.Nil(res.rt, "runtime")
+	select {
+	case <-probeCanceled:
+	case <-time.After(5 * time.Second):
+		require.FailNow("in-flight HTTP probe was not cancelled")
+	}
 }
 
 func TestWaitForRecordedDaemonExitRemovesRecordWhenGone(t *testing.T) {

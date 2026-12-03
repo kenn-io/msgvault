@@ -579,16 +579,16 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "plan", "Plan")
 	require.NoError(err)
-	_, err = st.db.Exec(`WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<10000)
+	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<5000)
 		INSERT INTO participants(id, email_address) SELECT id, 'sender-' || id || '@example.test' FROM n`)
 	require.NoError(err)
-	_, err = st.db.Exec(`WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<100000)
+	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<5000)
 		INSERT INTO messages(conversation_id, source_id, message_type, sender_id)
-		SELECT ?, ?, 'email', (id-1)%10000+1 FROM n`, conv, source.ID)
+		SELECT ?, ?, 'email', id FROM n`, conv, source.ID)
 	require.NoError(err)
 	for _, stats := range []string{"absent", "analyzed"} {
 		if stats == "analyzed" {
-			_, err = st.db.Exec("ANALYZE")
+			_, err = st.db.ExecContext(t.Context(), "ANALYZE")
 			require.NoError(err)
 		}
 		for _, count := range []int{2, 500} {

@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -52,31 +53,33 @@ func TestQuerySQLHonorsContextCancellation(t *testing.T) {
 // context error, then succeeds once the slot is released.
 func TestDuckDBQueryConcurrencyCap(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	require.Equal(1, duckDBQueryConcurrency, "test assumes a cap of 1")
+	require.Equal(t, 1, duckDBQueryConcurrency, "test assumes a cap of 1")
 
 	engine, err := NewDuckDBEngine(t.Context(), "", "", nil)
-	require.NoError(err)
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	release1, err := engine.acquireQuerySlot(t.Context())
-	require.NoError(err)
+	synctest.Test(t, func(t *testing.T) {
+		req := require.New(t)
+		check := assert.New(t)
 
-	// The slot is held: a second acquirer must wait, and its context deadline
-	// must free it rather than block forever.
-	waitCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the held query slot keeps the second acquirer waiting
-	defer cancel()
-	start := time.Now()
-	_, err = engine.acquireQuerySlot(waitCtx)
-	elapsed := time.Since(start)
-	require.ErrorIs(err, context.DeadlineExceeded,
-		"second acquire must fail with the waiter's context deadline")
-	assert.Less(elapsed, 2*time.Second, "waiter should return near its deadline")
+		release1, err := engine.acquireQuerySlot(t.Context())
+		req.NoError(err)
 
-	// Freeing a slot lets a new acquirer through.
-	release1()
-	release2, err := engine.acquireQuerySlot(t.Context())
-	require.NoError(err, "acquire must succeed after a slot is released")
-	release2()
+		// The slot is held: a second acquirer must wait, and its context deadline
+		// must free it rather than block forever.
+		waitCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err = engine.acquireQuerySlot(waitCtx)
+		req.ErrorIs(err, context.DeadlineExceeded,
+			"second acquire must fail with the waiter's context deadline")
+		check.Equal(100*time.Millisecond, time.Since(start), "waiter should block until its deadline")
+
+		// Freeing a slot lets a new acquirer through.
+		release1()
+		release2, err := engine.acquireQuerySlot(t.Context())
+		req.NoError(err, "acquire must succeed after a slot is released")
+		release2()
+	})
 }
