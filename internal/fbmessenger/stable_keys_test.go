@@ -30,7 +30,7 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 		}
 		data, err := json.Marshal(map[string]any{"participants": []map[string]any{{"name": "Alice"}}, "title": "Alice", "messages": messages})
 		require.NoError(t, err)
-		writeMessengerFile(t, dir, "message_1.json", string(data))
+		writeMessengerFile(t, dir, string(data))
 	}
 	idFor := func(ts int64) int64 {
 		t.Helper()
@@ -93,7 +93,7 @@ func TestImportDYI_SameBodyDifferentSenders(t *testing.T) {
 	root, dir := messengerThreadDir(t)
 	write := func(messages string) {
 		t.Helper()
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(messages))
+		writeMessengerFile(t, dir, messengerJSON(messages))
 	}
 	alice := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"yes"}`
 	bob := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"yes"}`
@@ -131,7 +131,7 @@ func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
 		root, dir := messengerThreadDir(t)
 		write := func(messages string) {
 			t.Helper()
-			writeMessengerFile(t, dir, "message_1.json", messengerJSON(messages))
+			writeMessengerFile(t, dir, messengerJSON(messages))
 		}
 		a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`
 		b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}]}`
@@ -148,7 +148,7 @@ func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		root, dir := messengerThreadDir(t)
 		message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+","+message))
+		writeMessengerFile(t, dir, messengerJSON(message+","+message))
 		for range 3 {
 			importFixture(t, st, root)
 			assert.Equal(t, 2, countMessages(t, st, ""))
@@ -164,9 +164,9 @@ func messengerThreadDir(t *testing.T) (string, string) {
 	return root, dir
 }
 
-func writeMessengerFile(t *testing.T, dir, filename, content string) {
+func writeMessengerFile(t *testing.T, dir, content string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, filename), []byte(content), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(content), 0644))
 }
 
 func messengerJSON(messages string) string {
