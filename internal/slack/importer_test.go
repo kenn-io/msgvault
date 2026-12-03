@@ -4163,5 +4163,4 @@ func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	state, err := imp.loadResumeState(t.Context(), src.ID)
 	require.NoError(t, err)
 	assert.Len(t, state.Conversations, 3)
-
 }
