@@ -77,6 +77,9 @@ func itemMessage(
 		Metadata: itemMetadata(item, documentURL),
 	}
 	body, plain := itemBody(item)
+	if message.Title == "" && body == "" {
+		message.Title = link
+	}
 	if plain {
 		message.BodyText = body
 	} else {
