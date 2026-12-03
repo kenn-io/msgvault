@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-11-30"
 title: Microsoft Teams
 description: Archive Microsoft Teams chats and channels through delegated Microsoft Graph sync.
 ---
@@ -98,6 +98,7 @@ and picks up incomplete ones where they left off.
 - Link attachments as attachment references.
 - Inline hosted-content images downloaded into msgvault's attachment store.
 - Call-recording event links in the searchable body text.
+- Each connected call in a meeting chat as a [meeting note](#teams-meeting-calls).
 
 Self-chat is included automatically whenever the account has messages to itself,
 with no extra configuration. If the self-chat check fails, msgvault counts it
@@ -105,6 +106,24 @@ in the sync error total and continues syncing ordinary chats.
 
 When Graph reports a `deletedDateTime`, msgvault marks the Teams message as
 deleted in the archive while keeping its previously archived content.
+
+## Teams meeting calls
+
+When a call ends in a meeting chat, msgvault keeps the call as a meeting note
+with message type `meeting_transcript`. The note has the call's start time,
+length, the person who started it, and the participants. The title is the
+meeting chat's topic. A call with no length never connected, so msgvault skips
+it. Teams provides no transcript or summary through this path.
+
+The note can then get calendar suggestions, and its participants count as
+meeting attendees. See [Link calendar events and notes](/docs/usage/meetings/#link-calendar-events-and-notes).
+When the call event is deleted in Teams, msgvault marks the note as deleted too.
+
+Calls from before this feature get notes after one full sync:
+
+```bash
+msgvault sync-teams user@example.com --full
+```
 
 ## Inline media backfill
 

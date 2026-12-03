@@ -231,6 +231,11 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err != nil {
 			return err
 		}
+		if ch.OnlineInfo != nil && ch.OnlineInfo.JoinWebURL != "" {
+			if err := imp.store.SetConversationJoinURLContext(ctx, convID, ch.OnlineInfo.JoinWebURL); err != nil {
+				return fmt.Errorf("record chat %s join url: %w", ch.ID, err)
+			}
+		}
 		// Resolve chat members once for this chat.
 		// Member fetch failure is non-fatal; we proceed with empty toRecips
 		// rather than aborting the chat import.
@@ -308,6 +313,11 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			}
 			if messageID != 0 {
 				persistedIDs = append(persistedIDs, messageID)
+			}
+			if ch.ChatType == "meeting" {
+				if err := imp.persistCall(ctx, sourceID, opts, ch, gm, messageID); err != nil {
+					return fmt.Errorf("archive chat %s call: %w", ch.ID, err)
+				}
 			}
 			if added {
 				if _, seen := preexisting[chatSourceMessageID(ch.ID, gm.ID)]; !seen {
