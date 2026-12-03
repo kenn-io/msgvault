@@ -17,6 +17,7 @@ func TestImportDYI_ReimportKeepsReactionMessages(t *testing.T) {
 	importFixture(t, st, root)
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT message_id, body_text FROM message_bodies ORDER BY message_id`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	before := map[int64]string{}
 	for rows.Next() {
 		var id int64
