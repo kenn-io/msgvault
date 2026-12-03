@@ -1201,11 +1201,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 				if err := scheduler.ValidateCronExpr(fresh.People.Enrichment.Schedule); err != nil {
 					return err
 				}
-				hasher, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv)
-				if err != nil {
+				if _, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv); err != nil {
 					return err
 				}
-				hasher.Clear()
 				catalog, err := s.BuildPersonFactCatalogContext(ctx, true)
 				if err != nil {
 					return fmt.Errorf("build person enrichment target catalog: %w", err)
