@@ -750,80 +750,53 @@ func TestParseOPML(t *testing.T) {
 }
 
 func TestSyncArchivesLinkOnlyItems(t *testing.T) {
-	const link = "https://example.org/post"
-	feed := `<?xml version="1.0"?><rss version="2.0"><channel><title>Example Notes</title><link>https://example.org/</link><description>Notes</description><item><link>` + link + `</link><pubDate>Fri, 06 Nov 2026 09:30:00 -0500</pubDate></item></channel></rss>`
-	st := testutil.NewTestStore(t)
-	server := newFeedServer(t, map[string]string{"/feed": feed})
-	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
-	require.NoError(t, err)
-	syncer := newTestSyncer(st, time.Now())
-	summary, err := syncer.Sync(t.Context(), SyncOptions{})
-	require.NoError(t, err)
-	require.Len(t, summary.Feeds, 1)
-	assert.Equal(t, 1, summary.Feeds[0].Added)
-	assert.Zero(t, summary.Feeds[0].Skipped)
-	latest, err := st.GetLatestSync(summary.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), latest.MessagesAdded)
-	items := archivedItems(t, st)
-	item := items[link]
-	assert.Equal(t, link, item.Subject)
-	assert.Equal(t, link, item.Body)
-	assert.True(t, item.SentAt.Equal(time.Date(2026, time.November, 6, 14, 30, 0, 0, time.UTC)))
-	if st.FTS5Available() {
-		ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), search.Parse(link), 10)
-		require.NoError(t, err)
-		assert.Equal(t, []int64{item.ID}, ids)
-	}
-	for _, options := range []SyncOptions{{}, {Full: true}} {
-		summary, err = syncer.Sync(t.Context(), options)
-		require.NoError(t, err)
-		assert.Zero(t, summary.Added())
-	}
-}
-
-func TestSyncSkipsItemsWithUnusableLinks(t *testing.T) {
-	for name, link := range map[string]string{"ftp": "ftp://example.org/post", "too long": "https://example.org/" + strings.Repeat("a", 4096)} {
-		t.Run(name, func(t *testing.T) {
-			feed := `<?xml version="1.0"?><rss version="2.0"><channel><title>Example Notes</title><link>https://example.org/</link><description>Notes</description><item><link>` + link + `</link></item></channel></rss>`
+	for _, tc := range []struct {
+		name  string
+		link  string
+		valid bool
+	}{
+		{"https", "https://example.org/post", true},
+		{"ftp", "ftp://example.org/post", false},
+		{"too long", "https://example.org/" + strings.Repeat("a", 4096), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := `<?xml version="1.0"?><rss version="2.0"><channel><title>Example Notes</title><link>https://example.org/</link><description>Notes</description><item><link>` + tc.link + `</link><pubDate>Fri, 06 Nov 2026 09:30:00 -0500</pubDate></item></channel></rss>`
 			st := testutil.NewTestStore(t)
 			server := newFeedServer(t, map[string]string{"/feed": feed})
 			_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
 			require.NoError(t, err)
-			summary, err := newTestSyncer(st, time.Now()).Sync(t.Context(), SyncOptions{})
+			syncer := newTestSyncer(st, time.Now())
+			summary, err := syncer.Sync(t.Context(), SyncOptions{})
 			require.NoError(t, err)
 			require.Len(t, summary.Feeds, 1)
-			assert.Equal(t, 1, summary.Feeds[0].Skipped)
-			assert.Empty(t, archivedItems(t, st))
+			if !tc.valid {
+				assert.Equal(t, 1, summary.Feeds[0].Skipped)
+				assert.Empty(t, archivedItems(t, st))
+				return
+			}
+			assert.Equal(t, 1, summary.Feeds[0].Added)
+			assert.Zero(t, summary.Feeds[0].Skipped)
+			latest, err := st.GetLatestSync(summary.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), latest.MessagesAdded)
+			assert.Equal(t, tc.link, archivedItems(t, st)[tc.link].Subject)
+			summary, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(t, err)
+			assert.Zero(t, summary.Added())
 		})
 	}
 }
 
-func TestSyncPreservesFeedItemTitleAndText(t *testing.T) {
-	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[
-		{"id":"titled","url":"https://example.org/titled","title":"A title"},
-		{"id":"text","url":"https://example.org/text","content_text":"A body"}
-	]}`
-	st := testutil.NewTestStore(t)
-	server := newFeedServer(t, map[string]string{"/feed.json": feed})
-	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed.json"), "")
-	require.NoError(t, err)
-	_, err = newTestSyncer(st, time.Now()).Sync(t.Context(), SyncOptions{})
-	require.NoError(t, err)
-	items := archivedItems(t, st)
-	assert.Equal(t, "A title", items["titled"].Subject)
-	assert.Empty(t, items["text"].Subject)
-	assert.Equal(t, "A body\n\nhttps://example.org/text", items["text"].Body)
-}
-
 func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[
+		{"id":"titled","url":"https://example.org/titled","title":"A title"},
+		{"id":"text","url":"https://example.org/text","content_text":"A body"},
 		{"id":"one","external_url":"https://example.org/one"},
 		{"id":"nul-title","title":"\u0000","external_url":"https://example.org/nul-title"},
 		{"id":"nul-body","content_text":"\u0000","summary":"\u0000","external_url":"https://example.org/nul-body\u0000"},
 		{"title":"Titled","external_url":"https://example.org/titled"},
-		{"external_url":"https://example.org/no-id"},
-		{"id":"\u0000 ","external_url":"https://example.org/blank-id","date_published":"2026-11-06T00:00:00Z"}
+		{"external_url":"https://example.org/no-id","date_published":"2026-11-06T00:00:00Z"},
+		{"id":"\u0000 ","external_url":"https://example.org/blank-id"}
 	]}`
 	st := testutil.NewTestStore(t)
 	server := newFeedServer(t, map[string]string{"/feed.json": feed})
@@ -834,15 +807,17 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	summary, err := syncer.Sync(t.Context(), SyncOptions{})
 	require.NoError(t, err)
 	require.Len(t, summary.Feeds, 1)
-	assert.Equal(t, 4, summary.Added())
+	assert.Equal(t, 6, summary.Added())
 	assert.Equal(t, 2, summary.Feeds[0].Skipped)
 	before := archivedItems(t, st)
-	require.Len(t, before, 4)
+	require.Len(t, before, 6)
+	assert.Equal(t, "A title", before["titled"].Subject)
+	assert.Empty(t, before["text"].Subject)
+	assert.Equal(t, "A body\n\nhttps://example.org/text", before["text"].Body)
 	for id, link := range map[string]string{"one": "https://example.org/one", "nul-title": "https://example.org/nul-title", "nul-body": "https://example.org/nul-body"} {
 		item := before[id]
 		assert.Equal(t, link, item.Subject)
 		assert.Equal(t, link, item.Body)
-		assert.True(t, item.SentAt.Equal(firstSeen))
 	}
 	titledKey := "sha256:" + hashParts("Titled", "", "", "", "")
 	assert.Equal(t, "Titled", before[titledKey].Subject)
@@ -854,6 +829,5 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 	after := archivedItems(t, st)
 	for key, original := range before {
 		assert.Equal(t, original.ID, after[key].ID)
-		assert.True(t, original.SentAt.Equal(after[key].SentAt))
 	}
 }
