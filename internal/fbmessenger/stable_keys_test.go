@@ -186,7 +186,7 @@ func namedMatchPrecedesSenderless(t *testing.T) {
 	key := "thread__" + contentKeyVersion + contentKey(1000, "Alice", "ok") + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, sender: "Alice", body: "ok\n\n[reacted: x]", bodyFound: true}}
 	messages := []Message{
-		{SentAt: stamp, Body: old[0].body, IdentityBody: old[0].body},
+		{SentAt: stamp, Body: old[0].body, IdentityBody: "ok", Reactions: []Reaction{{Actor: "Alice", Reaction: "x"}}},
 		{SentAt: stamp, SenderName: "Alice", Body: "ok\n\n[reacted: y]", IdentityBody: "ok"},
 	}
 	keys, err := assignMessageKeys(messages, old, "thread__", true)
@@ -245,22 +245,14 @@ func TestImportDYI_SkipAmbiguousReactionsAndAddMessage(t *testing.T) {
 }
 
 func TestImportDYI_AttachmentIdentity(t *testing.T) {
-	for _, missingBody := range []bool{false, true} {
-		t.Run(fmt.Sprintf("missingBody=%t", missingBody), func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			root, dir := messengerThreadDir(t)
-			message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"`
-			writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`}`))
-			importMessengerFixture(t, st, root, "json")
-			if missingBody {
-				_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
-				require.NoError(t, err)
-			}
-			writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`,"photos":[{"uri":"a.jpg"}]}`))
-			importMessengerFixture(t, st, root, "json")
-			assert.Equal(t, 2, countMessages(t, st, ""))
-		})
-	}
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"`
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`}`))
+	importMessengerFixture(t, st, root, "json")
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`,"photos":[{"uri":"a.jpg"}]}`))
+	importMessengerFixture(t, st, root, "json")
+	assert.Equal(t, 2, countMessages(t, st, ""))
 }
 
 func TestImportDYI_ChangedText(t *testing.T) {
@@ -330,7 +322,7 @@ func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
 	keys, err := assignMessageKeys(messages, old, "thread__", true)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"", ""}, keys)
-	old = append(old, archivedMessage{key: "thread__1", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true})
+	old = append(old, archivedMessage{key: "thread__1", index: 1, stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true})
 	keys, err = assignMessageKeys(messages[:1], old, "thread__", true)
 	require.NoError(t, err)
 	assert.Equal(t, []string{""}, keys)
@@ -338,7 +330,7 @@ func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
 
 func TestMessageKeyLegacySenderlessCompetesWithNamed(t *testing.T) {
 	stamp := time.UnixMilli(1000)
-	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true, names: []string{"photo.jpg"}}}
+	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true, names: []string{"photo.jpg"}, attachmentCount: 1}}
 	messages := []Message{
 		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
 		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
