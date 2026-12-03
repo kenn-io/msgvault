@@ -801,6 +801,13 @@ func (s *Syncer) processBatchWithArchivedRows(
 	}
 	for _, id := range messageIDs {
 		if _, setAside := s.setAsideIDs[id]; setAside && !s.retrySetAside {
+			if archivedRows != nil {
+				if !hasLabelReader {
+					return nil, errors.New("cannot refresh labels for a set-aside Gmail message")
+				}
+				labelRefreshIDs = append(labelRefreshIDs, id)
+				existingCount++
+			}
 			continue
 		}
 		if existing, exists := existingMap[id]; exists &&

@@ -35,6 +35,12 @@ func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
 	require.Contains(t, rows, "normal1")
 	_, err = env.Store.DB().ExecContext(t.Context(), env.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), rows["normal1"])
 	require.NoError(t, err)
+	previous, err := env.Store.GetLatestSyncContext(t.Context(), source.ID, 0)
+	require.NoError(t, err)
+	require.NoError(t, env.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+		SyncRunID: previous.ID, SourceMessageID: "normal1", Phase: syncItemPhaseFetch,
+		Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindSetAside, ErrorMessage: "refused",
+	}))
 	provider.requests = nil
 	provider.labels = map[string]string{"normal1": "TRASH", "normal2": "SPAM"}
 	provider.history, provider.expire = 2000, true
@@ -49,6 +55,9 @@ func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
 	}, gmailMessageLists(t, provider.requests))
 	assertMessageHasLabel(t, env.Store, "normal1", "TRASH")
 	assertMessageNotHasLabel(t, env.Store, "normal1", "INBOX")
+	aside, err := env.Store.ListSetAsideSyncItemIDs(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Contains(t, aside, "normal1")
 	assertMessageHasLabel(t, env.Store, "normal2", "SPAM")
 	gmailCoverageAbsent(t, env, "spam")
 	gmailCoverageAbsent(t, env, "trash")
