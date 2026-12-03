@@ -1833,8 +1833,12 @@ func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 }
 
 func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
-	for _, refusal := range []string{"history", "members", "newer history"} {
-		t.Run(refusal, func(t *testing.T) {
+	for _, tc := range []struct{ refusal, retry string }{
+		{"history", "quiet"}, {"members", "quiet"}, {"newer history", "quiet"},
+		{"history", "non-limited"}, {"history", "limited"},
+	} {
+		t.Run(tc.refusal+"/"+tc.retry, func(t *testing.T) {
+			refusal := tc.refusal
 			phase := 0
 			var history []string
 			msg := func(id string) string {
@@ -1849,6 +1853,12 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"next_batch":"two","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":"gap-1","events":[%s]}}}}}`, msg("$new"))
 				case 2:
 					_, _ = fmt.Fprintf(w, `{"next_batch":"three","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":"fresh-gap","events":[%s]}}}}}`, msg("$newer"))
+				case 3:
+					if tc.retry != "quiet" {
+						_, _ = fmt.Fprintf(w, `{"next_batch":"four","rooms":{"join":{"!room:example.org":{"timeline":{"limited":%t,"prev_batch":"retry-gap","events":[]}}}}}`, tc.retry == "limited")
+						return
+					}
+					_, _ = w.Write([]byte(`{"next_batch":"four"}`))
 				default:
 					_, _ = w.Write([]byte(`{"next_batch":"four"}`))
 				}
@@ -1882,7 +1892,7 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"chunk":[%s],"end":"gap-2"}`, msg("$gap-newer"))
 				case "gap-2":
 					_, _ = fmt.Fprintf(w, `{"chunk":[%s]}`, msg("$gap-older"))
-				case "four":
+				case "four", "retry-gap":
 					_, _ = fmt.Fprintf(w, `{"chunk":[%s,%s]}`, msg("$newer"), msg("$between"))
 				default:
 					http.Error(w, "unexpected cursor", http.StatusBadRequest)
@@ -1919,7 +1929,11 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					assert.Equal(t, []string{"gap-2->one"}, history[before:])
 				}
 				if phase == 3 {
-					assert.Equal(t, []string{"gap-2->one", "four->two"}, history[before:])
+					start := "four"
+					if tc.retry != "quiet" {
+						start = "retry-gap"
+					}
+					assert.Equal(t, []string{"gap-2->one", start + "->two"}, history[before:])
 					if refusal == "newer history" {
 						assert.EqualValues(t, 1, sum.ErrorsCount)
 						run, err := st.GetLastSuccessfulSyncByType(t.Context(), source.ID, SourceType)
