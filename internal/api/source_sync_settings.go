@@ -181,6 +181,18 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if r.Method == http.MethodPut {
+		if (fallback == nil && request.Enabled != nil && *request.Enabled) || (len(ruleLabels) == 0 && request.SkipSpamTrash != nil && *request.SkipSpamTrash) {
+			matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), source.Identifier)
+			if lookupErr != nil {
+				writeError(w, 500, "internal_error", "Failed to resolve schedule")
+				return
+			}
+			matches, _ = scheduler.SelectSyncSources(matches, source.Identifier)
+			if !slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }) {
+				writeError(w, 409, "ambiguous_source", "Account identifier matches another source")
+				return
+			}
+		}
 		schedule, enabled := account.Schedule, account.Enabled
 		if request.Schedule != nil {
 			enabled = *request.Enabled

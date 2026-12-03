@@ -14,10 +14,15 @@ func replaceArrayTableEntry(content []byte, path []string, idKey, id string, ass
 }
 
 func replaceArrayTableEntryWhere(content []byte, path []string, assignments []providerAssignment, matches func(map[string]any) bool, idKey string, rejectDuplicates bool) ([]byte, error) {
+	return replaceArrayTableEntriesWhere(content, path, assignments, matches, idKey, rejectDuplicates, false)
+}
+
+func replaceArrayTableEntriesWhere(content []byte, path []string, assignments []providerAssignment, matches func(map[string]any) bool, idKey string, rejectDuplicates, all bool) ([]byte, error) {
 	lines := splitTOMLLines(string(content))
 	structural := tomlStructuralLines(lines)
 	eol := preferredEOL(lines)
 	start, end, count := -1, -1, 0
+	var blocks [][2]int
 	for index, line := range lines {
 		if !structural[index] {
 			continue
@@ -54,7 +59,11 @@ func replaceArrayTableEntryWhere(content []byte, path []string, assignments []pr
 				return nil, fmt.Errorf("%w: duplicate account selector", ErrAmbiguousConfigTarget)
 			}
 			start, end = index, blockEnd
+			blocks = append(blocks, [2]int{index, blockEnd})
 		}
+	}
+	if start < 0 && all {
+		return content, nil
 	}
 	if start < 0 {
 		var current struct {
@@ -81,19 +90,26 @@ func replaceArrayTableEntryWhere(content []byte, path []string, assignments []pr
 		}
 		start, end = len(lines), len(lines)
 	}
-	block := append([]tomlLine(nil), lines[start:end]...)
-	if len(block) == 0 {
-		block = []tomlLine{{body: "[[" + strings.Join(path, ".") + "]]", eol: eol}}
+	if !all || len(blocks) == 0 {
+		blocks = [][2]int{{start, end}}
 	}
-	for _, assignment := range assignments {
-		var err error
-		block, err = editProviderBlockAssignment(block, assignment.key, assignment.value)
-		if err != nil {
-			return nil, err
+	for i := len(blocks) - 1; i >= 0; i-- {
+		start, end = blocks[i][0], blocks[i][1]
+		block := append([]tomlLine(nil), lines[start:end]...)
+		if len(block) == 0 {
+			block = []tomlLine{{body: "[[" + strings.Join(path, ".") + "]]", eol: eol}}
 		}
+		for _, assignment := range assignments {
+			var err error
+			block, err = editProviderBlockAssignment(block, assignment.key, assignment.value)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result := append([]tomlLine(nil), lines[:start]...)
+		result = append(result, block...)
+		result = append(result, lines[end:]...)
+		lines = result
 	}
-	result := append([]tomlLine(nil), lines[:start]...)
-	result = append(result, block...)
-	result = append(result, lines[end:]...)
-	return joinTOMLLines(result), nil
+	return joinTOMLLines(lines), nil
 }

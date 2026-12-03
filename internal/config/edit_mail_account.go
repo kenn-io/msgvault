@@ -81,16 +81,21 @@ func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAcco
 }
 
 func editMailSchedules(content []byte, label string, update MailAccountSync) ([]byte, error) {
-	for _, other := range update.ScheduleLabels {
-		var err error
-		content, err = replaceArrayTableEntryWhere(content, []string{"accounts"}, []providerAssignment{{"enabled", false}}, func(entry map[string]any) bool {
-			return entry["email"] == other && entry["enabled"] == true && entry["schedule"] != ""
-		}, "email", false)
-		if err != nil {
-			return nil, err
+	if len(update.ScheduleLabels) > 0 {
+		for _, other := range update.ScheduleLabels {
+			assignments := []providerAssignment{{"enabled", update.Enabled}}
+			if update.Enabled {
+				assignments = append(assignments, providerAssignment{"schedule", update.Schedule})
+			}
+			var err error
+			content, err = replaceArrayTableEntriesWhere(content, []string{"accounts"}, assignments, func(entry map[string]any) bool {
+				schedule, _ := entry["schedule"].(string)
+				return entry["email"] == other && entry["enabled"] == true && schedule != ""
+			}, "email", false, true)
+			if err != nil {
+				return nil, err
+			}
 		}
-	}
-	if !update.Enabled && len(update.ScheduleLabels) > 0 {
 		return content, nil
 	}
 	return editMailSchedule(content, label, update)
