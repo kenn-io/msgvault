@@ -42,7 +42,7 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	run(flaky.ID, "", "timeout")
 	run(flaky.ID, "", "timeout")
 
-	idle, err := st.GetOrCreateSourceContext(ctx, "imap", "idle@example.com")
+	idle, err := st.GetOrCreateSourceContext(ctx, "beeper", "acct-history-only")
 	require.NoError(t, err)
 	for range 3 {
 		run(idle.ID, "", "login failed")
