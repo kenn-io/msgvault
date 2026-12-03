@@ -172,3 +172,66 @@ func writeMessengerFile(t *testing.T, dir, content string) {
 func messengerJSON(messages string) string {
 	return `{"participants":[{"name":"Alice"},{"name":"Bob"}],"messages":[` + messages + `]}`
 }
+
+func TestImportDYI_JSONPhotoSurvivesHTMLWithoutBytes(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "photos"), 0755))
+	photo := filepath.Join(dir, "photos", "a.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("photo"), 0644))
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"photos":[{"uri":"your_activity_across_facebook/messages/inbox/alice_TEST/photos/a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`))
+	opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()}
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	var originalID int64
+	var storagePath string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id, storage_path FROM attachments`).Scan(&originalID, &storagePath))
+	require.NoError(t, os.Remove(photo))
+	html := `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:26:40 PM</div></div></body></html>`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.html"), []byte(html), 0644))
+	opts.Format = "html"
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	var after string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT storage_path FROM attachments WHERE message_id=?`), originalID).Scan(&after))
+	assert.Equal(t, storagePath, after)
+	data, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, after))
+	require.NoError(t, err)
+	assert.Equal(t, "photo", string(data))
+	assert.Equal(t, 2, countMessages(t, st, ""))
+}
+
+func TestImportDYI_PositionalInterruptedBodyRetry(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
+	importFixture(t, st, root)
+	usePositionalKeys(t, st)
+	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+	require.NoError(t, err)
+	importFixture(t, st, root)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	var body string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+	assert.Equal(t, "hello", body)
+}
+
+func TestImportDYI_NarrowedTwinsKeepDetails(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	first := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`
+	second := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
+	writeMessengerFile(t, dir, messengerJSON(first+","+second))
+	importFixture(t, st, root)
+	before := attachmentRows(t, st)
+	writeMessengerFile(t, dir, messengerJSON(second))
+	importFixture(t, st, root)
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	assert.Equal(t, before, attachmentRows(t, st))
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
+	assert.Equal(t, 2, count)
+	var sender string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM message_recipients WHERE recipient_type='from' ORDER BY message_id LIMIT 1`).Scan(&sender))
+	assert.Equal(t, "Alice", sender)
+}

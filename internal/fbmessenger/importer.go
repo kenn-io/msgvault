@@ -507,11 +507,7 @@ func writeThreadToStore(
 	rawFormat := "fbmessenger_" + thread.Format
 
 	keyPrefix := threadKey + "__" + prefix
-	threadDir := ""
-	if td.Format != "e2ee_json" {
-		threadDir = threadKey
-	}
-	assigned, attachmentSources, retainedTimes, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, threadDir, thread.Messages)
+	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, thread.Format, thread.Messages)
 	if err != nil {
 		return err
 	}
@@ -525,15 +521,8 @@ func writeThreadToStore(
 			return errLimitReached
 		}
 		summary.MessagesProcessed++
-		if assigned[mi] == "" {
-			summary.MessagesSkipped++
-			summary.Errors++
-			logger.Warn("fbmessenger: ambiguous message skipped", "thread", td.Name)
+		if preserve[mi] {
 			continue
-		}
-
-		if !retainedTimes[mi].IsZero() {
-			m.SentAt = retainedTimes[mi]
 		}
 
 		// Resolve sender.
@@ -699,12 +688,16 @@ func writeThreadToStore(
 			_ = st.LinkMessageLabel(ctx, messageID, sectionLabelID)
 		}
 
+		// Body.
+		bodyText := sql.NullString{String: m.Body, Valid: m.Body != ""}
+		if err := st.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{}); err != nil {
+			summary.Errors++
+			logger.Warn("fbmessenger: upsert body", "err", err)
+		}
+
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
-			if source := attachmentSources[mi][normalizeAttachmentPath(att.URI, threadDir)]; source != "" {
-				att.URI = source
-			}
 			summary.AttachmentsFound++
 			storagePath, contentHash, size := handleAttachment(ctx, att, opts.AttachmentsDir)
 			if storagePath != "" {
@@ -765,14 +758,6 @@ func writeThreadToStore(
 			} else if err := deleteFailedStoredAttachmentByMetadata(ctx, st, messageID, att.Filename, att.MimeType); err != nil {
 				logger.Warn("fbmessenger: delete failed stored attachment", "err", err)
 			}
-		}
-
-		// Write attachments first so an interrupted import retains their identity.
-		// Body.
-		bodyText := sql.NullString{String: m.Body, Valid: m.Body != ""}
-		if err := st.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{}); err != nil {
-			summary.Errors++
-			logger.Warn("fbmessenger: upsert body", "err", err)
 		}
 
 		// Reactions: first-class rows and body-append already done.

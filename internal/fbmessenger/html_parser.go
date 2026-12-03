@@ -28,18 +28,14 @@ var htmlTimeLayouts = []string{
 
 // parseHTMLTimestamp parses a stamp string with any of the known layouts,
 // returning the time in UTC. Returns the zero value and false on failure.
-func parseHTMLTimestamp(s string) (time.Time, time.Duration, bool) {
+func parseHTMLTimestamp(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
-	for i, layout := range htmlTimeLayouts {
+	for _, layout := range htmlTimeLayouts {
 		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
-			precision := time.Minute
-			if i == len(htmlTimeLayouts)-1 {
-				precision = time.Second
-			}
-			return t.UTC(), precision, true
+			return t.UTC(), true
 		}
 	}
-	return time.Time{}, 0, false
+	return time.Time{}, false
 }
 
 // ParseHTMLThread parses a DYI HTML thread directory and returns a Thread.
@@ -344,7 +340,7 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 		end := -1
 		nextSender := -1
 		for j := i + 1; j < len(remaining) && j < i+1+maxBodyLinesBeforeTimestamp; j++ {
-			if _, _, ok := parseHTMLTimestamp(remaining[j]); ok {
+			if _, ok := parseHTMLTimestamp(remaining[j]); ok {
 				end = j
 				break
 			}
@@ -367,13 +363,12 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 		}
 		bodyLines := remaining[i+1 : end]
 		body := strings.Join(bodyLines, "\n")
-		ts, precision, _ := parseHTMLTimestamp(remaining[end])
+		ts, _ := parseHTMLTimestamp(remaining[end])
 
 		msg := Message{
-			SenderName:    sender,
-			SentAt:        ts,
-			TimePrecision: precision,
-			Body:          body,
+			SenderName: sender,
+			SentAt:     ts,
+			Body:       body,
 		}
 
 		// Attach images whose DOM position falls within this message

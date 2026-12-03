@@ -89,8 +89,6 @@ type Message struct {
 	SenderName string
 	// SentAt is the message timestamp in UTC. Zero when we could not parse.
 	SentAt time.Time
-	// TimePrecision records the granularity of timestamps in HTML exports.
-	TimePrecision time.Duration
 	// Body is the rendered message body. Placeholders like "[sticker]" or
 	// "[call: 3m 12s]" are produced for non-text messages per plan D10.
 	Body string
