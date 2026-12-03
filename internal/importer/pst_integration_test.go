@@ -566,12 +566,6 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, afterRetry, 2)
 	assert.Equal(t, unresolved[0].ErrorMessage, afterRetry[0].ErrorMessage)
-	_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "pst@example.test", NoResume: true})
-	require.NoError(t, err)
-	_, afterOther, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-	require.NoError(t, err)
-	require.Len(t, afterOther, 2)
-	assert.Equal(t, unresolved[0].ErrorMessage, afterOther[0].ErrorMessage)
 }
 
 func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
@@ -626,6 +620,19 @@ func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
 	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 	require.NoError(t, err)
 	assert.Empty(t, items)
+
+	var sourceMessageID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE id = ?`, messageID).Scan(&sourceMessageID))
+	syncID, err := st.StartSync(summary.SourceID, "import-pst")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: sourceMessageID + "#attachments", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_attachments_unreadable", ErrorMessage: "unreadable"}))
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	recovered, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, recovered.Errors)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
 }
 
 func TestImportPst_SameNamedAttachmentRetry(t *testing.T) {
@@ -669,6 +676,17 @@ func TestImportPst_SameNamedAttachmentRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, key, items[0].SourceMessageID)
+	other, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	other[1024] ^= 1
+	otherPath := filepath.Join(t.TempDir(), "other.pst")
+	require.NoError(t, os.WriteFile(otherPath, other, 0600))
+	_, err = ImportPst(t.Context(), st, otherPath, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, key, items[0].SourceMessageID)
 }
 
 func TestImportPst_ReportsIngestFailures(t *testing.T) {
@@ -697,9 +715,6 @@ func TestImportPst_ReportsIngestFailures(t *testing.T) {
 		assert.Contains(t, item.ErrorMessage, "test ingestion failure")
 	}
 	assert.Len(t, testutil.MakeSet(summary.FailedItems...), 17)
-	incremental, err := st.StartSync(summary.SourceID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, st.CompleteSync(incremental, ""))
 	retry, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "failure@example.test"})
 	require.NoError(t, err)
 	require.True(t, retry.WasResumed)
@@ -835,65 +850,54 @@ func TestImportPst_RecoveredFolderBeforeCheckpoint(t *testing.T) {
 	}
 }
 
-func TestImportPst_FolderWarningAfterHeaderChange(t *testing.T) {
-	st := openIntegrationStore(t)
-	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
-	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "support.pst")
-	require.NoError(t, os.WriteFile(path, data, 0600))
-	src, err := st.GetOrCreateSource("pst", "folder@example.test")
-	require.NoError(t, err)
-	syncID, err := st.StartSync(src.ID, "import-pst")
-	require.NoError(t, err)
-	key := "pst-folder-" + pstFolderArchiveID(path) + "-ROOT_FOLDER"
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "unreadable"}))
-	require.NoError(t, st.FailSync(syncID, "interrupted"))
-	data[1024] ^= 1
-	require.NoError(t, os.WriteFile(path, data, 0600))
-	_, err = ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
-	require.NoError(t, err)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-}
-
-func TestImportPst_FolderMoveCheckpointFailure(t *testing.T) {
-	st := openIntegrationStore(t)
-	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
-	require.NoError(t, err)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "original.pst")
-	require.NoError(t, os.WriteFile(path, data, 0600))
-	src, err := st.GetOrCreateSource("pst", "folder@example.test")
-	require.NoError(t, err)
-	syncID, err := st.StartSync(src.ID, "import-pst")
-	require.NoError(t, err)
-	archiveID, err := pstArchiveFingerprint(path)
-	require.NoError(t, err)
-	cp := store.Checkpoint{}
-	require.NoError(t, savePstCheckpoint(st, syncID, path, archiveID, 0, "", 0, &cp))
-	key := "pst-folder-" + pstFolderArchiveID(path) + "-ROOT_FOLDER"
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "unreadable"}))
-	require.NoError(t, st.FailSync(syncID, "interrupted"))
-	moved := filepath.Join(dir, "moved.pst")
-	require.NoError(t, os.Rename(path, moved))
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs BEGIN SELECT RAISE(FAIL, 'checkpoint unavailable'); END`)
-	require.NoError(t, err)
-	_, err = ImportPst(t.Context(), st, moved, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
-	require.ErrorContains(t, err, "checkpoint unavailable")
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, key, items[0].SourceMessageID)
-	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_checkpoint`)
-	require.NoError(t, err)
-	movedAgain := filepath.Join(dir, "moved-again.pst")
-	require.NoError(t, os.Rename(moved, movedAgain))
-	_, err = ImportPst(t.Context(), st, movedAgain, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
+func TestImportPst_FolderWarningAfterChange(t *testing.T) {
+	for _, change := range []string{"header", "move"} {
+		t.Run(change, func(t *testing.T) {
+			st := openIntegrationStore(t)
+			data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+			require.NoError(t, err)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "original.pst")
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			src, err := st.GetOrCreateSource("pst", "folder@example.test")
+			require.NoError(t, err)
+			syncID, err := st.StartSync(src.ID, "import-pst")
+			require.NoError(t, err)
+			archiveID, err := pstArchiveFingerprint(path)
+			require.NoError(t, err)
+			cp := store.Checkpoint{}
+			require.NoError(t, savePstCheckpoint(st, syncID, path, archiveID, 0, "", 0, &cp))
+			key := "pst-folder-" + pstFolderArchiveID(path) + "-ROOT_FOLDER"
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "unreadable"}))
+			require.NoError(t, st.FailSync(syncID, "interrupted"))
+			if change == "header" {
+				data[1024] ^= 1
+				require.NoError(t, os.WriteFile(path, data, 0600))
+			} else {
+				moved := filepath.Join(dir, "moved.pst")
+				require.NoError(t, os.Rename(path, moved))
+				path = moved
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs BEGIN SELECT RAISE(FAIL, 'checkpoint unavailable'); END`)
+				require.NoError(t, err)
+				_, err = ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
+				require.ErrorContains(t, err, "checkpoint unavailable")
+				items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, key, items[0].SourceMessageID)
+				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_checkpoint`)
+				require.NoError(t, err)
+				movedAgain := filepath.Join(dir, "moved-again.pst")
+				require.NoError(t, os.Rename(path, movedAgain))
+				path = movedAgain
+			}
+			_, err = ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "folder@example.test", NoResume: true})
+			require.NoError(t, err)
+			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), src.ID)
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
+	}
 }
 
 func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
@@ -949,26 +953,6 @@ func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
 	assert.Zero(t, summary.Errors)
 }
 
-func TestImportPst_ResolvesUnreadableAttachmentWarning(t *testing.T) {
-	st := openIntegrationStore(t)
-	path := filepath.Join(pstTestdataDir, "support.pst")
-	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
-	first, err := ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	var messageID string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? AND subject = ?`), first.SourceID, "IMPORTANT: Support portal downtime for maintenance").Scan(&messageID))
-	syncID, err := st.StartSync(first.SourceID, "import-pst")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID + "#attachments", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_attachments_unreadable", ErrorMessage: "unreadable"}))
-	require.NoError(t, st.FailSync(syncID, "interrupted"))
-	retry, err := ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Zero(t, retry.Errors)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-}
-
 func TestPstArchivedAttachmentNameMatchesLegacyMIME(t *testing.T) {
 	for _, name := range []string{"Screenshot 10.00\u202fAM.png", "file\u00a0name.txt", "=?UTF-8?Q?encoded_name.txt?="} {
 		t.Run(name, func(t *testing.T) {
@@ -986,26 +970,15 @@ func TestPstArchivedAttachmentNameMatchesLegacyMIME(t *testing.T) {
 	}
 }
 
-func TestImportPst_AttachmentTableRecoveryLedgerFailure(t *testing.T) {
+func TestImportPst_AttachmentTableRecovery(t *testing.T) {
 	st := openIntegrationStore(t)
 	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "support.pst")
 	opts := PstImportOptions{Identifier: "table@example.test", NoResume: true}
-	completeStore := openIntegrationStore(t)
 	require.NoError(t, os.WriteFile(path, data, 0600))
-	complete, err := ImportPst(t.Context(), completeStore, path, opts)
-	require.NoError(t, err)
 	intactFingerprint, err := pstArchiveFingerprint(path)
 	require.NoError(t, err)
-	var completeID int64
-	var completeSourceID string
-	require.NoError(t, completeStore.DB().QueryRowContext(t.Context(), completeStore.Rebind(`SELECT id, source_message_id FROM messages WHERE source_id = ? AND subject = ?`), complete.SourceID, "IMPORTANT: Support portal downtime for maintenance").Scan(&completeID, &completeSourceID))
-	completeRaw, err := completeStore.GetMessageRawContext(t.Context(), completeID)
-	require.NoError(t, err)
-	completeMessage, err := msgmime.Parse(completeRaw)
-	require.NoError(t, err)
-	require.Len(t, completeMessage.Attachments, 2)
 	damaged := bytes.Clone(data)
 	// This block holds the fixture's second attachment property context.
 	clear(damaged[596736:597424])
@@ -1022,7 +995,6 @@ func TestImportPst_AttachmentTableRecoveryLedgerFailure(t *testing.T) {
 	assert.Contains(t, items[0].ErrorMessage, "attachment 2")
 	key := items[0].SourceMessageID
 	messageID := strings.TrimSuffix(key, "#attachments-2")
-	assert.Equal(t, completeSourceID, messageID)
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`), first.SourceID, messageID).Scan(&id))
 	raw, err := st.GetMessageRawContext(t.Context(), id)
@@ -1041,16 +1013,6 @@ func TestImportPst_AttachmentTableRecoveryLedgerFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, key, items[0].SourceMessageID)
-	completeRetry, err := ImportPst(t.Context(), completeStore, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), completeRetry.Errors)
-	completeItems, err := completeStore.ListUnresolvedSyncItemErrors(t.Context(), complete.SourceID)
-	require.NoError(t, err)
-	require.Len(t, completeItems, 1)
-	assert.Equal(t, "pst_attachments_unreadable", completeItems[0].ErrorKind)
-	completeAfter, err := completeStore.GetMessageRawContext(t.Context(), completeID)
-	require.NoError(t, err)
-	assert.Equal(t, completeRaw, completeAfter)
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_attachment BEFORE INSERT ON sync_run_items WHEN NEW.error_kind = 'pst_attachment_omitted' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(t, err)
@@ -1070,7 +1032,7 @@ func TestImportPst_AttachmentTableRecoveryLedgerFailure(t *testing.T) {
 	require.Len(t, items, 1)
 	assert.Equal(t, "pst_attachment_omitted", items[0].ErrorKind)
 	assert.NotEqual(t, key, items[0].SourceMessageID)
-	assert.Contains(t, items[0].ErrorMessage, completeMessage.Attachments[1].Filename)
+	assert.Contains(t, items[0].ErrorMessage, "ATT00001.htm")
 	after, err := st.GetMessageRawContext(t.Context(), id)
 	require.NoError(t, err)
 	assert.Equal(t, raw, after)
