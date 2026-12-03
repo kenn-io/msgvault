@@ -535,7 +535,12 @@ func ImportMbox(
 		return false
 	}
 
-	fileHash := sha256.Sum256([]byte(cpFile))
+	idKey := cpFile
+	if ident != cpFile {
+		// ZIP cache directories change when the export changes.
+		idKey = ident + "\x00" + filepath.Base(cpFile)
+	}
+	fileHash := sha256.Sum256([]byte(idKey))
 	for {
 		if err := ctx.Err(); err != nil {
 			stopCancelled()

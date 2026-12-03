@@ -931,3 +931,49 @@ func TestImportMboxUnresolvedItemsClearAfterRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
+	for _, zipped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("zip=%t", zipped), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			dir := t.TempDir()
+			firstPath := filepath.Join(dir, "cache-one", "mail.mbox")
+			secondPath := filepath.Join(dir, "cache-two", "mail.mbox")
+			for _, path := range []string{firstPath, secondPath} {
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			}
+			first := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: First\n\nFirst body\n"
+			second := "From user@example.com Mon Jan 1 12:00:01 2024\nFrom: user@example.com\nSubject: Second\n\n"
+			require.NoError(t, os.WriteFile(firstPath, []byte(first+second+strings.Repeat("x", 200)+"\n"), 0600))
+			require.NoError(t, os.WriteFile(secondPath, []byte(first+second+"Repaired body\n"), 0600))
+			opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true, MaxMessageBytes: 100}
+			if zipped {
+				opts.Export = filepath.Join(dir, "export.zip")
+				require.NoError(t, os.WriteFile(opts.Export, nil, 0600))
+			}
+			summary, err := ImportMbox(t.Context(), st, firstPath, opts)
+			require.NoError(t, err)
+			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			if !zipped {
+				canonicalPath, err := filepath.EvalSymlinks(firstPath)
+				require.NoError(t, err)
+				fileHash := sha256.Sum256([]byte(canonicalPath))
+				assert.Equal(t, fmt.Sprintf("mbox-read-%x-%d", fileHash, len(first)), items[0].SourceMessageID)
+			}
+			_, err = ImportMbox(t.Context(), st, secondPath, opts)
+			require.NoError(t, err)
+			items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			require.NoError(t, err)
+			if zipped {
+				assert.Empty(t, items)
+			} else {
+				assert.Len(t, items, 1)
+			}
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ? AND subject = ?`, summary.SourceID, "Second").Scan(&count))
+			assert.Equal(t, 1, count)
+		})
+	}
+}
