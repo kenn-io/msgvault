@@ -1989,7 +1989,7 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 
 func sourceListsUnresolvedItems(sourceType string) bool {
 	switch sourceType {
-	case "gmail", "msmail", "mbox", "hey", "google-groups", "pst", "eml", "maildir":
+	case "gmail", "msmail", "mbox", "hey", "google-groups":
 		return true
 	default:
 		return false

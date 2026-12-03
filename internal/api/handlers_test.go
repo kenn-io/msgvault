@@ -9812,13 +9812,19 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&second))
 	assert.Len(t, second.Items, 1)
 	assert.Nil(t, second.NextBeforeID)
-	imap, err := st.GetOrCreateSource("imap", "imap@example.com")
-	require.NoError(t, err)
-	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", imap.ID))
-	require.Equal(t, http.StatusOK, w.Code)
-	var imapItems UnresolvedSyncItemsResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&imapItems))
-	assert.Nil(t, imapItems.Total)
+	for _, sourceType := range []string{"imap", "pst", "eml", "maildir"} {
+		t.Run(sourceType, func(t *testing.T) {
+			source, err := st.GetOrCreateSource(sourceType, sourceType+"@example.com")
+			require.NoError(t, err)
+			w := get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID))
+			require.Equal(t, http.StatusOK, w.Code)
+			var result UnresolvedSyncItemsResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+			assert.Nil(t, result.Total)
+			assert.Empty(t, result.Items)
+			assert.Nil(t, result.NextBeforeID)
+		})
+	}
 	groups, err := st.GetOrCreateSource("google-groups", "groups@example.com")
 	require.NoError(t, err)
 	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", groups.ID))
