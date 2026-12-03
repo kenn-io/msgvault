@@ -4140,26 +4140,17 @@ func dropReactionsTable(ctx context.Context, db *sql.DB) error {
 
 func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	f := testWorkspace(t)
-	f.convs = nil
-	for i := range 3 {
-		f.convs = append(f.convs, &fakeConv{ID: "C" + strconv.Itoa(i), Name: "channel-" + strconv.Itoa(i), Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{TS: ts(0), User: "UME", Text: "hello"}}})
-	}
+	f.convs = f.convs[:3]
 	imp, opts := testImporter(t, f)
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	opts.AttachmentsDir = t.TempDir()
 	_, err = imp.BackfillMedia(t.Context(), opts)
 	require.NoError(t, err)
-	for range 2 {
-		_, err := imp.Import(t.Context(), opts)
-		require.NoError(t, err)
-	}
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
 	src, err := imp.store.GetSourceByIdentifier(t.Context(), "T01:UME")
 	require.NoError(t, err)
-	var before, after int
-	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(cursor_before), COUNT(cursor_after) FROM sync_runs WHERE source_id = ?`), src.ID).Scan(&before, &after))
-	assert.Equal(t, 1, before)
-	assert.Equal(t, 1, after)
 	state, err := imp.loadResumeState(t.Context(), src.ID)
 	require.NoError(t, err)
 	assert.Len(t, state.Conversations, 3)

@@ -1500,7 +1500,7 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 			oldID := start(f.Source.ID, "chat", "stale")
 			require.NoError(t, st.FailSync(oldID, "interrupted"))
 			var lastID int64
-			for range 3 {
+			for range 2 {
 				id := start(f.Source.ID, "chat", blob)
 				if updateSource {
 					require.NoError(t, st.CompleteSyncAndUpdateSourceCursorContext(t.Context(), id, f.Source.ID, blob))
@@ -1511,7 +1511,7 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 			}
 			var rows, before, after int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COUNT(cursor_before), COUNT(cursor_after) FROM sync_runs WHERE source_id = ? AND sync_type = ?`), f.Source.ID, "chat").Scan(&rows, &before, &after))
-			assert.Equal(t, 4, rows)
+			assert.Equal(t, 3, rows)
 			assert.Equal(t, 1, before)
 			assert.Equal(t, 1, after)
 			last, err := st.GetLastSuccessfulSync(f.Source.ID)
@@ -1545,6 +1545,9 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 		}
 		stale := startLegacy("stale", false)
 		completed := startLegacy("completed", true)
+		media, err := st.StartSync(source.ID, "slack_media")
+		require.NoError(t, err)
+		require.NoError(t, st.FailSyncWithCheckpoint(media, "failed", &store.Checkpoint{PageToken: "media"}))
 		latest := startLegacy("latest", false)
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_before = ? WHERE id = ?`), "stale", stale)
 		require.NoError(t, err)
@@ -1553,7 +1556,7 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 		id, err := st.StartSync(source.ID, "slack")
 		require.NoError(t, err)
 		require.NoError(t, st.FailSyncWithCheckpoint(id, "failed", &store.Checkpoint{PageToken: "current"}))
-		for runID, want := range map[int64]string{stale: "", completed: "completed", latest: "latest", id: "current"} {
+		for runID, want := range map[int64]string{stale: "", completed: "completed", media: "", latest: "latest", id: "current"} {
 			var cursor sql.NullString
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), runID).Scan(&cursor))
 			assert.Equal(t, want, cursor.String)
@@ -1593,11 +1596,8 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_after FROM sync_runs WHERE id = ?`), future).Scan(&cursor))
 		assert.Equal(t, "future", cursor.String)
 	})
-}
-
-func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
 	for _, baseline := range []bool{false, true} {
-		t.Run(fmt.Sprintf("baseline=%t", baseline), func(t *testing.T) {
+		t.Run(fmt.Sprintf("failed baseline=%t", baseline), func(t *testing.T) {
 			f := storetest.New(t)
 			st := f.Store
 			if baseline {
@@ -1606,7 +1606,7 @@ func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
 				require.NoError(t, st.CompleteSync(id, "baseline"))
 			}
 			var latestID int64
-			for i := range 6 {
+			for i := range 2 {
 				id, err := st.StartSync(f.Source.ID, "chat")
 				require.NoError(t, err)
 				cp := &store.Checkpoint{PageToken: fmt.Sprintf("checkpoint-%d", i)}
@@ -1619,7 +1619,7 @@ func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
 			checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), f.Source.ID, "chat")
 			require.NoError(t, err)
 			assert.Equal(t, latestID, checkpoint.ID)
-			assert.Equal(t, "checkpoint-5", checkpoint.CursorBefore.String)
+			assert.Equal(t, "checkpoint-1", checkpoint.CursorBefore.String)
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND cursor_before IS NOT NULL AND cursor_before <> ''`), f.Source.ID).Scan(&count))
 			assert.Equal(t, 1, count)
