@@ -30,7 +30,7 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	controller := &CardDAVController{cfg: cfg}
 	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
 		started <- ctx
-		present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
+		present("https://login.example.com/device", "ABCD", time.Now().Add(time.Minute))
 		<-ctx.Done()
 		cancelled <- email
 		return ctx.Err()
@@ -119,7 +119,7 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			finish := make(chan struct{})
 			controller := &CardDAVController{cfg: cfg}
 			controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-				present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(time.Minute))
+				present("https://login.example.com/device", "ABCD", time.Now().Add(time.Minute))
 				<-finish
 				return tc.err
 			}
@@ -176,7 +176,7 @@ func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
 		finish := make(chan error)
 		controller := &CardDAVController{cfg: cfg}
 		controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-			present("https://microsoft.com/devicelogin", "ABCD", time.Now().Add(10*time.Minute))
+			present("https://login.example.com/device", "ABCD", time.Now().Add(10*time.Minute))
 			return <-finish
 		}
 		srv := &Server{cardDAV: controller, importContext: t.Context(), logger: testLogger()}

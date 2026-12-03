@@ -73,14 +73,14 @@ describe('CardDAVAccountSettings', () => {
       if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (request.method === 'POST') {
         expect(await request.json()).toEqual({ email: 'bob@example.com' });
-        return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+        return Response.json({ state: 'one', verification_uri: 'https://login.example.com/device', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
       }
       return Response.json({ status: 'pending' });
     });
     render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
     expect(await screen.findByText('ABCD')).toBeDefined();
-    expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://microsoft.com/devicelogin');
+    expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://login.example.com/device');
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
     await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());
     expect(await screen.findByText('Microsoft sign-in cancelled.')).toBeDefined();

@@ -11,7 +11,7 @@ it.each(['network', 408, 429, 503] as const)('retries %s and stops after repeate
     let giveUp = false;
     const client = createAPIClient(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://login.example.com/device', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
       if (request.method === 'DELETE') { cancelled = true; return Response.json({ status: 'ok' }); }
       checks++;
       if (!giveUp && checks > 1) return Response.json({ status: 'authorized' });
@@ -38,7 +38,7 @@ it.each(['failed', 'stalled', 'in-flight'])('preserves cancellation when %s', as
     const controller = new AbortController();
     const client = createAPIClient(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://login.example.com/device', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
       if (mode === 'in-flight' && request.method === 'DELETE') return Response.json({ status: 'ok' });
       if (mode === 'failed') throw new Error('Network lost during cleanup');
       return new Promise<Response>((_, reject) => request.signal.addEventListener('abort', () => reject(new DOMException('This operation was aborted', 'AbortError')), { once: true }));

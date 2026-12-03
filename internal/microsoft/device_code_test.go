@@ -68,7 +68,7 @@ func (f *fakeDeviceCodeServer) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
 			"device_code":      code,
 			"user_code":        "USER-CODE",
-			"verification_uri": "https://microsoft.com/devicelogin",
+			"verification_uri": "https://login.example.com/device",
 			"expires_in":       900,
 			"interval":         1,
 		})
@@ -164,7 +164,7 @@ func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 		t.Run(strconv.FormatBool(presenter), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			idToken := makeIDToken(t, map[string]any{"email": "user@company.com", "tid": "org-tid"})
+			idToken := makeIDToken(t, map[string]any{"email": "user@example.com", "tid": "org-tid"})
 			srv := newFakeDeviceCodeServer(t, "test-client", idToken)
 
 			m := NewGraphManager("test-client", "common", "", t.TempDir(), slog.Default())
@@ -178,16 +178,16 @@ func TestGraphManager_Authorize_DeviceCode(t *testing.T) {
 				m.UseDeviceCode()
 			}
 
-			require.NoError(m.Authorize(t.Context(), "user@company.com"))
+			require.NoError(m.Authorize(t.Context(), "user@example.com"))
 			if presenter {
-				assert.Equal("https://microsoft.com/devicelogin", uri)
+				assert.Equal("https://login.example.com/device", uri)
 				assert.Equal("USER-CODE", code)
 				assert.True(expires.After(time.Now()))
 			}
 
 			assert.Equal([]string{strings.Join(GraphScopes(), " ")}, srv.grantedScopes)
 
-			tf, err := m.loadTokenFile("user@company.com")
+			tf, err := m.loadTokenFile("user@example.com")
 			require.NoError(err)
 			assert.Equal("access-device-a", tf.AccessToken)
 			assert.Equal("org-tid", tf.TenantID)

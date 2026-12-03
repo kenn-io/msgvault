@@ -36,7 +36,7 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/common/oauth2/v2.0/devicecode":
-			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1})
+			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://login.example.com/device", "expires_in": 900, "interval": 1})
 		case "/common/oauth2/v2.0/token":
 			assert.NoError(t, r.ParseForm())
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed})

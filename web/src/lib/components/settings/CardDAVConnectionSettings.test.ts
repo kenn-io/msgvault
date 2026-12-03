@@ -8,7 +8,7 @@ it('refreshes the repair notice after Microsoft sign-in', async () => {
   const client = createAPIClient(async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const path = new URL(request.url).pathname;
-    if (path.endsWith('/microsoft/authorize') && request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+    if (path.endsWith('/microsoft/authorize') && request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://login.example.com/device', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
     if (path.endsWith('/microsoft/authorize/one')) { authorized = true; return Response.json({ status: 'authorized' }); }
     if (path.endsWith('/status')) return Response.json({ configured: true, available: true, credential_configured: authorized, enabled: true, scheduled: false, schedule: '', ...(authorized ? {} : { repair_reason: 'microsoft_authorization_required' }) });
     if (path.endsWith('/books')) return Response.json({ books: [] });
