@@ -1477,3 +1477,114 @@ func TestStore_ListUnresolvedSyncItemErrors(t *testing.T) {
 	}
 	assert.ElementsMatch([]string{"still-failing", "later-full"}, ids)
 }
+
+func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
+	for _, updateSource := range []bool{false, true} {
+		t.Run(fmt.Sprintf("updateSource=%t", updateSource), func(t *testing.T) {
+			f := storetest.New(t)
+			st := f.Store
+			blob := strings.Repeat("cursor-state", 1000)
+			start := func(sourceID int64, typ, cursor string) int64 {
+				t.Helper()
+				id, err := st.StartSync(sourceID, typ)
+				require.NoError(t, err)
+				require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: cursor}))
+				return id
+			}
+			other, err := st.GetOrCreateSource("gmail", "other@example.com")
+			require.NoError(t, err)
+			otherID := start(other.ID, "chat", "other-source")
+			require.NoError(t, st.CompleteSync(otherID, "other-source"))
+			typeID := start(f.Source.ID, "media", "other-type")
+			require.NoError(t, st.CompleteSync(typeID, "other-type"))
+			oldID := start(f.Source.ID, "chat", "stale")
+			require.NoError(t, st.FailSync(oldID, "interrupted"))
+			var lastID int64
+			for range 20 {
+				id := start(f.Source.ID, "chat", blob)
+				if updateSource {
+					require.NoError(t, st.CompleteSyncAndUpdateSourceCursorContext(t.Context(), id, f.Source.ID, blob))
+				} else {
+					require.NoError(t, st.CompleteSyncContext(t.Context(), id, blob))
+				}
+				lastID = id
+			}
+			var rows, before, after int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COUNT(cursor_before), COUNT(cursor_after) FROM sync_runs WHERE source_id = ? AND sync_type = ?`), f.Source.ID, "chat").Scan(&rows, &before, &after))
+			assert.Equal(t, 21, rows)
+			assert.Equal(t, 1, before)
+			assert.Equal(t, 1, after)
+			last, err := st.GetLastSuccessfulSync(f.Source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, lastID, last.ID)
+			assert.Equal(t, blob, last.CursorBefore.String)
+			assert.Equal(t, blob, last.CursorAfter.String)
+			for id, want := range map[int64]string{otherID: "other-source", typeID: "other-type", oldID: ""} {
+				var cursor sql.NullString
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), id).Scan(&cursor))
+				assert.Equal(t, want, cursor.String)
+			}
+		})
+	}
+}
+
+func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
+	for _, baseline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("baseline=%t", baseline), func(t *testing.T) {
+			f := storetest.New(t)
+			st := f.Store
+			if baseline {
+				id, err := st.StartSync(f.Source.ID, "chat")
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSync(id, "baseline"))
+			}
+			var latestID int64
+			for i := range 6 {
+				id, err := st.StartSync(f.Source.ID, "chat")
+				require.NoError(t, err)
+				cp := &store.Checkpoint{PageToken: fmt.Sprintf("checkpoint-%d", i)}
+				if i%2 == 0 {
+					require.NoError(t, st.FailSyncWithCheckpoint(id, "failed", cp))
+				} else {
+					require.NoError(t, st.PauseSyncWithCheckpoint(t.Context(), id, cp))
+				}
+				latestID = id
+			}
+			id, err := st.StartSync(f.Source.ID, "chat")
+			require.NoError(t, err)
+			require.NoError(t, st.FailSyncWithCheckpoint(id, "no checkpoint", &store.Checkpoint{}))
+			checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), f.Source.ID, "chat")
+			require.NoError(t, err)
+			assert.Equal(t, latestID, checkpoint.ID)
+			assert.Equal(t, "checkpoint-5", checkpoint.CursorBefore.String)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND cursor_before IS NOT NULL AND cursor_before <> ''`), f.Source.ID).Scan(&count))
+			assert.Equal(t, 1, count)
+			if baseline {
+				last, err := st.GetLastSuccessfulSync(f.Source.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "baseline", last.CursorAfter.String)
+			}
+		})
+	}
+}
+
+func TestTerminalSyncCleanupFailureKeepsOutcome(t *testing.T) {
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("SQLite trigger exercises a cleanup write failure")
+	}
+	first, err := f.Store.StartSync(f.Source.ID, "chat")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.FailSyncWithCheckpoint(first, "first", &store.Checkpoint{PageToken: "first"}))
+	second, err := f.Store.StartSync(f.Source.ID, "chat")
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER reject_cleanup BEFORE UPDATE ON sync_runs WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END`, first))
+	require.NoError(t, err)
+	require.NoError(t, f.Store.FailSyncWithCheckpoint(second, "second", &store.Checkpoint{PageToken: "second"}))
+	latest, err := f.Store.GetLatestSyncContext(t.Context(), f.Source.ID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", latest.Status)
+	assert.Equal(t, "second", latest.ErrorMessage.String)
+	assert.Equal(t, "second", latest.CursorBefore.String)
+}

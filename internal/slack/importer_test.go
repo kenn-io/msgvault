@@ -4137,3 +4137,59 @@ func dropReactionsTable(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, `DROP TABLE reactions`)
 	return err
 }
+
+func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
+	f := testWorkspace(t)
+	f.convs = nil
+	for i := range 300 {
+		f.convs = append(f.convs, &fakeConv{ID: "C" + strconv.Itoa(i), Name: "channel-" + strconv.Itoa(i), Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{TS: ts(0), User: "UME", Text: "hello"}}})
+	}
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	opts.AttachmentsDir = t.TempDir()
+	_, err = imp.BackfillMedia(t.Context(), opts)
+	require.NoError(t, err)
+	for range 20 {
+		_, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+	}
+	src, err := imp.store.GetSourceByIdentifier(t.Context(), "T01:UME")
+	require.NoError(t, err)
+	var before, after int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(cursor_before), COUNT(cursor_after) FROM sync_runs WHERE source_id = ?`), src.ID).Scan(&before, &after))
+	assert.Equal(t, 1, before)
+	assert.Equal(t, 1, after)
+	state, err := imp.loadResumeState(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.Len(t, state.Conversations, 300)
+	f.mu.Lock()
+	f.failHistory["C0"] = true
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.Error(t, err)
+	latest, err := imp.store.GetLatestSyncContext(t.Context(), src.ID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusFailed, latest.Status)
+	items, err := imp.store.ListSyncRunItemsContext(t.Context(), latest.ID, store.SyncRunItemStatusError, 100)
+	require.NoError(t, err)
+	assert.NotEmpty(t, items)
+}
+
+func TestResumeStateAfterClockRollback(t *testing.T) {
+	f := testWorkspace(t)
+	imp, _ := testImporter(t, f)
+	source, err := imp.store.GetOrCreateSource("slack", "clock-test")
+	require.NoError(t, err)
+	first, err := imp.store.StartSyncContext(t.Context(), source.ID, "slack")
+	require.NoError(t, err)
+	require.NoError(t, imp.store.CompleteSyncContext(t.Context(), first, `{"principal_id":"first"}`))
+	_, err = imp.store.DB().ExecContext(t.Context(), imp.store.Rebind(`UPDATE sync_runs SET started_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), first)
+	require.NoError(t, err)
+	second, err := imp.store.StartSyncContext(t.Context(), source.ID, "slack")
+	require.NoError(t, err)
+	require.NoError(t, imp.store.CompleteSyncContext(t.Context(), second, `{"principal_id":"second"}`))
+	state, err := imp.loadResumeState(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "second", state.PrincipalID)
+}

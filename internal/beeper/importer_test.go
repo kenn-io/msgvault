@@ -47,6 +47,26 @@ func TestImporterScopesEveryStoreOwningHelper(t *testing.T) {
 	}
 }
 
+func TestImportFailedIdleSyncKeepsCursorsFlat(t *testing.T) {
+	f := newFakeBeeper(t)
+	f.addChat(e2eChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	f.setChatSearchFailure(true)
+	for range 3 {
+		_, err = imp.Import(t.Context(), opts)
+		require.Error(t, err)
+	}
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND status = 'failed' AND cursor_before IS NOT NULL AND cursor_before <> ''`), source.ID).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
 // e2eChat builds a chat exercising every persist path: replies, reactions,
 // deletions, hidden events, edits, transcriptions, and mentions. Timestamps
 // are older than the reconcile window so head re-walks terminate immediately.

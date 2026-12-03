@@ -1279,6 +1279,7 @@ func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHist
 		return nil
 	})
 	if err == nil {
+		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
@@ -1382,9 +1383,44 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		return nil
 	})
 	if err == nil {
+		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
+}
+
+// clearSupersededSyncCursors performs bounded, best-effort maintenance after
+// the terminal record is durable. Later runs continue draining any backlog.
+func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, requireCheckpoint bool) {
+	var sourceID int64
+	var syncType string
+	var checkpoint sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT source_id, sync_type, cursor_before FROM sync_runs WHERE id = ?`, syncID).Scan(&sourceID, &syncType, &checkpoint)
+	if err == nil && requireCheckpoint && checkpoint.String == "" {
+		return
+	}
+	if err == nil {
+		typeFilter := "sync_type = ?"
+		selection := lastSuccessfulSyncSelection("=")
+		args := []any{sourceID, syncID, syncType, sourceID, syncType, sourceID}
+		if syncType == "slack" || syncType == "slack_media" {
+			typeFilter = "sync_type IN ('slack', 'slack_media')"
+			selection = lastSuccessfulSyncSelection("")
+			args = []any{sourceID, syncID, sourceID, sourceID}
+		}
+		_, err = s.db.ExecContext(ctx, `
+			UPDATE sync_runs SET cursor_before = NULL, cursor_after = NULL
+			WHERE id IN (
+				SELECT id FROM sync_runs WHERE source_id = ? AND id < ? AND `+typeFilter+`
+				AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
+				AND id <> COALESCE((SELECT id `+selection+`), 0)
+				AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)
+				ORDER BY id LIMIT 200
+			)`, args...)
+	}
+	if err != nil {
+		slog.Warn("clear superseded sync cursors failed", "sync_id", syncID, "error", err)
+	}
 }
 
 // finalizeSyncExecution releases source ownership after a terminal write
@@ -1498,6 +1534,9 @@ func (s *Store) FailSyncContext(ctx context.Context, syncID int64, errMsg string
 		    error_message = ?
 		WHERE id = ?
 	`, s.dialect.Now()), errMsg, syncID)
+	if err == nil {
+		s.withoutSyncScope().clearSupersededSyncCursors(ctx, syncID, true)
+	}
 	return s.finalizeSyncExecution(syncID, err)
 }
 
@@ -1600,6 +1639,9 @@ func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, stat
 		WHERE id = ?
 	`, s.dialect.Now()), status, errMsg, cp.PageToken, cp.MessagesProcessed,
 		cp.MessagesAdded, cp.MessagesUpdated, cp.ErrorsCount, syncID)
+	if err == nil && cp.PageToken != "" {
+		s.withoutSyncScope().clearSupersededSyncCursors(ctx, syncID, true)
+	}
 	return s.finalizeSyncExecution(syncID, err)
 }
 

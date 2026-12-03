@@ -285,3 +285,29 @@ func policyTier(t *testing.T, st *store.Store, room int64) conversationpolicy.Ti
 	require.FailNow(t, "missing policy row")
 	return ""
 }
+
+func TestProgressKeepsSlackStateAfterClockRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.db")
+	require.NoError(t, archive.SetupSQLite(t.Context(), path))
+	runtime, err := archive.OpenSQLite(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, runtime.Close()) })
+	st := runtime.Store()
+	source, err := st.GetOrCreateSource("slack", "workspace")
+	require.NoError(t, err)
+	first, err := st.StartSyncContext(t.Context(), source.ID, "slack")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSyncContext(t.Context(), first, `{"principal_id":"first"}`))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET started_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), first)
+	require.NoError(t, err)
+	second, err := st.StartSyncContext(t.Context(), source.ID, "slack")
+	require.NoError(t, err)
+	before, err := runtime.Progress(t.Context(), source.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.Slack)
+	assert.Equal(t, "first", before.Slack.PrincipalID)
+	require.NoError(t, st.CompleteSyncContext(t.Context(), second, `{"principal_id":"second"}`))
+	after, err := runtime.Progress(t.Context(), source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
