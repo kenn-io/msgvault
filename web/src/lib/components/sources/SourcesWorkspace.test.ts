@@ -129,6 +129,32 @@ describe('SourcesWorkspace', () => {
     expect(requested).toEqual(['first']);
   });
 
+  it('returns to the first page when a retry changes unresolved items', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let current = source({ latest_sync: run('failed', 1) });
+    const requested: string[] = [];
+    const fetchFn = api([], url => {
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [current] });
+      if (!url.pathname.endsWith('/unresolved-items')) return undefined;
+      const before = url.searchParams.get('before_id');
+      requested.push(before ?? 'first');
+      const retry = current.latest_sync.id === 10;
+      const items = before && retry ? [] : [{ id: retry ? 300 : before ? 100 : 200, source_message_id: 'message', phase: 'fetch', error_kind: 'fetch_error', error_message: retry ? 'retry failure' : before ? 'second page' : 'first page', created_at: '2026-07-18T10:00:00Z' }];
+      return Response.json({ total: 101, items, next_before_id: before ? null : retry ? 201 : 101 });
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByText('101 items still unresolved after the latest run'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByText('second page');
+    current = source({ latest_sync: run('failed', 1, { id: 10 }) });
+    await vi.advanceTimersByTimeAsync(31_000);
+    await screen.findByText('retry failure');
+    expect(requested).toEqual(['first', '101', 'first']);
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(requested.at(-1)).toBe('201');
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,

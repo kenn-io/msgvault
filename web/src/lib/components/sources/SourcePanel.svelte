@@ -41,7 +41,7 @@
   const itemKey = $derived([source.id, ...[source.latest_sync, source.active_sync].flatMap(run => [run?.id, run?.status, run?.errors_count, run?.skipped_count])].join(':'));
   $effect(() => {
     void itemKey;
-    untrack(() => void loadItems());
+    untrack(() => void loadItems([]));
   });
   async function loadItems(target = cursors): Promise<void> {
     itemController?.abort();
