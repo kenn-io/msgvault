@@ -186,7 +186,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 					continue
 				}
 				n, err := strconv.ParseUint(strings.TrimPrefix(o.key, keyPrefix), 10, 64)
-				if err == nil && (best < 0 || n < lowest) {
+				if err == nil && (best < 0 || o.body == m.Body && old[best].body != m.Body || (o.body == m.Body) == (old[best].body == m.Body) && n < lowest) {
 					best, lowest = j, n
 				}
 			}
