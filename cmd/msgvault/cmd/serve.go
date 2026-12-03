@@ -2322,6 +2322,10 @@ func (a *storeAPIAdapter) EnsurePersonMatchScoringCandidatesContext(ctx context.
 	return a.store.EnsurePersonMatchScoringCandidatesContext(ctx, limit)
 }
 
+func (a *storeAPIAdapter) CaptureConversationPolicyWork(ctx context.Context) (context.Context, error) {
+	return a.store.CaptureConversationPolicyWork(ctx)
+}
+
 func (a *storeAPIAdapter) ClaimNextIdentityMatchJudgmentContext(ctx context.Context, owner string, leaseDuration time.Duration, scoringVersion ...string) (*store.IdentityMatchJudgmentLease, error) {
 	return a.store.ClaimNextIdentityMatchJudgmentContext(ctx, owner, leaseDuration, scoringVersion...)
 }
