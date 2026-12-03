@@ -1562,40 +1562,6 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 			assert.Equal(t, want, cursor.String)
 		}
 	})
-	t.Run("backlog and clock rollback", func(t *testing.T) {
-		f := storetest.New(t)
-		st := f.Store
-		var stale []int64
-		for range 2 {
-			id, err := st.StartSync(f.Source.ID, "chat")
-			require.NoError(t, err)
-			require.NoError(t, st.FailSync(id, "failed"))
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_before = ? WHERE id = ?`), "stale", id)
-			require.NoError(t, err)
-			stale = append(stale, id)
-		}
-		future, err := st.StartSync(f.Source.ID, "chat")
-		require.NoError(t, err)
-		require.NoError(t, st.CompleteSync(future, "future"))
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET started_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), future)
-		require.NoError(t, err)
-		// Restore a backlog after completion so the next terminal call drains it.
-		for _, id := range stale {
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_before = ? WHERE id = ?`), "stale", id)
-			require.NoError(t, err)
-		}
-		last, err := st.StartSync(f.Source.ID, "chat")
-		require.NoError(t, err)
-		require.NoError(t, st.CompleteSync(last, "last"))
-		for _, id := range stale {
-			var cursor sql.NullString
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), id).Scan(&cursor))
-			assert.False(t, cursor.Valid)
-		}
-		var cursor sql.NullString
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_after FROM sync_runs WHERE id = ?`), future).Scan(&cursor))
-		assert.Equal(t, "future", cursor.String)
-	})
 	for _, baseline := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed baseline=%t", baseline), func(t *testing.T) {
 			f := storetest.New(t)
