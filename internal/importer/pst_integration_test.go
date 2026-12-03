@@ -598,7 +598,6 @@ func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
 	assert.Zero(t, recovered.Errors)
 	items = unresolvedPstItems(t, st, summary.SourceID)
 	assert.Empty(t, items)
-
 }
 
 func TestImportPst_SameNamedAttachmentRetry(t *testing.T) {
