@@ -1446,15 +1446,6 @@ func (e *Engine) stageDeletionManifests(
 
 	keys := sortedRemoteKeys(byKey)
 
-	// Single-type accounts keep the original manifest ID (no source-type
-	// suffix) so existing consumers — and test fixtures — don't see a
-	// rename. Only accounts contributing duplicates from more than one
-	// source type need disambiguation.
-	typesPerAccount := make(map[string]int)
-	for k := range byKey {
-		typesPerAccount[k.Account]++
-	}
-
 	var staged []StagedManifest
 	for _, k := range keys {
 		ids := dedupStrings(byKey[k])
@@ -1466,11 +1457,7 @@ func (e *Engine) stageDeletionManifests(
 		manifest := deletion.NewManifestForSource(description, ids, deletion.SourceReference{
 			ID: k.SourceID, Type: k.SourceType, Identifier: k.Account,
 		})
-		if typesPerAccount[k.Account] > 1 {
-			manifest.ID = manifestIDFor(batchID, fmt.Sprintf("%s-%s-%d", k.Account, k.SourceType, k.SourceID))
-		} else {
-			manifest.ID = manifestIDFor(batchID, k.Account)
-		}
+		manifest.ID = fmt.Sprintf("%s-%s-%d", batchID, SanitizeFilenameComponent(k.Account), k.SourceID)
 		manifest.CreatedBy = "dedup"
 		manifest.Filters.Account = k.Account
 
@@ -1507,10 +1494,6 @@ func sortedRemoteKeys(byKey map[remoteKey][]string) []remoteKey {
 		return keys[i].SourceID < keys[j].SourceID
 	})
 	return keys
-}
-
-func manifestIDFor(batchID, account string) string {
-	return fmt.Sprintf("%s-%s", batchID, SanitizeFilenameComponent(account))
 }
 
 // SanitizeFilenameComponent strips or replaces characters that are unsafe

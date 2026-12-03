@@ -472,6 +472,55 @@ func TestEngine_OptIn_StagesOnlyWithinSameSourceID(t *testing.T) {
 	assert.Empty(pending, "pending after undo")
 }
 
+func TestEngine_StagesDistinctManifestsForCollidingAccountNames(t *testing.T) {
+	f := storetest.New(t)
+	st := f.Store
+	other, err := st.GetOrCreateSource("gmail", "test-example@com")
+	require.NoError(t, err)
+	for i, source := range []*store.Source{f.Source, other} {
+		key := fmt.Sprintf("collision-%d", i)
+		raw := []byte(fmt.Sprintf("Message-ID: <%s>\r\nSubject: Same\r\n\r\nBody", key))
+		for j := range 2 {
+			id := addMessage(t, st, source, fmt.Sprintf("g-%d-%d", i, j), key, false)
+			require.NoError(t, st.UpsertMessageRaw(id, raw))
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "deletions")
+	eng := dedup.NewEngine(st, dedup.Config{
+		AccountSourceIDs: []int64{f.Source.ID, other.ID}, Account: "pile",
+		DeleteDupsFromSourceServer: true, DeletionsDir: dir,
+	}, nil)
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	for i := range 2 {
+		batch := fmt.Sprintf("batch-collision-%d", i)
+		report, err := eng.Scan(t.Context())
+		require.NoError(t, err)
+		require.Len(t, report.Groups, 2)
+		summary, err := eng.Execute(t.Context(), report, batch)
+		require.NoError(t, err)
+		require.Len(t, summary.StagedManifests, 2)
+		pending, err := mgr.ListPending()
+		require.NoError(t, err)
+		require.Len(t, pending, 2)
+		ids := map[int64][]string{}
+		for _, manifest := range pending {
+			require.NotNil(t, manifest.Source)
+			require.Len(t, manifest.GmailIDs, 1)
+			ids[manifest.Source.ID] = manifest.GmailIDs
+		}
+		assert.Contains(t, ids, f.Source.ID)
+		assert.Contains(t, ids, other.ID)
+		restored, executing, err := eng.Undo(t.Context(), batch)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, restored)
+		assert.Empty(t, executing)
+		pending, err = mgr.ListPending()
+		require.NoError(t, err)
+		assert.Empty(t, pending)
+	}
+}
+
 func TestSourceMergeHistoryCannotStageLiveProviderCopyForRemoteDeletion(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
