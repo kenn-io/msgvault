@@ -49,6 +49,7 @@ func TestServeRestartKeepsListener(t *testing.T) {
 }
 
 func testServeRestartKeepsListener(t *testing.T, overridden bool) {
+	t.Helper()
 	home := t.TempDir()
 	configPath := filepath.Join(home, "config.toml")
 	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '127.0.0.1'\napi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home)
@@ -151,6 +152,7 @@ max_requests_per_run = 10
 max_requests_per_day = 100`
 
 func testServeRestartRejectsInvalidConfig(t *testing.T, configPath, config, address string, replaced <-chan restartInvocation) {
+	t.Helper()
 	rejected := []struct{ name, old, updated, want, key string }{
 		{"port", "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port changed", ""},
 		{"bind", "bind_addr = '127.0.0.1'", "bind_addr = '0.0.0.0'", "server.bind_addr changed", ""},
