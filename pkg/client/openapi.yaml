@@ -5243,6 +5243,8 @@ components:
             - ExploreFilterDimensionDeletion
             - ExploreFilterDimensionIdentity
             - ExploreFilterDimensionAccount
+            - ExploreFilterDimensionInboxState
+            - ExploreFilterDimensionReadState
         values:
           items:
             type: string
