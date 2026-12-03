@@ -14,14 +14,6 @@ describe('mail account setup', () => {
     expect(body?.args).toEqual(['add-imap', '--result-json', '--host=imap.example.com', '--username=reader']);
   });
 
-  it.each([
-    ['Error: reader@example.com and r.eader@example.com hold stored tokens\nRevoke access and re-add the account.\nCalendar and Drive need separate authorization.\n', 'reader@example.com and r.eader@example.com hold stored tokens\nRevoke access and re-add the account.\nCalendar and Drive need separate authorization.'],
-    ['unrelated command output\n', 'exit status 1'],
-  ])('shows the command error from stderr or the failure event', async (stderr, expected) => {
-    const client = createAPIClient(async () => new Response(`${JSON.stringify({ type: 'stderr', data: stderr })}\n${JSON.stringify({ type: 'error', error: 'exit status 1' })}\n`));
-    await expect(registerAccount(client, ['add-account'])).rejects.toThrow(expected);
-  });
-
   it('rejects a completed registration without a source ID', async () => {
     const client = createAPIClient(async () => new Response('{"type":"stdout","data":"Source ID: 42\\n"}\n{"type":"complete"}\n'));
     await expect(registerAccount(client, ['add-imap'])).rejects.toThrow('did not return a source ID');

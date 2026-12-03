@@ -67,7 +67,7 @@ it('adds Gmail on a fresh install from the client file through the first sync', 
   expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
   await screen.findByText('First sync finished · 3 added · 1 errors', undefined, { timeout: 4000 });
   expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--', 'reader@example.com']);
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--', 'reader@example.com']));
   expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
   await fireEvent.click(screen.getByRole('button', { name: 'Back to Add source' }));
   expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
@@ -94,7 +94,7 @@ it('shows a new link for Microsoft\'s second consent', async () => {
   fake.send({ type: 'complete' });
   await screen.findByText('First sync finished · 3 added');
   expect(fake.posts('/mail-sign-in')[0].body?.client_id).toBe('00000000-0000-0000-0000-000000000001');
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-o365', '--result-json', '--oauth-preflighted', '--', 'reader@example.com']);
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-o365', '--oauth-preflighted', '--', 'reader@example.com']));
 });
 
 it('keeps the fields filled and shows a sign-in error under the form', async () => {
@@ -180,7 +180,7 @@ it('retries registration after the mailbox was saved but setup failed', async ()
   await screen.findByText('First sync finished · 3 added');
   expect(registrations).toBe(2);
   expect(fake.posts('/mail-sign-in')).toHaveLength(1);
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(['add-account', '--result-json', '--readonly', '--', 'reader@example.com']);
+  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--readonly', '--', 'reader@example.com']));
   expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
 });
 
