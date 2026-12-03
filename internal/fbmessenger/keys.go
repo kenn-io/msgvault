@@ -67,11 +67,8 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		if strings.Trim(suffix, "0123456789") == "" {
 			r.legacy = true
 			r.index, _ = strconv.ParseUint(suffix, 10, 64)
-		} else if !contentKeySuffix(suffix) {
-			if !strings.HasSuffix(prefix, "html_") && strings.HasPrefix(suffix, "html_") {
-				continue
-			}
-			return nil, fmt.Errorf("unknown message key: %s", r.key)
+		} else if !strings.HasPrefix(suffix, contentKeyVersion) {
+			continue
 		}
 		if sent.Valid {
 			r.stamp = messageStamp(sent.Time)
@@ -108,7 +105,7 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 }
 
 func loadArchivedAttachments(ctx context.Context, st *store.Store, message *archivedMessage) error {
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(source_attachment_id, '') FROM attachments WHERE message_id = ? ORDER BY source_attachment_id`), message.id)
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(source_attachment_id, '') FROM attachments WHERE message_id = ?`), message.id)
 	if err != nil {
 		return fmt.Errorf("read archived attachments: %w", err)
 	}
@@ -127,14 +124,6 @@ func loadArchivedAttachments(ctx context.Context, st *store.Store, message *arch
 	return nil
 }
 
-func contentKeySuffix(s string) bool {
-	s, ok := strings.CutPrefix(s, contentKeyVersion)
-	if !ok {
-		return false
-	}
-	return len(s) > 33 && s[32] == '-' && strings.Trim(s[:32], "0123456789abcdef") == "" && strings.Trim(s[33:], "0123456789") == "" && s[33:] != ""
-}
-
 // assignMessageKeys reuses matching archived keys and assigns free ordinals to new messages.
 func assignMessageKeys(messages []Message, old []archivedMessage, prefix string) []string {
 	keys := make([]string, len(messages))
@@ -144,7 +133,6 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 	paths := make([][]string, len(messages))
 	oldByStamp := make(map[int64][]int)
 	incomingByStamp := make(map[int64][]int)
-	nextOrdinal := make(map[string]int)
 	for j, o := range old {
 		occupied[o.key] = true
 		oldByStamp[o.stamp] = append(oldByStamp[o.stamp], j)
@@ -158,7 +146,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 	}
 	senderlessMatches := func(i, j int) bool {
 		m, o := messages[i], old[j]
-		if m.SenderName != "" || !o.bodyFound || messageStamp(m.SentAt) != o.stamp || stripReactionSuffix(o.body) != m.IdentityBody || o.attachmentCount != len(m.Attachments) || !slices.Equal(o.paths, paths[i]) {
+		if m.SenderName != "" || !o.bodyFound || stripReactionSuffix(o.body) != m.IdentityBody || o.attachmentCount != len(m.Attachments) || !slices.Equal(o.paths, paths[i]) {
 			return false
 		}
 		if o.legacy {
@@ -194,7 +182,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			var lowest uint64
 			for _, j := range oldByStamp[stamp] {
 				o := old[j]
-				if used[j] || o.legacy || !strings.HasPrefix(o.key, keyPrefix) {
+				if used[j] || !strings.HasPrefix(o.key, keyPrefix) {
 					continue
 				}
 				n, err := strconv.ParseUint(strings.TrimPrefix(o.key, keyPrefix), 10, 64)
@@ -205,7 +193,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			if best < 0 {
 				for _, j := range oldByStamp[stamp] {
 					o := old[j]
-					if !used[j] && o.legacy && o.stamp == stamp && o.sender == m.SenderName && o.bodyFound && o.body == m.Body && o.attachmentCount == len(m.Attachments) {
+					if !used[j] && o.legacy && o.sender == m.SenderName && o.bodyFound && o.body == m.Body && o.attachmentCount == len(m.Attachments) {
 						best = j
 						break
 					}
@@ -218,12 +206,11 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			used[best] = true
 			continue
 		}
-		for n := nextOrdinal[hash]; ; n++ {
+		for n := 0; ; n++ {
 			key := fmt.Sprintf("%s%s%s-%d", prefix, contentKeyVersion, hash, n)
 			if !occupied[key] {
 				keys[i] = key
 				occupied[key] = true
-				nextOrdinal[hash] = n + 1
 				break
 			}
 		}
