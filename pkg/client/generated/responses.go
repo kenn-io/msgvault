@@ -4263,6 +4263,10 @@ type PutSourceSyncSettingsErrorResponseJSON428 = ErrorResponse
 
 type PutSourceSyncSettingsErrorResponseJSONDefault = ErrorResponse
 
+type ListUnresolvedSyncItemsResponse = UnresolvedSyncItemsResponse
+
+type ListUnresolvedSyncItemsErrorResponse = ErrorResponse
+
 type GetStatsResponse = StatsResponse
 
 type GetStatsErrorResponse = ErrorResponse
@@ -8233,6 +8237,14 @@ type PutSourceSyncSettingsResp struct {
 	JSON422      *PutSourceSyncSettingsErrorResponseJSON422
 	JSON428      *PutSourceSyncSettingsErrorResponseJSON428
 	JSONDefault  *PutSourceSyncSettingsErrorResponseJSONDefault
+}
+
+type ListUnresolvedSyncItemsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListUnresolvedSyncItemsResponse
+	JSONDefault  *ListUnresolvedSyncItemsErrorResponse
 }
 
 type GetStatsResp struct {

@@ -1067,6 +1067,11 @@ type PutSourceSyncSettingsPath struct {
 	SourceID int `json:"source_id"`
 }
 
+type ListUnresolvedSyncItemsPath struct {
+	// SourceID Source ID
+	SourceID int64 `json:"source_id"`
+}
+
 type TriggerSyncPath struct {
 	// Account Account email or configured source identifier
 	Account string `json:"account" validate:"required"`
