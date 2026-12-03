@@ -104,3 +104,28 @@ it('shows Retry when settings cannot load', async () => {
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
   expect(screen.queryByRole('switch', { name: 'Sync on a schedule' })).toBeNull();
 });
+
+it('shows the manual sync command after disabling the schedule', async () => {
+  let disabled = false;
+  let restarted = false;
+  const onRestart = vi.fn();
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const request = input as Request;
+    const path = new URL(request.url).pathname;
+    if (request.method === 'PUT') {
+      expect(await request.json()).toEqual({ enabled: false, schedule: '0 2 * * *' });
+      disabled = true;
+    }
+    if (request.method === 'POST') { restarted = true; return new Response(null, { status: 202 }); }
+    if (path === '/api/v1/settings') return Response.json({ instance_id: restarted ? 'new' : 'old' });
+    return Response.json({ enabled: !disabled, schedule: '0 2 * * *', pending_restart: disabled && !restarted }, { headers: { ETag: '"one"' } });
+  });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 42, sourceType: 'imap', onRestart });
+  await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
+  expect(screen.queryByText('msgvault sync --source-id 42')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(onRestart).toHaveBeenCalledOnce(), { timeout: 5000 });
+  expect(screen.getByText('msgvault sync --source-id 42')).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+});
