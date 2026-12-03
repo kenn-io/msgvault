@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // SchemaVersion identifies a completed InitSchemaContext. Increment it for any
@@ -58,31 +59,29 @@ func (s *Store) ValidateSchemaContext(ctx context.Context) error {
 }
 
 // InitSchemaUnlessCurrentContext prepares an archive for writes. Current
-// PostgreSQL archives validate identity, repair account identity keys, and
-// reconcile system seeds and the default collection without schema DDL.
+// archives validate identity, repair account identity keys, and reconcile
+// system seeds and the default collection without schema DDL or index scans.
 // Concurrent index retries wait for the full initializer on upgrade,
 // msgvault migrate, or setup. Other archives run the full initializer.
 func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
-	if s.IsPostgreSQL() {
-		version, err := s.SchemaVersionContext(ctx)
-		if err != nil {
+	version, err := s.SchemaVersionContext(ctx)
+	if err != nil {
+		return err
+	}
+	if version == SchemaVersion {
+		if err := s.validateArchiveUIDContext(ctx); err != nil {
 			return err
 		}
-		if version == SchemaVersion {
-			if err := s.validateArchiveUIDContext(ctx); err != nil {
-				return err
-			}
-			if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
-				return err
-			}
-			if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
-				return fmt.Errorf("ensure seeded attribute definitions: %w", err)
-			}
-			if err := s.EnsureSeededRelationshipTypesContext(ctx); err != nil {
-				return err
-			}
-			return s.EnsureDefaultCollectionContext(ctx)
+		if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
+			return err
 		}
+		if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
+			return fmt.Errorf("ensure seeded attribute definitions: %w", err)
+		}
+		if err := s.EnsureSeededRelationshipTypesContext(ctx); err != nil {
+			return err
+		}
+		return s.EnsureDefaultCollectionContext(ctx)
 	}
 	return s.InitSchemaContext(ctx)
 }
@@ -95,7 +94,7 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 	if err != nil {
 		return nil, err
 	}
-	if s.IsPostgreSQL() || version >= SchemaVersion {
+	if version >= SchemaVersion {
 		return nil, s.InitSchemaUnlessCurrentContext(ctx)
 	}
 	if version == 0 {
@@ -117,9 +116,275 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 				return err
 			}
 		}
-		s.optimizeSQLiteBestEffort(ctx, "schema initialization", false)
+		if !s.IsPostgreSQL() {
+			s.optimizeSQLiteBestEffort(ctx, "schema initialization", false)
+		}
 		return nil
 	}, nil
+}
+
+func (s *Store) sqliteIndexExists(ctx context.Context, q contextRowQuerier, name string) (bool, error) {
+	if s.IsPostgreSQL() {
+		return false, nil
+	}
+	var exists bool
+	if err := q.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?)`,
+		name,
+	).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+// splitSchemaDDL separates non-unique CREATE INDEX IF NOT EXISTS statements
+// from a schema script so an upgrading daemon can install tables, constraints,
+// and triggers synchronously and defer index builds into background upgrade
+// work. It respects SQL line/block comments, quoted literals/identifiers,
+// PostgreSQL dollar-quoted function bodies, and SQLite trigger BEGIN...END
+// blocks (including nested CASE...END expressions).
+func splitSchemaDDL(sqlText string) (immediate, deferredIndexes []string) {
+	n := len(sqlText)
+	start := 0
+	isTrigger := false
+	headerWords := make([]string, 0, 4)
+	beginDepth := 0
+	caseDepth := 0
+
+	resetStmt := func(nextStart int) {
+		start = nextStart
+		isTrigger = false
+		headerWords = headerWords[:0]
+		beginDepth = 0
+		caseDepth = 0
+	}
+
+	flush := func(end int) {
+		stmt := strings.TrimSpace(sqlText[start:end])
+		if stmt == "" || !hasSQLTokens(stmt) {
+			return
+		}
+		if isDeferrableCreateIndex(stmt) {
+			deferredIndexes = append(deferredIndexes, stmt)
+		} else {
+			immediate = append(immediate, stmt)
+		}
+	}
+
+	for i := 0; i < n; {
+		c := sqlText[i]
+		// Line comment: -- ... \n
+		if c == '-' && i+1 < n && sqlText[i+1] == '-' {
+			i += 2
+			for i < n && sqlText[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Block comment: /* ... */
+		if c == '/' && i+1 < n && sqlText[i+1] == '*' {
+			i += 2
+			for i+1 < n && (sqlText[i] != '*' || sqlText[i+1] != '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			} else {
+				i = n
+			}
+			continue
+		}
+		// Single- or double-quoted literal/identifier.
+		if c == '\'' || c == '"' {
+			quote := c
+			i++
+			for i < n {
+				if sqlText[i] == quote {
+					i++
+					if i < n && sqlText[i] == quote {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			continue
+		}
+		// PostgreSQL dollar-quoted block: $tag$ ... $tag$
+		if c == '$' {
+			if tag, ok := scanDollarQuoteTag(sqlText[i:]); ok {
+				i += len(tag)
+				if end := strings.Index(sqlText[i:], tag); end >= 0 {
+					i += end + len(tag)
+				} else {
+					i = n
+				}
+				continue
+			}
+		}
+		// Statement terminator outside trigger body.
+		if c == ';' && beginDepth == 0 {
+			flush(i)
+			i++
+			resetStmt(i)
+			continue
+		}
+		// SQL identifier / keyword.
+		if isSQLWordStart(c) {
+			j := i + 1
+			for j < n && isSQLWordPart(sqlText[j]) {
+				j++
+			}
+			word := strings.ToUpper(sqlText[i:j])
+			if len(headerWords) < 4 {
+				headerWords = append(headerWords, word)
+				if isCreateTriggerHeader(headerWords) {
+					isTrigger = true
+				}
+			}
+			if isTrigger {
+				switch word {
+				case "BEGIN":
+					beginDepth++
+				case "CASE":
+					if beginDepth > 0 {
+						caseDepth++
+					}
+				case "END":
+					if caseDepth > 0 {
+						caseDepth--
+					} else if beginDepth > 0 {
+						beginDepth--
+					}
+				}
+			}
+			i = j
+			continue
+		}
+		i++
+	}
+	flush(n)
+	return immediate, deferredIndexes
+}
+
+func scanDollarQuoteTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	if s[1] == '$' {
+		return "$$", true
+	}
+	if !isSQLWordStart(s[1]) {
+		return "", false
+	}
+	for i := 2; i < len(s); i++ {
+		if s[i] == '$' {
+			return s[:i+1], true
+		}
+		if !isSQLWordPart(s[i]) {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func isSQLWordStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isSQLWordPart(c byte) bool {
+	return isSQLWordStart(c) || (c >= '0' && c <= '9')
+}
+
+func isCreateTriggerHeader(words []string) bool {
+	if len(words) >= 2 && words[0] == "CREATE" && words[1] == "TRIGGER" {
+		return true
+	}
+	if len(words) >= 3 && words[0] == "CREATE" && (words[1] == "TEMP" || words[1] == "TEMPORARY") && words[2] == "TRIGGER" {
+		return true
+	}
+	return false
+}
+
+// hasSQLTokens reports whether stmt contains any token outside whitespace and
+// SQL comments, preventing comment-only fragments from being executed.
+func hasSQLTokens(stmt string) bool {
+	for i := 0; i < len(stmt); {
+		c := stmt[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			i++
+			continue
+		}
+		if c == '-' && i+1 < len(stmt) && stmt[i+1] == '-' {
+			i += 2
+			for i < len(stmt) && stmt[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(stmt) && stmt[i+1] == '*' {
+			i += 2
+			for i+1 < len(stmt) && (stmt[i] != '*' || stmt[i+1] != '/') {
+				i++
+			}
+			if i+1 < len(stmt) {
+				i += 2
+			} else {
+				i = len(stmt)
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isDeferrableCreateIndex reports whether stmt starts with a non-unique
+// CREATE INDEX IF NOT EXISTS statement after stripping leading comments.
+func isDeferrableCreateIndex(stmt string) bool {
+	words := make([]string, 0, 5)
+	for i := 0; i < len(stmt) && len(words) < 5; {
+		c := stmt[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			i++
+			continue
+		}
+		if c == '-' && i+1 < len(stmt) && stmt[i+1] == '-' {
+			i += 2
+			for i < len(stmt) && stmt[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(stmt) && stmt[i+1] == '*' {
+			i += 2
+			for i+1 < len(stmt) && (stmt[i] != '*' || stmt[i+1] != '/') {
+				i++
+			}
+			if i+1 < len(stmt) {
+				i += 2
+			} else {
+				i = len(stmt)
+			}
+			continue
+		}
+		if !isSQLWordStart(c) {
+			return false
+		}
+		j := i + 1
+		for j < len(stmt) && isSQLWordPart(stmt[j]) {
+			j++
+		}
+		words = append(words, strings.ToUpper(stmt[i:j]))
+		i = j
+	}
+	return len(words) == 5 &&
+		words[0] == "CREATE" &&
+		words[1] == "INDEX" &&
+		words[2] == "IF" &&
+		words[3] == "NOT" &&
+		words[4] == "EXISTS"
 }
 
 func (s *Store) validateArchiveUIDContext(ctx context.Context) error {

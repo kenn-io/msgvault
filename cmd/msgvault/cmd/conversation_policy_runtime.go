@@ -128,7 +128,6 @@ func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source f
 		}
 	}
 }
-
 // conversationPolicyReconcileRooms bounds each tick's background rescan, so a
 // full pass over N managed rooms takes about N/16 minutes.
 const conversationPolicyReconcileRooms = 16
@@ -145,4 +144,56 @@ func reconcileConversationPolicyActivity(ctx context.Context, st *store.Store, n
 		loggerFromContext(ctx).Warn("conversation policy activity was stale; scheduled a full rescan", "conversation_ids", drifted)
 	}
 	return nil
+}
+
+var initializeServeConversationPolicy = initializeConversationPolicy
+
+// runConversationPolicyBackground runs the initial conversation policy refresh
+// after archive upgrades finish, closes policyReady once a pass succeeds, and
+// continues refreshing on each tick. Consumers that derive analytics or
+// embeddings wait on policyReady while HTTP readiness answers immediately.
+func runConversationPolicyBackground(
+	ctx context.Context,
+	st *store.Store,
+	cfg *config.Config,
+	upgradeReady <-chan struct{},
+	policyReady chan<- struct{},
+	source func() (conversationpolicy.Settings, error),
+	ticks <-chan time.Time,
+	afterRefresh func(error),
+) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-upgradeReady:
+	}
+
+	err := initializeServeConversationPolicy(ctx, st, cfg, time.Now())
+	afterRefresh(err)
+	if err == nil {
+		close(policyReady)
+		runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now, ok := <-ticks:
+			if !ok {
+				return
+			}
+			err := initializeServeConversationPolicy(ctx, st, cfg, now)
+			if err == nil {
+				err = refreshConversationPolicyFromSource(ctx, st, source, now)
+			}
+			afterRefresh(err)
+			if err == nil {
+				close(policyReady)
+				runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
+				return
+			}
+		}
+	}
 }

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"math"
 	"os"
@@ -673,4 +674,222 @@ func normalizeSQL(sql string) string {
 func TestNormalizeSQL(t *testing.T) {
 	assert.Equal(t, "CREATE TABLE t ( a TEXT DEFAULT ' -- x  ' );", normalizeSQL("-- note\r\nCREATE  TABLE t (\r\n  a TEXT DEFAULT ' -- x  ' -- trailing\r\n);\r\n"))
 	assert.NotEqual(t, normalizeSQL("SELECT ' '"), normalizeSQL("SELECT '  '"))
+}
+
+func TestInitSchemaUnlessCurrentSQLiteFastPath(t *testing.T) {
+	for _, repair := range []string{"default collection", "account identity keys", "system seeds", "skips schema DDL"} {
+		t.Run(repair, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			s := testutil.NewTestStore(t)
+			if s.IsPostgreSQL() {
+				t.Skip("SQLite-specific fast path test")
+			}
+			ctx := t.Context()
+			src, err := s.GetOrCreateSource("gmail", "sqlite-fast@example.com")
+			require.NoError(err)
+			switch repair {
+			case "default collection":
+				_, err = s.DB().ExecContext(ctx, `DELETE FROM collection_sources WHERE source_id = ?`, src.ID)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				collection, err := s.GetCollectionByNameContext(ctx, store.DefaultCollectionName)
+				require.NoError(err)
+				assert.Equal([]int64{src.ID}, collection.SourceIDs)
+			case "account identity keys":
+				require.NoError(s.AddAccountIdentityContext(ctx, src.ID, "Alice@Example.com", "manual"))
+				_, err = s.DB().ExecContext(ctx,
+					`INSERT INTO account_identities (source_id, address, source_signal) VALUES (?, 'alice@example.com', 'header')`, src.ID)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				identities, err := s.ListAccountIdentitiesContext(ctx, src.ID)
+				require.NoError(err)
+				assert.Len(identities, 1)
+			case "system seeds":
+				definition, err := s.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx,
+					`UPDATE attribute_definitions SET options = '{"max_length":120}' WHERE universal_id = ?`, definition.UniversalID)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx, `UPDATE relationship_types SET is_symmetric = FALSE WHERE slug = 'neighbor'`)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				definition, err = s.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				require.NotNil(definition.Options)
+				assert.Equal(280, definition.Options.MaxLength)
+				repaired, err := s.GetRelationshipTypeBySlugContext(ctx, "neighbor")
+				require.NoError(err)
+				assert.True(repaired.IsSymmetric)
+			case "skips schema DDL":
+				_, err = s.DB().ExecContext(ctx, `DROP INDEX idx_messages_source_sent_at`)
+				require.NoError(err)
+
+				finish, err := s.PrepareSchemaForDaemonContext(ctx)
+				require.NoError(err)
+				assert.Nil(finish, "current SQLite archive returns no deferred work")
+				var count int
+				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+				assert.Zero(count, "steady-state SQLite fast path must skip full schema DDL")
+
+				// Lowering schema_version triggers the full upgrade path again.
+				_, err = s.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
+				require.NoError(err)
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+				assert.Equal(1, count)
+			}
+		})
+	}
+}
+
+func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade test")
+	}
+	ctx := t.Context()
+	src, err := s.GetOrCreateSource("gmail", "upgrade-defer@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-1", "Subject")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-1",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Deferred upgrade test", Valid: true},
+	})
+	require.NoError(err)
+
+	// Simulate an older archive missing heavy indexes (both schema.sql and Go
+	// indexes) and unapplied full-table backfills.
+	deferredIndexes := []string{
+		"idx_attachments_storage_path",
+		"idx_message_recipients_email_from",
+		"idx_message_recipients_normalized_email",
+		"idx_messages_rfc822_message_id_canonical",
+		"idx_messages_source_content_changed",
+		"idx_messages_source_owner",
+	}
+	for _, idx := range deferredIndexes {
+		_, err = s.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
+		require.NoError(err)
+	}
+	_, err = s.DB().ExecContext(ctx, `
+		DELETE FROM applied_migrations WHERE name IN (
+			'messages_content_changed_at_backfill',
+			'messages_last_modified_backfill',
+			'messages_last_modified_null_repair',
+			'source_message_counts_v1',
+			'directory_projection_v1',
+			'meeting_projection_v1',
+			'calendar_event_projection_v1',
+			'attachment_bytes_hash_v1'
+		);
+		DROP TABLE source_message_counts;
+		DROP TABLE chat_members;
+		UPDATE messages SET content_changed_at = NULL, last_modified = NULL WHERE id = ?;
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, msgID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+
+	// Synchronous phase installs runtime tables without running heavy indexes or backfills.
+	counts, err := s.SourceMessageCountsContext(ctx)
+	require.NoError(err, "source_message_counts table must exist for runtime reads before finish runs")
+	assert.Empty(counts, "source_message_counts recount must be deferred")
+
+	var chatMembersTable int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='chat_members'`).Scan(&chatMembersTable))
+	assert.Equal(1, chatMembersTable, "chat_members table must exist before finish runs")
+
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
+		assert.Zero(count, "index %s must not be built synchronously before HTTP starts", idx)
+	}
+
+	var contentChangedAt, lastModified *string
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT content_changed_at, last_modified FROM messages WHERE id = ?`, msgID).Scan(&contentChangedAt, &lastModified))
+	assert.Nil(contentChangedAt, "content_changed_at backfill must be deferred")
+	assert.Nil(lastModified, "last_modified backfill must be deferred")
+
+	version, err := s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion-1, version)
+
+	// Running finish completes all deferred indexes, backfills, and stamps SchemaVersion.
+	require.NoError(finish(ctx))
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
+		assert.Equal(1, count, "index %s must exist after finish completes", idx)
+	}
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT content_changed_at, last_modified FROM messages WHERE id = ?`, msgID).Scan(&contentChangedAt, &lastModified))
+	assert.NotNil(contentChangedAt, "content_changed_at must be backfilled after finish")
+	assert.NotNil(lastModified, "last_modified must be backfilled after finish")
+
+	counts, err = s.SourceMessageCountsContext(ctx)
+	require.NoError(err)
+	assert.Equal(int64(1), counts[src.ID].Live)
+
+	version, err = s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestPrepareSchemaForDaemonPostgreSQLDefersWork(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	deferredIndexes := []string{
+		"idx_messages_source_sent_at",
+		"idx_attachments_thumbnail_hash",
+		"idx_attachments_storage_path",
+		"idx_messages_search_fts",
+	}
+	for _, idx := range deferredIndexes {
+		_, err := f.Store.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
+		require.NoError(err)
+	}
+	_, err := f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = $1 WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := f.Store.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish, "PostgreSQL upgrade must return deferred background work")
+
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&count))
+		assert.Zero(count, "PostgreSQL index %s must be deferred", idx)
+	}
+	version, err := f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion-1, version)
+
+	require.NoError(finish(ctx))
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&count))
+		assert.Equal(1, count, "PostgreSQL index %s must exist after finish", idx)
+	}
+	version, err = f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
 }

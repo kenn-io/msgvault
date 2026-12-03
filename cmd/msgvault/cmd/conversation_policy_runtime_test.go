@@ -21,8 +21,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/personenrichment"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -77,12 +75,10 @@ func TestServeConversationPolicyBeforeConsumers(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 	waitForServeHealth(t, cfg.Server.APIPort, done)
-	for range 3 {
-		select {
-		case <-starts:
-		case <-time.After(60 * time.Second):
-			requirements.FailNow("consumer did not start")
-		}
+	select {
+	case <-starts:
+	case <-time.After(60 * time.Second):
+		requirements.FailNow("policy-gated consumer did not start")
 	}
 	rows, err := st.ListConversationPolicies(ctx)
 	requirements.NoError(err)
@@ -173,7 +169,7 @@ func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
 
 func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
 	requirements := require.New(t)
-	st, _, ctx, _ := policyRuntimeFixture(t)
+	st, cfg, ctx, _ := policyRuntimeFixture(t)
 	starts := observePolicyConsumers(t)
 	// The configuration is valid; the archive rejects the policy write.
 	if st.IsPostgreSQL() {
@@ -189,9 +185,38 @@ func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
 			requirements.NoError(err)
 		}
 	}
+	attempted := make(chan struct{}, 1)
+	oldInit := initializeServeConversationPolicy
+	t.Cleanup(func() { initializeServeConversationPolicy = oldInit })
+	initializeServeConversationPolicy = func(ctx context.Context, st *store.Store, cfg *config.Config, now time.Time) error {
+		err := oldInit(ctx, st, cfg, now)
+		select {
+		case attempted <- struct{}{}:
+		default:
+		}
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
-	requirements.ErrorContains(runServe(cmd, nil), "configure conversation policy")
+	done := make(chan error, 1)
+	go func() { done <- runServe(cmd, nil) }()
+	// HTTP readiness must still answer while background policy initialization fails.
+	waitForServeHealth(t, cfg.Server.APIPort, done)
+	select {
+	case <-attempted:
+	case <-time.After(20 * time.Second):
+		requirements.FailNow("initial conversation policy pass did not run")
+	}
+	assert.Empty(t, starts, "policy-gated consumers must stay blocked until policy bootstrap succeeds")
+	cancel()
+	select {
+	case err := <-done:
+		requirements.NoError(err)
+	case <-time.After(20 * time.Second):
+		requirements.FailNow("daemon did not stop")
+	}
 	assert.Empty(t, starts)
 }
 
@@ -331,35 +356,33 @@ func TestConversationPolicyEndToEndScratchArchive(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
 }
 
-// Wrap the real production consumer factories; assert archive state before each
-// factory performs any reads, then continue through the actual implementation.
+// Wrap the real policy-gated background consumer factory; wait on its work
+// tracker (which gates on policyReady) and assert archive policy state once
+// admitted, then continue through the actual implementation.
 func observePolicyConsumers(t *testing.T) <-chan string {
 	t.Helper()
-	starts := make(chan string, 3)
-	check := func(ctx context.Context, st *store.Store, name string) {
-		rows, err := st.ListConversationPolicies(ctx)
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		assert.Equal(t, conversationpolicy.Cold, rows[0].EffectiveTier, name)
-		starts <- name
-	}
-	oldAnalytics, oldPeople, oldVector := prepareServeAnalyticsEngine, registerServePersonEnrichmentJob, startServeVectorInit
+	starts := make(chan string, 1)
+	oldVector := startServeVectorInit
 	t.Cleanup(func() {
-		prepareServeAnalyticsEngine = oldAnalytics
-		registerServePersonEnrichmentJob = oldPeople
 		startServeVectorInit = oldVector
 	})
-	prepareServeAnalyticsEngine = func(ctx context.Context, cfg *config.Config, st *store.Store, intent startupCacheBuildIntent) (query.Engine, string, startupCacheBuildOutcome, bool, error) {
-		check(ctx, st, "analytics")
-		return oldAnalytics(ctx, cfg, st, intent)
-	}
-	registerServePersonEnrichmentJob = func(ctx context.Context, sched *scheduler.Scheduler, st *store.Store, cfg personenrichment.Config, credentials personEnrichmentRuntimeCredentials) error {
-		check(ctx, st, "people")
-		return oldPeople(ctx, sched, st, cfg, credentials)
-	}
 	startServeVectorInit = func(ctx context.Context, st *store.Store, path string, tracker scheduler.WorkTracker, server *api.Server, sched *scheduler.Scheduler, openers ...visual.StreamOpener) *vectorInitHandle {
-		check(ctx, st, "vector")
-		return oldVector(ctx, st, path, tracker, server, sched, openers...)
+		h := oldVector(ctx, st, path, tracker, server, sched, openers...)
+		go func() {
+			if tracker == nil {
+				return
+			}
+			release, ok := tracker.BeginWorkContext(ctx)
+			if !ok {
+				return
+			}
+			defer release()
+			rows, err := st.ListConversationPolicies(ctx)
+			if err == nil && len(rows) == 1 && rows[0].EffectiveTier == conversationpolicy.Cold {
+				starts <- "vector"
+			}
+		}()
+		return h
 	}
 	return starts
 }
