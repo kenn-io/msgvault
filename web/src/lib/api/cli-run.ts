@@ -1,4 +1,4 @@
-export function requireCompletedCLIRun(stream: string, label = 'Command'): string {
+export function requireCompletedCLIRun(stream: string): string {
   let completed = false;
   let stderr = '';
   let stdout = '';
@@ -16,7 +16,7 @@ export function requireCompletedCLIRun(stream: string, label = 'Command'): strin
         data?: unknown;
       };
     } catch {
-      throw new Error(`${label} returned an invalid event stream`);
+      throw new Error('The operation returned an invalid event stream.');
     }
     if (event.type === 'stdout' && typeof event.data === 'string') stdout += event.data;
     if (event.type === 'stderr' && typeof event.data === 'string') stderr += event.data;
@@ -27,10 +27,10 @@ export function requireCompletedCLIRun(stream: string, label = 'Command'): strin
     ) {
       const errorStart = stderr.search(/^Error:/m);
       const detail = errorStart < 0 ? '' : stderr.slice(errorStart + 6).trim();
-      throw new Error(detail || (typeof event.error === 'string' && event.error ? event.error : `${label} failed`));
+      throw new Error(detail || (typeof event.error === 'string' && event.error ? event.error : 'The operation failed.'));
     }
     if (event.type === 'complete') completed = true;
   }
-  if (!completed) throw new Error(`${label} did not complete`);
+  if (!completed) throw new Error('The operation did not complete.');
   return stdout;
 }

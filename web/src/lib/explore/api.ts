@@ -279,7 +279,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
         },
       );
       if (!response.ok) throw new Error(messageFor(error, response.status));
-      requireCompletedCLIRun(data ?? '', 'Semantic index action');
+      requireCompletedCLIRun(data ?? '');
     },
   };
 }
