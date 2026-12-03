@@ -198,7 +198,7 @@ func ParseWithRecoveryAndInlineBodyCount(raw []byte, fallbackSubject string) (*M
 	count := 0
 	msg, err := parseWithRecovery(raw, fallbackSubject, func(root *enmime.Part) {
 		for _, part := range root.DepthMatchAll(func(*enmime.Part) bool { return true }) {
-			if part.FirstChild == nil && isBodyPart(part) && (part.ContentID != "" || strings.EqualFold(part.Disposition, "inline")) {
+			if part != root && part.FirstChild == nil && isBodyPart(part) && (part.ContentID != "" || strings.EqualFold(part.Disposition, "inline")) {
 				count++
 			}
 		}
