@@ -16165,6 +16165,8 @@ components:
           items:
             $ref: "#/components/schemas/SettingGroup"
           type: array
+        instance_id:
+          type: string
         pending_restart:
           type: boolean
         person_enrichment_providers:
@@ -16176,6 +16178,7 @@ components:
             $ref: "#/components/schemas/Setting"
           type: array
       required:
+        - instance_id
         - groups
         - settings
         - credential_etag
@@ -17812,7 +17815,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.37.0
+  version: 5.38.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -22086,6 +22089,19 @@ paths:
       security:
         - apiKey: []
       summary: Get a bounded containing conversation
+      tags:
+        - API
+  /api/v1/daemon/restart:
+    post:
+      operationId: restartDaemon
+      responses:
+        "202":
+          description: Accepted
+        default:
+          description: Error
+      security:
+        - apiKey: []
+      summary: Restart the daemon
       tags:
         - API
   /api/v1/days/entries/{id}:

@@ -179,8 +179,6 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(settings).toBeVisible();
     await settings.getByRole('button', { name: 'Advanced', exact: true }).click();
     await expectRenderedContrast(settings.getByText('UTC or an IANA name such as America/New_York.', { exact: true }), 4.5);
-    await expectRenderedContrast(settings.getByText('Restart pending.', { exact: true }), 4.5);
-    await expectRenderedContrast(settings.getByText('On the computer running msgvault', { exact: false }), 4.5);
     await expectRenderedBoundary(settings.locator('.kit-notice').filter({ hasText: 'Restart pending.' }), 'borderLeftColor', 3);
   });
 }

@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -40,6 +42,7 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/kataevidence"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/msmail"
@@ -218,13 +221,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return errors.New("configuration is unavailable")
 	}
 	state.liveMailClients = true
-	cfg := state.cfg
-	logger := state.logger
 	// Resolve the interface before reserving a listener. Credential creation
 	// waits until this process owns the daemon lock.
-	if _, err := cfg.ResolveServerBindAddress(); err != nil {
+	configured := state.cfg
+	cfg, _, err := restartServeConfig(cmd, state)
+	if err != nil {
 		return err
 	}
+	logger := state.logger
 	if runtime := findAnyDaemonRuntimeContext(cmd.Context(), cfg.Data.DataDir); runtime != nil {
 		return daemonOwnerLockHeldError{url: urlFromDaemonRuntime(runtime)}
 	}
@@ -246,8 +250,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, cfg.Server.APIPort)
+	port, err := restartListenPort(cfg.Server.APIPort)
 	if err != nil {
+		return err
+	}
+	apiListener, err := listenServeAPI(cmd.Context(), bindAddr, port)
+	if err != nil {
+		_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 		return err
 	}
 	logger.Info("Server listener bound", "address", apiListener.Addr().String(), "bind_source", cfg.BindAddressSource())
@@ -270,6 +279,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("claim daemon ownership: %w", err)
 	}
+	_ = os.Remove(restartPortPath(cfg.Data.DataDir))
 	if !cfg.Server.HasCredentialSource() && !cfg.Server.AllowInsecure && cfg.Server.AuthenticationKey() != "" {
 		logger.Info("Server API credential is persisted", "path", cfg.ServerKeyFilePath())
 	}
@@ -1149,10 +1159,71 @@ func runServe(cmd *cobra.Command, args []string) error {
 		ArchiveSQLQueryRunner: func(requestCtx context.Context, sql string, fresh bool) (*query.QueryResult, *api.CacheBuildAccepted, error) {
 			return runDaemonSQLQueryWithJobs(requestCtx, cfg, s, nil, sql, daemonSQLQueryOptions{fresh: fresh, archiveOnly: true}, cacheJobs)
 		},
-		CacheBuildStatusReader:        cacheJobs.status,
-		BackupQuiesce:                 daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
-		ShutdownToken:                 ownership.shutdownToken,
-		ShutdownFunc:                  cancel,
+		CacheBuildStatusReader: cacheJobs.status,
+		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
+		ShutdownToken:          ownership.shutdownToken,
+		ShutdownFunc:           cancel,
+		RestartFunc: func(ctx context.Context) error {
+			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, serveRuntimeOverrides(cmd))
+			if err != nil {
+				return err
+			}
+			if err := prepareServeConfig(fresh); err != nil {
+				return err
+			}
+			if err := fresh.ValidateRemoteClientKeys(); err != nil {
+				return err
+			}
+			if err := logging.ValidateLevel(cmp.Or(state.options.logLevel, fresh.Log.Level)); err != nil {
+				return err
+			}
+			if fresh.Activity.Schedule != "" {
+				if err := scheduler.ValidateCronExpr(fresh.Activity.Schedule); err != nil {
+					return err
+				}
+			}
+			if fresh.People.Sweep.Enabled {
+				if err := scheduler.ValidateCronExpr(fresh.People.Sweep.Schedule); err != nil {
+					return err
+				}
+			}
+			connections := make(map[string]config.CardDAVConfig, len(fresh.CardDAVConnections)+1)
+			connections[config.DefaultCardDAVConnection] = fresh.CardDAV
+			maps.Copy(connections, fresh.CardDAVConnections)
+			for name, connection := range connections {
+				if connection.Enabled && connection.Schedule != "" {
+					if err := scheduler.ValidateCronExpr(connection.Schedule); err != nil {
+						return fmt.Errorf("CardDAV connection %q: %w", name, err)
+					}
+				}
+			}
+			if fresh.People.Enrichment.Enabled {
+				if err := scheduler.ValidateCronExpr(fresh.People.Enrichment.Schedule); err != nil {
+					return err
+				}
+				if _, err := personEnrichmentScheduleSuppressionHasher(personEnrichmentEnvironmentLookup(fresh), fresh.People.Enrichment.SuppressionKeyEnv); err != nil {
+					return err
+				}
+				catalog, err := s.BuildPersonFactCatalogContext(ctx, true)
+				if err != nil {
+					return fmt.Errorf("build person enrichment target catalog: %w", err)
+				}
+				for _, provider := range fresh.People.Enrichment.Providers {
+					if provider.Enabled {
+						if _, err := provider.Profile(catalog); err != nil {
+							return fmt.Errorf("build person enrichment profile %q: %w", provider.Name, err)
+						}
+					}
+				}
+			}
+			if err := validateRestartListener(fresh, configured, bindAddr, boundPort); err != nil {
+				return err
+			}
+			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
+				return err
+			}
+			return recordRestart(ctx, state, boundPort)
+		},
 		Scheduler:                     schedAdapter,
 		CardDAV:                       cardDAVController,
 		Logger:                        logger,
@@ -1350,7 +1421,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			mcpInitErr = errors.New("native MCP initialization did not stop during shutdown")
 		}
 	}
-	shutdownErr := errors.Join(mcpInitErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate))
+	shutdownErr := errors.Join(mcpInitErr, metaWebhooks.Shutdown(shutdownCtx), shutdownServeRuntime(shutdownCtx, cmd.OutOrStdout(), apiServer, serveSchedulers{sched, mediaSched}, operationGate, state.restart.Load() != nil))
 	if !cacheJobs.waitContext(shutdownCtx) {
 		logger.Warn("analytics cache build did not stop within the shutdown drain timeout")
 		shutdownErr = errors.Join(shutdownErr, errors.New("analytics cache build did not stop during shutdown"))
@@ -1400,6 +1471,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	if serverStartupErr != nil {
 		return fmt.Errorf("API server: %w", serverStartupErr)
+	}
+	if state.restart.Load() != nil {
+		if err := os.WriteFile(restartPortPath(cfg.Data.DataDir), []byte(net.JoinHostPort(bindAddr, strconv.Itoa(boundPort))), 0o600); err != nil {
+			return fmt.Errorf("save restart listener: %w", err)
+		}
 	}
 
 	return nil
@@ -1518,6 +1594,26 @@ func applyServerRuntimeConfig(options *api.ServerOptions, cfg *config.Config) {
 	options.VectorCfg = cfg.Vector
 }
 
+func restartListenerChangedError(setting string) error {
+	return fmt.Errorf("%s changed; msgvault is still running. Restore the old value, or restart msgvault on its computer and open the new address", setting)
+}
+
+func restartListenPort(configPort int) (int, error) {
+	restartPort := os.Getenv(restartPortEnv)
+	_ = os.Unsetenv(restartPortEnv)
+	if configPort != 0 {
+		return configPort, nil
+	}
+	if restartPort == "" {
+		return 0, nil
+	}
+	port, err := strconv.Atoi(restartPort)
+	if err != nil {
+		return 0, fmt.Errorf("invalid restart port: %w", err)
+	}
+	return port, nil
+}
+
 func listenServeAPI(ctx context.Context, bindAddr string, port int) (net.Listener, error) {
 	resolved, err := resolveServeBind(bindAddr)
 	if err != nil {
@@ -1572,6 +1668,7 @@ func shutdownServeRuntime(
 	apiServer serveRuntimeAPIServer,
 	sched serveRuntimeScheduler,
 	gate serveRuntimeOperationGate,
+	restarting bool,
 ) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1583,8 +1680,12 @@ func shutdownServeRuntime(
 		gate.StartDrain()
 	}
 	_, _ = fmt.Fprintln(out, "Shutting down API server...")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
-	defer shutdownCancel()
+	shutdownCtx := ctx
+	if !restarting {
+		var shutdownCancel context.CancelFunc
+		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
+		defer shutdownCancel()
+	}
 	var shutdownErr error
 	if apiServer != nil {
 		shutdownErr = apiServer.Shutdown(shutdownCtx)
@@ -4275,6 +4376,20 @@ type personEnrichmentRuntimeCredentials struct {
 	Provider    personenrichment.ProviderCredentialLookup
 }
 
+func personEnrichmentScheduleSuppressionHasher(lookup personenrichment.CredentialLookup, keyEnv string) (*personenrichment.SuppressionHasher, error) {
+	suppressionKey, ok := lookup(keyEnv)
+	if !ok || suppressionKey == "" {
+		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", keyEnv)
+	}
+	keyBytes := []byte(suppressionKey)
+	defer clear(keyBytes)
+	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
+	if err != nil {
+		return nil, fmt.Errorf("load person enrichment suppression key: %w", err)
+	}
+	return hasher, nil
+}
+
 func registerPersonEnrichmentJob(
 	ctx context.Context,
 	sched *scheduler.Scheduler,
@@ -4300,14 +4415,9 @@ func registerPersonEnrichmentJob(
 	if credentials.Suppression == nil || credentials.Provider == nil {
 		return errors.New("person enrichment schedule requires suppression and provider credential lookups")
 	}
-	suppressionKey, ok := credentials.Suppression(enrichmentConfig.SuppressionKeyEnv)
-	if !ok || suppressionKey == "" {
-		return fmt.Errorf("person enrichment suppression key environment %q is not set",
-			enrichmentConfig.SuppressionKeyEnv)
-	}
-	hasher, err := personenrichment.NewSuppressionHasher([]byte(suppressionKey))
+	hasher, err := personEnrichmentScheduleSuppressionHasher(credentials.Suppression, enrichmentConfig.SuppressionKeyEnv)
 	if err != nil {
-		return fmt.Errorf("load person enrichment suppression key: %w", err)
+		return err
 	}
 	catalog, err := st.BuildPersonFactCatalogContext(ctx, true)
 	if err != nil {

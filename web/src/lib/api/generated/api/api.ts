@@ -1505,6 +1505,17 @@ export const getConversation = (
   );
 };
 /**
+ * @summary Restart the daemon
+ */
+export const restartDaemon = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/daemon/restart`, method: "POST" },
+    options,
+  );
+};
+/**
  * @summary Delete an authored daily entry
  */
 export const deleteDayEntry = (

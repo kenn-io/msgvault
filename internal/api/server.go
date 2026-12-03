@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/agentgrant"
@@ -277,6 +278,7 @@ type Server struct {
 	backupQuiesce          BackupQuiesceFunc
 	shutdownToken          string
 	shutdownFunc           func()
+	restartFunc            func(context.Context) error
 	scheduler              SyncScheduler
 	cardDAV                *CardDAVController
 	logger                 *slog.Logger
@@ -363,6 +365,7 @@ type Server struct {
 	// settingsPendingRestart remains set after the first successful browser
 	// config edit for the lifetime of this daemon process.
 	settingsPendingRestart  atomic.Bool
+	instanceID              string
 	peopleCodexLoginOnce    sync.Once
 	peopleCodexLoginInitErr error
 	peopleCodexLogins       *peopleCodexLogins
@@ -563,6 +566,7 @@ type ServerOptions struct {
 	BackupQuiesce BackupQuiesceFunc
 	ShutdownToken string
 	ShutdownFunc  func()
+	RestartFunc   func(context.Context) error
 	HybridEngine  *hybrid.Engine
 	VectorCfg     vector.Config
 	Backend       vector.Backend
@@ -675,6 +679,8 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		backupQuiesce:             opts.BackupQuiesce,
 		shutdownToken:             opts.ShutdownToken,
 		shutdownFunc:              opts.ShutdownFunc,
+		restartFunc:               opts.RestartFunc,
+		instanceID:                uuid.NewString(),
 		hybridEngine:              opts.HybridEngine,
 		vectorCfg:                 opts.VectorCfg,
 		backend:                   opts.Backend,
@@ -1579,6 +1585,19 @@ func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 		pathKey, r.URL.Path,
 		"remote_addr", r.RemoteAddr,
 	)
+}
+
+func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
+	if s.restartFunc == nil || s.shutdownFunc == nil {
+		writeError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
+		return
+	}
+	if err := s.restartFunc(r.Context()); err != nil {
+		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	go s.shutdownFunc()
 }
 
 func (s *Server) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {

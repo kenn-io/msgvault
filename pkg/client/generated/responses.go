@@ -5256,6 +5256,12 @@ type GetConversationResp struct {
 	JSONDefault  *GetConversationErrorResponse
 }
 
+type RestartDaemonResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+}
+
 type DeleteDayEntryResp struct {
 	HTTPResponse *http.Response
 	Body         []byte

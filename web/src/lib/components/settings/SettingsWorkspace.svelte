@@ -7,6 +7,7 @@
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
+    restartDaemon as generatedRestartDaemon,
   } from '../../api/generated/api/api';
   import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
@@ -109,6 +110,59 @@
   const inference = new PeopleInferenceController(untrack(() => client), () => loadSettings(true));
   onDestroy(() => inference.destroy());
   let pendingRestart = $state(false);
+  let restarting = $state(false);
+  let restartError = $state('');
+  const restartController = new AbortController();
+  onDestroy(() => restartController.abort());
+
+  async function checkRestart(instanceID: string) {
+    try {
+      const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(10_000)]);
+      const settings = await generatedGetSettings({ ...client, signal });
+      if (!settings.data || settings.data.instance_id === instanceID) return 'waiting';
+      await loadSettings(true, signal);
+      onStatusChange();
+      return 'ready';
+    } catch {
+      return 'waiting';
+    }
+  }
+
+  async function restartDaemon() {
+    if (restarting || unsaved) return;
+    restarting = true;
+    restartError = '';
+    const signal = restartController.signal;
+    let instanceID: string;
+    try {
+      const current = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+      if (!current.data) throw new Error(apiErrorMessage(current.error, "Can't load settings."));
+      instanceID = current.data.instance_id;
+    } catch (cause) {
+      restartError = cause instanceof Error ? cause.message : "Can't load settings.";
+      restarting = false;
+      return;
+    }
+    try {
+      const result = await generatedRestartDaemon({ ...client, signal });
+      if (!result.response.ok) {
+        restartError = apiErrorMessage(result.error, "Couldn't restart msgvault.");
+        restarting = false;
+        return;
+      }
+    } catch { /* The old daemon may still be validating the request. */ }
+    while (!signal.aborted) {
+      await new Promise<void>((resolve) => {
+        const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+        const timer = setTimeout(done, 1000);
+        signal.addEventListener('abort', done, { once: true });
+      });
+      if (signal.aborted) break;
+      const status = await checkRestart(instanceID);
+      if (status === 'ready') break;
+    }
+    restarting = false;
+  }
   let loading = $state(true);
   let loaded = $state(false);
   let saving = $state(false);
@@ -316,10 +370,10 @@
     }
   });
 
-  async function loadSettings(retainDrafts: boolean) {
+  async function loadSettings(retainDrafts: boolean, signal?: AbortSignal): Promise<void> {
     if (!retainDrafts) loading = true;
     try {
-      const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings(client), inference.load()]);
+      const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
       settings = document.settings;
@@ -332,6 +386,7 @@
       else discardChanges();
       error = '';
     } catch (cause) {
+      if (signal) throw cause;
       error = cause instanceof Error ? cause.message : "Can't load settings.";
     } finally {
       loading = false;
@@ -637,7 +692,7 @@
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
           {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
-            <div class="restart-notice"><InlineNotice tone="warning" message="Restart pending."><span>On the computer running msgvault, restart its service, or stop and rerun your foreground <code>msgvault serve</code> with the same flags. Otherwise, run <code>msgvault daemon restart</code> with the same custom <code>--home</code> and <code>--config</code> options.</span></InlineNotice></div>
+            <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}
         </div>
 
@@ -648,7 +703,7 @@
           {/if}
         </div>
 
-        <fieldset class="settings-fields" disabled={saving}>
+        <fieldset class="settings-fields" disabled={saving || restarting}>
         {#if activeId === 'overview'}
           {#if operationStatus.statusError}
             <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>

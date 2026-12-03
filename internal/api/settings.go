@@ -166,6 +166,7 @@ type SettingGroup struct {
 }
 
 type SettingsResponse struct {
+	InstanceID                string                            `json:"instance_id"`
 	Groups                    []SettingGroup                    `json:"groups"`
 	Settings                  []Setting                         `json:"settings"`
 	PersonEnrichmentProviders []PersonEnrichmentProviderSetting `json:"person_enrichment_providers,omitempty"`
@@ -790,7 +791,7 @@ func (s *Server) buildSettingsResponse(
 	return SettingsResponse{
 		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,
 		PersonEnrichmentProviders: providers, CredentialETag: credentials.ETag,
-		PendingRestart: pendingRestart,
+		PendingRestart: pendingRestart, InstanceID: s.instanceID,
 	}, nil
 }
 

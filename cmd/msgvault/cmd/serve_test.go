@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -831,6 +832,7 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 		recordingServeAPIServer{events: &events},
 		recordingServeScheduler{events: &events, ctx: doneCtx},
 		recordingServeGate{events: &events},
+		false,
 	)
 
 	require.NoError(t, err, "shutdownServeRuntime")
@@ -840,6 +842,96 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 		"scheduler-stop",
 		"gate-wait",
 	}, events, "shutdown order")
+}
+
+type inProcessListener struct {
+	connections chan net.Conn
+	closed      chan struct{}
+	once        sync.Once
+}
+
+func (l *inProcessListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.connections:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *inProcessListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *inProcessListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
+
+func TestShutdownSlowHTTPRequest(t *testing.T) {
+	for _, restarting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restarting), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := make(chan struct{})
+				release := make(chan struct{})
+				listener := &inProcessListener{connections: make(chan net.Conn), closed: make(chan struct{})}
+				server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					close(started)
+					<-release
+					w.WriteHeader(http.StatusNoContent)
+				})}
+				serveDone := make(chan error, 1)
+				go func() { serveDone <- server.Serve(listener) }()
+				transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					client, server := net.Pipe()
+					select {
+					case listener.connections <- server:
+						return client, nil
+					case <-ctx.Done():
+						_ = client.Close()
+						_ = server.Close()
+						return nil, ctx.Err()
+					}
+				}}
+				defer transport.CloseIdleConnections()
+				requestDone := make(chan error, 1)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.test/", nil)
+				require.NoError(t, err)
+				go func() {
+					resp, err := (&http.Client{Transport: transport}).Do(req)
+					if err == nil {
+						err = resp.Body.Close()
+					}
+					requestDone <- err
+				}()
+				<-started
+				shutdownDone := make(chan error, 1)
+				go func() { shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, nil, nil, restarting) }()
+				time.Sleep(serveAPIShutdownTimeout + time.Second)
+				synctest.Wait()
+				returned := false
+				if restarting {
+					select {
+					case err := <-shutdownDone:
+						returned = true
+						assert.Fail(t, "restart returned while request was active", "%v", err)
+					default:
+					}
+				} else {
+					select {
+					case err := <-shutdownDone:
+						require.ErrorIs(t, err, context.DeadlineExceeded)
+					default:
+						assert.Fail(t, "stop did not time out")
+					}
+				}
+				close(release)
+				require.NoError(t, <-requestDone)
+				if restarting && !returned {
+					require.NoError(t, <-shutdownDone)
+				}
+				require.ErrorIs(t, <-serveDone, http.ErrServerClosed)
+			})
+		})
+	}
 }
 
 func freeTCPPort(t *testing.T) int {

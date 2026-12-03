@@ -351,6 +351,9 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	}, s.handleDaemonShutdown)
 
 	registerAPIV1RawHumaJSONRoute[StatsResponse](apiV1, "getStats", http.MethodGet, "/stats", "Get archive statistics", s.handleStats)
+	restartOp := rawAPIV1Operation("restartDaemon", http.MethodPost, "/daemon/restart", "Restart the daemon")
+	restartOp.Responses = rawHumaResponses(http.StatusAccepted)
+	registerRawHumaRoute(apiV1, restartOp, s.handleDaemonRestart)
 	s.registerImportJobRoutes(apiV1)
 	s.registerMailSignInRoutes(apiV1)
 	s.registerLocalEmbeddingsRoutes(apiV1)

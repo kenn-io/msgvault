@@ -16244,6 +16244,7 @@ func (s SettingsPatchRequest) Validate() error {
 type SettingsResponse struct {
 	CredentialEtag            string                            `json:"credential_etag" validate:"required"`
 	Groups                    []SettingGroup                    `json:"groups" validate:"required"`
+	InstanceID                string                            `json:"instance_id" validate:"required"`
 	PendingRestart            bool                              `json:"pending_restart"`
 	PersonEnrichmentProviders []PersonEnrichmentProviderSetting `json:"person_enrichment_providers,omitempty"`
 	Settings                  []Setting                         `json:"settings" validate:"required"`
@@ -16263,6 +16264,9 @@ func (s SettingsResponse) Validate() error {
 				errors = errors.Append(fmt.Sprintf("Groups[%d]", i), err)
 			}
 		}
+	}
+	if err := typesValidator.Var(s.InstanceID, "required"); err != nil {
+		errors = errors.Append("InstanceID", err)
 	}
 	for i, item := range s.PersonEnrichmentProviders {
 		if v, ok := any(item).(runtime.Validator); ok {
