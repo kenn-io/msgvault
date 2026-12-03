@@ -165,10 +165,10 @@ describe('SourcesWorkspace', () => {
 
   it('shows status and only exposes Sync now from server capability truth', async () => {
     const fetchFn = api([
-      source({ source_type: 'teams', scheduled: false, sync_unavailable_reason: '' }),
-      source({ id: 2, source_type: 'imap', identifier: 'readonly@example.com', display_name: null,
+      source({ source_type: 'imap' }),
+      source({ id: 2, source_type: 'teams', identifier: 'readonly@example.com', display_name: null,
         scheduled: false })
-    ], url => url.pathname.endsWith('/sync-settings') ? Response.json({ enabled: false, schedule: '', skip_folders: [], pending_restart: false }, { headers: { ETag: '"one"' } }) : undefined);
+    ]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
@@ -178,10 +178,10 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('Not scheduled')).toBeDefined();
+    expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
-    expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
+    expect(screen.getByText('Not scheduled')).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
   });
 

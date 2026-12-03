@@ -50,17 +50,21 @@ it('saves IMAP folder names with commas and restarts', async () => {
 });
 
 it('keeps a Gmail draft after a 412 response', async () => {
-  const message = 'Settings changed elsewhere.';
+  let sent: unknown;
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
-    if (request.method === 'PUT') return Response.json({ message }, { status: 412 });
+    if (request.method === 'PUT') {
+      sent = await request.json();
+      return Response.json({ message: 'The config file changed; reload settings and retry' }, { status: 412 });
+    }
     return Response.json({ enabled: false, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
   });
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
-  const toggle = await screen.findByRole('switch', { name: 'Skip Spam and Trash' });
+  const toggle = await screen.findByRole('switch', { name: 'Sync on a schedule' });
   await fireEvent.click(toggle);
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(screen.getByText(message)).toBeDefined());
+  await waitFor(() => expect(screen.getByText('Settings changed elsewhere.')).toBeDefined());
+  expect(sent).toEqual({ enabled: true, schedule: '0 2 * * *' });
   expect((toggle as HTMLInputElement).checked).toBe(true);
   expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined();
 });
@@ -85,23 +89,4 @@ it('shows Retry when settings cannot load', async () => {
   expect(await screen.findByText('Unable to load settings.')).toBeDefined();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
   expect(screen.queryByRole('switch', { name: 'Sync on a schedule' })).toBeNull();
-});
-
-it('saves a schedule without unchanged import rules', async () => {
-  let sent: unknown;
-  const fetcher = vi.fn<typeof fetch>(async (input) => {
-    const request = input as Request;
-    if (request.method === 'PUT') {
-      expect(new URL(request.url).pathname).toBe('/api/v1/sources/1/sync-settings');
-      sent = await request.json();
-      return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: true }, { headers: { ETag: '"two"' } });
-    }
-    expect(request.method).toBe('GET');
-    expect(new URL(request.url).pathname).toBe('/api/v1/sources/1/sync-settings');
-    return Response.json({ enabled: false, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
-  });
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
-  await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(sent).toEqual({ enabled: true, schedule: '0 2 * * *' }));
 });

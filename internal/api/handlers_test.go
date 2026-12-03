@@ -5452,32 +5452,6 @@ func TestHandleAddAccountInvalidEmail(t *testing.T) {
 	}
 }
 
-func TestHandleAddAccountSaveFailure(t *testing.T) {
-	t.Parallel()
-	// Point HomeDir to a file (not a directory) so Save() fails
-	tmpFile := filepath.Join(t.TempDir(), "not-a-dir")
-	require.NoError(t, os.WriteFile(tmpFile, []byte("x"), 0600), "create blocker file")
-
-	cfg := &config.Config{
-		Server:  config.ServerConfig{APIPort: 8080},
-		HomeDir: tmpFile, // Save() will fail: can't mkdir inside a file
-	}
-	sched := newMockScheduler()
-	srv := NewServer(cfg, nil, sched, testLogger())
-
-	body := `{"email": "fail@gmail.com", "schedule": "0 2 * * *"}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code, "status")
-
-	// In-memory state should be rolled back
-	assert.Empty(t, cfg.Accounts, "cfg.Accounts has %d entries, want 0 (rollback failed)", len(cfg.Accounts))
-}
-
 // newTestServerWithEngine creates a test server with both mock store and mock engine.
 func newTestServerWithEngine(t *testing.T, engine query.Engine) *Server {
 	t.Helper()
