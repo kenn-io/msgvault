@@ -63,9 +63,6 @@ func replaceArrayTableEntriesWhere(content []byte, path []string, assignments []
 			blocks = append(blocks, [2]int{index, blockEnd})
 		}
 	}
-	if start < 0 && all {
-		return content, nil
-	}
 	if start < 0 {
 		var current struct {
 			Accounts []AccountSchedule `toml:"accounts"`
@@ -80,6 +77,9 @@ func replaceArrayTableEntriesWhere(content []byte, path []string, assignments []
 		}
 		if total != count {
 			return nil, fmt.Errorf("%w: accounts must use array tables", ErrAmbiguousConfigTarget)
+		}
+		if all {
+			return content, nil
 		}
 		if len(lines) > 0 {
 			if lines[len(lines)-1].eol == "" {

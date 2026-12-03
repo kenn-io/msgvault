@@ -79,6 +79,31 @@ func TestEditMailAccountSync(t *testing.T) {
 		_, err = EditMailAccountSync(path, before.ETag, "x@example.test", MailAccountSync{Schedule: "0 2 * * *", Enabled: true})
 		require.ErrorContains(t, err, "accounts must use array tables")
 	})
+	t.Run("disabling schedules checks account format", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, input string
+			wantError   bool
+		}{
+			{"inline accounts", "accounts = [{ email = \"x@example.test\", schedule = \"0 2 * * *\", enabled = true }]\n", true},
+			{"unmatched array table", "[[accounts]]\nemail = \"other@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.input), 0600))
+				before, err := ReadConfigFile(path)
+				require.NoError(t, err)
+				_, err = EditMailAccountSync(path, before.ETag, "x@example.test", MailAccountSync{ScheduleLabels: []string{"x@example.test"}})
+				if tc.wantError {
+					require.ErrorContains(t, err, "accounts must use array tables")
+				} else {
+					require.NoError(t, err)
+				}
+				after, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, tc.input, string(after))
+			})
+		}
+	})
 	t.Run("folders without schedule", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		require.NoError(t, os.WriteFile(path, []byte("[sync]\n"), 0600))

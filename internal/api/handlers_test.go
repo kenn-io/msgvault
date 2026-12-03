@@ -4314,6 +4314,7 @@ func TestMailScheduleLabelStatusAndTrigger(t *testing.T) {
 
 type countingScheduleStore struct {
 	*store.Store
+
 	lookups int
 }
 
