@@ -138,6 +138,44 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
+func TestImportDYI_MultifileNumericSort(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importFixture(t, st, "testdata/json_multifile")
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT sent_at FROM messages ORDER BY sent_at`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var last time.Time
+	count := 0
+	for rows.Next() {
+		var sent time.Time
+		require.NoError(t, rows.Scan(&sent))
+		assert.True(t, sent.After(last))
+		last = sent
+		count++
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, 4, count)
+}
+
+func TestImportDYI_NonTextMessageBodies(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importFixture(t, st, "testdata/json_nontext")
+	want := []string{
+		"[system] Sam left the chat",
+		"[shared link] https://example.com/article\nExample share text",
+		"[call: missed, 0s]",
+		"[call: 3m 12s]",
+		"[photo]",
+		"[sticker]",
+	}
+	for i, expected := range want {
+		id := messageIDAt(t, st, "inbox/sam_NONTXT", i)
+		body, err := st.GetMessageBodyText(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, expected, body)
+	}
+}
+
 func TestImportDYI_Idempotent(t *testing.T) {
 	for _, positional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
