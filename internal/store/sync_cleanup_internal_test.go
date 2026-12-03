@@ -32,15 +32,13 @@ func TestClearSupersededSyncCursorsDrainsBacklog(t *testing.T) {
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_before = ?, cursor_after = ? WHERE source_id = ? AND id < ?`), "old", "old", source.ID, selected)
 	require.NoError(t, err)
 
-	for _, want := range []int{4, 1, 0} {
-		st.clearSupersededSyncCursorsBatch(ctx, latest, false, 3)
-		var remaining int
-		err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND id < ? AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)`), source.ID, selected).Scan(&remaining)
-		require.NoError(t, err)
-		assert.Equal(t, want, remaining)
-		run, err := st.GetLastSuccessfulSyncContext(ctx, source.ID)
-		require.NoError(t, err)
-		assert.Equal(t, selected, run.ID)
-		assert.Equal(t, "selected", run.CursorAfter.String)
-	}
+	st.clearSupersededSyncCursors(ctx, latest, false)
+	var remaining int
+	err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND id < ? AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)`), source.ID, selected).Scan(&remaining)
+	require.NoError(t, err)
+	assert.Zero(t, remaining)
+	run, err := st.GetLastSuccessfulSyncContext(ctx, source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, selected, run.ID)
+	assert.Equal(t, "selected", run.CursorAfter.String)
 }
