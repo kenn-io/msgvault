@@ -539,6 +539,7 @@
       syncing={syncing(selectedSource)}
       starting={Boolean(triggering)}
       onSync={() => void syncNow(selectedSource)}
+      onRestart={refresh}
       onclose={() => (selected = undefined)}
       onOpenSettings={() => onOpenSettings('sources')}
     >

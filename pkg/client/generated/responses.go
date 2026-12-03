@@ -4231,6 +4231,38 @@ type ListSourceIdentitiesResponse = SourceIdentitiesResponse
 
 type ListSourceIdentitiesErrorResponse = ErrorResponse
 
+type GetSourceSyncSettingsResponse = MailSyncSettings
+
+type GetSourceSyncSettingsErrorResponse = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON409 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON412 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON422 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON428 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSONDefault = ErrorResponse
+
+type PutSourceSyncSettingsResponse = MailSyncSettings
+
+type PutSourceSyncSettingsErrorResponse = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON409 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON412 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON422 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON428 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSONDefault = ErrorResponse
+
 type GetStatsResponse = StatsResponse
 
 type GetStatsErrorResponse = ErrorResponse
@@ -8163,6 +8195,44 @@ type ListSourceIdentitiesResp struct {
 	StatusCode   int
 	JSON200      *ListSourceIdentitiesResponse
 	JSONDefault  *ListSourceIdentitiesErrorResponse
+}
+
+type GetSourceSyncSettingsResp200Headers struct {
+	ETag string `header:"ETag"`
+}
+
+type GetSourceSyncSettingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetSourceSyncSettingsResponse
+	Headers200   *GetSourceSyncSettingsResp200Headers
+	JSON400      *GetSourceSyncSettingsErrorResponse
+	JSON404      *GetSourceSyncSettingsErrorResponseJSON
+	JSON409      *GetSourceSyncSettingsErrorResponseJSON409
+	JSON412      *GetSourceSyncSettingsErrorResponseJSON412
+	JSON422      *GetSourceSyncSettingsErrorResponseJSON422
+	JSON428      *GetSourceSyncSettingsErrorResponseJSON428
+	JSONDefault  *GetSourceSyncSettingsErrorResponseJSONDefault
+}
+
+type PutSourceSyncSettingsResp200Headers struct {
+	ETag string `header:"ETag"`
+}
+
+type PutSourceSyncSettingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *PutSourceSyncSettingsResponse
+	Headers200   *PutSourceSyncSettingsResp200Headers
+	JSON400      *PutSourceSyncSettingsErrorResponse
+	JSON404      *PutSourceSyncSettingsErrorResponseJSON
+	JSON409      *PutSourceSyncSettingsErrorResponseJSON409
+	JSON412      *PutSourceSyncSettingsErrorResponseJSON412
+	JSON422      *PutSourceSyncSettingsErrorResponseJSON422
+	JSON428      *PutSourceSyncSettingsErrorResponseJSON428
+	JSONDefault  *PutSourceSyncSettingsErrorResponseJSONDefault
 }
 
 type GetStatsResp struct {

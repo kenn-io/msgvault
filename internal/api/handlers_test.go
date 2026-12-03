@@ -4265,6 +4265,91 @@ func TestHandleSourceStatusBeeperSharesSingleJob(t *testing.T) {
 	}
 }
 
+func TestMailScheduleLabelStatusAndTrigger(t *testing.T) {
+	for _, alias := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alias=%t", alias), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			mail, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "person@example.test")
+			require.NoError(t, err)
+			label := "Work"
+			if alias {
+				_, err = st.UpdateSourceSettingsContext(t.Context(), mail.ID, store.SourceSettingsUpdate{Alias: &label})
+			} else {
+				err = st.UpdateSourceDisplayNameContext(t.Context(), mail.ID, label)
+				teams, createErr := st.GetOrCreateSourceContext(t.Context(), "teams", "team@example.test")
+				require.NoError(t, createErr)
+				require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), teams.ID, label))
+			}
+			require.NoError(t, err)
+			sched := newMockScheduler()
+			sched.scheduled[label] = true
+			sched.statuses = []AccountStatus{{Email: label, Schedule: "0 2 * * *"}}
+			var triggered string
+			sched.triggerFn = func(email string, _ bool) error { triggered = email; return nil }
+			srv := NewServer(config.NewDefaultConfig(), st, sched, testLogger())
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=gmail", nil))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var response SourceStatusResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Len(t, response.Sources, 1)
+			assert.True(t, response.Sources[0].CanSync)
+			assert.Equal(t, "0 2 * * *", response.Sources[0].Schedule)
+			w = servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/person@example.test?source_type=gmail")
+			require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+			assert.Equal(t, label, triggered)
+			triggered = ""
+			w = servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/person@example.test")
+			require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+			assert.Equal(t, label, triggered)
+			if !alias {
+				triggered = ""
+				w = servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/team@example.test?source_type=teams")
+				require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+				assert.Equal(t, label, triggered)
+			}
+		})
+	}
+}
+
+type countingScheduleStore struct {
+	*store.Store
+
+	lookups int
+}
+
+func (s *countingScheduleStore) GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, label string) ([]*store.Source, error) {
+	s.lookups++
+	return s.Store.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
+}
+
+func TestMailScheduleLabelSelectsOnlyFirstSourceOfType(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	first, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "first@example.test")
+	require.NoError(t, err)
+	second, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "second@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), first.ID, "Work"))
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), second.ID, "Work"))
+	sched := newMockScheduler()
+	sched.scheduled["Work"] = true
+	sched.statuses = []AccountStatus{{Email: "Work", Schedule: "0 2 * * *"}}
+	countingStore := &countingScheduleStore{Store: st}
+	srv := NewServer(config.NewDefaultConfig(), countingStore, sched, testLogger())
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=gmail", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, countingStore.lookups)
+	var response SourceStatusResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.Len(t, response.Sources, 2)
+	for _, source := range response.Sources {
+		assert.Equal(t, source.ID == first.ID, source.CanSync)
+	}
+	w = servePOSTTestRequest(t.Context(), srv, "/api/v1/sync/second@example.test?source_type=gmail")
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+}
+
 // TestHandleTriggerSyncGenericSource is a regression test for a MEDIUM finding:
 // sourceStatus reports CanSync=true for generic (non-account) sources, but the
 // trigger endpoint only recognized account jobs, so "Sync Now" for a granola /
@@ -5346,15 +5431,17 @@ func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
 func TestHandleAddAccountDuplicate(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
-		Server: config.ServerConfig{APIPort: 8080},
+		HomeDir: t.TempDir(),
+		Server:  config.ServerConfig{APIPort: 8080},
 		Accounts: []config.AccountSchedule{
-			{Email: "existing@gmail.com", Schedule: "0 2 * * *", Enabled: true},
+			{Email: "existing@example.test", Schedule: "0 2 * * *", Enabled: true},
 		},
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
-	body := `{"email": "existing@gmail.com"}`
+	body := `{"email": "existing@example.test"}`
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -5376,6 +5463,7 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 		HomeDir:  tmpDir,
 		Accounts: []config.AccountSchedule{{Email: "filtered@example.com", GmailSkipSpamTrash: true}},
 	}
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "config.toml"), []byte("[[accounts]]\nemail = \"filtered@example.com\"\ngmail_skip_spam_trash = true\n"), 0600))
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
@@ -5447,32 +5535,6 @@ func TestHandleAddAccountInvalidEmail(t *testing.T) {
 			assert.Equal(t, tt.code, w.Code, "status")
 		})
 	}
-}
-
-func TestHandleAddAccountSaveFailure(t *testing.T) {
-	t.Parallel()
-	// Point HomeDir to a file (not a directory) so Save() fails
-	tmpFile := filepath.Join(t.TempDir(), "not-a-dir")
-	require.NoError(t, os.WriteFile(tmpFile, []byte("x"), 0600), "create blocker file")
-
-	cfg := &config.Config{
-		Server:  config.ServerConfig{APIPort: 8080},
-		HomeDir: tmpFile, // Save() will fail: can't mkdir inside a file
-	}
-	sched := newMockScheduler()
-	srv := NewServer(cfg, nil, sched, testLogger())
-
-	body := `{"email": "fail@gmail.com", "schedule": "0 2 * * *"}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code, "status")
-
-	// In-memory state should be rolled back
-	assert.Empty(t, cfg.Accounts, "cfg.Accounts has %d entries, want 0 (rollback failed)", len(cfg.Accounts))
 }
 
 // newTestServerWithEngine creates a test server with both mock store and mock engine.

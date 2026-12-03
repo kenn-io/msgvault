@@ -1611,7 +1611,12 @@ func joinTOMLLines(lines []tomlLine) []byte {
 // editTOMLLines replaces or inserts section.key = value, or deletes the
 // assignment when remove is set. Removing an absent key changes nothing.
 func editTOMLLines(lines []tomlLine, section, key, value string, remove bool) ([]tomlLine, error) {
-	target := strings.Split(section+"."+key, ".")
+	return editTOMLPath(lines, strings.Split(section+"."+key, "."), value, remove)
+}
+
+func editTOMLPath(lines []tomlLine, target []string, value string, remove bool) ([]tomlLine, error) {
+	section := encodeTOMLPathSuffix(target[:len(target)-1])
+	key := encodeTOMLPathSuffix(target[len(target)-1:])
 	currentTable := []string(nil)
 	type insertionTarget struct {
 		path       []string
@@ -1700,7 +1705,7 @@ func editTOMLLines(lines []tomlLine, section, key, value string, remove bool) ([
 		if insertAt > 0 && lines[insertAt-1].eol == "" {
 			lines[insertAt-1].eol = eol
 		}
-		assignment := strings.Join(target[len(candidate.path):], ".")
+		assignment := encodeTOMLPathSuffix(target[len(candidate.path):])
 		lineEOL := eol
 		if insertAt == len(lines) && !hadFinalEOL {
 			lineEOL = ""

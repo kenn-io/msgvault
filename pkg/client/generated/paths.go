@@ -1059,6 +1059,14 @@ type ListSourceIdentitiesPath struct {
 	SourceID int64 `json:"source_id"`
 }
 
+type GetSourceSyncSettingsPath struct {
+	SourceID int `json:"source_id"`
+}
+
+type PutSourceSyncSettingsPath struct {
+	SourceID int `json:"source_id"`
+}
+
 type TriggerSyncPath struct {
 	// Account Account email or configured source identifier
 	Account string `json:"account" validate:"required"`

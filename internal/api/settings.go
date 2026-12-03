@@ -233,6 +233,7 @@ var settingsCatalog = []settingDefinition{
 	intSetting("analytics.builder_threads", "archive", func(c *config.Config) int { return c.Analytics.BuilderThreads }),
 	stringSetting("analytics.builder_temp_limit", "archive", nil, func(c *config.Config) string { return c.Analytics.BuilderTempLimit }),
 	intSetting("sync.rate_limit_qps", settingsGroupSources, func(c *config.Config) int { return c.Sync.RateLimitQPS }),
+	boolSetting("sync.archive_remote_images", settingsGroupSources, func(c *config.Config) bool { return c.Sync.ArchiveRemoteImages }),
 	boolSetting("log.enabled", "server", func(c *config.Config) bool { return c.Log.Enabled }),
 	stringSetting("log.level", "server", []string{"", "debug", "info", "warn", "error"}, func(c *config.Config) string { return c.Log.Level }),
 	int64Setting("log.sql_slow_ms", "server", func(c *config.Config) int64 { return c.Log.SQLSlowMs }),

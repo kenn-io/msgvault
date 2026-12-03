@@ -155,7 +155,7 @@ export function layoutCategory(id: CategoryID, settings: readonly SettingState[]
     // The Sources group's description only restates the category heading.
     return [
       group.id === 'sources' ? { rows } : { title: group.label, description: group.description, rows },
-      ...group.sections.map(section => ({ title: section.label, rows: section.settings.map(setting => setting.key) })),
+      ...group.sections.map(section => ({ title: section.label, description: section.description, rows: section.settings.map(setting => setting.key) })),
     ];
   }) : (BLOCKS[id] ?? []).map(block => ({
     ...block,

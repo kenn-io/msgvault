@@ -7683,6 +7683,45 @@ components:
         - microsoft_client
         - microsoft_redirect_uri
       type: object
+    MailSyncSettings:
+      properties:
+        enabled:
+          type: boolean
+        next_sync_at:
+          type: string
+        pending_restart:
+          type: boolean
+        schedule:
+          type: string
+        shared_schedule:
+          items:
+            type: string
+          type: array
+        skip_folders:
+          items:
+            type: string
+          type: array
+        skip_spam_trash:
+          type: boolean
+      required:
+        - schedule
+        - enabled
+        - pending_restart
+      type: object
+    MailSyncUpdate:
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        schedule:
+          type: string
+        skip_folders:
+          items:
+            type: string
+          type: array
+        skip_spam_trash:
+          type: boolean
+      type: object
     Manifest:
       additionalProperties: false
       properties:
@@ -17548,7 +17587,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.39.0
+  version: 5.40.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -35301,6 +35340,152 @@ paths:
       security:
         - apiKey: []
       summary: List confirmed identities for one source
+      tags:
+        - API
+  /api/v1/sources/{source_id}/sync-settings:
+    get:
+      operationId: getSourceSyncSettings
+      parameters:
+        - in: path
+          name: source_id
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSyncSettings"
+          description: OK
+          headers:
+            ETag:
+              description: Strong content hash for optimistic concurrency
+              schema:
+                type: string
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "428":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Read or update mail account sync settings
+      tags:
+        - API
+    put:
+      operationId: putSourceSyncSettings
+      parameters:
+        - in: path
+          name: source_id
+          required: true
+          schema:
+            type: integer
+        - in: header
+          name: If-Match
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailSyncUpdate"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MailSyncSettings"
+          description: OK
+          headers:
+            ETag:
+              description: Strong content hash for optimistic concurrency
+              schema:
+                type: string
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "428":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Read or update mail account sync settings
       tags:
         - API
   /api/v1/stats:

@@ -117,7 +117,7 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		byKey[key] = setting
 	}
 	for _, key := range []string{
-		"sync.rate_limit_qps",
+		"sync.rate_limit_qps", "sync.archive_remote_images",
 		"log.enabled", "log.level", "log.sql_slow_ms", "log.sql_trace",
 		"analytics.min_rebuild_interval", "analytics.builder_memory_limit",
 		"analytics.builder_threads", "analytics.builder_temp_limit",
