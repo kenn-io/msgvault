@@ -33,7 +33,7 @@ type SQLiteEngine struct {
 	metadataFTSMu     sync.Mutex
 	metadataFTSProbed bool
 
-	senderMessageBound int
+	senderMessageBoundOverride int // test-only override for senderMessageBound when > 0
 }
 
 // The portable marker survives subsets that cannot retain full merge provenance.
@@ -945,8 +945,8 @@ func (e *SQLiteEngine) executeAggregateQuery(ctx context.Context, query string, 
 const senderMessageBound = 5000
 
 func (e *SQLiteEngine) effectiveSenderMessageBound() int {
-	if e.senderMessageBound > 0 {
-		return e.senderMessageBound
+	if e.senderMessageBoundOverride > 0 {
+		return e.senderMessageBoundOverride
 	}
 	return senderMessageBound
 }

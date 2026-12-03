@@ -312,6 +312,78 @@ SELECT id,4,'from' FROM messages WHERE id>=100`)
 	})
 }
 
+// TestSenderListDefaultBound pins the production senderMessageBound (5000):
+// 5,000 candidates stay on the candidate path and avoid scanning unrelated
+// messages, while 5,001 candidates switch to the fallback path and avoid
+// walking a large hidden prefix.
+func TestSenderListDefaultBound(t *testing.T) {
+	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
+
+	t.Run("at_default_bound_uses_candidate_path", func(t *testing.T) {
+		require := require.New(t)
+		path := filepath.Join(t.TempDir(), "archive.db")
+		st := testutil.NewSQLiteTestStoreAt(t, path)
+		fixture := &dbtest.TestDB{DB: st.DB(), T: t}
+		fixture.SeedStandardDataSet()
+		_, err := st.DB().ExecContext(t.Context(), `
+INSERT INTO participants(id,email_address) VALUES (4,'at-bound@example.org');
+WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<5099)
+INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,message_type,deleted_at)
+SELECT id,1,1,'at-' || id,'2020-01-01 00:00:00','email',CASE WHEN id<5099 THEN '2024-06-02 00:00:00' END FROM ids;
+INSERT INTO message_recipients(message_id,participant_id,recipient_type)
+SELECT id,4,'from' FROM messages WHERE id BETWEEN 100 AND 5099;
+WITH RECURSIVE ids(id) AS (SELECT 20000 UNION ALL SELECT id+1 FROM ids WHERE id<29999)
+INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
+SELECT id,1,1,'unrelated-' || id,'2024-06-01 00:00:00',1,'email' FROM ids`)
+		require.NoError(err)
+		require.NoError(st.Close())
+		st, err = store.Open(path)
+		require.NoError(err)
+		defer func() { require.NoError(st.Close()) }()
+		visits := countSenderMessageVisits(t, st.DB())
+		messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+			Sender:     "at-bound@example.org",
+			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
+			Pagination: query.Pagination{Limit: 1},
+		})
+		require.NoError(err)
+		require.Len(messages, 1)
+		assert.Equal(t, int64(5099), messages[0].ID)
+		assert.Less(t, *visits, 7000, "5,000 candidates must use the candidate path instead of scanning unrelated messages")
+	})
+
+	t.Run("above_default_bound_uses_fallback_path", func(t *testing.T) {
+		require := require.New(t)
+		path := filepath.Join(t.TempDir(), "archive.db")
+		st := testutil.NewSQLiteTestStoreAt(t, path)
+		fixture := &dbtest.TestDB{DB: st.DB(), T: t}
+		fixture.SeedStandardDataSet()
+		_, err := st.DB().ExecContext(t.Context(), `
+INSERT INTO participants(id,email_address) VALUES (5,'over-bound@example.org');
+WITH RECURSIVE ids(id) AS (SELECT 6000 UNION ALL SELECT id+1 FROM ids WHERE id<11000)
+INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,message_type,deleted_at)
+SELECT id,1,1,'over-' || id,CASE WHEN id=11000 THEN '2025-01-01 00:00:00' ELSE '2024-06-01 00:00:00' END,'email',
+ CASE WHEN id<11000 THEN '2024-06-02 00:00:00' END FROM ids;
+INSERT INTO message_recipients(message_id,participant_id,recipient_type)
+SELECT id,5,'from' FROM messages WHERE id BETWEEN 6000 AND 11000`)
+		require.NoError(err)
+		require.NoError(st.Close())
+		st, err = store.Open(path)
+		require.NoError(err)
+		defer func() { require.NoError(st.Close()) }()
+		visits := countSenderMessageVisits(t, st.DB())
+		messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+			Sender:     "over-bound@example.org",
+			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
+			Pagination: query.Pagination{Limit: 1},
+		})
+		require.NoError(err)
+		require.Len(messages, 1)
+		assert.Equal(t, int64(11000), messages[0].ID)
+		assert.Less(t, *visits, 100, "5,001 candidates must use the fallback path instead of walking the hidden prefix")
+	})
+}
+
 func BenchmarkSenderList(b *testing.B) {
 	b.Run("small_sender_30k", func(b *testing.B) {
 		path := filepath.Join(b.TempDir(), "archive.db")
@@ -338,7 +410,6 @@ func BenchmarkSenderList(b *testing.B) {
 			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
 			Pagination: query.Pagination{Limit: 100},
 		}
-		b.ResetTimer()
 		for b.Loop() {
 			messages, err := engine.ListMessages(b.Context(), filter)
 			require.NoError(b, err)
@@ -372,7 +443,6 @@ func BenchmarkSenderList(b *testing.B) {
 			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
 			Pagination: query.Pagination{Limit: 100},
 		}
-		b.ResetTimer()
 		for b.Loop() {
 			messages, err := engine.ListMessages(b.Context(), filter)
 			require.NoError(b, err)

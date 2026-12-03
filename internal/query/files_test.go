@@ -70,7 +70,6 @@ func BenchmarkPersonFileMatchCTEs(b *testing.B) {
 		Directions:     []PersonFileDirection{PersonFileGroup},
 	})
 	stmt := "WITH " + ctes + " SELECT COUNT(*) FROM person_matches_unfiltered"
-	b.ResetTimer()
 	for b.Loop() {
 		var aggregatedMessages int64
 		require.NoError(b, db.QueryRowContext(b.Context(), stmt, args...).Scan(&aggregatedMessages))

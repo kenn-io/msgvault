@@ -674,9 +674,10 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	seedLiveMessages(t, s, 10)
 	s.db.SetMaxOpenConns(1)
 
+	const deadlineBudget = 200 * time.Millisecond
 	var configuredBusyTimeout int64
 	require.NoError(s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&configuredBusyTimeout))
-	require.Greater(configuredBusyTimeout, int64(50))
+	require.Greater(configuredBusyTimeout, deadlineBudget.Milliseconds())
 
 	var (
 		mu              sync.Mutex
@@ -712,7 +713,6 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	_, err = s.db.DB.ExecContext(t.Context(), `UPDATE messages SET snippet = 'changed after the reader snapshot'`)
 	require.NoError(err)
 
-	const deadlineBudget = 50 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), deadlineBudget) //nolint:kennlint // deadlinetest: the deadline is the expected result; the reader snapshot keeps the checkpoint busy
 	defer cancel()
 	err = s.CheckpointWALContext(ctx)

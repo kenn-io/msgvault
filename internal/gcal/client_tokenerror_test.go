@@ -54,7 +54,7 @@ func newTokenErrorTestClient(t *testing.T, ts oauth2.TokenSource, srv *httptest.
 func TestRequest_TokenSourceErrorFailsFast(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			t.Error("API must not be reached when the token exchange fails")
+			assert.Fail(t, "API must not be reached when the token exchange fails")
 			w.WriteHeader(http.StatusOK)
 		}))
 

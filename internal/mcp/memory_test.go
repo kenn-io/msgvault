@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -71,7 +72,8 @@ func daemonProxyMemoryOptions() ServeOptions {
 }
 
 // requireDaemonProxyCapabilities fails when a new catalog capability is not
-// enabled by daemonProxyMemoryOptions, so the guard measures every served tool.
+// enabled by daemonProxyMemoryOptions, so catalog tests and benchmarks cover
+// every served tool.
 func requireDaemonProxyCapabilities(t *testing.T, capabilities catalogCapabilities) {
 	t.Helper()
 	value := reflect.ValueOf(capabilities)
@@ -112,13 +114,21 @@ func BenchmarkOperationCatalogMemory(b *testing.B) {
 			runtime.KeepAlive(server)
 		}
 	})
-	b.Run("server_retained_heap", func(b *testing.B) {
+	b.Run("initialized", func(b *testing.B) {
 		opts := daemonProxyMemoryOptions()
-		server := newMCPServer(opts, false)
-		runtime.GC()
-		var memory runtime.MemStats
-		runtime.ReadMemStats(&memory)
-		runtime.KeepAlive(server)
-		b.ReportMetric(float64(memory.HeapAlloc), "heap-alloc-bytes")
+		b.ReportAllocs()
+		for b.Loop() {
+			clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
+			serverSession, err := newMCPServer(opts, true).Connect(b.Context(), serverTransport, nil)
+			require.NoError(b, err)
+			client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "memory-bench", Version: "1"}, nil)
+			clientSession, err := client.Connect(b.Context(), clientTransport, nil)
+			require.NoError(b, err)
+			listed, err := clientSession.ListTools(b.Context(), &sdkmcp.ListToolsParams{})
+			require.NoError(b, err)
+			require.NotEmpty(b, listed.Tools)
+			require.NoError(b, clientSession.Close())
+			require.NoError(b, serverSession.Close())
+		}
 	})
 }

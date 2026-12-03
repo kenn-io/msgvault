@@ -304,7 +304,6 @@ func BenchmarkRepairListIDsBoundsRawDataRead(b *testing.B) {
 		runErr  error
 	)
 	b.ReportAllocs()
-	b.ResetTimer()
 	for b.Loop() {
 		summary, runErr = st.RepairListIDs(b.Context(), opts, nil)
 	}
