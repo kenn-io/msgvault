@@ -2054,9 +2054,12 @@ func TestMaintenanceNotInChannelReplies(t *testing.T) {
 	sum, err := imp.Import(t.Context(), opts)
 	require.Error(t, err)
 	assert.Equal(t, 26, sum.FetchErrors)
+	assert.Equal(t, 2, sum.Errors)
 	require.Len(t, sum.RefusedChannels, 2)
 	var count int
 	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs) AND status = 'error' AND phase = 'fetch'`).Scan(&count))
+	assert.Equal(t, 2, count)
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT errors_count FROM sync_runs WHERE id = (SELECT MAX(id) FROM sync_runs)`).Scan(&count))
 	assert.Equal(t, 2, count)
 }
 

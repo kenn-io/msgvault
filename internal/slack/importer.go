@@ -1626,12 +1626,13 @@ func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID
 			sum.RefusedChannels = append(sum.RefusedChannels, message)
 			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", errors.New(message))
 			sum.refusedRecorded[cc.channelID] = true
+			sum.Errors++
 		}
 	} else {
 		imp.recordItem(ctx, cc.syncID, itemID, phase, store.SyncRunItemStatusError, "slack_fetch_error", err)
+		sum.Errors++
 	}
 	sum.FetchErrors++
-	sum.Errors++
 }
 
 // recordItem records a per-item outcome on the sync run.
