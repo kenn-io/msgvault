@@ -509,7 +509,7 @@ func writeThreadToStore(
 	keyPrefix := threadKey + "__" + prefix
 	needUnnamed := false
 	for _, m := range thread.Messages {
-		needUnnamed = needUnnamed || m.SenderName == ""
+		needUnnamed = needUnnamed || m.SenderName == "" || identityBody(m) == "[photo]"
 	}
 	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix, needUnnamed)
 	if err != nil {
