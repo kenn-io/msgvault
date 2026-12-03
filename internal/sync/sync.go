@@ -593,6 +593,7 @@ func (s *Syncer) initHistoryRecoveryState(
 		return nil, fmt.Errorf("source %d sync %d: %w", sourceID, prior.ID, store.ErrSyncAlreadyActive)
 	}
 	state := &syncState{checkpoint: &store.Checkpoint{}, recoveryPhase: recoveryEnumerate}
+	state.recoveryID = s.recoveryID
 	if isPinnedHistoryRecovery(prior) {
 		state.predecessorID = prior.ID
 		state.recoveryID = recoveryID(prior.CursorBefore.String)
@@ -1535,7 +1536,9 @@ func (s *Syncer) incrementalWithHistoryRecovery(
 	if onRecovery != nil {
 		onRecovery(false)
 	}
-	return s.recoverExpiredHistory(ctx, source, execution)
+	scoped := *s
+	scoped.recoveryID = summary.SyncRunID
+	return scoped.recoverExpiredHistory(ctx, source, execution)
 }
 
 func (s *Syncer) full(

@@ -214,9 +214,16 @@ func (s *Syncer) incrementalWithRecovery(
 				// Check for 404 - history too old
 				if _, ok := errors.AsType[*gmail.NotFoundError](err); ok {
 					s.logger.Info("gmail history expired; history recovery required")
+					if !recovery {
+						state := &syncState{checkpoint: checkpoint, recoveryPhase: recoveryEnumerate, recoveryID: syncID}
+						if err := s.store.UpdateSyncCheckpointContext(ctx, syncID, state.durableCheckpoint()); err != nil {
+							s.failStoppedSync(syncID, err)
+							return nil, fmt.Errorf("group expired history attempt: %w", err)
+						}
+					}
 					_ = s.store.FailSync(syncID, "history too old")
 					// Callers start History recovery on ErrHistoryExpired.
-					return nil, ErrHistoryExpired
+					return summary, ErrHistoryExpired
 				}
 				_ = s.store.FailSync(syncID, err.Error())
 				return nil, fmt.Errorf("list history: %w", err)

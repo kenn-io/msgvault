@@ -148,6 +148,33 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 	assert.Contains(t, fifth.SetAside, "refused")
 }
 
+func TestExpiredHistoryAfterReplayCountsAsOneSync(t *testing.T) {
+	env := newTestEnv(t)
+	env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
+	env.SetHistory(1001, historyAdded("refused"))
+	for range 3 {
+		runIncrementalSync(t, env)
+		env.SetHistory(1001)
+	}
+	env.Mock.Profile.HistoryID = 1002
+	env.Mock.HistoryError = &gmail.NotFoundError{Path: "/history"}
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	fourth, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
+	require.NoError(t, err)
+	assert.Empty(t, fourth.SetAside)
+	_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "fetch_error", items[0].ErrorKind)
+	env.Mock.HistoryError = nil
+	env.SetHistory(1002)
+	fifth := runIncrementalSync(t, env)
+	assert.Contains(t, fifth.SetAside, "refused")
+}
+
 func TestSetAsideHistoryEventsAndDeletion(t *testing.T) {
 	env := newTestEnv(t)
 	seedSetAside(t, env, "refused", "absent", "present")
