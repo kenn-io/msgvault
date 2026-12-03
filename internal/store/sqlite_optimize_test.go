@@ -346,7 +346,7 @@ func TestCompleteSyncAndUpdateSourceCursorRefreshesSQLitePlannerStatistics(t *te
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
 
-	seedLiveMessages(t, s, 303)
+	seedLiveMessages(t, s, 2_000)
 	assert.Zero(messagePlannerStatisticCount(t, s),
 		"message statistics must be absent before the maintenance boundary")
 
@@ -355,7 +355,7 @@ func TestCompleteSyncAndUpdateSourceCursorRefreshesSQLitePlannerStatistics(t *te
 	require.NoError(s.CompleteSyncAndUpdateSourceCursor(syncID, 1, "cursor-1"))
 	var stat string
 	require.NoError(s.db.QueryRow(`SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&stat))
-	assert.Equal("303 303", stat)
+	assert.Equal("2000 2000", stat)
 }
 
 func TestSyncCheckpointDoesNotDrainSQLitePool(t *testing.T) {
