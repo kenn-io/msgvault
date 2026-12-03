@@ -82,7 +82,7 @@
     <div class="groups">
       <div class="group">
         <Toggle label="Sync on a schedule" checked={enabled} onchange={toggleSchedule} disabled={saving || restarting} />
-        {#if !enabled}<span class="muted">With scheduling off, use the command under Sync after restarting.</span>{/if}
+        {#if !enabled}<span class="muted">After restart, Sync now is replaced by the manual command under Sync.</span>{/if}
         {#if original.shared_schedule?.length}<span class="muted">This schedule also syncs {original.shared_schedule.join(', ')} for this address.</span>{/if}
         {#if enabled}<CronField label="Schedule" bind:value={schedule} required disabled={saving || restarting} />{/if}
         {#if original.next_sync_at && !original.pending_restart && enabled && schedule === original.schedule}<span class="muted">Next sync <time datetime={original.next_sync_at}>{formatDateTime(original.next_sync_at)}</time></span>{/if}

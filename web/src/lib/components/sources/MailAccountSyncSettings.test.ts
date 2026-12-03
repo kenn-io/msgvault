@@ -122,10 +122,10 @@ it('points to manual sync when disabling the schedule', async () => {
   });
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 42, sourceType: 'imap', onRestart });
   await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
-  expect(screen.getByText('With scheduling off, use the command under Sync after restarting.')).toBeDefined();
+  expect(screen.getByText('After restart, Sync now is replaced by the manual command under Sync.')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
   await waitFor(() => expect(onRestart).toHaveBeenCalledOnce(), { timeout: 5000 });
-  expect(screen.getByText('With scheduling off, use the command under Sync after restarting.')).toBeDefined();
+  expect(screen.getByText('After restart, Sync now is replaced by the manual command under Sync.')).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
 });
