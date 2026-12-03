@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/typesafe"
-	"go.kenn.io/docbank/document/typesafe/typesafetest"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -25,6 +25,51 @@ type stubScorer struct {
 
 func (s stubScorer) Rerank(context.Context, typesafe.RerankRequest) (typesafe.Result, error) {
 	return s.result, s.err
+}
+
+// testScorer replaces the test helper removed from Docbank's public packages.
+// Keep request validation in Docbank; only provider scores are synthetic.
+type testScorer struct {
+	profile  typesafe.Profile
+	score    func(query, candidate string) (float64, error)
+	mu       sync.Mutex
+	requests []typesafe.RerankRequest
+}
+
+func newTestScorer(profile typesafe.Profile, score func(string, string) (float64, error)) *testScorer {
+	return &testScorer{profile: profile, score: score}
+}
+
+func (s *testScorer) Rerank(ctx context.Context, request typesafe.RerankRequest) (typesafe.Result, error) {
+	if err := typesafe.CheckRequest(s.profile, request); err != nil {
+		return typesafe.Result{}, fmt.Errorf("check test request: %w", err)
+	}
+	s.mu.Lock()
+	s.requests = append(s.requests, typesafe.RerankRequest{Query: request.Query, Candidates: slices.Clone(request.Candidates)})
+	s.mu.Unlock()
+	scores := make([]float64, len(request.Candidates))
+	for i, candidate := range request.Candidates {
+		if err := ctx.Err(); err != nil {
+			return typesafe.Result{}, err
+		}
+		score, err := s.score(request.Query, candidate)
+		if err != nil {
+			return typesafe.Result{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return typesafe.Result{}, err
+		}
+		scores[i] = score
+	}
+	return typesafe.Result{Scores: scores, Receipt: typesafe.Receipt{
+		RequestShape: s.profile.RequestShape, CandidateCount: len(scores),
+	}}, nil
+}
+
+func (s *testScorer) Requests() []typesafe.RerankRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.requests)
 }
 
 func TestNewJevBuildsDocbankClient(t *testing.T) {
@@ -64,7 +109,7 @@ func TestJevRerank(t *testing.T) {
 			assert := assert.New(t)
 			profile, err := jevProfile(shape)
 			require.NoError(err)
-			fake := typesafetest.New(profile, func(_, candidate string) (float64, error) { return float64(len(candidate)) / 100, nil })
+			fake := newTestScorer(profile, func(_, candidate string) (float64, error) { return float64(len(candidate)) / 100, nil })
 			result, err := (&Jev{scorer: fake}).Rerank(t.Context(), Request{Query: "renewal", Candidates: candidates})
 			require.NoError(err)
 			assert.Equal([]float64{0.18, 0.05, 0.08}, result.Scores)
@@ -89,7 +134,7 @@ func TestJevRerank(t *testing.T) {
 // wavedScorer sends one candidate per fake call under the profile's deadline and concurrency, as Docbank's per-candidate client does.
 type wavedScorer struct {
 	profile typesafe.Profile
-	fake    *typesafetest.Fake
+	fake    *testScorer
 }
 
 func (s wavedScorer) Rerank(ctx context.Context, request typesafe.RerankRequest) (typesafe.Result, error) {
@@ -120,7 +165,7 @@ func TestJevPerCandidateSlowWavesFinish(t *testing.T) {
 		assert := assert.New(t)
 		profile, err := jevProfile("per-candidate")
 		require.NoError(err)
-		fake := typesafetest.New(profile, func(string, string) (float64, error) {
+		fake := newTestScorer(profile, func(string, string) (float64, error) {
 			time.Sleep(8 * time.Second)
 			return 0.5, nil
 		})
