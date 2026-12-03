@@ -153,9 +153,10 @@ To keep Messages current with the daemon, enable a schedule under
 [`[imessage]`](/docs/configuration/#imessage), grant Full Disk Access to the
 process running the daemon, and run `msgvault serve`. The first scheduled run
 each day reads all of `chat.db`; later runs read new messages. Manual imports
-always read all messages unless you set a filter. A scheduled run retries failed
-messages and attachments on the next run. Pick an interval that leaves enough
-time for a full read. **Sources** shows
+always read all messages unless you set a filter. Failed messages and
+attachments are retried on the next scheduled run; attachments recorded as
+unavailable are checked again during the next daily full read. Pick an interval
+that leaves enough time for a full read. **Sources** shows
 the run history and offers **Sync now**.
 
 !!! warning
