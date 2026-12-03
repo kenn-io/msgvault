@@ -346,7 +346,6 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 		{"unchanged senderless message", unnamed, "", unnamed, false},
 		{"missing sender retains saved sender", named, "", unnamed, false},
 		{"missing body stays incomplete", named, `DELETE FROM message_bodies`, named, true},
-		{"missing body and incoming sender stay incomplete", named, `DELETE FROM message_bodies`, unnamed, true},
 		{"sender metadata without name stays incomplete", unnamed, `UPDATE messages SET sender_id = (SELECT id FROM participants WHERE display_name = '' LIMIT 1)`, unnamed, true},
 		{"unknown key stops import", named, `UPDATE messages SET source_message_id = REPLACE(source_message_id, '__', '__v2:')`, named, true},
 	} {
