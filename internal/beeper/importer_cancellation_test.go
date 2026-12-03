@@ -412,6 +412,23 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	require.Equal(sql.NullInt64{Int64: parentID, Valid: true}, linked)
 }
 
+func TestFailedReplyPairsKeepTheirOrder(t *testing.T) {
+	f := newFakeBeeper(t)
+	chat := budgetTestChat("!retry:example.test", 4, time.Now().Add(-90*24*time.Hour))
+	for i := range chat.Msgs {
+		chat.Msgs[i].ID = fmt.Sprintf("f%d", i)
+	}
+	chat.Msgs[2].LinkedMessageID = "f0"
+	chat.Msgs[3].LinkedMessageID = "f1"
+	f.addChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(t, err)
+	assert.Equal(t, [][2]string{{"f3", "f1"}, {"f2", "f0"}}, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
+}
+
 // A stop that cancels the tombstone write of a backfill page's last item must
 // leave the chat's resume cursor on that page. The failed write is only
 // counted as an item error, so a checkpoint past the page would leave the
