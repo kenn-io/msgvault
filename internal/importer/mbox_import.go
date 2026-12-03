@@ -493,13 +493,8 @@ func ImportMbox(
 			if alreadyExists && openErrors["mbox-"+p.RawHash] {
 				archivedLabels, err := st.MessageLabelIDsContext(ctx, existingID)
 				if err != nil {
-					cp.ErrorsCount++
-					summary.Errors++
-					if runErr = recordItem("mbox-"+p.RawHash, store.SyncRunItemStatusError, fmt.Sprintf("load labels for retry: %v", err)); runErr != nil {
-						return true
-					}
-					checkpointBlocked, hardErrors = true, true
-					continue
+					runErr = fmt.Errorf("load labels for retry: %w", err)
+					return true
 				}
 				messageLabelIDs = append(messageLabelIDs, store.MissingLabelIDs(messageLabelIDs, archivedLabels)...)
 			}

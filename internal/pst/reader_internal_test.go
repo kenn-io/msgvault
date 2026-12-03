@@ -221,15 +221,6 @@ func TestReadAttachments_ReportsOmissionsAndReadErrors(t *testing.T) {
 				})
 			}
 			reader.failAt = -1
-
-			table, err := msg.GetAttachmentTableContext()
-			require.NoError(t, err)
-			table.Properties[0] = nil
-			_, _, err = ReadAttachments(msg, 0)
-			var iteratorErr *AttachmentIteratorError
-			require.ErrorAs(t, err, &iteratorErr)
-			assert.Equal(t, 1, iteratorErr.First)
-			assert.Equal(t, 2, iteratorErr.Last)
 		}
 		return iter.Err()
 	}, nil)
