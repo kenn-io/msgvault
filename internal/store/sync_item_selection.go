@@ -2,7 +2,7 @@ package store
 
 // latestSyncItemIDsQuery selects the latest fetch/ingest outcome per identity.
 // Status and kind filters belong to the caller, after selecting the outcome.
-// The source-wide form keeps each "(unknown)" identity as a separate item.
+// The Sources list keeps each "(unknown)" identity as a separate item.
 //
 // The source-wide form binds (sourceID, lowerBound); replay supplies its
 // boundary, while the Sources list uses zero to include all runs.
@@ -10,11 +10,14 @@ package store
 // sourceMessageID, sourceID, "incremental") and reads its boundary in the
 // caller's transaction. Restrict the identity before selecting the latest item;
 // do not compute all of a source's latest outcomes for each image.
-func latestSyncItemIDsQuery(forMessage bool) string {
+func latestSyncItemIDsQuery(forMessage, separateUnknown bool) string {
 	selection := "SELECT MAX(i.id)"
 	identity := ""
 	lowerBound := "?"
-	latest := " GROUP BY i.source_message_id, CASE WHEN i.source_message_id = '(unknown)' THEN i.id END"
+	latest := " GROUP BY i.source_message_id"
+	if separateUnknown {
+		latest += ", CASE WHEN i.source_message_id = '(unknown)' THEN i.id END"
+	}
 	if forMessage {
 		// Keep the unit lookup's early-stop plan instead of grouping the source.
 		selection = "SELECT i.id"

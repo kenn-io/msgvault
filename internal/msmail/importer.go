@@ -114,7 +114,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, sum: sum, cursors: cursors}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -255,6 +255,7 @@ type syncer struct {
 	opts     Options
 	log      *slog.Logger
 	sourceID int64
+	syncID   int64
 	sum      *Summary
 	labels   map[string]int64 // Graph folder ID -> label ID
 
@@ -461,6 +462,9 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 				}
 				s.sum.Deleted++
 			}
+			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: id, Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "message_gone"}); err != nil {
+				return fmt.Errorf("record deleted message: %w", err)
+			}
 			delete(s.cursors, key)
 			continue
 		}
@@ -621,6 +625,13 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		if errors.Is(r.err, msgraph.ErrNotFound) {
+			if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
+				if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "message_gone"}); err != nil {
+					storeErr = fmt.Errorf("record deleted message: %w", err)
+					cancel()
+					continue
+				}
+			}
 			delete(s.cursors, retryPrefix+r.msg.ID)
 			if r.msg.archiveID != 0 {
 				vanished[r.msg.ID] = r.msg.archiveID
@@ -631,6 +642,10 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.log.Warn("message download failed, retrying on the next sync", "id", r.msg.ID, "error", r.err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download", ErrorMessage: r.err.Error()}); err != nil {
+				storeErr = fmt.Errorf("record download failure: %w", err)
+				cancel()
+			}
 			continue
 		}
 		sum := sha256.Sum256(r.raw)
@@ -650,6 +665,13 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.sum.Errors++
 			cancel()
 			continue
+		}
+		if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
+			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "msmail_download"}); err != nil {
+				storeErr = fmt.Errorf("record download recovery: %w", err)
+				cancel()
+				continue
+			}
 		}
 		delete(s.cursors, retryPrefix+r.msg.ID)
 		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {

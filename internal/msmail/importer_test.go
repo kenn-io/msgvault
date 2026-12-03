@@ -1034,3 +1034,37 @@ func TestImportRetryDeletionErrorKeepsMarker(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(run.CursorBefore.String), &cursors))
 	assert.Equal(t, "inbox", cursors["retry:m1"])
 }
+
+func TestImportDownloadFailureUnresolvedUntilRetry(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("bad", "inbox")
+	f.badValue["bad"] = true
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	assert.Equal(t, "bad", items[0].SourceMessageID)
+	f.badValue["bad"] = false
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+
+	f.put("deleted", "inbox")
+	f.badValue["deleted"] = true
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	f.remove("deleted")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}

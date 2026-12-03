@@ -148,6 +148,14 @@ func ImportMbox(
 	if err := execution.RejectConflictingOperation(ownershipCtx); err != nil {
 		return nil, fmt.Errorf("check sync operation: %w", err)
 	}
+	openItems, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved import items: %w", err)
+	}
+	openErrors := make(map[string]bool, len(openItems))
+	for _, item := range openItems {
+		openErrors[item.SourceMessageID] = true
+	}
 	rederive.Heal(ctx, slog.Default(), st, src)
 
 	// Resume from a recovered checkpoint, then create a new run under the
@@ -214,6 +222,19 @@ func ImportMbox(
 			summary.Errors++
 			log.Warn("failed to save initial checkpoint", "error", err)
 		}
+		return nil
+	}
+	recordItem := func(id, status, message string) error {
+		if err := startRun(); err != nil {
+			return err
+		}
+		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status,
+			ErrorKind: "mbox_ingest", ErrorMessage: message,
+		}); err != nil {
+			return fmt.Errorf("record mbox item outcome: %w", err)
+		}
+		openErrors[id] = status == store.SyncRunItemStatusError
 		return nil
 	}
 	failSync := func(msg string) {
@@ -302,6 +323,7 @@ func ImportMbox(
 		Msg        *mbox.Message
 		RawHash    string
 		SourceMsg  string
+		ReadID     string
 		Seq        int64
 		NextOffset int64
 	}
@@ -408,6 +430,9 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to store Google Groups labels", "error", labelErr)
+				if runErr = recordItem(p.SourceMsg, store.SyncRunItemStatusError, labelErr.Error()); runErr != nil {
+					return true
+				}
 				checkpointBlocked, hardErrors = true, true
 				continue
 			}
@@ -457,6 +482,14 @@ func ImportMbox(
 					}
 				}
 
+				for _, id := range []string{p.SourceMsg, p.ReadID} {
+					if openErrors[id] {
+						if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
+							return true
+						}
+					}
+				}
+
 				// Update checkpoint offset even when skipping so resumption progresses.
 				if !checkpointBlocked {
 					lastCheckpointOffset = p.NextOffset
@@ -493,9 +526,19 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
+				if runErr = recordItem(p.SourceMsg, store.SyncRunItemStatusError, err.Error()); runErr != nil {
+					return true
+				}
 				checkpointBlocked = true
 				hardErrors = true
 				continue
+			}
+			for _, id := range []string{p.SourceMsg, p.ReadID} {
+				if openErrors[id] {
+					if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
+						return true
+					}
+				}
 			}
 			if alreadyExists {
 				cp.MessagesUpdated++
@@ -525,12 +568,14 @@ func ImportMbox(
 		return false
 	}
 
+	fileHash := sha256.Sum256([]byte(cpFile))
 	for {
 		if err := ctx.Err(); err != nil {
 			stopCancelled()
 			return summary, runErr
 		}
 
+		readID := fmt.Sprintf("mbox-read-%x-%d", fileHash, r.NextFromOffset())
 		msg, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -543,6 +588,10 @@ func ImportMbox(
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
+			if err := recordItem(readID, store.SyncRunItemStatusError, err.Error()); err != nil {
+				failSync(err.Error())
+				return summary, err
+			}
 			continue
 		}
 
@@ -560,6 +609,7 @@ func ImportMbox(
 			Msg:        msg,
 			RawHash:    rawHash,
 			SourceMsg:  sourceMsgID,
+			ReadID:     readID,
 			Seq:        msgSeq,
 			NextOffset: nextOffset,
 		})
@@ -567,12 +617,18 @@ func ImportMbox(
 
 		if len(pending) >= existsCheckBatchSize || pendingBytes >= existsCheckBatchBytes {
 			if flushPending() {
+				if runErr != nil && syncID != 0 {
+					failSync(runErr.Error())
+				}
 				return summary, runErr
 			}
 		}
 	}
 
 	if flushPending() {
+		if runErr != nil && syncID != 0 {
+			failSync(runErr.Error())
+		}
 		return summary, runErr
 	}
 

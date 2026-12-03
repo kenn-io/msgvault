@@ -35,7 +35,6 @@
   let itemError = $state('');
   let itemLoading = $state(false);
   let cursors = $state<number[]>([]);
-  let retryCursors: number[] | undefined;
   let itemController: AbortController | undefined;
   const itemKey = $derived([source.id, ...[source.latest_sync, source.active_sync].flatMap(run => [run?.id, run?.status, run?.errors_count, run?.skipped_count])].join(':'));
   $effect(() => {
@@ -51,17 +50,11 @@
       const { data } = await listUnresolvedSyncItems({ sourceId: source.id }, before ? { before_id: before } : undefined, { ...client, signal: current.signal });
       if (current.signal.aborted) return;
       if (!data) throw new Error("Can't load failed items.");
-      if (target.length && data.items.length === 0) {
-        await loadItems([]);
-        return;
-      }
       unresolved = data;
       cursors = target;
-      retryCursors = undefined;
       itemError = '';
     } catch (cause) {
       if (!current.signal.aborted) {
-        retryCursors = target;
         itemError = cause instanceof Error ? cause.message : "Can't load failed items.";
       }
     } finally { if (!current.signal.aborted) itemLoading = false; }
@@ -160,7 +153,7 @@
     {#if runs.length > 0 && (itemError || (!unresolved && itemLoading) || (unresolved?.total != null && unresolved.total > 0))}
       <section class="block" aria-label="Unresolved items">
         <h3>Unresolved items</h3>
-        {#if itemError}<p class="failure" role="alert">{itemError}</p><Button size="sm" label="Retry" onclick={() => void loadItems(retryCursors)} />{/if}
+        {#if itemError}<p class="failure" role="alert">{itemError}</p>{/if}
         {#if !unresolved && itemLoading}<span class="muted">Loading…</span>
         {:else if unresolved?.total != null}
           {@const count = unresolved.total}
@@ -203,14 +196,6 @@
     color: var(--text-secondary);
     font-size: var(--type-small-size);
     line-height: var(--type-small-line);
-  }
-
-  .panel :global(.item-errors li .muted) {
-    font-size: inherit;
-  }
-
-  .panel :global(.item-errors nav .kit-icon-button) {
-    color: var(--text-primary);
   }
 
   .panel {
