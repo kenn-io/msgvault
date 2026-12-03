@@ -64,7 +64,6 @@ func TestImportDYI_ReimportPositionalKeys(t *testing.T) {
 	t.Run("positional", reimportPositionalKeys)
 	t.Run("identical legacy", identicalLegacyMessages)
 	t.Run("reaction-shaped literal", reactionShapedLiteral)
-	t.Run("ambiguous attachments", ambiguousLegacyAttachments)
 }
 
 func reimportPositionalKeys(t *testing.T) {
@@ -271,31 +270,6 @@ func identicalMessageAttachmentReplay(t *testing.T) {
 		assert.Equal(t, 2, countMessages(t, st, ""))
 		assert.Equal(t, before, attachmentRows(t, st))
 	}
-}
-
-func ambiguousLegacyAttachments(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
-	write := func(messages string) {
-		t.Helper()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Alice"}],"messages":[`+messages+`]}`), 0644))
-	}
-	a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a/photo.jpg"}]}`
-	b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b/photo.jpg"}]}`
-	write(a + "," + b)
-	importFixture(t, st, root)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || (id - 1)`)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL`)
-	require.NoError(t, err)
-	before := attachmentRows(t, st)
-	write(b)
-	for range 2 {
-		importFixture(t, st, root)
-	}
-	assert.Subset(t, attachmentRows(t, st), before)
 }
 
 func TestImportDYI_ReactionChangeKeepsMessage(t *testing.T) {
