@@ -21,6 +21,35 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func TestResumeAfterChecksMessageIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rowID int64
+		guid  string
+		want  int
+	}{
+		{name: "matching message", rowID: 1, guid: "first", want: 1},
+		{name: "reused row", rowID: 1, guid: "old", want: 2},
+		{name: "replacement database", rowID: 3, guid: "old", want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES ('first', 700000000, 'first'), ('second', 700000001, 'second')`)
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "fixture")
+			require.NoError(t, err)
+			client, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			client.ResumeAfter(t.Context(), tc.rowID, tc.guid)
+			summary, err := client.ImportWithProgress(t.Context(), st, src.ID, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, summary.MessagesImported)
+		})
+	}
+}
+
 func TestImportCanceledAfterPageKeepsConversationCount(t *testing.T) {
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'one'), (725760001,'two');
