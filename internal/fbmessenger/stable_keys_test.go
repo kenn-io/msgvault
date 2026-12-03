@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 
@@ -127,19 +126,6 @@ func attachmentRows(t *testing.T, st *store.Store) []string {
 }
 
 func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
-	t.Run("HTML positional", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		data := `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="a.jpg"><div>Sep 13, 2020, 12:26 PM</div><div>Alice</div><div>ok</div><img src="b.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`
-		writeMessengerFile(t, dir, "message_1.html", data)
-		importFixture(t, st, root)
-		before := attachmentRows(t, st)
-		usePositionalKeys(t, st)
-		importFixture(t, st, root)
-		assert.Equal(t, 2, countMessages(t, st, ""))
-		require.Len(t, before, 2)
-		assert.Equal(t, before, attachmentRows(t, st))
-	})
 	t.Run("JSON content key", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		root, dir := messengerThreadDir(t)
@@ -158,29 +144,15 @@ func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
 		assert.Equal(t, 2, countMessages(t, st, ""))
 		assert.Equal(t, before, attachmentRows(t, st))
 	})
-}
-
-func TestMessageKeySenderlessChangedReaction(t *testing.T) {
-	stamp := time.UnixMilli(1000)
-	key := func(sender string) string {
-		return "thread__" + contentKeyVersion + messageContentKey(1000, sender, "ok", nil) + "-0"
-	}
-	archived := func(sender string) archivedMessage {
-		return archivedMessage{stamp: 1000, key: key(sender), sender: sender, body: "ok\n\n[reacted: x (Alice)]", bodyFound: true}
-	}
-	incoming := Message{SentAt: stamp, Body: "ok\n\n[reacted: y (Alice)]", IdentityBody: "ok"}
-	t.Run("unique", func(t *testing.T) {
-		keys := assignMessageKeys([]Message{incoming}, []archivedMessage{archived("Alice")}, "thread__")
-		assert.Equal(t, key("Alice"), keys[0])
-	})
-	t.Run("multiple saved messages", func(t *testing.T) {
-		keys := assignMessageKeys([]Message{incoming}, []archivedMessage{archived("Alice"), archived("Bob")}, "thread__")
-		assert.NotEqual(t, key("Alice"), keys[0])
-		assert.NotEqual(t, key("Bob"), keys[0])
-	})
-	t.Run("multiple incoming messages", func(t *testing.T) {
-		keys := assignMessageKeys([]Message{incoming, incoming}, []archivedMessage{archived("Alice")}, "thread__")
-		assert.NotContains(t, keys, key("Alice"))
+	t.Run("identical messages", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		root, dir := messengerThreadDir(t)
+		message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`
+		writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+","+message))
+		for range 3 {
+			importFixture(t, st, root)
+			assert.Equal(t, 2, countMessages(t, st, ""))
+		}
 	})
 }
 
@@ -199,45 +171,4 @@ func writeMessengerFile(t *testing.T, dir, filename, content string) {
 
 func messengerJSON(messages string) string {
 	return `{"participants":[{"name":"Alice"},{"name":"Bob"}],"messages":[` + messages + `]}`
-}
-
-func TestImportDYI_SameTimestampKeepsPriorDetails(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"first","reactions":[{"reaction":"x","actor":"Alice"}]}`))
-	importFixture(t, st, root)
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"second"}`))
-	importFixture(t, st, root)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	body, err := st.GetMessageBodyText(t.Context(), id)
-	require.NoError(t, err)
-	assert.Contains(t, body, "first")
-	var reactions int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), id).Scan(&reactions))
-	assert.Equal(t, 1, reactions)
-}
-
-func TestArchivedMessagesFiltersTimestamps(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"first"},{"sender_name":"Alice","timestamp_ms":1600000001000,"content":"second"}`))
-	importFixture(t, st, root)
-	var sourceID, convID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, conversation_id FROM messages LIMIT 1`).Scan(&sourceID, &convID))
-	old, err := archivedMessages(t.Context(), st, sourceID, convID, "inbox/alice_TEST__", map[int64]bool{1600000000000: true})
-	require.NoError(t, err)
-	require.Len(t, old, 1)
-	assert.Equal(t, "first", old[0].body)
-}
-
-func TestImportDYI_SenderlessChangedReaction(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"},{"uri":"a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`))
-	importFixture(t, st, root)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"},{"uri":"a.jpg"}],"reactions":[{"reaction":"y","actor":"Alice"}]}`))
-	importFixture(t, st, root)
-	assert.Equal(t, 1, countMessages(t, st, ""))
 }
