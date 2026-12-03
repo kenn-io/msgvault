@@ -182,3 +182,24 @@ func TestRerunPreservesGroupRecipients(t *testing.T) {
 		})
 	}
 }
+
+func TestPostCommitReconcileFailureStillCountsUpdate(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewSQLiteTestStore(t), t.TempDir(), t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	runImport(t, st, dir, storage)
+
+	// Removing attachment 500 causes reconcileAttachments to delete the obsolete row;
+	// fail that delete after PersistMessageContext commits the body update.
+	changeFixture(t, dir,
+		`UPDATE message SET body = 'Updated group text' WHERE _id = 200`,
+		`DELETE FROM attachment WHERE _id = 500`)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_delete BEFORE DELETE ON attachments BEGIN SELECT RAISE(ABORT, 'reconcile failure'); END`)
+	require.NoError(err)
+
+	summary := runImport(t, st, dir, storage)
+	assert.Equal(int64(1), summary.Errors)
+	assert.Equal(int64(7), summary.MessagesUpdated, "committed update must still be counted when post-commit attachment cleanup fails")
+	id := "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup)
+	assert.Equal("Updated group text", importedMessages(t, st)[id].body)
+}

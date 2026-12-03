@@ -121,7 +121,10 @@ type MessagePersistData struct {
 	PreserveLabels            bool
 	MIMEAttachmentReplacement *[]AttachmentWrite
 	FTS                       *FTSDoc
-	SyncRunItem               *SyncRunItem
+	// IndexStoredFTS indexes the persisted message body and stored recipients
+	// inside the same transaction using upsertFTSOrUnsearchable when FTS is nil.
+	IndexStoredFTS bool
+	SyncRunItem    *SyncRunItem
 }
 
 // MessageIdentityGuard binds repair persistence to the exact archive row that
@@ -2726,11 +2729,24 @@ func (s *Store) persistMessageWith(
 	if err := s.refreshAccountAttributionAfterWriteTx(ctx, tx, messageID, delivery); err != nil {
 		return 0, err
 	}
-	if data.FTS != nil && s.fts5Available {
-		fts := *data.FTS
-		fts.MessageID = messageID
-		if _, err := s.upsertFTSOrUnsearchable(q, fts); err != nil {
-			return 0, fmt.Errorf("upsert fts: %w", err)
+	if s.fts5Available {
+		var fts *FTSDoc
+		if data.FTS != nil {
+			doc := *data.FTS
+			doc.MessageID = messageID
+			fts = &doc
+		} else if data.IndexStoredFTS {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return 0, fmt.Errorf("load stored message for search: %w", err)
+			}
+			row.fts.Body = row.body
+			fts = &row.fts
+		}
+		if fts != nil {
+			if _, err := s.upsertFTSOrUnsearchable(q, *fts); err != nil {
+				return 0, fmt.Errorf("upsert fts: %w", err)
+			}
 		}
 	}
 	return messageID, nil

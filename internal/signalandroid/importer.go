@@ -584,6 +584,17 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		}
 		messageID, err := r.writeMessage(ctx, conversationID, archivedID, conversation, members, p, rowAttachments,
 			reactionsRead, rowReactions, mentions[p.row.RowID])
+		if messageID != 0 {
+			if isExisting {
+				r.summary.MessagesUpdated++
+			} else {
+				// Pre-191 backups can repeat a message; a later copy is an update.
+				existing[p.id] = messageID
+				r.written++
+				r.summary.MessagesAdded++
+				added++
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return added, ctx.Err()
@@ -591,15 +602,6 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 			r.summary.Errors++
 			r.imp.progress.OnError(fmt.Errorf("write Signal message %s: %w", p.id, err))
 			continue
-		}
-		if isExisting {
-			r.summary.MessagesUpdated++
-		} else {
-			// Pre-191 backups can repeat a message; a later copy is an update.
-			existing[p.id] = messageID
-			r.written++
-			r.summary.MessagesAdded++
-			added++
 		}
 	}
 	return added, nil
@@ -742,7 +744,7 @@ func (r *run) writeMessage(
 		Conversation: &conversation,
 		Message:      &msg, BodyText: sql.NullString{String: body, Valid: body != ""},
 		RawMIME: raw, RawFormat: rawFormat, Edited: m.OriginalRowID.Valid,
-		Attachments: writes, PreserveLabels: true,
+		Attachments: writes, PreserveLabels: true, IndexStoredFTS: true,
 	}
 	if senderID.Valid {
 		data.Recipients = append(data.Recipients, store.RecipientSet{
@@ -801,11 +803,8 @@ func (r *run) writeMessage(
 	}
 	if archivedID != 0 && mediaMissing == 0 {
 		if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
-			return 0, err
+			return messageID, err
 		}
-	}
-	if err := st.IndexStoredMessageContext(ctx, messageID); err != nil {
-		return 0, err
 	}
 	r.summary.AttachmentsFound += found + mediaFound
 	r.summary.AttachmentsMissing += missing + mediaMissing

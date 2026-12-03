@@ -95,3 +95,27 @@ func TestPersistMessageAttachmentsAndReactions(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(readReactions())
 }
+
+func TestPersistMessageIndexStoredFTS(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := storetest.New(t)
+	recipientID := f.EnsureParticipant("indexstored@example.com", "Indexed Recipient", "example.com")
+	data := &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: f.ConvID,
+			SourceMessageID: "indexed-stored-fts", MessageType: "signal",
+		},
+		BodyText: sql.NullString{String: "atomicsearchbody", Valid: true},
+		Recipients: []store.RecipientSet{
+			{Type: "to", ParticipantIDs: []int64{recipientID}, DisplayNames: []string{"Indexed Recipient"}},
+		},
+		IndexStoredFTS: true,
+	}
+	id, err := f.Store.PersistMessageContext(t.Context(), data)
+	require.NoError(err)
+	messages, total, err := f.Store.SearchMessages("indexstored atomicsearchbody", 0, 10)
+	require.NoError(err)
+	assert.Equal(int64(1), total)
+	require.Len(messages, 1)
+	assert.Equal(id, messages[0].ID)
+}
