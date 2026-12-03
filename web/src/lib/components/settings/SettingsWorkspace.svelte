@@ -7,7 +7,6 @@
     getSettings as generatedGetSettings,
     getVisualAttachmentStatus as generatedGetVisualAttachmentStatus,
     patchSettings as generatedPatchSettings,
-    restartDaemon as generatedRestartDaemon,
   } from '../../api/generated/api/api';
   import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
@@ -28,6 +27,7 @@
   import { runOperationAction } from '../../operations/actions';
   import type { OperationsController } from '../../operations/controller.svelte';
   import { pendingSecret } from '../../settings/secrets';
+  import { restartAndReconnect } from '../../settings/restart';
   import { provideUnsavedForms } from '../../settings/unsaved-forms.svelte';
   import type { SearchCoverageValue } from '../../search/modes';
   import {
@@ -115,53 +115,17 @@
   const restartController = new AbortController();
   onDestroy(() => restartController.abort());
 
-  async function checkRestart(instanceID: string) {
-    try {
-      const signal = AbortSignal.any([restartController.signal, AbortSignal.timeout(10_000)]);
-      const settings = await generatedGetSettings({ ...client, signal });
-      if (!settings.data || settings.data.instance_id === instanceID) return 'waiting';
-      await loadSettings(true, signal);
-      onStatusChange();
-      return 'ready';
-    } catch {
-      return 'waiting';
-    }
-  }
-
   async function restartDaemon() {
     if (restarting || unsaved) return;
     restarting = true;
     restartError = '';
-    const signal = restartController.signal;
-    let instanceID: string;
     try {
-      const current = await generatedGetSettings({ ...client, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
-      if (!current.data) throw new Error(apiErrorMessage(current.error, "Can't load settings."));
-      instanceID = current.data.instance_id;
+      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); onStatusChange(); });
     } catch (cause) {
-      restartError = cause instanceof Error ? cause.message : "Can't load settings.";
+      if (!restartController.signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
+    } finally {
       restarting = false;
-      return;
     }
-    try {
-      const result = await generatedRestartDaemon({ ...client, signal });
-      if (!result.response.ok) {
-        restartError = apiErrorMessage(result.error, "Couldn't restart msgvault.");
-        restarting = false;
-        return;
-      }
-    } catch { /* The old daemon may still be validating the request. */ }
-    while (!signal.aborted) {
-      await new Promise<void>((resolve) => {
-        const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
-        const timer = setTimeout(done, 1000);
-        signal.addEventListener('abort', done, { once: true });
-      });
-      if (signal.aborted) break;
-      const status = await checkRestart(instanceID);
-      if (status === 'ready') break;
-    }
-    restarting = false;
   }
   let loading = $state(true);
   let loaded = $state(false);

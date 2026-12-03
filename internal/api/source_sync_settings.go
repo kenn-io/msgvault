@@ -131,11 +131,12 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	var fallback *config.AccountSchedule
 	var fallbackMatches []*store.Source
 	sharedNames := func(matches []*store.Source) {
-		shared = nil
 		for _, match := range matches {
 			if match.SourceType != source.SourceType {
 				name := map[string]string{"gmail": "Gmail", "imap": "IMAP", "msmail": "Microsoft mail", "teams": "Teams", "discord": "Discord"}[match.SourceType]
-				shared = append(shared, name)
+				if !slices.Contains(shared, name) {
+					shared = append(shared, name)
+				}
 			}
 		}
 	}

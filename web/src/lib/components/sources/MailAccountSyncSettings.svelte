@@ -2,9 +2,10 @@
   import { Button, Toggle } from '@kenn-io/kit-ui';
   import { onMount, onDestroy } from 'svelte';
   import type { APIClient } from '../../api/client';
-  import { getSettings, getSourceSyncSettings, putSourceSyncSettings, restartDaemon } from '../../api/generated/api/api';
+  import { getSourceSyncSettings, putSourceSyncSettings } from '../../api/generated/api/api';
   import type { MailSyncSettings as Settings, MailSyncUpdate } from '../../api/generated/models';
   import { formatDateTime } from '../../util/format';
+  import { restartAndReconnect } from '../../settings/restart';
   import CronField from '../settings/CronField.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
 
@@ -67,21 +68,7 @@
     const current = controller = new AbortController();
     restarting = true; error = '';
     try {
-      const before = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
-      if (!before.data) throw new Error(before.error?.message ?? "Can't load settings.");
-      const result = await restartDaemon({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) }).catch(() => undefined);
-      if (result && !result.response.ok) throw new Error(result.error?.message ?? "Couldn't restart msgvault.");
-      while (!current.signal.aborted) {
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => { current.signal.removeEventListener('abort', abort); resolve(); }, 1000);
-          const abort = () => { clearTimeout(timer); reject(current.signal.reason); };
-          current.signal.addEventListener('abort', abort, { once: true });
-        });
-        try {
-          const settings = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
-          if (settings.data && settings.data.instance_id !== before.data.instance_id) { await load(); onRestart?.(); return; }
-        } catch { /* The daemon is draining or starting. */ }
-      }
+      await restartAndReconnect(client, current.signal, async () => { await load(); onRestart?.(); });
     } catch (cause) { if (!current.signal.aborted) error = cause instanceof Error ? cause.message : "Couldn't restart msgvault."; }
     finally { restarting = false; }
   }
