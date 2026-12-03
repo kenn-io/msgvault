@@ -52,7 +52,6 @@ type convScope struct {
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
 	channelUnreadable bool
-	refusedRecorded   bool
 }
 
 type messageRecipient struct {
@@ -378,6 +377,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, convType: cc.convType, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
+			// Failed visits still take their turn. Carry their errors until
+			// this pass ends, then retry them in the next pass so one broken
+			// channel cannot prevent healthy channels from refreshing.
 			state.HistoryPass.Visited[c.ID] = true
 		}
 		sum.ConversationsProcessed++
@@ -574,20 +576,17 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	// bounded by a single page's roots. --no-threads runs may still page
 	// (they record conversation-level debt, never list entries).
 	if len(cs.PendingThreads) == 0 || opts.NoThreads {
-		resuming := cs.BackfillLatest != ""
+		resuming := cs.BackfillLatest != "" && cs.HistoryRefused
 		if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 			return nil, err
-		}
-		if cc.channelUnreadable {
-			return cc, nil
 		}
 		if resuming && cs.BackfillLatest == "" && (len(cs.PendingThreads) == 0 || opts.NoThreads) && !cc.limitReached() {
 			if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 				return nil, err
 			}
-			if cc.channelUnreadable {
-				return cc, nil
-			}
+		}
+		if cc.channelUnreadable {
+			return cc, nil
 		}
 	}
 	// Second chance for catch-up debt: the run that COMPLETES the initial
@@ -749,11 +748,15 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 				imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusSkipped, "slack_channel_gone", err)
 				cs.Done = true
 				cs.BackfillCursor, cs.BackfillLatest = "", ""
+				cs.HistoryRefused = false
 				cs.LastSkippedAt = tsFormat(imp.now())
 				if cs.SweptThrough == "" {
 					cs.SweptThrough = tsFormat(imp.now())
 				}
 				return nil
+			}
+			if errors.Is(err, ErrNotInChannel) {
+				cs.HistoryRefused = true
 			}
 			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil
@@ -840,6 +843,7 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 		}
 		if page.NextCursor == "" {
+			cs.HistoryRefused = false
 			return nil
 		}
 		if len(cs.PendingThreads) > 0 {
@@ -1181,7 +1185,7 @@ func (imp *Importer) parentArchived(ctx context.Context, sourceID int64, channel
 // exclusive bounds, edits to the newest archived message would stay invisible
 // until a newer message moved the cursor past it.
 func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportSummary) error {
-	if cc.refusedRecorded {
+	if sum.refusedRecorded[cc.channelID] {
 		return nil
 	}
 	oldest := fmt.Sprintf("%d.000000", imp.now().Add(-maintenanceRescanWindow).Unix())
@@ -1211,7 +1215,7 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 			if err := imp.rescanThread(ctx, cc, rootTS, sum); err != nil {
 				return err
 			}
-			if cc.refusedRecorded {
+			if sum.refusedRecorded[cc.channelID] {
 				return nil
 			}
 		}
@@ -1259,7 +1263,7 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 				if err := imp.rescanThread(ctx, cc, m.TS, sum); err != nil {
 					return err
 				}
-				if cc.refusedRecorded {
+				if sum.refusedRecorded[cc.channelID] {
 					return nil
 				}
 			}
@@ -1608,7 +1612,6 @@ func (imp *Importer) failCheckpoint(state *SyncState, sum *ImportSummary) *store
 
 func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID, phase string, err error, sum *ImportSummary) {
 	if errors.Is(err, ErrNotInChannel) {
-		cc.refusedRecorded = true
 		if !sum.refusedRecorded[cc.channelID] {
 			if sum.refusedRecorded == nil {
 				sum.refusedRecorded = make(map[string]bool)

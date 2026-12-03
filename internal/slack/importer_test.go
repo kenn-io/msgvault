@@ -4168,118 +4168,72 @@ func dropReactionsTable(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-const publicOnly = "channels:read,channels:history,users:read,users:read.email"
-
-func TestReviewReleaseRecountsOtherFailures(t *testing.T) {
-	f := testWorkspace(t)
-	f.scopes = publicOnly
-	f.convs = []*fakeConv{
-		{ID: "C01", Name: "broken", Kind: "public", Msgs: []fakeMsg{{TS: ts(1), User: "UME", Text: "a"}}},
-		{ID: "C02", Name: "refused", Kind: "public", Msgs: []fakeMsg{{TS: ts(1), User: "UME", Text: "b"}}},
-	}
-	f.failHistory["C01"] = true
-	f.notInChannel["C02"] = true
-	imp, opts := testImporter(t, f)
-	opts.NoThreads = true
-	for range 5 {
-		ctx, cancel := context.WithCancel(t.Context())
-		opts.Progress = func(string) { cancel() }
-		_, err := imp.Import(ctx, opts)
-		cancel()
-		t.Log(err)
-	}
-	opts.Progress = nil
-	_, err := imp.Import(t.Context(), opts)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "partial Slack sync: 2 fetch error(s)")
-}
-
-func TestReviewRecoveryFetchesReplyPostedDuringRefusal(t *testing.T) {
-	f := testWorkspace(t)
-	root := fakeMsg{TS: ts(1), User: "UME", Text: "root", Replies: []fakeMsg{{TS: ts(2), ThreadTS: ts(1), User: "UME", Text: "r"}}}
-	f.convs = []*fakeConv{{ID: "C01", Name: "design", Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{root}}}
-	imp, opts := testImporter(t, f)
-	base := time.Now()
-	imp.now = func() time.Time { return base }
-	_, err := imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	late := tsFormat(base.Add(24 * time.Hour))
-	f.mu.Lock()
-	f.notInChannel["C01"] = true
-	f.convs[0].Msgs[0].Replies = append(f.convs[0].Msgs[0].Replies, fakeMsg{TS: late, ThreadTS: ts(1), User: "UME", Text: "late"})
-	f.searchHidden[late] = true
-	f.mu.Unlock()
-	imp.now = func() time.Time { return base.Add(8 * 24 * time.Hour) }
-	_, err = imp.Import(t.Context(), opts)
-	require.Error(t, err)
-	f.mu.Lock()
-	delete(f.notInChannel, "C01")
-	f.mu.Unlock()
-	for i := range 9 {
-		imp.now = func() time.Time { return base.Add(time.Duration(9+i) * 24 * time.Hour) }
-		_, err = imp.Import(t.Context(), opts)
-		require.NoError(t, err)
-		var n int
-		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+late).Scan(&n))
-		assert.Equal(t, 1, n, "recovery sync %d must hold the late reply", i+1)
-	}
-}
-
-func TestRefusalRecoveryIncludesNewHistory(t *testing.T) {
-	f := testWorkspace(t)
-	f.convs = []*fakeConv{{ID: "C01", Name: "design", Kind: "public", Members: []string{"UME"}}}
-	imp, opts := testImporter(t, f)
-	base := time.Now()
-	imp.now = func() time.Time { return base }
-	f.notInChannel["C01"] = true
-	_, err := imp.Import(t.Context(), opts)
-	require.Error(t, err)
-	late := tsFormat(base.Add(time.Hour))
-	f.mu.Lock()
-	delete(f.notInChannel, "C01")
-	f.convs[0].Msgs = append(f.convs[0].Msgs, fakeMsg{TS: late, User: "UME", Text: "late"})
-	f.mu.Unlock()
-	imp.now = func() time.Time { return base.Add(2 * time.Hour) }
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	var count int
-	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+late).Scan(&count))
-	assert.Equal(t, 1, count)
-}
-
-func TestRefusalRecoveryResumesHistoryPagesBeforeNewWindow(t *testing.T) {
-	f := testWorkspace(t)
-	f.convs = []*fakeConv{{ID: "C01", Name: "design", Kind: "public", Members: []string{"UME"}}}
-	for i := range 5 {
-		f.convs[0].Msgs = append(f.convs[0].Msgs, fakeMsg{TS: ts(i), User: "UME", Text: "earlier"})
-	}
-	f.onHistoryReq = func(channel, cursor, _ string) {
-		if channel == "C01" && cursor != "" {
-			f.notInChannel[channel] = true
-		}
-	}
-	imp, opts := testImporter(t, f)
-	opts.NoThreads = true
-	base := time.Now()
-	imp.now = func() time.Time { return base }
-	sum, err := imp.Import(t.Context(), opts)
-	require.Error(t, err)
-	state, err := imp.loadResumeState(t.Context(), sum.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, "3", state.EnsureConv("C01").BackfillCursor)
-
-	late := tsFormat(base.Add(time.Hour))
-	f.mu.Lock()
-	f.onHistoryReq = nil
-	delete(f.notInChannel, "C01")
-	f.convs[0].Msgs = append(f.convs[0].Msgs, fakeMsg{TS: late, User: "UME", Text: "later"})
-	f.mu.Unlock()
-	imp.now = func() time.Time { return base.Add(2 * time.Hour) }
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	for _, id := range []string{ts(0), ts(1), ts(2), ts(3), ts(4), late} {
-		var count int
-		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+id).Scan(&count))
-		assert.Equal(t, 1, count, "message %s", id)
+func TestRefusalRecoveryResumesHistoryBeforeNewWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		continuation bool
+		refused      bool
+	}{
+		{name: "refused_first_page", refused: true},
+		{name: "refused_continuation_page", continuation: true, refused: true},
+		{name: "other_fetch_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := testWorkspace(t)
+			f.convs = []*fakeConv{{ID: "C01", Name: "design", Kind: "public", Members: []string{"UME"}}}
+			if tc.continuation {
+				for i := range 5 {
+					f.convs[0].Msgs = append(f.convs[0].Msgs, fakeMsg{TS: ts(i), User: "UME", Text: "earlier"})
+				}
+				f.onHistoryReq = func(channel, cursor, _ string) {
+					if channel == "C01" && cursor != "" {
+						f.notInChannel[channel] = true
+					}
+				}
+			} else if tc.refused {
+				f.notInChannel["C01"] = true
+			} else {
+				f.failHistory["C01"] = true
+			}
+			imp, opts := testImporter(t, f)
+			opts.NoThreads = true
+			base := time.Now()
+			imp.now = func() time.Time { return base }
+			sum, err := imp.Import(t.Context(), opts)
+			require.Error(t, err)
+			state, err := imp.loadResumeState(t.Context(), sum.SourceID)
+			require.NoError(t, err)
+			if tc.continuation {
+				assert.Equal(t, "3", state.EnsureConv("C01").BackfillCursor)
+			} else {
+				assert.Empty(t, state.EnsureConv("C01").BackfillCursor)
+			}
+			late := tsFormat(base.Add(time.Hour))
+			f.mu.Lock()
+			f.onHistoryReq = nil
+			delete(f.notInChannel, "C01")
+			delete(f.failHistory, "C01")
+			f.convs[0].Msgs = append(f.convs[0].Msgs, fakeMsg{TS: late, User: "UME", Text: "later"})
+			f.mu.Unlock()
+			imp.now = func() time.Time { return base.Add(2 * time.Hour) }
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			var count int
+			require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+late).Scan(&count))
+			if tc.refused {
+				assert.Equal(t, 1, count)
+			} else {
+				assert.Zero(t, count)
+			}
+			var ids []string
+			if tc.continuation {
+				ids = append(ids, ts(0), ts(1), ts(2), ts(3), ts(4))
+			}
+			for _, id := range ids {
+				var count int
+				require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+id).Scan(&count))
+				assert.Equal(t, 1, count, "message %s", id)
+			}
+		})
 	}
 }

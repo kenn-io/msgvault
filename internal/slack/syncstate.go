@@ -45,6 +45,8 @@ type ConvState struct {
 	Cursor         string `json:"cursor,omitempty"`
 	BackfillCursor string `json:"backfill_cursor,omitempty"`
 	BackfillLatest string `json:"backfill_latest,omitempty"`
+	// HistoryRefused requests a fresh window after the refused one completes.
+	HistoryRefused bool   `json:"history_refused,omitzero"`
 	Done           bool   `json:"done,omitzero"`
 	// LastSkippedAt lets unreadable conversations rotate behind older work
 	// across interrupted runs. It is only a scheduling marker, not a claim
