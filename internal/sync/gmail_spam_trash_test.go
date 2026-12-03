@@ -35,6 +35,56 @@ func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
 	require.Contains(t, rows, "normal1")
 	_, err = env.Store.DB().ExecContext(t.Context(), env.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), rows["normal1"])
 	require.NoError(t, err)
+	provider.requests = nil
+	provider.labels = map[string]string{"normal1": "TRASH", "normal2": "SPAM"}
+	provider.history, provider.expire = 2000, true
+	env.Syncer = New(client, env.Store, opts)
+	summary, err = env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
+	require.NoError(t, err)
+	assert.Zero(t, summary.Errors)
+	assert.Equal(t, []string{
+		"false ", "false ",
+		"true " + gmailSpamTrashQuery, "true " + gmailSpamTrashQuery,
+		"true ", "true ",
+	}, gmailMessageLists(t, provider.requests))
+	assertMessageHasLabel(t, env.Store, "normal1", "TRASH")
+	assertMessageNotHasLabel(t, env.Store, "normal1", "INBOX")
+	assertMessageHasLabel(t, env.Store, "normal2", "SPAM")
+	gmailCoverageAbsent(t, env, "spam")
+	gmailCoverageAbsent(t, env, "trash")
+	for _, request := range provider.requests {
+		u, err := url.ParseRequestURI(request)
+		require.NoError(t, err)
+		assert.NotEqual(t, "raw", u.Query().Get("format"))
+	}
+	for _, id := range []string{"normal1", "normal2"} {
+		assertDeletedFromSource(t, env.Store, id, false)
+	}
+}
+
+func TestGmailSetAsideRecoveryRefreshesArchivedLabels(t *testing.T) {
+	// Use the real Gmail client to verify acquisition and presence requests
+	// differ at the provider boundary, including across pages.
+	env := gmailCoverageEnv(t)
+	provider := &gmailCoverageTransport{history: 1000}
+	client := gmailTransportClient(t, provider)
+	opts := DefaultOptions()
+	opts.GmailSkipSpamTrash = true
+	env.Syncer = New(client, env.Store, opts)
+
+	summary := runFullSync(t, env)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	gmailCoverageAbsent(t, env, "spam")
+	gmailCoverageAbsent(t, env, "trash")
+	assert.Equal(t, []string{"false ", "false "}, gmailMessageLists(t, provider.requests))
+
+	// A missing original makes a full sync retry an archived message; repeated refusals can set it aside.
+	source := gmailCoverageSource(t.Context(), t, env)
+	rows, err := env.Store.MessageExistsBatchContext(t.Context(), source.ID, []string{"normal1"})
+	require.NoError(t, err)
+	require.Contains(t, rows, "normal1")
+	_, err = env.Store.DB().ExecContext(t.Context(), env.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), rows["normal1"])
+	require.NoError(t, err)
 	previous, err := env.Store.GetLatestSyncContext(t.Context(), source.ID, 0)
 	require.NoError(t, err)
 	require.NoError(t, env.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{

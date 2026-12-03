@@ -799,7 +799,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 			return nil, fmt.Errorf("check archived messages: %w", err)
 		}
 	}
-	if !s.retrySetAside && s.requireLabelRefresh && archivedRows == nil {
+	if !s.retrySetAside && archivedRows == nil {
 		var asideIDs []string
 		for _, id := range messageIDs {
 			if _, setAside := s.setAsideIDs[id]; setAside {
@@ -820,7 +820,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 	}
 	for _, id := range messageIDs {
 		if _, setAside := s.setAsideIDs[id]; setAside && !s.retrySetAside {
-			if _, archived := existingMap[id]; archived && s.requireLabelRefresh {
+			if _, archived := existingMap[id]; archived {
 				if !hasLabelReader {
 					return nil, errors.New("cannot refresh labels for a set-aside Gmail message")
 				}

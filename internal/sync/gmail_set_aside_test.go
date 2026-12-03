@@ -58,9 +58,6 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	env.SetHistory(1001, historyAdded("refused"))
 	for i := 1; i <= 7; i++ {
-		if i == 5 {
-			env.SetHistory(1002, historyLabelAdded("refused", "STARRED"))
-		}
 		summary := runIncrementalSync(t, env)
 		if i <= 5 {
 			assert.Equal(t, int64(1), summary.Errors)
@@ -267,14 +264,25 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 
 func TestSetAsideHistoryEvents(t *testing.T) {
 	env := newTestEnv(t)
-	seedSetAside(t, env, "refused")
-	env.Mock.AddMessage("healthy", testMIME(), []string{"INBOX"})
-	env.SetHistory(1002, historyAdded("refused"), historyAdded("healthy"))
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
+	env.SetHistory(1001, historyAdded("refused"))
+	for range 4 {
+		runIncrementalSync(t, env)
+		ageRefusals(t, env)
+		env.SetHistory(1001)
+	}
+	env.SetHistory(1002, historyLabelAdded("refused", "INBOX"))
 	summary := runIncrementalSync(t, env)
+	assert.Contains(t, summary.SetAside, "refused")
+	assert.Len(t, env.Mock.GetMessageCalls, 5)
+	env.Mock.AddMessage("healthy", testMIME(), []string{"INBOX"})
+	env.SetHistory(1003, historyAdded("refused"), historyAdded("healthy"))
+	summary = runIncrementalSync(t, env)
 	assert.Zero(t, summary.Errors)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
 	assert.Len(t, env.Mock.GetMessageCalls, 6)
-	env.SetHistory(1003, historyLabelAdded("refused", "INBOX"))
+	env.SetHistory(1004, historyLabelAdded("refused", "INBOX"))
 	assert.Zero(t, runIncrementalSync(t, env).Errors)
 	assert.Len(t, env.Mock.GetMessageCalls, 6)
 }

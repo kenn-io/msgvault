@@ -35,6 +35,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		want  int
 	}{
 		{"refusals", []store.SyncRunItem{refused, refused, refused}, 4, 3},
+		{"rapid refusals", []store.SyncRunItem{refused, refused, refused, refused, refused, refused}, 6, 1},
 		{"resolved", []store.SyncRunItem{refused, {Phase: "fetch", Status: "resolved", ErrorKind: "acquired", ErrorMessage: "acquired"}, refused, refused}, 4, 2},
 		{"ingest failure", []store.SyncRunItem{refused, {Phase: "ingest", Status: "error", ErrorKind: "ingest_error", ErrorMessage: "ingest failed"}, refused, refused}, 4, 2},
 		{"transient failure", []store.SyncRunItem{refused, refused, refused, refused, transient, refused, refused, refused, refused}, 9, 4},
@@ -45,7 +46,11 @@ func TestRecentFetchRefusals(t *testing.T) {
 				require.NoError(t, err)
 				item.SourceMessageID = tc.name
 				require.NoError(t, st.RecordSyncRunItem(item))
-				age(item.SyncRunID, len(tc.items)-i)
+				if tc.name == "rapid refusals" {
+					age(item.SyncRunID, 2)
+				} else {
+					age(item.SyncRunID, len(tc.items)-i)
+				}
 				require.NoError(t, st.CompleteSync(item.SyncRunID, ""))
 			}
 			count, err := st.RecentFetchRefusals(t.Context(), run, 0, tc.name, refusal, tc.limit, sameMessage, nil)

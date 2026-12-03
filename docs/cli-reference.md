@@ -1053,7 +1053,7 @@ every account that has completed an initial full sync. Each Gmail incremental
 sync starts by retrying messages an earlier sync could not download or save.
 Retries stop once the message is archived, the account's Spam and Trash setting
 excludes it, or Gmail reports it gone. After five syncs with the same permanent
-Gmail refusal, msgvault sets the message aside and lists it in the sync output.
+Gmail refusal, at least one hour apart, msgvault sets the message aside and lists it in the sync output.
 
 ```bash
 msgvault sync [account] [flags]

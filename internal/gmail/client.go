@@ -266,7 +266,7 @@ func (c *Client) requestWithRetryBudget(ctx context.Context, op Operation, metho
 			// Throttle the rate limiter to back off
 			c.rateLimiter.Throttle(pause)
 			if remoteMutation {
-				return nil, NewStatusError(resp.StatusCode, respBody)
+				return nil, newStatusError(resp.StatusCode, respBody)
 			}
 			return nil, &ThrottledError{Summary: "rate limited (429)", Detail: detail}
 
@@ -281,29 +281,29 @@ func (c *Client) requestWithRetryBudget(ctx context.Context, op Operation, metho
 				// Throttle the rate limiter - quota errors need longer backoff
 				c.rateLimiter.Throttle(pause)
 				if remoteMutation {
-					return nil, NewStatusError(resp.StatusCode, respBody)
+					return nil, newStatusError(resp.StatusCode, respBody)
 				}
 				return nil, &ThrottledError{Summary: "quota exceeded (403)", Detail: detail}
 			}
 			// Actual permission error - don't retry
-			return nil, NewStatusError(resp.StatusCode, respBody)
+			return nil, newStatusError(resp.StatusCode, respBody)
 
 		case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout: // Server errors
 			if remoteMutation {
-				return nil, fmt.Errorf("%w: %w", errWriteOutcomeUnknown, NewStatusError(resp.StatusCode, respBody))
+				return nil, fmt.Errorf("%w: %w", errWriteOutcomeUnknown, newStatusError(resp.StatusCode, respBody))
 			}
 			lastErr = fmt.Errorf("server error (%d)", resp.StatusCode)
 			continue
 
 		case http.StatusUnauthorized: // Unauthorized - token might be expired
 			// oauth2.Client should auto-refresh, but if it fails, don't retry
-			return nil, NewStatusError(resp.StatusCode, respBody)
+			return nil, newStatusError(resp.StatusCode, respBody)
 
 		case http.StatusNotFound: // Not found
 			return nil, &NotFoundError{Path: path}
 
 		default: // Other client errors - don't retry
-			return nil, NewStatusError(resp.StatusCode, respBody)
+			return nil, newStatusError(resp.StatusCode, respBody)
 		}
 	}
 
@@ -371,6 +371,10 @@ func gmailErrorDetail(header http.Header, body []byte) string {
 
 // NewStatusError creates a typed error from a Gmail HTTP response.
 func NewStatusError(statusCode int, body []byte) *StatusError {
+	return newStatusError(statusCode, body)
+}
+
+func newStatusError(statusCode int, body []byte) *StatusError {
 	var msg string
 	switch statusCode {
 	case http.StatusUnauthorized:
