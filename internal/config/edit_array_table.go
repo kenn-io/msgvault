@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -93,8 +94,8 @@ func replaceArrayTableEntriesWhere(content []byte, path []string, assignments []
 	if !all || len(blocks) == 0 {
 		blocks = [][2]int{{start, end}}
 	}
-	for i := len(blocks) - 1; i >= 0; i-- {
-		start, end = blocks[i][0], blocks[i][1]
+	for _, bounds := range slices.Backward(blocks) {
+		start, end = bounds[0], bounds[1]
 		block := append([]tomlLine(nil), lines[start:end]...)
 		if len(block) == 0 {
 			block = []tomlLine{{body: "[[" + strings.Join(path, ".") + "]]", eol: eol}}

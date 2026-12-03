@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -58,7 +59,7 @@ func editInlineFolderValue(value, identifier string, folders []string) ([]byte, 
 	s := scanner.New(strings.NewReader(value))
 	for {
 		err := s.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -72,7 +73,7 @@ func editInlineFolderValue(value, identifier string, folders []string) ([]byte, 
 		}
 	}
 	if len(tokens) < 2 || tokens[0].kind != scanner.LInline {
-		return nil, fmt.Errorf("invalid inline folders")
+		return nil, errors.New("invalid inline folders")
 	}
 	var entries []inlineFolderEntry
 	closePos := -1
@@ -86,11 +87,11 @@ func editInlineFolderValue(value, identifier string, folders []string) ([]byte, 
 			i++
 		}
 		if i+1 >= len(tokens) || tokens[i+1].kind != scanner.LBracket {
-			return nil, fmt.Errorf("invalid inline folder entry")
+			return nil, errors.New("invalid inline folder entry")
 		}
 		key, err := parser.ParseKey(strings.TrimSpace(value[start:tokens[i].start]))
 		if err != nil || len(key) != 1 {
-			return nil, fmt.Errorf("invalid inline folder key")
+			return nil, errors.New("invalid inline folder key")
 		}
 		i++
 		valueStart, depth := tokens[i].start, 0
@@ -106,7 +107,7 @@ func editInlineFolderValue(value, identifier string, folders []string) ([]byte, 
 			}
 		}
 		if i >= len(tokens) {
-			return nil, fmt.Errorf("invalid inline folder value")
+			return nil, errors.New("invalid inline folder value")
 		}
 		entry := inlineFolderEntry{key: key[0], start: start, valueStart: valueStart, end: tokens[i].end, comma: -1}
 		i++
@@ -117,7 +118,7 @@ func editInlineFolderValue(value, identifier string, folders []string) ([]byte, 
 		entries = append(entries, entry)
 	}
 	if closePos < 0 {
-		return nil, fmt.Errorf("invalid inline folders")
+		return nil, errors.New("invalid inline folders")
 	}
 	if folders == nil {
 		folders = []string{}

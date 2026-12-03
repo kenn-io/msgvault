@@ -15,6 +15,7 @@ import (
 
 const sourceSyncSettingsRoute = "/sources/{source_id}/sync-settings"
 const sourceSyncSettingsIDParam = "source_id"
+const sourceTypeIMAP = "imap"
 
 type MailSyncSettings struct {
 	Schedule       string    `json:"schedule"`
@@ -35,7 +36,7 @@ type MailSyncUpdate struct {
 
 func isMailSyncSource(sourceType string) bool {
 	switch sourceType {
-	case sourceTypeGmail, "imap", "msmail":
+	case sourceTypeGmail, sourceTypeIMAP, "msmail":
 		return true
 	default:
 		return false
@@ -101,7 +102,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		if !decodeStrictSettingsJSON(w, r, &request) {
 			return
 		}
-		if (source.SourceType != "imap" && request.SkipFolders != nil) || (source.SourceType != "gmail" && request.SkipSpamTrash != nil) {
+		if (source.SourceType != sourceTypeIMAP && request.SkipFolders != nil) || (source.SourceType != "gmail" && request.SkipSpamTrash != nil) {
 			writeError(w, 400, "invalid_field", "Field does not apply to this account")
 			return
 		}
@@ -133,7 +134,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	sharedNames := func(matches []*store.Source) {
 		for _, match := range matches {
 			if match.SourceType != source.SourceType {
-				name := map[string]string{"gmail": "Gmail", "imap": "IMAP", "msmail": "Microsoft mail", "teams": "Teams", "discord": "Discord"}[match.SourceType]
+				name := map[string]string{"gmail": "Gmail", sourceTypeIMAP: "IMAP", "msmail": "Microsoft mail", "teams": "Teams", "discord": "Discord"}[match.SourceType]
 				if !slices.Contains(shared, name) {
 					shared = append(shared, name)
 				}
@@ -227,7 +228,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	if source.SourceType == "gmail" {
 		response.SkipSpamTrash = &account.GmailSkipSpamTrash
 	}
-	if source.SourceType == "imap" {
+	if source.SourceType == sourceTypeIMAP {
 		folders := cfg.Sync.IMAPSkipFolders[source.Identifier]
 		if folders == nil {
 			folders = []string{}
