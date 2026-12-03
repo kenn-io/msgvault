@@ -1409,12 +1409,10 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 		}
 		_, err = s.db.ExecContext(ctx, `
 			UPDATE sync_runs SET cursor_before = NULL, cursor_after = NULL
-			WHERE id IN (
-				SELECT id FROM sync_runs WHERE source_id = ? AND id < ? AND `+typeFilter+`
-				AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
-				AND id <> COALESCE((SELECT id `+selection+`), 0)
-				AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)
-			)`, args...)
+			WHERE source_id = ? AND id < ? AND `+typeFilter+`
+			AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
+			AND id <> COALESCE((SELECT id `+selection+`), 0)
+			AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)`, args...)
 	}
 	if err != nil {
 		slog.Warn("clear superseded sync cursors failed", "sync_id", syncID, "error", err)
