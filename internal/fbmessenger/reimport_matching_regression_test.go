@@ -73,7 +73,7 @@ func TestImportDYI_CrossFormatPhotoDirectories(t *testing.T) {
 	}
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	var htmlID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM attachments WHERE source_attachment_id='two/a.jpg'`).Scan(&htmlID))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM attachments WHERE source_attachment_id LIKE '%/two/a.jpg'`).Scan(&htmlID))
 	assert.Equal(t, twoID, htmlID)
 }
 
