@@ -581,7 +581,7 @@ func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
 	st := openIntegrationStore(t)
 	path := filepath.Join(pstTestdataDir, "support.pst")
 	opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true}
-	_, err := ImportPst(t.Context(), st, path, opts)
+	first, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	var messageID int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE subject = ?`, "IMPORTANT: Support portal downtime for maintenance").Scan(&messageID))
@@ -590,6 +590,13 @@ func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
 	parsed, err := msgmime.Parse(raw)
 	require.NoError(t, err)
 	require.Len(t, parsed.Attachments, 2)
+	malformed := append([]byte("Microsoft Mail Internet Headers Version 2.0\r\n"), raw...)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?`, malformed, messageID)
+	require.NoError(t, err)
+	_, err = ImportPst(t.Context(), st, path, opts)
+	require.ErrorContains(t, err, "inspect archived PST message")
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = (SELECT id FROM messages WHERE subject = ?)`, []byte("Subject: example\r\n\r\nBody"), "IMPORTANT: Support portal downtime for maintenance")
 	require.NoError(t, err)
 	summary, err := ImportPst(t.Context(), st, path, opts)
