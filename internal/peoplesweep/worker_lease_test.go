@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,7 +102,7 @@ type slowAssemblySource struct {
 	stall   time.Duration
 	// interrupted records that cancellation, not the stall's end, stopped
 	// the load.
-	interrupted bool
+	interrupted atomic.Bool
 }
 
 func (s *slowAssemblySource) LoadPersonSweepWindow(ctx context.Context, request WindowRequest) (PersonWindow, error) {
@@ -110,7 +111,7 @@ func (s *slowAssemblySource) LoadPersonSweepWindow(ctx context.Context, request 
 		s.started <- struct{}{}
 		select {
 		case <-ctx.Done():
-			s.interrupted = true
+			s.interrupted.Store(true)
 			return PersonWindow{}, ctx.Err()
 		case <-time.After(stall):
 		}
@@ -207,15 +208,19 @@ func TestPersonSweepWorkerKeepsWorkingThroughFailedRenewal(t *testing.T) {
 		got := <-done
 		require.NoError(t, got.err)
 		assert.Equal(t, 1, got.result.PeopleSucceeded)
-		assert.False(t, source.interrupted, "one failed renewal must not stop the work")
+		assert.False(t, source.interrupted.Load(), "one failed renewal must not stop the work")
 	})
 }
 
 func TestPersonSweepWorkerEndsRunWhenLeaseIsLost(t *testing.T) {
+	const lease = 15 * time.Minute
 	tests := []struct {
 		name        string
 		expireLease bool
 		prepare     func(*leaseClockStore)
+		// workingAt is a time after claim when the work must still be
+		// running because the store has not yet reported the loss.
+		workingAt time.Duration
 	}{
 		{
 			name:        "store reports the lease lost",
@@ -224,18 +229,19 @@ func TestPersonSweepWorkerEndsRunWhenLeaseIsLost(t *testing.T) {
 		},
 		{
 			// Renewals time out at a third, two thirds, and the whole of the
-			// lease. The next one reaches the store after the lease expired.
+			// lease. Only the fourth, at four thirds, reaches the store and
+			// learns that the lease expired.
 			name: "renewals fail until the lease expires",
 			prepare: func(store *leaseClockStore) {
 				store.renewFailures = 3
 				store.renewErr = errors.New("canceling statement due to statement timeout")
 			},
+			workingAt: lease + lease/6,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				const lease = 15 * time.Minute
 				worker, store, source, started := leaseTestWorker(t, lease, 10*lease)
 				test.prepare(store)
 				done := startLeaseTestRun(t, worker)
@@ -243,10 +249,15 @@ func TestPersonSweepWorkerEndsRunWhenLeaseIsLost(t *testing.T) {
 				if test.expireLease {
 					store.expireLease()
 				}
+				if test.workingAt > 0 {
+					synctest.Sleep(test.workingAt)
+					assert.False(t, source.interrupted.Load(),
+						"failed renewals alone must not stop the work")
+				}
 
 				got := <-done
 				require.ErrorIs(t, got.err, ErrLeaseLost)
-				assert.True(t, source.interrupted, "losing the lease must stop assembly")
+				assert.True(t, source.interrupted.Load(), "losing the lease must stop assembly")
 				assert.Equal(t, 1, got.result.PeopleAttempted)
 				assert.Zero(t, got.result.PeopleSucceeded)
 				assert.Equal(t, 1, store.claimCalls,
