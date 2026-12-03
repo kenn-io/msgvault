@@ -657,6 +657,58 @@ func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
 	assert.Empty(t, items)
 }
 
+func TestImportPst_SameNamedAttachmentRetry(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	// Give the first attachment the second one's name in this copied fixture.
+	// The encrypted heap map marks its UTF-16 name's end at offset 0x0d53.
+	var decoder pstlib.HeapOnNodeReader
+	alphabet := make([]byte, 256)
+	for i := range alphabet {
+		alphabet[i] = byte(i)
+	}
+	var inverse [256]byte
+	for encoded, plain := range decoder.DecodeCompressibleEncryption(alphabet) {
+		inverse[plain] = byte(encoded)
+	}
+	copy(data[596319:596343], data[596772:596796])
+	data[596658] = inverse[0x37]
+	path := filepath.Join(t.TempDir(), "same-name.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+
+	st := openIntegrationStore(t)
+	opts := PstImportOptions{Identifier: "same-name@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	var id int64
+	var sourceID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages WHERE subject = ?`, "IMPORTANT: Support portal downtime for maintenance").Scan(&id, &sourceID))
+	raw, err := st.GetMessageRawContext(t.Context(), id)
+	require.NoError(t, err)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.Attachments, 2)
+	require.Equal(t, parsed.Attachments[0].Filename, parsed.Attachments[1].Filename)
+	second := parsed.Attachments[1]
+	partial, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{BodyText: "Body"}, []pstreader.AttachmentEntry{{Filename: second.Filename, MIMEType: second.ContentType, Content: second.Content}})
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?`, partial, id)
+	require.NoError(t, err)
+	syncID, err := st.StartSync(first.SourceID, "import-pst")
+	require.NoError(t, err)
+	key := sourceID + "#1"
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_attachment_unreadable", ErrorMessage: "first attachment unreadable"}))
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), retry.Errors)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, key, items[0].SourceMessageID)
+}
+
 func TestImportPst_ReportsIngestFailures(t *testing.T) {
 	st := openIntegrationStore(t)
 	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{
