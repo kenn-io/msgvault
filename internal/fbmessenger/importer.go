@@ -519,7 +519,7 @@ func writeThreadToStore(
 	for _, message := range archived {
 		existingKeys[message.key] = true
 	}
-	legacyMatches := newLegacyKeyMatches(archived)
+	legacyMatches := newLegacyKeyMatches(archived, thread.Messages)
 	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
 	assigned, err := duplicateMessageKeys(ctx, st, keyPrefix, archived, thread.Messages, existingKeys)
 	if err != nil {
