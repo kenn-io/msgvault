@@ -168,8 +168,8 @@ func atomTextType(contentType string) bool {
 	}
 }
 
-// normalizeJSONItems marks plain-text fields and fills a link-only item's
-// missing url from external_url when it has an ID.
+// normalizeJSONItems marks plain-text fields and uses external_url for a
+// link-only item with an ID; it skips link-only items without an ID.
 func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 	if len(source.Items) != len(feed.Items) {
 		return
@@ -183,9 +183,13 @@ func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 		}
 		markText(feed.Items[i], customDescriptionIsText)
 		parsed := feed.Items[i]
-		if strings.TrimSpace(parsed.GUID) != "" && parsed.Link == "" && strings.TrimSpace(parsed.Title) == "" {
+		if strings.TrimSpace(parsed.Title) == "" {
 			if body, _ := itemBody(parsed); body == "" {
-				parsed.Link = strings.ReplaceAll(item.ExternalURL, "\x00", "")
+				if strings.TrimSpace(parsed.GUID) == "" {
+					parsed.Link = ""
+				} else if parsed.Link == "" {
+					parsed.Link = strings.ReplaceAll(item.ExternalURL, "\x00", "")
+				}
 			}
 		}
 	}

@@ -831,3 +831,22 @@ func TestSyncKeepsExternalURLItemIdentity(t *testing.T) {
 		assert.Equal(t, original.ID, after[key].ID)
 	}
 }
+
+func TestSyncSkipsJSONLinkOnlyItemWithoutID(t *testing.T) {
+	feed := `{"version":"https://jsonfeed.org/version/1.1","title":"Notes","items":[{"url":"https://example.org/post"}]}`
+	st := testutil.NewTestStore(t)
+	server := newFeedServer(t, map[string]string{"/feed.json": feed})
+	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed.json"), "")
+	require.NoError(t, err)
+	syncer := newTestSyncer(st, time.Now())
+	summary, err := syncer.Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	require.Len(t, summary.Feeds, 1)
+	assert.Equal(t, 1, summary.Feeds[0].Skipped)
+	assert.Zero(t, summary.Added())
+	server.set("/feed.json", strings.Replace(feed, `"url":`, `"id":"one","url":`, 1))
+	summary, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Added())
+	assert.Len(t, archivedItems(t, st), 1)
+}
