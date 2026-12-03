@@ -39,7 +39,7 @@ func sweepCommand(name string, args map[string]any) (*cobra.Command, []string, m
 		return nil, nil, input, errors.New("invalid provider")
 	}
 	root := &cobra.Command{Use: "msgvault"}
-	person := &cobra.Command{Use: "person"}
+	person := &cobra.Command{Use: personValue}
 	root.AddCommand(person)
 	person.AddCommand(newPersonSweepCommand(defaultPersonSweepCommandDeps()), newPersonProviderCommand(defaultPersonProviderCommandDeps()))
 	var path, positional []string
