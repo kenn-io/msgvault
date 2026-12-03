@@ -130,6 +130,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	var shared []string
 	var ruleLabels, scheduleLabels []string
 	var disabledScheduleLabels []string
+	var disabledScheduleMatches []*store.Source
 	var fallback *config.AccountSchedule
 	var fallbackMatches []*store.Source
 	sharedNames := func(matches []*store.Source) {
@@ -167,6 +168,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			sharedNames(matches)
 		} else if entry.Schedule != "" {
 			disabledScheduleLabels = append(disabledScheduleLabels, entry.Email)
+			disabledScheduleMatches = append(disabledScheduleMatches, matches...)
 		}
 	}
 	if account.Schedule == "" {
@@ -201,6 +203,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		restoreSchedules := request.Enabled != nil && *request.Enabled && len(scheduleLabels) == 0 && len(disabledScheduleLabels) > 0
 		if restoreSchedules {
 			scheduleLabels = disabledScheduleLabels
+			sharedNames(disabledScheduleMatches)
 		}
 		if request.Schedule != nil {
 			enabled = *request.Enabled
