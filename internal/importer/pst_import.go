@@ -478,16 +478,11 @@ func importPstWithBatchSize(
 					existingID, exists = one[p.SourceMsgID]
 				}
 			}
-			// An archived copy keeps what it held; carry its warnings forward
-			// instead of warning about attachments it already stores. When
-			// this read includes an attachment the copy left out and leaves
-			// out nothing the copy held, archive it again.
-			if exists && len(p.Notes) < len(heldAttachments[p.ItemKey]) {
-				lacked := make(map[string]bool)
-				for _, item := range heldAttachments[p.ItemKey] {
-					lacked[item.SourceMessageID] = true
-				}
-				exists = slices.ContainsFunc(p.Notes, func(n note) bool { return !lacked[n.key] })
+			// Warnings may outlive the content they describe. Replace an
+			// archived copy only when every attachment was read and the
+			// resulting message fits the limit.
+			if exists && len(heldAttachments[p.ItemKey]) > 0 && len(p.Notes) == 0 && int64(len(p.Raw)) <= opts.MaxMessageBytes {
+				exists = false
 			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
 			for _, n := range p.Notes {
@@ -538,6 +533,15 @@ func importPstWithBatchSize(
 			lblIDs := []int64{}
 			if p.LabelID != 0 {
 				lblIDs = []int64{p.LabelID}
+			}
+			if existingID != 0 {
+				archivedLabels, err := st.MessageLabelIDsContext(ctx, existingID)
+				if err != nil {
+					_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: load labels for retry: %v", p.Description, err))
+					checkpointBlocked, hardErrors = true, true
+					continue
+				}
+				lblIDs = append(lblIDs, store.MissingLabelIDs(lblIDs, archivedLabels)...)
 			}
 
 			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir,

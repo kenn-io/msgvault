@@ -3,6 +3,7 @@ package importer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
@@ -786,4 +787,120 @@ func TestImportPst_FinalCheckpointFailure(t *testing.T) {
 	var status string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status))
 	assert.Equal(t, "failed", status)
+}
+
+func TestImportPst_RecoveryPreservesSizeLimitAndLabels(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	original := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...)
+	inflated := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...)
+	data = bytes.ReplaceAll(data, original, inflated)
+	pstPath := filepath.Join(t.TempDir(), "archive.pst")
+	require.NoError(t, os.WriteFile(pstPath, data, 0600))
+
+	baseline := testutil.NewTestStore(t)
+	var fullSize int
+	_, err = ImportPst(t.Context(), baseline, pstPath, PstImportOptions{
+		Identifier: "baseline@example.test", NoResume: true, MaxMessageBytes: 20000,
+		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+			if bytes.Count(raw, []byte("Content-Disposition:")) == 2 {
+				fullSize = len(raw)
+			}
+			return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+		},
+	})
+	require.NoError(t, err)
+	require.Greater(t, fullSize, 6000)
+
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 4600}
+	first, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	require.Len(t, unresolvedPstItems(t, st, first.SourceID), 2)
+	labelID, err := st.EnsureLabel(t.Context(), first.SourceID, "extra", "extra", "user")
+	require.NoError(t, err)
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_id = ?`, first.SourceID)
+	require.NoError(t, err)
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	for _, id := range ids {
+		require.NoError(t, st.AddMessageLabels(t.Context(), id, []int64{labelID}))
+	}
+
+	opts.MaxMessageBytes = int64(fullSize - 1)
+	oversized, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, oversized.MessagesUpdated)
+	assert.Len(t, unresolvedPstItems(t, st, first.SourceID), 2)
+
+	opts.MaxMessageBytes = 20000
+	retry, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), retry.MessagesUpdated)
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+	for _, id := range ids {
+		labels, err := st.MessageLabelIDsContext(t.Context(), id)
+		require.NoError(t, err)
+		assert.Contains(t, labels, labelID)
+	}
+}
+
+func TestImportPst_PartialRetryPreservesArchivedAttachments(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	data = bytes.ReplaceAll(data, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...), pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...))
+	pstPath := filepath.Join(t.TempDir(), "archive.pst")
+	require.NoError(t, os.WriteFile(pstPath, data, 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 4600}
+	first, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	warnings := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, warnings, 2)
+	var firstKey string
+	for _, warning := range warnings {
+		if strings.Contains(warning.ErrorMessage, humanize.IBytes(6000)) {
+			firstKey = warning.SourceMessageID
+		}
+	}
+	require.NotEmpty(t, firstKey)
+	messageKey, _, ok := strings.Cut(firstKey, "#")
+	require.True(t, ok)
+	opts.MaxMessageBytes = 20000
+	_, err = ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	require.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+	failedPstRun(t, st, first.SourceID, map[string]string{firstKey: "pst_attachment_omitted", messageKey + "#attachments": "pst_attachments_unreadable"})
+
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_id = ?`, first.SourceID)
+	require.NoError(t, err)
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	raws := make(map[int64][32]byte, len(ids))
+	for _, id := range ids {
+		raw, err := st.GetMessageRaw(id)
+		require.NoError(t, err)
+		raws[id] = sha256.Sum256(raw)
+	}
+	opts.MaxMessageBytes = 6000
+	retry, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, retry.MessagesUpdated)
+	for _, id := range ids {
+		raw, err := st.GetMessageRaw(id)
+		require.NoError(t, err)
+		assert.Equal(t, raws[id], sha256.Sum256(raw))
+	}
 }
