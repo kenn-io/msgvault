@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestChatDiscoveryHTTPReadsRealArchive(t *testing.T) {
@@ -77,46 +79,80 @@ func TestChatDiscoveryReadsWhileUpgradeHoldsGate(t *testing.T) {
 	assert.Equal(t, conversation, page.Results[0].ConversationID)
 }
 
-func TestChatDiscoveryHTTPDirtyMembershipCannotWriteDuringBackupFreeze(t *testing.T) {
+// seedDirtyChat stores an untitled chat whose only match is its sender's name,
+// so a search finds it only by reading membership.
+func seedDirtyChat(t *testing.T) (*Server, *store.Store, int64) {
+	t.Helper()
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("beeper", "archive@example.com")
+	requirements.NoError(err)
+	sender, err := st.EnsureParticipant("sender@example.test", "SenderUnique", "example.test")
+	requirements.NoError(err)
+	chat, err := st.EnsureConversationWithType(source.ID, "pending-room", "group_chat", "")
+	requirements.NoError(err)
+	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: chat, SourceMessageID: "pending-message", MessageType: "beeper", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	requirements.NoError(err)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	srv.operationGate = NewSerialOperationGate()
+	return srv, st, chat
+}
+
+func chatMembersDirty(t *testing.T, st *store.Store) int {
+	t.Helper()
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM chat_members_dirty").Scan(&count))
+	return count
+}
+
+func searchChatsHTTP(t *testing.T, srv *Server, query string) []int64 {
+	t.Helper()
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q="+query, nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var page store.ChatDiscoveryPage
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+	ids := []int64{}
+	for _, result := range page.Results {
+		ids = append(ids, result.ConversationID)
+	}
+	return ids
+}
+
+func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) {
+	oldLimit := operationGateWaitLimit
+	operationGateWaitLimit = 20 * time.Millisecond
+	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
+	srv, st, chat := seedDirtyChat(t)
+	gate, ok := srv.operationGate.(*SerialOperationGate)
+	require.True(t, ok)
+	done, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault import-emlx")
+	require.True(t, ok)
+	defer done()
+	assert.Equal(t, []int64{chat}, searchChatsHTTP(t, srv, "SenderUnique"))
+	assert.Equal(t, 1, chatMembersDirty(t, st), "a busy gate must leave membership writes queued")
+}
+
+func TestChatDiscoveryHTTPReadsLiveMembershipDuringBackupFreeze(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
-	srv, conversationID, _ := seedConversation(t, "beeper", 1)
-	st, ok := srv.store.(*store.Store)
-	require.True(ok)
-	srv.operationGate = NewSerialOperationGate()
-	dirtyCount := func() int {
-		var count int
-		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM chat_members_dirty").Scan(&count))
-		return count
-	}
-	require.Equal(1, dirtyCount())
+	srv, st, chat := seedDirtyChat(t)
+	require.Equal(1, chatMembersDirty(t, st))
 	token := beginBackupFreeze(t, srv)
 	t.Cleanup(func() {
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, endBackupFreeze(t, token))
 	})
+	assert.Equal([]int64{chat}, searchChatsHTTP(t, srv, "SenderUnique"))
+	assert.Equal(1, chatMembersDirty(t, st), "freeze must leave membership writes queued")
 	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
-	require.Equal(http.StatusServiceUnavailable, w.Code, w.Body.String())
-	var response ErrorResponse
-	require.NoError(json.Unmarshal(w.Body.Bytes(), &response))
-	assert.Equal("operation_in_progress", response.Error)
-	assert.Contains(response.Message, "backup freeze")
-	assert.Equal(1, dirtyCount(), "freeze must leave membership writes queued")
-	w = httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, endBackupFreeze(t, token))
 	require.Equal(http.StatusOK, w.Code, w.Body.String())
-	w = httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=synthetic", nil))
-	require.Equal(http.StatusOK, w.Code, w.Body.String())
-	var page store.ChatDiscoveryPage
-	require.NoError(json.Unmarshal(w.Body.Bytes(), &page))
-	require.Len(page.Results, 1)
-	assert.Equal(conversationID, page.Results[0].ConversationID)
-	assert.Zero(dirtyCount(), "membership refresh resumes after freeze ends")
+	assert.Equal([]int64{chat}, searchChatsHTTP(t, srv, "SenderUnique"))
+	assert.Zero(chatMembersDirty(t, st), "membership refresh resumes after freeze ends")
 }
 
 type chatDiscoveryScanStore struct {
