@@ -105,7 +105,7 @@ it('shows Retry when settings cannot load', async () => {
   expect(screen.queryByRole('switch', { name: 'Sync on a schedule' })).toBeNull();
 });
 
-it('shows the manual sync command after disabling the schedule', async () => {
+it('points to manual sync when disabling the schedule', async () => {
   let disabled = false;
   let restarted = false;
   const onRestart = vi.fn();
@@ -122,10 +122,10 @@ it('shows the manual sync command after disabling the schedule', async () => {
   });
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 42, sourceType: 'imap', onRestart });
   await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
-  expect(screen.queryByText('msgvault sync --source-id 42')).toBeNull();
+  expect(screen.getByText('With scheduling off, use the command under Sync after restarting.')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
   await waitFor(() => expect(onRestart).toHaveBeenCalledOnce(), { timeout: 5000 });
-  expect(screen.getByText('msgvault sync --source-id 42')).toBeDefined();
+  expect(screen.getByText('With scheduling off, use the command under Sync after restarting.')).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
 });
