@@ -3,12 +3,16 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -282,4 +286,49 @@ func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testin
 	case <-time.After(20 * time.Second):
 		requirements.FailNow("daemon did not stop")
 	}
+}
+
+func TestRunCardDAVScheduleReconcileRetriesOnFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var attempts atomic.Int32
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runCardDAVScheduleReconcile(ctx, func(context.Context) error {
+				if attempts.Add(1) < 3 {
+					return errors.New("transient secret store error")
+				}
+				return nil
+			}, slog.New(slog.DiscardHandler))
+		}()
+
+		<-done
+		assert.Equal(t, int32(3), attempts.Load(), "reconcile must retry until it succeeds")
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		firstAttempt := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runCardDAVScheduleReconcile(ctx, func(context.Context) error {
+				select {
+				case <-firstAttempt:
+				default:
+					close(firstAttempt)
+				}
+				return errors.New("persistent error")
+			}, slog.New(slog.DiscardHandler))
+		}()
+
+		<-firstAttempt
+		cancel()
+		<-done
+	})
 }

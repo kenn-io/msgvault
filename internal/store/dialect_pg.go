@@ -753,9 +753,9 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 // EnsureFTSIndex creates the GIN index on messages.search_fts idempotently.
 // It runs after LegacyColumnMigrations (which adds search_fts on legacy DBs),
 // so the column is guaranteed present. The index is intentionally NOT in
-// schema_pg.sql: that file is Exec'd as one statement before migrations, and
-// a legacy table missing the column would fail the index there and roll back
-// the entire schema apply (cr2-10).
+// schema_pg.sql: that file runs before LegacyColumnMigrations, so a legacy
+// table missing the column would fail the index there and roll back the
+// immediate schema apply (cr2-10).
 func (d *PostgreSQLDialect) EnsureFTSIndex(q querier) error {
 	if _, err := q.Exec(
 		"CREATE INDEX IF NOT EXISTS messages_search_fts_idx ON messages USING GIN (search_fts)",

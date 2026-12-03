@@ -59,10 +59,11 @@ func (s *Store) ValidateSchemaContext(ctx context.Context) error {
 }
 
 // InitSchemaUnlessCurrentContext prepares an archive for writes. Current
-// archives validate identity, repair account identity keys, and reconcile
-// system seeds and the default collection without schema DDL or index scans.
-// Concurrent index retries wait for the full initializer on upgrade,
-// msgvault migrate, or setup. Other archives run the full initializer.
+// archives validate identity, repair account identity keys, reconcile metadata
+// FTS capability, and reconcile system seeds and the default collection
+// without running full schema DDL or index builds. Concurrent index retries
+// wait for the full initializer on upgrade, msgvault migrate, or setup. Other
+// archives run the full initializer.
 func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
 	version, err := s.SchemaVersionContext(ctx)
 	if err != nil {
@@ -74,6 +75,11 @@ func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
 		}
 		if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
 			return err
+		}
+		if !s.IsPostgreSQL() {
+			if err := s.ensureMetadataFTS(ctx, s.fts5Available); err != nil {
+				return fmt.Errorf("initialize metadata substring index: %w", err)
+			}
 		}
 		if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
 			return fmt.Errorf("ensure seeded attribute definitions: %w", err)

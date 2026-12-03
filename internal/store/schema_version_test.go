@@ -893,3 +893,65 @@ func TestPrepareSchemaForDaemonPostgreSQLDefersWork(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(store.SchemaVersion, version)
 }
+
+func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade retry test")
+	}
+	ctx := t.Context()
+	src, err := s.GetOrCreateSource("gmail", "retry-writers@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-retry", "Retry")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-retry",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Retry writers", Valid: true},
+	})
+	require.NoError(err)
+
+	// Simulate an upgrade missing ON CONFLICT unique indexes plus a later
+	// failure in metadata_fts so the first finish pass fails partway through.
+	_, err = s.DB().ExecContext(ctx, `
+		DROP INDEX IF EXISTS idx_attachments_msg_source_part;
+		DROP INDEX IF EXISTS idx_attachments_msg_content_hash;
+		DROP INDEX IF EXISTS idx_participants_phone;
+		DROP INDEX IF EXISTS idx_messages_source_sent_at;
+		DELETE FROM applied_migrations WHERE name IN (
+			'attachments_content_hash_unique_index',
+			'attachment_occurrence_unique_indexes_v1',
+			'participants_phone_unique_index'
+		);
+		UPDATE archive_metadata SET value = '1' WHERE key = 'metadata_fts_version';
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+		CREATE TRIGGER fail_retry_metadata BEFORE DELETE ON archive_metadata
+		WHEN old.key = 'metadata_fts_version'
+		BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;
+	`, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+
+	// First pass fails on metadata_fts, after structural ON CONFLICT unique indexes ran.
+	require.ErrorContains(finish(ctx), "injected metadata failure")
+
+	// Writers running between retry attempts must succeed without ON CONFLICT errors.
+	require.NoError(s.UpsertAttachment(ctx, msgID, "doc.txt", "text/plain", "aa/hash1", "hash1", 5))
+	_, err = s.EnsureParticipantByPhone(ctx, "+15550100001", "Synthetic Phone", "phone")
+	require.NoError(err)
+
+	// Clearing the failure lets the retry finish and certify SchemaVersion.
+	_, err = s.DB().ExecContext(ctx, `DROP TRIGGER fail_retry_metadata`)
+	require.NoError(err)
+	require.NoError(finish(ctx))
+	version, err := s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
