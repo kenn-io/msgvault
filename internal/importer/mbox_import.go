@@ -526,15 +526,7 @@ func ImportMbox(
 		return false
 	}
 
-	// A ZIP member's extraction directory changes when the export changes.
-	fileHash := sha256.Sum256([]byte(ident + "\x00" + filepath.Base(cpFile)))
-	readPrefix := fmt.Sprintf("mbox-read-%x-", fileHash)
-	priorReadErrors := make(map[string]bool)
-	for id := range openErrors {
-		if strings.HasPrefix(id, readPrefix) {
-			priorReadErrors[id] = true
-		}
-	}
+	readErrors := newMboxReadErrors(ident, cpFile, openErrors, recordItem)
 	var readSeq int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -543,7 +535,6 @@ func ImportMbox(
 		}
 
 		readSeq++
-		readID := fmt.Sprintf("%s%d", readPrefix, readSeq)
 		msg, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -556,10 +547,9 @@ func ImportMbox(
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
-			if err := recordItem(readID, store.SyncRunItemStatusError, err.Error()); err != nil {
+			if err := readErrors.record(readSeq, err.Error()); err != nil {
 				return summary, err
 			}
-			delete(priorReadErrors, readID)
 			continue
 		}
 
@@ -614,10 +604,8 @@ func ImportMbox(
 		return summary, runErr
 	}
 	// Only a complete reread can retire errors whose old positions disappeared.
-	for id := range priorReadErrors {
-		if err := recordItem(id, store.SyncRunItemStatusResolved, ""); err != nil {
-			return summary, err
-		}
+	if err := readErrors.finish(); err != nil {
+		return summary, err
 	}
 
 	finalOffset := r.Offset()
@@ -666,6 +654,57 @@ func ImportMbox(
 	}
 
 	return summary, nil
+}
+
+type mboxReadErrors struct {
+	prefix     string
+	prior      map[string]bool
+	recordItem func(string, string, string) error
+}
+
+func newMboxReadErrors(export, member string, open map[string]bool, record func(string, string, string) error) *mboxReadErrors {
+	// A replaced export keeps its path; a moved ZIP keeps its extracted member.
+	pathHash := sha256.Sum256([]byte(export))
+	cacheHash := sha256.Sum256([]byte(member))
+	memberHash := sha256.Sum256([]byte(filepath.Base(member)))
+	path := fmt.Sprintf("%x", pathHash)
+	cache := fmt.Sprintf("%x", cacheHash)
+	name := fmt.Sprintf("%x", memberHash)
+	r := &mboxReadErrors{prefix: fmt.Sprintf("mbox-read-%s-%s-%s-", path, cache, name), prior: make(map[string]bool), recordItem: record}
+	for id, unresolved := range open {
+		parts := strings.Split(id, "-")
+		if unresolved && len(parts) == 6 && parts[0] == "mbox" && parts[1] == "read" && parts[4] == name && (parts[2] == path || parts[3] == cache) {
+			r.prior[id] = true
+		}
+	}
+	return r
+}
+
+func (r *mboxReadErrors) record(seq int64, message string) error {
+	id := fmt.Sprintf("%s%d", r.prefix, seq)
+	if err := r.recordItem(id, store.SyncRunItemStatusError, message); err != nil {
+		return err
+	}
+	delete(r.prior, id)
+	// Move the failure to the current identities before the next retry.
+	for old := range r.prior {
+		if strings.HasSuffix(old, fmt.Sprintf("-%d", seq)) {
+			if err := r.recordItem(old, store.SyncRunItemStatusResolved, ""); err != nil {
+				return err
+			}
+			delete(r.prior, old)
+		}
+	}
+	return nil
+}
+
+func (r *mboxReadErrors) finish() error {
+	for id := range r.prior {
+		if err := r.recordItem(id, store.SyncRunItemStatusResolved, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // member differs from ident only when it was extracted from a ZIP.
