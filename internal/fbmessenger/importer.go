@@ -507,11 +507,15 @@ func writeThreadToStore(
 	rawFormat := "fbmessenger_" + thread.Format
 
 	keyPrefix := threadKey + "__" + prefix
-	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix)
+	stamps := make(map[int64]bool)
+	for _, message := range thread.Messages {
+		stamps[messageStamp(message.SentAt)] = true
+	}
+	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix, stamps)
 	if err != nil {
 		return err
 	}
-	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix, thread.Format != "html")
+	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix)
 	if err != nil {
 		return err
 	}

@@ -46,7 +46,7 @@ type archivedMessage struct {
 	attachmentCount int
 }
 
-func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix string) ([]archivedMessage, error) {
+func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix string, stamps map[int64]bool) ([]archivedMessage, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at, COALESCE(attachment_count, 0), sender_id FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
 	if err != nil {
 		return nil, fmt.Errorf("find message keys: %w", err)
@@ -77,7 +77,9 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		if sent.Valid {
 			r.stamp = messageStamp(sent.Time)
 		}
-		old = append(old, r)
+		if stamps[r.stamp] {
+			old = append(old, r)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read message keys: %w", err)
@@ -159,7 +161,7 @@ func matchAttachmentNames(old archivedMessage, paths []string) bool {
 }
 
 // assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
-func assignMessageKeys(messages []Message, old []archivedMessage, prefix string, precise bool) ([]string, error) {
+func assignMessageKeys(messages []Message, old []archivedMessage, prefix string) ([]string, error) {
 	keys := make([]string, len(messages))
 	used := make([]bool, len(old))
 	type identity struct {
@@ -169,11 +171,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 	occupied := make(map[string]bool)
 	oldByIdentity := make(map[identity][]int)
 	oldByBody := make(map[identity][]int)
-	oldBySender := make(map[identity][]int)
 	legacyByIdentity := make(map[identity][]int)
 	for j, o := range old {
 		occupied[o.key] = true
-		oldBySender[identity{o.stamp, o.sender}] = append(oldBySender[identity{o.stamp, o.sender}], j)
 		bodyID := identity{o.stamp, o.body}
 		oldByBody[bodyID] = append(oldByBody[bodyID], j)
 		if o.legacy {
@@ -308,23 +308,6 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 					}
 				}
 				j := matches[0]
-				used[j] = true
-				keys[i] = old[j].key
-			}
-		}
-	}
-	if precise {
-		for i, m := range messages {
-			if keys[i] != "" || ambiguous[i] || m.SenderName == "" || m.SentAt.IsZero() {
-				continue
-			}
-			id := identity{messageStamp(m.SentAt), m.SenderName}
-			matches := oldBySender[id]
-			if len(matches) != 1 || len(incomingBySender[id]) != 1 {
-				continue
-			}
-			j := matches[0]
-			if !used[j] && old[j].bodyFound && len(old[j].names) == 0 && slices.Equal(old[j].paths, paths[i]) {
 				used[j] = true
 				keys[i] = old[j].key
 			}
