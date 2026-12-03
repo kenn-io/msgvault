@@ -35,6 +35,7 @@ const (
 type sweepTarget struct {
 	convID       int64
 	title        string
+	convType     string
 	toRecipients []messageRecipient
 }
 
@@ -539,7 +540,7 @@ func (imp *Importer) recordSweepDebt(ctx context.Context, syncID int64, hits []S
 		target := targets[cid]
 		conversationIDs = append(conversationIDs, target.convID)
 		cc := &convScope{
-			channelID: cid, title: target.title, convID: target.convID, sourceID: imp.sourceID,
+			channelID: cid, title: target.title, convType: target.convType, convID: target.convID, sourceID: imp.sourceID,
 			syncID: syncID, opts: imp.opts, cs: state.Conversations[cid],
 			toRecipients: target.toRecipients, budgetUsed: budget.used,
 		}

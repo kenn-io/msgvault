@@ -35,6 +35,7 @@ const (
 type convScope struct {
 	channelID       string
 	title           string
+	convType        string
 	convID          int64
 	sourceID        int64
 	syncID          int64
@@ -374,7 +375,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			return sum, err
 		}
 		if cc.membershipReady && state.EnsureConv(c.ID).Done {
-			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
+			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, convType: cc.convType, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
 			if cc.refusedRecorded {
@@ -537,7 +538,7 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	beforeMessages = sum.MessagesProcessed
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
-		channelID: c.ID, title: conversationTitle(c, imp.res.displayName),
+		channelID: c.ID, title: conversationTitle(c, imp.res.displayName), convType: conversationType(c),
 		convID: convID, sourceID: sourceID, syncID: syncID,
 		opts: opts, cs: cs, toRecipients: toRecipients,
 		membershipReady: !c.IsMpim || toRecipients != nil,
@@ -1615,7 +1616,13 @@ func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID
 			if sum.refusedRecorded == nil {
 				sum.refusedRecorded = make(map[string]bool)
 			}
-			message := textutil.SanitizeTerminal(cc.title) + ": Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
+			guidance := "isn't in this channel; add it to the channel and sync again."
+			// Nobody can be added to a DM or group DM, so only a participant's
+			// account can read it.
+			if cc.convType == "direct_chat" || cc.convType == "group_chat" {
+				guidance = "isn't in this conversation; only a participant's account can archive it."
+			}
+			message := textutil.SanitizeTerminal(cc.title) + ": Slack refused access because the connected account " + guidance
 			sum.RefusedChannels = append(sum.RefusedChannels, message)
 			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", errors.New(message))
 			sum.refusedRecorded[cc.channelID] = true

@@ -655,23 +655,30 @@ func TestImportHistoryFailureLeavesConversationResumable(t *testing.T) {
 			st := imp.store
 			if refusal {
 				f.notInChannel["C01"] = true
+				f.notInChannel["G01"] = true
 			} else {
 				f.failHistory["C01"] = true
 			}
 			sum, err := imp.Import(t.Context(), opts)
 			require.Error(err)
 			if refusal {
-				message := "#general: Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
-				assert.Equal([]string{message}, sum.RefusedChannels)
-				var count int
-				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE status = 'error' AND error_message = ?`), message).Scan(&count))
-				assert.Equal(1, count)
+				messages := []string{
+					"#general: Slack refused access because the connected account isn't in this channel; add it to the channel and sync again.",
+					"mpdm-me--alice--bob-1: Slack refused access because the connected account isn't in this conversation; only a participant's account can archive it.",
+				}
+				assert.ElementsMatch(messages, sum.RefusedChannels)
+				for _, message := range messages {
+					var count int
+					require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE status = 'error' AND error_message = ?`), message).Scan(&count))
+					assert.Equal(1, count, message)
+				}
 			}
 			var n int
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "D01:"+ts(20)).Scan(&n))
 			assert.Equal(1, n)
 			f.mu.Lock()
 			delete(f.notInChannel, "C01")
+			delete(f.notInChannel, "G01")
 			delete(f.failHistory, "C01")
 			f.mu.Unlock()
 			_, err = imp.Import(t.Context(), opts)
