@@ -2336,8 +2336,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id
 -- and idx_messages_source below already orders ties by rowid, so the
 -- composite added no coverage beyond the single-column index.
 CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source_id);
--- Only listings that write coalesce(m.source_id, m.source_id) use this timeline index.
-CREATE INDEX IF NOT EXISTS idx_messages_source_sent_at ON messages(coalesce(source_id, source_id), sent_at);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
 CREATE INDEX IF NOT EXISTS idx_messages_sent_at ON messages(sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_type ON messages(message_type);
@@ -2378,8 +2376,8 @@ CREATE INDEX IF NOT EXISTS idx_sync_runs_operations_running
     ON sync_runs(started_at DESC, id DESC) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS idx_sync_runs_operations_succeeded
     ON sync_runs(started_at DESC, id DESC) WHERE status = 'completed' AND errors_count = 0;
-CREATE INDEX IF NOT EXISTS idx_sync_runs_completed
-    ON sync_runs(source_id, completed_at DESC, id DESC) WHERE status = 'completed';
+CREATE INDEX IF NOT EXISTS idx_sync_runs_completed_order
+    ON sync_runs(source_id, id DESC) WHERE status = 'completed';
 
 -- A cursor page binds the exact membership/order view across every operation
 -- ledger. Aggregate counter checkpoints do not affect this revision.

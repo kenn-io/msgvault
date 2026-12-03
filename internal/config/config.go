@@ -667,6 +667,9 @@ type Config struct {
 	IMAP               IMAPConfig                `toml:"imap"`
 	Gmail              GmailConfig               `toml:"gmail"`
 
+	// MultimodalConfigured records whether the config file defines the visual section.
+	MultimodalConfigured bool `toml:"-"`
+
 	// Computed paths (not from config file)
 	HomeDir            string `toml:"-"`
 	bindSource         string
@@ -1197,6 +1200,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
+	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
 	if metadata.IsDefined("server", "bind_addr") {
 		cfg.bindSource = path
 	}

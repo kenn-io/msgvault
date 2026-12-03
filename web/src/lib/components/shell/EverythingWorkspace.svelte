@@ -45,7 +45,7 @@
   import SearchCoverage from '../search/SearchCoverage.svelte';
   import TranscriptHits from '../search/TranscriptHits.svelte';
   import ReadingPane, { type ReadingPaneSelection, type ReadingPaneStatus } from '../reader/ReadingPane.svelte';
-  import type { SearchCoverageAction } from '../../search/modes';
+  import { staleSearchMessage, type SearchCoverageAction } from '../../search/modes';
   import MessageMeetingSummary from '../meetings/MessageMeetingSummary.svelte';
   import {
     exploreMeetingScope,
@@ -483,6 +483,8 @@
   function openSearchSettings(): void {
     commitNavigation({ workspace: 'settings', settingsCategory: 'overview', settingsAuthority: '', selectedRow: null, conversationAnchor: null });
   }
+  const searchMessage = $derived(loader.errorCode === 'vector_not_enabled' ? 'Search by meaning is off.' : loader.errorCode === 'index_stale' ? staleSearchMessage(loader.error || loader.pageError) : undefined);
+  const searchErrorAction = $derived(searchMessage ? { label: 'Open Settings', onclick: openSearchSettings } : undefined);
 
   const coverageFiltersFingerprint = $derived(canonicalFingerprint(exploreState.current.filters));
 
@@ -825,8 +827,9 @@
               hasMore={Boolean(loader.nextCursor)}
               totalCount={loader.result?.totalCount}
               generation={loader.resultGeneration}
-              error={loader.error}
-              pageError={loader.pageError}
+              error={loader.error && (searchMessage ?? loader.error)}
+              errorAction={searchErrorAction}
+              pageError={loader.pageError && (searchMessage ?? loader.pageError)}
               unavailable={loader.unavailable}
               drillable={groupingByDimension(exploreState.current.groupingChain[0]!).drillable}
               focusedKey={exploreState.current.activeRow}
@@ -852,8 +855,9 @@
                 totalCount={loader.result?.totalCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
-                error={loader.error}
-                pageError={loader.pageError}
+                error={loader.error && (searchMessage ?? loader.error)}
+                errorAction={searchErrorAction}
+                pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 focusedKey={exploreState.current.activeRow}
                 inspectedKey={readingTargetKey}
                 scrollAnchor={exploreState.current.scrollAnchor}
@@ -885,8 +889,9 @@
                 totalCount={loader.result?.totalCount}
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
-                error={loader.error}
-                pageError={loader.pageError}
+                error={loader.error && (searchMessage ?? loader.error)}
+                errorAction={searchErrorAction}
+                pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 onOpen={openRow}
                 onScrollAnchor={(key, offset) => exploreState.replaceTransient({ scrollAnchor: { key, offset } })}
                 onLoadMore={loader.loadMore}

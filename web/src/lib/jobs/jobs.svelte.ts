@@ -23,6 +23,7 @@ export class JobsStore {
   });
   sources = $derived.by(() => new Map(this.#sources.map(source => [String(source.id), { type: source.source_type, identifier: source.identifier, displayName: source.display_name }])));
 
+  archiveUpgradePending = $state(false);
   #sources = $state<SourceStatus[]>([]);
   #kinds = $state<OperationLaneStatus[]>([]);
   #stopObserving: () => void;
@@ -60,6 +61,7 @@ export class JobsStore {
     if (!controller.signal.aborted) {
       if (sources?.data) this.#sources = sources.data.sources;
       this.#sourceError = !sources?.data;
+      if (sources?.response) this.archiveUpgradePending = sources.response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending';
     }
   }
 

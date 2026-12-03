@@ -204,7 +204,7 @@ func TestDiagnoseAcquisition(t *testing.T) {
 		for _, id := range []string{"saved", "unfinished", "cleaned"} {
 			require.NoError(a.st.MarkMessageDeleted(a.source, id))
 		}
-		plan, err := a.st.PlanGCContext(t.Context())
+		plan, err := a.st.PlanGCContext(t.Context(), store.GCFilter{})
 		require.NoError(err)
 		_, err = a.st.ExecuteGCContext(t.Context(), plan)
 		require.NoError(err)

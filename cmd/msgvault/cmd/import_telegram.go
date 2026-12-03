@@ -36,7 +36,8 @@ Service messages (membership changes, calls, pins) are not imported.
 Re-running an export adds messages the archive lacks and fills media slots
 that still lack bytes. Archived text, senders, timestamps, and edit flags stay
 as first imported. Messages are keyed by peer and message ID.
-An interrupted run resumes chat by chat from the same export directory.
+An interrupted run resumes chat by chat if result.json stays unchanged in the
+same directory.
 
 Examples:
   msgvault import-telegram ~/Downloads/TelegramExport

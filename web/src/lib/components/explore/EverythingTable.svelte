@@ -30,6 +30,7 @@
     generation?: number;
     error?: string;
     pageError?: string;
+    errorAction?: { label: string; onclick: () => void };
     unavailable?: ExploreCacheUnavailable;
     focusedKey?: string | null;
     inspectedKey?: string | null;
@@ -57,6 +58,7 @@
     generation = 0,
     error = '',
     pageError = '',
+    errorAction = undefined,
     unavailable = undefined,
     focusedKey = null,
     inspectedKey = null,
@@ -464,6 +466,9 @@
       {:else if error}
         <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}><div class="request-error" role="alert">
             <span>{error}</span>
+            {#if errorAction}
+              <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
+            {/if}
             <Button
               label={restoring ? 'Retry restoration' : 'Retry request'}
               tone="info"
@@ -591,6 +596,9 @@
         <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}>
           <div class="page-error" role="alert">
             <span>{pageError}</span>
+            {#if errorAction}
+              <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
+            {/if}
             {#if hasMore}
               <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
             {:else}

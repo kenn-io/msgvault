@@ -13,7 +13,7 @@ import (
 // Runtime-only consumers require an exact match and never run migrations.
 // TestSchemaVersionContract catches most missed bumps. API, cache and optional
 // vector backend versions are independent.
-const SchemaVersion = 58
+const SchemaVersion = 59
 
 // SchemaVersionContext reads the stored completion marker without migrating.
 // A missing marker identifies a legacy archive and returns zero.
@@ -85,6 +85,41 @@ func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
 		}
 	}
 	return s.InitSchemaContext(ctx)
+}
+
+// PrepareSchemaForDaemonContext installs the schema needed for runtime reads
+// and writes, returning the remaining upgrade work for an existing archive.
+// The returned function can be retried after an incomplete pass.
+func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context.Context) error, error) {
+	version, err := s.SchemaVersionContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.IsPostgreSQL() || version >= SchemaVersion {
+		return nil, s.InitSchemaUnlessCurrentContext(ctx)
+	}
+	if version == 0 {
+		exists, err := s.tableExistsContext(ctx, "messages")
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, s.InitSchemaContext(ctx)
+		}
+	}
+	var deferred []func(context.Context) error
+	if err := s.initSchemaPhasesContext(ctx, &deferred); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		for _, work := range deferred {
+			if err := work(ctx); err != nil {
+				return err
+			}
+		}
+		s.optimizeSQLiteBestEffort(ctx, "schema initialization", false)
+		return nil
+	}, nil
 }
 
 func (s *Store) validateArchiveUIDContext(ctx context.Context) error {

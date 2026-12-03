@@ -308,7 +308,7 @@ func TestManagedIMAPDraftRetainedByGCWhileCurrent(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), draft.CurrentMessageID)
 	requirements.NoError(err)
-	plan, err := st.PlanGCContext(t.Context())
+	plan, err := st.PlanGCContext(t.Context(), store.GCFilter{})
 	requirements.NoError(err)
 	requirements.Equal(int64(0), plan.SourceDeleted)
 	requirements.Empty(plan.SourceDeletedIDs)

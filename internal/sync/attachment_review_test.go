@@ -280,7 +280,7 @@ func TestAttachmentReviewGCRetiresOnlyPurgedDebt(t *testing.T) {
 	debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(debt, 2, "a source tombstone alone is not a terminal archive purge")
-	plan, err := e.Store.PlanGCContext(t.Context())
+	plan, err := e.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err)
 	require.Equal(int64(1), plan.SourceDeleted)
 	for _, fault := range []struct{ table, event, condition string }{
@@ -324,7 +324,7 @@ func TestAttachmentReviewGCRetiresOnlyPurgedDebt(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(sum.Errors)
 	assert.Empty(e.Mock.GetMessageCalls, "purged work must not trigger an impossible fetch")
-	plan, err = e.Store.PlanGCContext(t.Context())
+	plan, err = e.Store.PlanGCContext(t.Context(), store.GCFilter{})
 	require.NoError(err)
 	deleted, err = e.Store.ExecuteGCContext(t.Context(), plan)
 	require.NoError(err)

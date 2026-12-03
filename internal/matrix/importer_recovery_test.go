@@ -636,7 +636,7 @@ func TestImportRecoversPlaceholderThatReusesCollectedID(t *testing.T) {
 	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$deleted"})
 	req.NoError(err)
 	req.NoError(f.store.MarkMessageDeleted(f.sourceID, "$deleted"))
-	plan, err := f.store.PlanGCContext(t.Context())
+	plan, err := f.store.PlanGCContext(t.Context(), store.GCFilter{})
 	req.NoError(err)
 	collected, err := f.store.ExecuteGCContext(t.Context(), plan)
 	req.NoError(err)

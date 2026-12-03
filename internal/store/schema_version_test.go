@@ -123,6 +123,23 @@ func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	_, err := f.Store.DB().ExecContext(ctx, `CREATE INDEX idx_sync_runs_completed ON sync_runs(source_id, completed_at DESC, id DESC) WHERE status = 'completed'`)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.InitSchemaContext(ctx))
+	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`
+	if f.Store.IsPostgreSQL() {
+		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?`
+	}
+	for name, want := range map[string]int{"idx_sync_runs_completed": 0, "idx_sync_runs_completed_order": 1} {
+		var count int
+		require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(query), name).Scan(&count))
+		assert.Equal(t, want, count, name)
+	}
+}
+
 func TestSchemaVersionMeetingDecisionsPreviousUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -434,7 +451,8 @@ var (
 		55: "b083b22e40f0df982448a724e273fbe00051560d023afb80d0f928fce1d86a03",
 		56: "0cdb5a3252457cad8382cf6012f01a6ba5dd25b912dcf06d2322d64d6060033d",
 		57: "c04e56628dbe6bbf7358c9127091464444d8451f02b47c741d0e2f37f7c50e6c",
-		58: "c04e56628dbe6bbf7358c9127091464444d8451f02b47c741d0e2f37f7c50e6c",
+		58: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
+		59: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -489,7 +507,8 @@ var (
 		55: "92dba0105ebf19b1405cf6398edbe46dbbd755de89a9d877e96610e4d0a9c9e2",
 		56: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
 		57: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
-		58: "f8a27350299bab8c1d223ff48f074be8beb79d32222eff22187cb3aed3274ea3",
+		58: "02bc7b6ba5adb96d796869cda3dc6c035eea61d24ef38aa4ebc78a460db9c9c1",
+		59: "652d7e38714e9de61c8af73a8b9cdf4e061ed0f088b8752788d86a54254da962",
 	}
 )
 
