@@ -158,7 +158,7 @@ func TestImportDYI_RetryPartialAttachments(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]}`))
-	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+	opts := ImportOptions{Me: "test.user" + "@" + Domain, RootDir: root, AttachmentsDir: t.TempDir()}
 	importUntilCanceled(t, st, opts, func() bool {
 		var n int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
@@ -178,7 +178,7 @@ func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/a.jpg"), []byte("photo a"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/b.jpg"), []byte("photo b"), 0644))
 	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`)
-	opts := ImportOptions{Me: "user-a@facebook.messenger", RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
+	opts := ImportOptions{Me: "user-a" + "@" + Domain, RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
 	importUntilCanceled(t, st, opts, func() bool {
 		var n int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
@@ -194,7 +194,7 @@ func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`))
-	opts := ImportOptions{Me: "user-a@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	opts := ImportOptions{Me: "user-a" + "@" + Domain, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
 	var id int64
