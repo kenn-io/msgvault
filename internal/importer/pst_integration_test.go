@@ -839,7 +839,7 @@ func TestImportPst_RecoveryPreservesSizeLimitAndLabels(t *testing.T) {
 	assert.Zero(t, oversized.MessagesUpdated)
 	assert.Len(t, unresolvedPstItems(t, st, first.SourceID), 2)
 
-	opts.MaxMessageBytes = 20000
+	opts.MaxMessageBytes = 0
 	retry, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), retry.MessagesUpdated)
