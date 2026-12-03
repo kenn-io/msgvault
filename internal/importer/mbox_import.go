@@ -485,9 +485,6 @@ func ImportMbox(
 				}
 			}
 
-			if runErr = startRun(); runErr != nil {
-				return true
-			}
 			if alreadyExists && openErrors["mbox-"+p.RawHash] {
 				archivedLabels, err := st.MessageLabelIDsContext(ctx, existingID)
 				if err != nil {
@@ -495,6 +492,9 @@ func ImportMbox(
 					return true
 				}
 				messageLabelIDs = append(messageLabelIDs, store.MissingLabelIDs(messageLabelIDs, archivedLabels)...)
+			}
+			if runErr = startRun(); runErr != nil {
+				return true
 			}
 			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log); err != nil {
 				cp.ErrorsCount++
