@@ -62,24 +62,26 @@
       if (!current.signal.aborted) error = cause instanceof Error ? cause.message : "Can't load attachment rules.";
     } finally { if (!current.signal.aborted) loading = false; }
   }
-  function runLine(run: { messages_processed: number; messages_added: number; skipped_count?: number; errors_count: number; item_errors?: SyncRunItemStatus[] }, sourceType: string): string {
+  type RunCounts = { messages_processed: number; messages_added: number; skipped_count?: number; errors_count: number; item_errors?: SyncRunItemStatus[] };
+  const channelsOnly = (items: SyncRunItemStatus[]) => items.every(item => item.error_kind === 'discord_fetch_error');
+  function runLine(run: RunCounts, sourceType: string, detailed: boolean): string {
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
     const skipped = run.skipped_count ?? 0;
     if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
-    if (run.errors_count > 0) parts.push(run.item_errors?.length === run.errors_count && run.item_errors.every(item => item.error_kind === 'discord_fetch_error') ? `${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'channel' : 'channels'} failed` : `${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
+    const channels = run.item_errors?.length === run.errors_count && channelsOnly(run.item_errors);
+    if (run.errors_count > 0 && !(channels && detailed)) parts.push(channels ? `${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'channel' : 'channels'} failed` : `${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
   function channelFailure(item: SyncRunItemStatus): [string, string] | undefined {
     const prefix = 'Discord channel ';
     if (item.error_kind !== 'discord_fetch_error' || !item.error_message.startsWith(prefix)) return;
-    const named = ` (${item.source_message_id}): `;
-    const unnamed = `${item.source_message_id}: `;
-    const separator = item.error_message.indexOf(named, prefix.length);
-    const end = separator < 0 && item.error_message.startsWith(unnamed, prefix.length)
-      ? prefix.length + item.source_message_id.length
-      : separator < 0 ? -1 : separator + named.length - 2;
-    if (end < 0) return;
-    return [item.error_message.slice(prefix.length, end), item.error_message.slice(end + 2)];
+    const id = item.source_message_id;
+    const named = item.error_message.indexOf(` (${id}): `, prefix.length);
+    const name = named < 0 ? '' : item.error_message.slice(prefix.length, named);
+    if (named < 0 && !item.error_message.startsWith(`${id}: `, prefix.length)) return;
+    const [, status, code] = [...item.error_message.matchAll(/HTTP (\d+)(?: \(Discord code (\d+)\))?/g)].at(-1) ?? [];
+    const cause = code ? ` Discord error code ${code}.` : status ? ` Discord returned HTTP ${status}.` : '';
+    return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Its messages were skipped this sync and will be retried on the next sync.${cause}`];
   }
 </script>
 
@@ -127,10 +129,10 @@
         <ul class="runs">
           {#each runs as run (run.id)}
             {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span>
+            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type, run.id === latest?.id && !!run.item_errors?.length)}</span>
               {#if run.id === latest?.id && run.item_errors?.length}
                 {@const itemErrors = run.item_errors}
-                <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {itemErrors.every(item => item.error_kind === 'discord_fetch_error') ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
+                <Disclosure variant="plain" class="item-errors">{#snippet summary()}{itemErrors.length.toLocaleString()} {channelsOnly(itemErrors) ? itemErrors.length === 1 ? 'channel' : 'channels' : itemErrors.length === 1 ? 'item' : 'items'} failed{/snippet}<ul>{#each itemErrors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}{@const failure = channelFailure(item)}<li>{#if failure}<strong>{failure[0]}</strong>: {failure[1]}{:else}{item.error_message}{/if}</li>{/each}</ul></Disclosure>
               {/if}
             </li>
           {/each}
