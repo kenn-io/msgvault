@@ -1179,6 +1179,9 @@ func (imp *Importer) parentArchived(ctx context.Context, sourceID int64, channel
 // exclusive bounds, edits to the newest archived message would stay invisible
 // until a newer message moved the cursor past it.
 func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportSummary) error {
+	if cc.refusedRecorded {
+		return nil
+	}
 	oldest := fmt.Sprintf("%d.000000", imp.now().Add(-maintenanceRescanWindow).Unix())
 	if cc.cs.Cursor != "" && tsLess(cc.cs.Cursor, oldest) {
 		// Everything newer than the cursor was just fetched by the
@@ -1205,6 +1208,9 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 			rescanned[rootTS] = true
 			if err := imp.rescanThread(ctx, cc, rootTS, sum); err != nil {
 				return err
+			}
+			if cc.refusedRecorded {
+				return nil
 			}
 		}
 	}
@@ -1250,6 +1256,9 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 				rescanned[m.TS] = true
 				if err := imp.rescanThread(ctx, cc, m.TS, sum); err != nil {
 					return err
+				}
+				if cc.refusedRecorded {
+					return nil
 				}
 			}
 		}

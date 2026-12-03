@@ -2047,13 +2047,25 @@ func TestMaintenanceNotInChannelReplies(t *testing.T) {
 	imp, opts := testImporter(t, f)
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
+	replyCalls := map[string]int{}
+	historyAfterRefusal := map[string]int{}
 	f.mu.Lock()
-	f.onReplies = func(channel, _ string) { f.notInChannel[channel] = true }
+	f.onReplies = func(channel, _ string) {
+		replyCalls[channel]++
+		f.notInChannel[channel] = true
+	}
+	f.onHistory = func(channel string) {
+		if f.notInChannel[channel] {
+			historyAfterRefusal[channel]++
+		}
+	}
 	f.mu.Unlock()
 	opts.Maintenance = true
 	sum, err := imp.Import(t.Context(), opts)
 	require.Error(t, err)
-	assert.Equal(t, 26, sum.FetchErrors)
+	assert.Equal(t, map[string]int{"C00": 1, "C01": 1}, replyCalls)
+	assert.Empty(t, historyAfterRefusal)
+	assert.Equal(t, 2, sum.FetchErrors)
 	assert.Equal(t, 2, sum.Errors)
 	require.Len(t, sum.RefusedChannels, 2)
 	var count int
@@ -2061,6 +2073,14 @@ func TestMaintenanceNotInChannelReplies(t *testing.T) {
 	assert.Equal(t, 2, count)
 	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT errors_count FROM sync_runs WHERE id = (SELECT MAX(id) FROM sync_runs)`).Scan(&count))
 	assert.Equal(t, 2, count)
+
+	f.mu.Lock()
+	clear(f.notInChannel)
+	clear(replyCalls)
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.Error(t, err)
+	assert.Equal(t, map[string]int{"C00": 1, "C01": 1}, replyCalls)
 }
 
 func TestMaintenanceNoThreadsRepairsOnlyTopLevelMessages(t *testing.T) {
