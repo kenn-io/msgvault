@@ -121,6 +121,14 @@ func TestImportDYI_SameTimestampMessageReplay(t *testing.T) {
 			require.Equal(t, 2, countMessages(t, st, ""))
 			before := snapshotRowCounts(t, st)
 			attachments := attachmentRows(t, st)
+			var aliceID, aliceSenderID, bobID int64
+			if tc.name == "different senders" {
+				err := st.DB().QueryRowContext(t.Context(), `SELECT m.id, m.sender_id FROM messages m JOIN message_recipients r ON r.message_id=m.id WHERE r.recipient_type='from' AND r.display_name='Alice'`).Scan(&aliceID, &aliceSenderID)
+				require.NoError(t, err)
+				err = st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM message_recipients WHERE recipient_type='from' AND display_name='Bob'`).Scan(&bobID)
+				require.NoError(t, err)
+				require.NotEqual(t, aliceID, bobID)
+			}
 			if tc.name == "different attachments" {
 				require.Len(t, attachments, 2)
 			}
@@ -132,6 +140,18 @@ func TestImportDYI_SameTimestampMessageReplay(t *testing.T) {
 			importFixture(t, st, root)
 			assert.Equal(t, before, snapshotRowCounts(t, st))
 			assert.Equal(t, attachments, attachmentRows(t, st))
+			if tc.name == "different senders" {
+				var senderID, recipientID int64
+				var sender string
+				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT m.sender_id, r.participant_id, r.display_name FROM messages m JOIN message_recipients r ON r.message_id=m.id WHERE m.id=? AND r.recipient_type='from'`), aliceID).Scan(&senderID, &recipientID, &sender)
+				require.NoError(t, err)
+				assert.Equal(t, aliceSenderID, senderID)
+				assert.Equal(t, aliceSenderID, recipientID)
+				assert.Equal(t, "Alice", sender)
+				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id=? AND recipient_type='from'`), bobID).Scan(&sender)
+				require.NoError(t, err)
+				assert.Equal(t, "Bob", sender)
+			}
 		})
 	}
 }
