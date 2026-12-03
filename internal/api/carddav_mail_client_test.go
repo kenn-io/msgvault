@@ -35,6 +35,15 @@ func TestContactsUseMailClientsSavedAfterStartup(t *testing.T) {
 			}
 			require.NoError(t, srv.saveMailClient(req, cfg, snapshot.ETag))
 			if provider == "gmail" {
+				snapshot, err = config.ReadConfigFile(cfg.ConfigFilePath())
+				require.NoError(t, err)
+				pending, err := cfg.ReloadConfigFile(snapshot)
+				require.NoError(t, err)
+				pending.OAuth.Tokens = config.OAuthTokenCommands{
+					ReadCommand: []string{"/nonexistent-command"}, WriteCommand: []string{"/nonexistent-command"},
+					DeleteCommand: []string{"/nonexistent-command"}, ListCommand: []string{"/nonexistent-command"},
+				}
+				require.NoError(t, pending.Save())
 				request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("Origin", "https://archive.example")

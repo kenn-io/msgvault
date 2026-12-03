@@ -98,7 +98,6 @@ func TestGoogleOAuthManagerClassifiesTokenInspectionFailure(t *testing.T) {
 	commands := config.OAuthTokenCommands(testutil.SecretStoreFixture(t))
 	commands.ReadCommand = testutil.SecretCommand(t, "fail")
 	cfg.OAuth.Tokens = commands
-	required.NoError(cfg.Save())
 	controller := &CardDAVController{cfg: cfg}
 
 	_, err := controller.googleOAuthManager(t.Context(), carddav.Credential{Username: cfg.CardDAV.Username})
@@ -134,7 +133,6 @@ func TestGoogleOAuthManagerUsesSelectedTokenSnapshot(t *testing.T) {
 	commands := config.OAuthTokenCommands(testutil.SecretStoreFixture(t))
 	commands.ReadCommand = testutil.SecretCommand(t, "read-once")
 	cfg.OAuth.Tokens = commands
-	required.NoError(cfg.Save())
 	token := fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","client_id":"synthetic-client","scopes":[%q]}`, oauth.ScopeCardDAV)
 	required.NoError(oauth.NewTokenStore(cfg.TokensDir(), commands).Write(t.Context(), cfg.CardDAV.Username, []byte(token)))
 	controller := &CardDAVController{cfg: cfg}
@@ -161,7 +159,6 @@ func TestGoogleCardDAVRefreshSaveFailureIsUnavailable(t *testing.T) {
 	required.NoError(oauth.NewTokenStore(cfg.TokensDir(), commands).Write(t.Context(), cfg.CardDAV.Username, []byte(token)))
 	commands.WriteCommand = testutil.SecretCommand(t, "fail")
 	cfg.OAuth.Tokens = commands
-	required.NoError(cfg.Save())
 	controller := &CardDAVController{cfg: cfg}
 
 	_, err := controller.googleBearerToken(t.Context(), carddav.Credential{Username: cfg.CardDAV.Username})
@@ -181,7 +178,6 @@ func TestGoogleCardDAVTokenStoreFailureKeepsScheduleAndStatus(t *testing.T) {
 	commands := config.OAuthTokenCommands(testutil.SecretStoreFixture(t))
 	commands.ReadCommand = testutil.SecretCommand(t, "fail")
 	cfg.OAuth.Tokens = commands
-	required.NoError(cfg.Save())
 	controller, err := NewCardDAVController(cfg, st, testLogger())
 	required.NoError(err)
 	status, err := controller.Status(t.Context(), "")
@@ -249,7 +245,6 @@ func TestGoogleCardDAVAuthorizeClassifiesTokenInspectionFailure(t *testing.T) {
 	commands := config.OAuthTokenCommands(testutil.SecretStoreFixture(t))
 	commands.ReadCommand = testutil.SecretCommand(t, "fail")
 	cfg.OAuth.Tokens = commands
-	required.NoError(cfg.Save())
 	controller, err := NewCardDAVController(cfg, st, testLogger())
 	required.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})

@@ -26,11 +26,8 @@ func cardDAVOAuthProvider(provider string) bool {
 }
 
 func (c *CardDAVController) microsoftContactsManager(username string) (*microsoft.GraphManager, error) {
-	cfg, err := c.currentOAuthConfig()
-	if err != nil {
-		return nil, err
-	}
-	if cfg.Microsoft.ClientID == "" {
+	cfg := c.cfg.ReloadMailClients()
+	if cfg == nil || cfg.Microsoft.ClientID == "" {
 		return nil, errors.Join(carddav.ErrMicrosoftAuthorizationRequired, errors.New("[microsoft] client_id is not configured"))
 	}
 	mgr := microsoft.NewGraphContactsManager(cfg.Microsoft.ClientID, cfg.Microsoft.EffectiveTenantID(),

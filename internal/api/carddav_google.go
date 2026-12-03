@@ -149,9 +149,9 @@ func (c *CardDAVController) googleCredentialUsable(ctx context.Context, credenti
 }
 
 func (c *CardDAVController) googleOAuthManager(ctx context.Context, credential carddav.Credential) (*oauth.Manager, error) {
-	cfg, err := c.currentOAuthConfig()
-	if err != nil {
-		return nil, err
+	cfg := c.cfg.ReloadMailClients()
+	if cfg == nil {
+		return nil, errors.New("CardDAV settings are unavailable")
 	}
 	secrets, err := cfg.OAuth.CredentialsFor(credential.OAuthApp)
 	if err != nil {
@@ -173,18 +173,4 @@ func (c *CardDAVController) googleOAuthManager(ctx context.Context, credential c
 		return nil, carddav.ErrGoogleAuthorizationRequired
 	}
 	return mgr, nil
-}
-
-func (c *CardDAVController) currentOAuthConfig() (*config.Config, error) {
-	if c.cfg == nil {
-		return nil, errors.New("CardDAV settings are unavailable")
-	}
-	snapshot, err := config.ReadConfigFile(c.cfg.ConfigFilePath())
-	if err != nil {
-		return nil, err
-	}
-	if !snapshot.Exists {
-		return c.cfg, nil
-	}
-	return c.cfg.ReloadConfigFile(snapshot)
 }
