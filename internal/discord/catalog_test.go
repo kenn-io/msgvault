@@ -504,25 +504,24 @@ func TestDiscoverCatalogFatalArchiveFailuresPreserveOnlyFailedWatermarks(t *test
 }
 
 func TestDiscoverCatalogTopLevelAndActiveFailuresReturnPartialResult(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized} {
-		t.Run("top-level channels/"+strconv.Itoa(status), func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeDiscordJSON(w, status, map[string]any{"code": 0, "message": "unauthorized"})
-			}))
-			t.Cleanup(server.Close)
-			client, err := NewClient(server.URL, "test-token")
-			require.NoError(err)
+	t.Run("top-level channels", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeDiscordJSON(w, http.StatusUnauthorized, map[string]any{"code": 0, "message": "unauthorized"})
+		}))
+		t.Cleanup(server.Close)
+		client, err := NewClient(server.URL, "test-token")
+		require.NoError(err)
 
-			result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
+		result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
 
-			require.Error(err)
-			require.Len(result.Issues, 1)
-			assert.Equal(CatalogScopeGuildChannels, result.Issues[0].Scope)
-			assert.True(result.Issues[0].Fatal)
-		})
-	}
+		require.Error(err)
+		require.Len(result.Issues, 1)
+		assert.Equal(CatalogScopeGuildChannels, result.Issues[0].Scope)
+		assert.True(result.Issues[0].Fatal)
+	})
+
 	t.Run("active threads", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)

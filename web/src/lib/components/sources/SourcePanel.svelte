@@ -69,7 +69,7 @@
     const skipped = run.skipped_count ?? 0;
     if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
     const channels = run.item_errors?.length === run.errors_count && channelsOnly(run.item_errors);
-    if (run.errors_count > 0 && !(channels && detailed)) parts.push(channels ? `${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'channel' : 'channels'} failed` : `${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
+    if (run.errors_count > 0 && !(channels && detailed)) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
   function channelFailure(item: SyncRunItemStatus): [string, string] | undefined {
