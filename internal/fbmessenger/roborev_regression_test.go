@@ -40,14 +40,14 @@ func TestReviewMessageKeyCancellationDuringMatch(t *testing.T) {
 	defer cancel()
 	stamp := time.UnixMilli(1000)
 	msg := Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
-	old := archivedMessage{stamp: 1000, key: "thread__" + contentKey(1000, "Alice", "ok") + "-0", body: "ok", bodyFound: true}
+	old := archivedMessage{stamp: 1000, key: "thread__" + contentKeyVersion + contentKey(1000, "Alice", "ok") + "-0", body: "ok", bodyFound: true}
 	_, _, err := assignMessageKeys(&cancelDuringMatch{Context: ctx, cancel: cancel}, []Message{msg}, []archivedMessage{old}, "thread__")
 	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestReviewNamedMatchPrecedesSenderless(t *testing.T) {
 	stamp := time.UnixMilli(1000)
-	key := "thread__" + contentKey(1000, "Alice", "ok") + "-0"
+	key := "thread__" + contentKeyVersion + contentKey(1000, "Alice", "ok") + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, body: "ok\n\n[reacted: x]", bodyFound: true}}
 	messages := []Message{
 		{SentAt: stamp, Body: old[0].body, IdentityBody: old[0].body},
@@ -61,7 +61,7 @@ func TestReviewNamedMatchPrecedesSenderless(t *testing.T) {
 
 func TestReviewSenderlessCandidateAppearsOnce(t *testing.T) {
 	stamp := time.UnixMilli(1000)
-	key := "thread__" + contentKey(1000, "", "ok") + "-0"
+	key := "thread__" + contentKeyVersion + contentKey(1000, "", "ok") + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, body: "ok", bodyFound: true}}
 	messages := []Message{{SentAt: stamp, Body: "ok", IdentityBody: "ok"}}
 	keys, _, err := assignMessageKeys(t.Context(), messages, old, "thread__")
@@ -88,8 +88,7 @@ func reviewJSON(messages string) string {
 
 func reviewImport(t *testing.T, st *store.Store, root, format string) {
 	t.Helper()
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "example@facebook.messenger", RootDir: root, Format: format, AttachmentsDir: t.TempDir(), NoResume: true})
-	require.NoError(t, err)
+	summary := importFixtureFormat(t, st, root, format, true)
 	require.False(t, summary.HardErrors)
 }
 
@@ -104,7 +103,7 @@ func TestReviewAmbiguousReactionsLeaveThreadUnchanged(t *testing.T) {
 	var rawBefore []byte
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT raw_data FROM message_raw LIMIT 1`).Scan(&rawBefore))
 	reviewWrite(t, dir, "message_1.json", reviewJSON(message("c")))
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "example@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
 	require.NoError(t, err)
 	assert.True(t, summary.HardErrors)
 	assert.Equal(t, 2, countMessages(t, st, ""))
@@ -121,10 +120,24 @@ func TestReviewUnknownMessageKeyStopsImport(t *testing.T) {
 	root, dir := reviewThreadDir(t)
 	reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
 	reviewImport(t, st, root, "json")
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__v2:unknown'`)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = REPLACE(source_message_id, '__v1:', '__v2:')`)
 	require.NoError(t, err)
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "example@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
 	require.NoError(t, err)
+	assert.True(t, summary.HardErrors)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+}
+
+func TestReviewIncompletePositionalMessageStopsRetry(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := reviewThreadDir(t)
+	reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
+	reviewImport(t, st, root, "json")
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__0'`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+	require.NoError(t, err)
+	summary := importFixtureFormat(t, st, root, "json", true)
 	assert.True(t, summary.HardErrors)
 	assert.Equal(t, 1, countMessages(t, st, ""))
 }
@@ -276,7 +289,7 @@ func BenchmarkReviewMessageKeyReplay(b *testing.B) {
 					}
 					body := fmt.Sprint(i)
 					messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: body, IdentityBody: body}
-					old[i] = archivedMessage{key: fmt.Sprintf("thread__%s-0", contentKey(stamp.UnixMilli(), "Alice", body)), stamp: stamp.UnixMilli(), body: body, bodyFound: true}
+					old[i] = archivedMessage{key: fmt.Sprintf("thread__v1:%s-0", contentKey(stamp.UnixMilli(), "Alice", body)), stamp: stamp.UnixMilli(), body: body, bodyFound: true}
 				}
 				b.ResetTimer()
 				for range b.N {
@@ -294,7 +307,7 @@ func BenchmarkReviewMessageKeyReplay(b *testing.B) {
 			hash := contentKey(1, "Alice", "ok")
 			for i := range n {
 				messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
-				old[i] = archivedMessage{key: fmt.Sprintf("thread__%s-%d", hash, i), stamp: 1, body: "ok", bodyFound: true}
+				old[i] = archivedMessage{key: fmt.Sprintf("thread__v1:%s-%d", hash, i), stamp: 1, body: "ok", bodyFound: true}
 			}
 			b.ResetTimer()
 			for range b.N {
