@@ -14,6 +14,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCLIOutputWithoutAckContinues(t *testing.T) {
+	s, _ := newDelegatedTestServerWithGate(t, NewSerialOperationGate())
+	stub, ok := s.store.(*stubSourceStore)
+	require.True(t, ok)
+	stub.runFunc = func(_ context.Context, _ CLIRunRequest, emit func(CLIRunEvent) error) error {
+		return emit(CLIRunEvent{Type: "dedup-undo", Data: "To undo: example\n"})
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", bytes.NewBufferString(`{"args":["deduplicate"]}`))
+	req.Header.Set("Authorization", "Bearer test-owner-key")
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	decoder := json.NewDecoder(w.Body)
+	var event CLIRunEvent
+	require.NoError(t, decoder.Decode(&event))
+	assert.Equal(t, "dedup-undo", event.Type)
+	assert.Equal(t, "To undo: example\n", event.Data)
+	assert.Empty(t, event.AckToken)
+	require.NoError(t, decoder.Decode(&event))
+	assert.Equal(t, cliStreamEventTypeComplete, event.Type)
+}
+
 func TestCLIOutputAckWaitsForClient(t *testing.T) {
 	released := make(chan error, 1)
 	s, _ := newDelegatedTestServerWithGate(t, NewSerialOperationGate())

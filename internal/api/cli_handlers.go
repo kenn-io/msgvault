@@ -1471,11 +1471,8 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 
 	writeEvent := newCLINDJSONEventWriter[CLIRunEvent](w)
 	emit := func(event CLIRunEvent) error {
-		if event.Type != "dedup-undo" {
+		if event.Type != "dedup-undo" || !req.OutputAck {
 			return writeEvent(event)
-		}
-		if !req.OutputAck {
-			return errors.New("client cannot acknowledge dedup undo output")
 		}
 		event.AckToken = rand.Text()
 		ack := make(chan struct{})
