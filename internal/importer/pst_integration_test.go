@@ -642,6 +642,32 @@ func TestImportPst_ReportsAttachmentsMissingFromOlderImport(t *testing.T) {
 	for _, attachment := range parsed.Attachments {
 		assert.Contains(t, items[0].ErrorMessage+items[1].ErrorMessage, attachment.Filename)
 	}
+
+	skipped, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: opts.Identifier, NoResume: true, SkipFolders: []string{"Drafts", "Sent Messages"}})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), skipped.Errors)
+	assert.Len(t, skipped.FailedItems, 2)
+	var errorsCount int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT errors_count FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&errorsCount))
+	assert.Equal(t, int64(2), errorsCount)
+
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?`, raw, messageID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_resolution BEFORE INSERT ON sync_run_items WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(t, err)
+	_, err = ImportPst(t.Context(), st, path, opts)
+	require.ErrorContains(t, err, "ledger unavailable")
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_resolution`)
+	require.NoError(t, err)
+	recovered, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, recovered.Errors)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
 }
 
 func TestImportPst_ReportsIngestFailures(t *testing.T) {
