@@ -66,14 +66,14 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
-  it('selects Gmail for a legacy source when syncing', async () => {
+  it('passes the legacy source type when syncing', async () => {
     let requested: URL | undefined;
     const fetchFn = api([source({ source_type: '' })], (url, request) => {
       if (request.method === 'POST') { requested = url; return Response.json({ message: 'requested' }, { status: 202 }); }
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
-    await waitFor(() => expect(requested?.searchParams.get('source_type')).toBe('gmail'));
+    await waitFor(() => expect(requested?.searchParams.get('source_type')).toBe(''));
   });
 
   it('refreshes source status after restarting the first schedule', async () => {

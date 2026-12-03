@@ -50,8 +50,7 @@ it('saves IMAP folder names with commas and restarts', async () => {
 });
 
 it.each([
-  { status: 412, message: 'Settings changed elsewhere.' },
-  { status: 409, message: 'Restart msgvault to finish updating schedules' }
+  { status: 412, message: 'Settings changed elsewhere.' }
 ])('keeps a Gmail draft after a $status response', async ({ status, message }) => {
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
@@ -83,9 +82,9 @@ it('shows the Gmail import rule for the legacy empty source type', async () => {
 });
 
 it('shows Retry when settings cannot load', async () => {
-  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ message: 'Restart msgvault to finish updating schedules' }, { status: 409 }));
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ message: 'Unable to load settings.' }, { status: 409 }));
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
-  expect(await screen.findByText('Restart msgvault to finish updating schedules')).toBeDefined();
+  expect(await screen.findByText('Unable to load settings.')).toBeDefined();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
   expect(screen.queryByRole('switch', { name: 'Sync on a schedule' })).toBeNull();
 });
@@ -107,4 +106,11 @@ it('saves a schedule without unchanged import rules', async () => {
   await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(sent).toEqual({ enabled: true, schedule: '0 2 * * *' }));
+});
+
+
+it('names other sources sharing the schedule', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', shared_schedule: ['Teams'], pending_restart: false }, { headers: { ETag: '"one"' } }));
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
+  expect(await screen.findByText('This schedule also syncs Teams for this address.')).toBeDefined();
 });

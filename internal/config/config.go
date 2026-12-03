@@ -374,30 +374,10 @@ func (s *ServerConfig) ValidateSecure() error {
 
 // AccountSchedule defines sync settings for a single account.
 type AccountSchedule struct {
-	Email              string `toml:"email"` // Account identifier, display name, or alias
-	SourceType         string `toml:"source_type"`
-	Source             string `toml:"source"`
+	Email              string `toml:"email"`    // Account identifier, display name, or alias
 	Schedule           string `toml:"schedule"` // Cron expression (e.g., "0 2 * * *" for 2am daily)
 	Enabled            bool   `toml:"enabled"`  // Whether scheduled sync is active
 	GmailSkipSpamTrash bool   `toml:"gmail_skip_spam_trash"`
-}
-
-// ScheduleKey identifies one scheduler job by its source.
-func ScheduleKey(sourceType, identifier string) string {
-	if sourceType == "" {
-		sourceType = "gmail"
-	}
-	return sourceType + ":" + identifier
-}
-
-// ScheduleLabel returns the configured label for a scheduler key.
-func (c *Config) ScheduleLabel(key string) string {
-	for _, account := range slices.Backward(c.Accounts) {
-		if ScheduleKey(account.SourceType, account.Source) == key {
-			return account.Email
-		}
-	}
-	return key
 }
 
 // CardDAVConfig contains non-secret connection settings for the external

@@ -23,7 +23,9 @@ func TestSyncFullGmailSkipsSpamTrashBeforeAccountRegistration(t *testing.T) {
 	const email = "user@example.com"
 	_, state := setupCommandOAuth(t)
 	state.cfg.Analytics.AutoBuildCache = false
-	state.cfg.Accounts = []config.AccountSchedule{{Email: "user@example.com", SourceType: "gmail", Source: "user@example.com", GmailSkipSpamTrash: true}}
+	state.cfg.Accounts = []config.AccountSchedule{
+		{Email: "User@Example.com", GmailSkipSpamTrash: true},
+	}
 	putCommandToken(t, state, email, []string{oauth.ScopeGmailReadonly})
 
 	// Only Gmail HTTP responses are simulated. The command starts with a
@@ -69,26 +71,16 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 	require.NoError(t, s.UpdateSourceDisplayName(src.ID, "Work Mail"))
 	_, err = s.GetOrCreateSource(sourceTypeGmail, "other@example.com")
 	require.NoError(t, err)
-	legacy, err := s.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
-	require.NoError(t, err)
-	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
-	require.NoError(t, err)
-	legacy, err = s.GetSourceByIDContext(t.Context(), legacy.ID)
-	require.NoError(t, err)
 
 	tests := []struct {
-		name, entries string
-		want          bool
-		source        *store.Source
+		name    string
+		entries string
+		want    bool
 	}{
-		{"unconverted identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true, src},
-		{"unconverted display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true, src},
-		{"matching source", `email = "work mail"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\ngmail_skip_spam_trash = true", true, src},
-		{"another source", `email = "other@example.com"` + "\nsource_type = \"gmail\"\nsource = \"other@example.com\"\ngmail_skip_spam_trash = true", false, src},
-		{"setting off", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"", false, src},
-		{"legacy duplicates aggregate", `email = "work mail"` + "\ngmail_skip_spam_trash = true\n[[accounts]]\nemail = \"user@example.com\"", true, src},
-		{"bound false overrides legacy", `email = "user@example.com"` + "\nsource_type = \"gmail\"\nsource = \"user@example.com\"\n[[accounts]]\nemail = \"work mail\"\ngmail_skip_spam_trash = true", false, src},
-		{"legacy empty source type", `email = "legacy@example.test"` + "\nsource_type = \"gmail\"\nsource = \"legacy@example.test\"\ngmail_skip_spam_trash = true", true, legacy},
+		{"identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true},
+		{"display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true},
+		{"another account", `email = "other@example.com"` + "\ngmail_skip_spam_trash = true", false},
+		{"setting off", `email = "user@example.com"` + "\nschedule = \"0 2 * * *\"", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,7 +90,7 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 			cfg, err := config.Load(configPath, configDir)
 			require.NoError(t, err)
 
-			got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, tt.source)
+			got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})

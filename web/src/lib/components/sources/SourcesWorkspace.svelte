@@ -325,7 +325,7 @@
         data,
         error: responseError,
         response,
-      } = await generatedTriggerSync({ account: source.identifier }, { source_type: source.source_type || 'gmail' }, {
+      } = await generatedTriggerSync({ account: source.identifier }, { source_type: source.source_type }, {
         ...client,
         signal,
       });

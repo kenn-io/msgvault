@@ -1010,14 +1010,13 @@ func TestSchedulerStatusEndpoint(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	cfg := &config.Config{
-		Server:   config.ServerConfig{APIPort: 8080},
-		Accounts: []config.AccountSchedule{{Email: "Work mail", SourceType: "gmail", Source: "test@example.com"}},
+		Server: config.ServerConfig{APIPort: 8080},
 	}
 	sched := newMockScheduler()
 	sched.running = true
 	sched.statuses = []AccountStatus{
 		{
-			Email:    config.ScheduleKey("gmail", "test@example.com"),
+			Email:    "test@gmail.com",
 			Running:  false,
 			Schedule: "0 2 * * *",
 			NextRun:  time.Now().Add(time.Hour),
@@ -1038,7 +1037,6 @@ func TestSchedulerStatusEndpoint(t *testing.T) {
 
 	assert.True(resp.Running, "expected scheduler to be running")
 	assert.Len(resp.Accounts, 1, "expected 1 account")
-	assert.Equal("Work mail", resp.Accounts[0].Email)
 }
 
 func TestSchedulerStatusNotRunning(t *testing.T) {

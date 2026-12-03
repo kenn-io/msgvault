@@ -292,9 +292,6 @@ func TestRunServeStartsReadOnlyWithoutOAuthConfig(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg = lifecycleTestConfig(dataDir)
 	cfg.Server.APIPort = freeTCPPort(t)
-	cfg.Accounts = []config.AccountSchedule{{Email: "reader@example.test", Schedule: "0 2 * * *", Enabled: true}}
-	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte("[[accounts]]\nemail = \"reader@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
-	require.NoError(t, os.Mkdir(cfg.ConfigFilePath()+".pre-source-bound", 0700))
 	t.Cleanup(func() { cfg = oldCfg })
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -307,9 +304,6 @@ func TestRunServeStartsReadOnlyWithoutOAuthConfig(t *testing.T) {
 	}()
 
 	waitForServeHealth(t, cfg.Server.APIPort, errCh)
-	require.Len(t, cfg.Accounts, 1)
-	assert.Equal(t, "gmail", cfg.Accounts[0].SourceType)
-	assert.Equal(t, "reader@example.test", cfg.Accounts[0].Source)
 	cancel()
 
 	select {
@@ -3070,13 +3064,59 @@ func TestRunScheduledIMAPSync_NoCredentials(t *testing.T) {
 		return nil, nil //nolint:nilnil // unreachable guard, see comment above
 	}
 
-	err = runScheduledSync(testCtx, config.ScheduleKey("imap", imapID), s, getOAuthMgr, invocationFromContext(testCtx))
+	err = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
 	require.Error(err, "runScheduledSync(imap, no creds) want credentials error")
 	msg := err.Error()
 	assert.False(strings.Contains(msg, "refresh token") || strings.Contains(msg, "token may be expired"),
 		"IMAP path produced Gmail-flavoured error %q — dispatch is still Gmail-only", msg)
 	assert.True(strings.Contains(msg, "no credentials") || strings.Contains(msg, "IMAP"),
 		"error %q does not mention IMAP credentials", msg)
+}
+
+// TestRunScheduledIMAPSync_DispatchByDisplayName verifies the daemon
+// resolves IMAP sources when config.toml lists the account as a plain
+// email — i.e. the lookup key matches the source's display_name rather
+// than its imaps:// identifier. Regression: a previous version only
+// matched against identifier, so config-driven scheduled syncs fell
+// through to the Gmail OAuth path (#329).
+func TestRunScheduledIMAPSync_DispatchByDisplayName(t *testing.T) {
+	cfg := testConfigValue()
+
+	require := require.New(t)
+	assert := assert.New(t)
+	savedCfg := cfg
+	defer func() { cfg = savedCfg }()
+	cfg = &config.Config{}
+	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	_ = testCtx
+	cfg.Data.DataDir = t.TempDir()
+
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(cfg.Data.DataDir, "msgvault.db"))
+
+	const (
+		imapID    = "imaps://user@example.com@imap.example.com:993"
+		imapEmail = "user@example.com"
+	)
+	src, err := s.GetOrCreateSource("imap", imapID)
+	require.NoError(err, "create imap source")
+	require.NoError(s.UpdateSourceDisplayName(src.ID, imapEmail), "set display_name")
+
+	getOAuthMgr := func(ctx context.Context, app string) (*oauth.Manager, error) {
+		assert.Fail("Gmail OAuth manager unexpectedly requested for IMAP source", "app=%q", app)
+		// Unreachable: the assert.Fail above already failed the test; the
+		// return only satisfies the signature.
+		return nil, nil //nolint:nilnil // unreachable guard, see comment above
+	}
+
+	// Pass the email (as config.toml `email = "..."` would supply it),
+	// not the imaps:// identifier. Dispatch must still land on the
+	// IMAP path; absence of credentials produces an IMAP-shaped error.
+	err = runScheduledSync(testCtx, imapEmail, s, getOAuthMgr, invocationFromContext(testCtx))
+	require.Error(err, "runScheduledSync(email, no creds) want IMAP credentials error")
+	msg := err.Error()
+	assert.False(strings.Contains(msg, "refresh token") || strings.Contains(msg, "token may be expired"),
+		"dispatch fell through to Gmail path: %q", msg)
+	assert.Contains(msg, "IMAP", "error %q does not mention IMAP — dispatch likely missed the source", msg)
 }
 
 // TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName verifies the
@@ -3123,7 +3163,7 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 
 	// Expected to fail at the IMAP connection; what matters is that
 	// confirmDefaultIdentity ran first with the display_name.
-	_ = runScheduledSync(testCtx, config.ScheduleKey("imap", imapID), s, getOAuthMgr, invocationFromContext(testCtx))
+	_ = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
 
 	identities, err := s.ListAccountIdentities(src.ID)
 	require.NoError(err, "ListAccountIdentities")
@@ -3223,31 +3263,60 @@ func TestFindScheduledSyncSources(t *testing.T) {
 }
 
 func TestScheduledSyncSkipsRetiredSourcesWithoutGmailFallback(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
-			f := storetest.New(t)
-			retired, err := f.Store.GetOrCreateSource(sourceTypeGmail, "history@example.test")
-			require.NoError(t, err)
-			destination, err := f.Store.GetOrCreateSource(sourceTypeGmail, "current@example.test")
-			require.NoError(t, err)
-			_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: retired.ID, IntoSourceID: destination.ID})
-			require.NoError(t, err)
-			if legacy {
-				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), retired.ID)
-				require.NoError(t, err)
-			}
-			sources, retiredMatch, err := findScheduledSyncSources(t.Context(), f.Store, retired.Identifier)
-			require.NoError(t, err)
-			assert.Empty(t, sources)
-			assert.True(t, retiredMatch)
-			state := &invocation{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
-			ctx := withInvocation(t.Context(), state)
-			err = runScheduledSync(ctx, config.ScheduleKey("gmail", retired.Identifier), f.Store, func(context.Context, string) (*oauth.Manager, error) {
-				return nil, errors.New("retired source incorrectly reached Gmail fallback")
-			}, state)
-			assert.Same(t, scheduler.ErrDeferUntilNextTrigger, err)
-		})
-	}
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	retired, err := f.Store.GetOrCreateSource(sourceTypeGmail, "history@example.test")
+	require.NoError(err)
+	destination, err := f.Store.GetOrCreateSource(sourceTypeGmail, "current@example.test")
+	require.NoError(err)
+	_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: retired.ID, IntoSourceID: destination.ID,
+	})
+	require.NoError(err)
+
+	sources, retiredMatch, err := findScheduledSyncSources(t.Context(), f.Store, retired.Identifier)
+	require.NoError(err)
+	assert.Empty(sources)
+	assert.True(retiredMatch)
+
+	state := &invocation{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
+	ctx := withInvocation(t.Context(), state)
+	err = runScheduledSync(ctx, retired.Identifier, f.Store, func(context.Context, string) (*oauth.Manager, error) {
+		return nil, errors.New("retired source incorrectly reached Gmail fallback")
+	}, state)
+	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired source defers without entering the Gmail fallback")
+}
+
+func TestScheduledSyncSkipsRetiredLegacyGmailSourceWithoutFallback(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	retired, err := f.Store.GetOrCreateSource(sourceTypeGmail, "legacy-history@example.test")
+	require.NoError(err)
+	destination, err := f.Store.GetOrCreateSource(sourceTypeGmail, "legacy-current@example.test")
+	require.NoError(err)
+	_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: retired.ID, IntoSourceID: destination.ID,
+	})
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(
+		t.Context(),
+		f.Store.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), retired.ID,
+	)
+	require.NoError(err)
+
+	sources, retiredMatch, err := findScheduledSyncSources(t.Context(), f.Store, retired.Identifier)
+	require.NoError(err)
+	assert.Empty(sources)
+	assert.True(retiredMatch, "legacy source type still marks the account as retired")
+
+	state := &invocation{cfg: &config.Config{}, logger: slog.New(slog.DiscardHandler)}
+	ctx := withInvocation(t.Context(), state)
+	err = runScheduledSync(ctx, retired.Identifier, f.Store, func(context.Context, string) (*oauth.Manager, error) {
+		return nil, errors.New("retired legacy source incorrectly reached Gmail fallback")
+	}, state)
+	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired legacy source defers without entering the Gmail fallback")
 }
 
 func TestScheduledTeamsImportOptionsApplyMediaPolicy(t *testing.T) {
@@ -3324,7 +3393,7 @@ func TestRunScheduledSyncUsesSharedDiscordImporterAndRebuildsOnce(t *testing.T) 
 				return tc.rebuildErr
 			}
 
-			err = runScheduledSync(testCtx, config.ScheduleKey(source.SourceType, source.Identifier), st.Store, func(ctx context.Context, _ string) (*oauth.Manager, error) {
+			err = runScheduledSync(testCtx, source.Identifier, st.Store, func(ctx context.Context, _ string) (*oauth.Manager, error) {
 				require.FailNow("Discord scheduled sync must not resolve Gmail OAuth")
 				return nil, errors.New("unreachable Gmail OAuth resolution")
 			}, state)
@@ -3368,7 +3437,7 @@ func TestRunScheduledSyncStopsAfterYield(t *testing.T) {
 		return nil
 	}
 
-	err = runScheduledSync(ctx, config.ScheduleKey(source.SourceType, source.Identifier), st.Store, func(ctx context.Context, _ string) (*oauth.Manager, error) {
+	err = runScheduledSync(ctx, source.Identifier, st.Store, func(ctx context.Context, _ string) (*oauth.Manager, error) {
 		return nil, errors.New("unexpected Gmail OAuth resolution")
 	}, testInvocationWithConfig(testConfigValue()))
 	require.ErrorIs(err, scheduler.ErrYieldedToWaiter)
@@ -3422,7 +3491,7 @@ func TestRunScheduledSyncCooperativePreemptionPreservesSourceResult(t *testing.T
 
 			ctx, requestPreemption := jobctx.WithPreemption(t.Context())
 			requestPreemption()
-			err = runScheduledSync(ctx, config.ScheduleKey(source.SourceType, source.Identifier), st.Store, func(ctx context.Context, _ string) (*oauth.Manager, error) {
+			err = runScheduledSync(ctx, source.Identifier, st.Store, func(ctx context.Context, _ string) (*oauth.Manager, error) {
 				require.FailNow("Discord scheduled sync must not resolve Gmail OAuth")
 				return nil, errors.New("unreachable Gmail OAuth resolution")
 			}, testInvocationWithConfig(testConfigValue()))
@@ -3483,7 +3552,7 @@ func TestRunScheduledSyncLogsDiscordImportIssues(t *testing.T) {
 	inv.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
 	require.NoError(runScheduledSync(
-		testCtx, config.ScheduleKey(source.SourceType, source.Identifier), st.Store,
+		testCtx, source.Identifier, st.Store,
 		func(ctx context.Context, _ string) (*oauth.Manager, error) {
 			require.FailNow("Discord scheduled sync must not resolve Gmail OAuth")
 			return nil, errors.New("unreachable")
@@ -3514,21 +3583,13 @@ func TestScheduledSyncPreemptibleRequiresResumableSources(t *testing.T) {
 	teams, err := st.Store.GetOrCreateSource(sourceTypeTeams, "teams-reader@example.test")
 	require.NoError(err)
 
-	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey(gmail.SourceType, gmail.Identifier), testDiscardLogger()), "archive repair restarts from row zero and must finish before yielding")
+	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, gmail.Identifier, testDiscardLogger()), "archive repair restarts from row zero and must finish before yielding")
 	_, _, err = rederive.RunIfStale(t.Context(), st.Store, gmail.SourceType, gmail.Identifier, gmail.ID, nil)
 	require.NoError(err)
-	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey(gmail.SourceType, gmail.Identifier), testDiscardLogger()), "Gmail history sync is resumable after repair")
-	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey(imap.SourceType, imap.Identifier), testDiscardLogger()), "IMAP uses a full pass with non-resumable offsets")
-	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey(teams.SourceType, teams.Identifier), testDiscardLogger()), "Teams sync does not run archive repair")
-	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey("gmail", "new-reader@example.test"), testDiscardLogger()), "missing source rows use the resumable Gmail fallback")
-	legacy, err := st.Store.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
-	require.NoError(err)
-	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
-	require.NoError(err)
-	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey(legacy.SourceType, legacy.Identifier), testDiscardLogger()))
-	_, _, err = rederive.RunIfStale(t.Context(), st.Store, "", legacy.Identifier, legacy.ID, nil)
-	require.NoError(err)
-	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, config.ScheduleKey(legacy.SourceType, legacy.Identifier), testDiscardLogger()))
+	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, gmail.Identifier, testDiscardLogger()), "Gmail history sync is resumable after repair")
+	assert.False(scheduledSyncPreemptible(t.Context(), st.Store, imap.Identifier, testDiscardLogger()), "IMAP uses a full pass with non-resumable offsets")
+	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, teams.Identifier, testDiscardLogger()), "Teams sync does not run archive repair")
+	assert.True(scheduledSyncPreemptible(t.Context(), st.Store, "new-reader@example.test", testDiscardLogger()), "missing source rows use the resumable Gmail fallback")
 }
 
 func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
@@ -3575,7 +3636,7 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 		return err
 	})
 	for _, source := range []*store.Source{first, second} {
-		require.NoError(sched.AddAccount(config.ScheduleKey(source.SourceType, source.Identifier), "0 0 1 1 *"))
+		require.NoError(sched.AddAccount(source.Identifier, "0 0 1 1 *"))
 	}
 	sched.Start()
 	t.Cleanup(func() { <-sched.Stop().Done() })
@@ -3589,40 +3650,12 @@ func TestScheduledDiscordGuildFailureDoesNotBlockLaterGuild(t *testing.T) {
 		}
 	}
 
-	require.NoError(sched.TriggerSync(config.ScheduleKey(first.SourceType, first.Identifier), false))
-	assert.Equal(config.ScheduleKey(first.SourceType, first.Identifier), awaitCompletion())
-	require.NoError(sched.TriggerSync(config.ScheduleKey(second.SourceType, second.Identifier), false))
-	assert.Equal(config.ScheduleKey(second.SourceType, second.Identifier), awaitCompletion())
+	require.NoError(sched.TriggerSync(first.Identifier, false))
+	assert.Equal(first.Identifier, awaitCompletion())
+	require.NoError(sched.TriggerSync(second.Identifier, false))
+	assert.Equal(second.Identifier, awaitCompletion())
 
 	assert.Equal([]int64{first.ID, second.ID}, imported)
 	assert.Equal([]string{first.Identifier, second.Identifier}, rebuilt,
 		"each scheduled guild invocation rebuilds its cache exactly once")
-}
-
-func TestFindScheduledSyncSourcesTreatsLegacyEmptyTypeAsGmail(t *testing.T) {
-	st := storetest.New(t).Store
-	legacy, err := st.GetOrCreateSource(sourceTypeGmail, "legacy@example.test")
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), legacy.ID)
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), legacy.ID, "Legacy mail"))
-	imap, err := st.GetOrCreateSource(sourceTypeIMAP, legacy.Identifier)
-	require.NoError(t, err)
-	for _, selector := range []string{legacy.Identifier, "Legacy mail"} {
-		matches, _, err := findScheduledSyncSources(t.Context(), st, selector)
-		require.NoError(t, err)
-		require.NotEmpty(t, matches)
-		assert.Equal(t, legacy.ID, matches[0].ID)
-		if selector == legacy.Identifier {
-			require.Len(t, matches, 2)
-			assert.Equal(t, imap.ID, matches[1].ID)
-		}
-	}
-	typed, err := st.GetOrCreateSource(sourceTypeGmail, legacy.Identifier)
-	require.NoError(t, err)
-	matches, _, err := findScheduledSyncSources(t.Context(), st, legacy.Identifier)
-	require.NoError(t, err)
-	require.Len(t, matches, 2)
-	assert.Equal(t, typed.ID, matches[0].ID)
-	assert.Equal(t, imap.ID, matches[1].ID)
 }

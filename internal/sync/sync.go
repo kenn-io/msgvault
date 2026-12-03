@@ -1447,7 +1447,6 @@ func (s *Syncer) recoverExpiredHistoryAttempt(
 	if err != nil {
 		return nil, fmt.Errorf("recover expired history: reload source: %w", err)
 	}
-	refreshed.SourceType = source.SourceType
 	refreshed.SyncCursor = sql.NullString{String: strconv.FormatUint(fullSummary.FinalHistoryID, 10), Valid: true}
 	catchup, err := s.incrementalWithRecovery(ctx, refreshed, execution, true)
 	if errors.Is(err, ErrHistoryExpired) && allowRestart {

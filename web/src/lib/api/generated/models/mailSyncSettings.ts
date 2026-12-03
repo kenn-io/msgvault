@@ -7,6 +7,7 @@ export interface MailSyncSettings {
   next_sync_at?: string;
   pending_restart: boolean;
   schedule: string;
+  shared_schedule?: string[];
   skip_folders?: string[];
   skip_spam_trash?: boolean;
   [key: string]: unknown;

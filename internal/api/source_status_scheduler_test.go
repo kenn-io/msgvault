@@ -47,3 +47,23 @@ func TestHandleSourceStatusReportsGenericJobQueueState(t *testing.T) {
 	require.NotNil(status.SchedulerStartedAt)
 	assert.Equal(started.Format(time.RFC3339), *status.SchedulerStartedAt)
 }
+
+func TestHandleSourceStatusReportsQueuedAccountSync(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource("gmail", "queued@example.com")
+	require.NoError(err)
+	sched := newMockScheduler()
+	sched.scheduled["queued@example.com"] = true
+	sched.statuses = []AccountStatus{{
+		Email: "queued@example.com", Running: true, Queued: true, Schedule: "*/5 * * * *",
+	}}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, sched, testLogger())
+
+	status := sourceStatusFor(t, srv)
+	assert.True(status.SchedulerQueued, "a sync waiting for another job is visible")
+	assert.False(status.SchedulerPending)
+	assert.Nil(status.SchedulerStartedAt)
+}

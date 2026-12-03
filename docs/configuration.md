@@ -1504,26 +1504,28 @@ for how the helper works.
 
 ### `[[accounts]]`
 
-Use `[[accounts]]` entries to configure sync for individual sources. Set mail schedules and import rules in the account's Sources panel, then restart the daemon to apply them. Gmail, IMAP, Microsoft Teams, and Discord support scheduled sync.
+Use `[[accounts]]` entries to configure sync for individual accounts. You can
+schedule automatic background syncs for Gmail, IMAP, Microsoft Teams, and
+Discord sources. For IMAP or Teams, use the account
+display name or email when available instead of a raw provider identifier. For
+Discord, always use the exact guild ID because guild display names can change
+or collide.
 
 | Key | Default | Description |
 |---|---|---|
-| `email` | (required) | Account label |
-| `source_type` | (required) | Source type, such as `gmail`, `imap`, `teams`, or `discord` |
-| `source` | (required) | Exact source identifier, or Discord guild ID |
-| `schedule` | — | Cron expression for the sync schedule (e.g., `0 * * * *`) |
-| `enabled` | `false` | Whether scheduled sync is active for this source |
+| `email` | (required) | Account identifier/display name, or exact Discord guild ID, to sync |
+| `schedule` | — | Cron expression for sync schedule (e.g., `0 * * * *`) |
+| `enabled` | `false` | Whether scheduled sync is active for this account |
 | `gmail_skip_spam_trash` | `false` | Skip acquiring messages in Gmail Spam or Trash during full, incremental, and History recovery syncs |
 
-On the first daemon start after upgrading, msgvault binds existing entries to their matching sources and saves the old file as `config.toml.pre-source-bound`. A source added later does not inherit an existing schedule, even when it shares a label. An older release can read the converted file, but per-source schedules sharing a label revert to the old shared behavior. Restore the backup to recover the original configuration.
-
-To exclude Spam and Trash for a Gmail account, set the key on its entry:
+To exclude Spam and Trash for a Gmail account, set the key on its entry. As
+with schedules, `email` matches the account's identifier, display name, or
+alias, ignoring case. The setting also applies when the entry has no schedule.
+Add the key to the existing entry if one already exists.
 
 ```toml
 [[accounts]]
 email = "account@example.com"
-source_type = "gmail"
-source = "account@example.com"
 gmail_skip_spam_trash = true
 ```
 
@@ -1539,8 +1541,6 @@ For example, to schedule a registered Discord guild on its own cadence:
 ```toml
 [[accounts]]
 email = "123456789012345678"
-source_type = "discord"
-source = "123456789012345678"
 schedule = "*/30 * * * *"
 enabled = true
 ```
@@ -3071,8 +3071,6 @@ allow_insecure = true
 # Scheduled sync accounts
 [[accounts]]
 email = "you@gmail.com"
-source_type = "gmail"
-source = "you@gmail.com"
 schedule = "0 * * * *"
 enabled = true
 

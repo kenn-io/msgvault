@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -21,6 +23,7 @@ type MailSyncSettings struct {
 	SkipFolders    *[]string `json:"skip_folders,omitempty"`
 	PendingRestart bool      `json:"pending_restart"`
 	NextSyncAt     *string   `json:"next_sync_at,omitempty"`
+	SharedSchedule []string  `json:"shared_schedule,omitempty"`
 }
 
 type MailSyncUpdate struct {
@@ -39,11 +42,8 @@ func isMailSyncSource(sourceType string) bool {
 	}
 }
 
-func effectiveMailAccount(previous, current config.AccountSchedule) config.AccountSchedule {
-	if previous.Enabled && previous.Schedule != "" && (!current.Enabled || current.Schedule == "") {
-		current.Schedule, current.Enabled = previous.Schedule, previous.Enabled
-	}
-	return current
+type scheduleSourceResolver interface {
+	GetSourcesByIdentifierOrDisplayNameContext(context.Context, string) ([]*store.Source, error)
 }
 
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
@@ -119,41 +119,61 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		writeError(w, 500, "settings_read_failed", "Could not read settings")
 		return
 	}
-	sourceType := source.SourceType
-	if sourceType == "" {
-		sourceType = sourceTypeGmail
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		writeError(w, 503, "store_unavailable", "Database not available")
+		return
 	}
 	var account config.AccountSchedule
-	for _, entry := range cfg.Accounts {
-		if entry.SourceType == sourceType && entry.Source == source.Identifier {
-			account = effectiveMailAccount(account, entry)
-		}
-	}
-	// A failed startup conversion leaves the bound schedules in memory until
-	// the next start retries the config rewrite.
-	conversionPending := false
-	var liveAccount config.AccountSchedule
-	s.cfgMu.RLock()
-	for _, live := range s.cfg.Accounts {
-		if live.SourceType != sourceType || live.Source != source.Identifier {
-			continue
-		}
-		liveAccount = effectiveMailAccount(liveAccount, live)
-		for _, disk := range cfg.Accounts {
-			if disk.SourceType == "" && disk.Source == "" && disk.Email == live.Email {
-				conversionPending = true
+	label := source.Identifier
+	var shared []string
+	var ruleLabels []string
+	sharedNames := func(matches []*store.Source) {
+		shared = nil
+		for _, match := range matches {
+			if match.ID != source.ID && match.SourceType != source.SourceType && match.MergedIntoSourceID == 0 && (match.SourceType == "gmail" || match.SourceType == "imap" || match.SourceType == "msmail" || match.SourceType == "teams" || match.SourceType == "discord") {
+				name := map[string]string{"gmail": "Gmail", "imap": "IMAP", "msmail": "Microsoft mail", "teams": "Teams", "discord": "Discord"}[match.SourceType]
+				if !slices.Contains(shared, name) {
+					shared = append(shared, name)
+				}
 			}
 		}
 	}
-	s.cfgMu.RUnlock()
-	if conversionPending {
-		account = liveAccount
-	}
-	if r.Method == http.MethodPut {
-		if conversionPending {
-			writeError(w, 409, "schedule_conversion_pending", "Restart msgvault to finish updating schedules")
+	for _, entry := range cfg.Accounts {
+		matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), entry.Email)
+		if lookupErr != nil {
+			writeError(w, 500, "internal_error", "Failed to resolve schedule")
 			return
 		}
+		matched := false
+		for _, match := range matches {
+			if match.ID == source.ID {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if entry.GmailSkipSpamTrash {
+			account.GmailSkipSpamTrash = true
+			ruleLabels = append(ruleLabels, entry.Email)
+		}
+		if entry.Enabled && entry.Schedule != "" {
+			label = entry.Email
+			account.Schedule, account.Enabled = entry.Schedule, entry.Enabled
+			sharedNames(matches)
+		}
+	}
+	if account.Schedule == "" {
+		matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), label)
+		if lookupErr != nil {
+			writeError(w, 500, "internal_error", "Failed to resolve schedule")
+			return
+		}
+		sharedNames(matches)
+	}
+	if r.Method == http.MethodPut {
 		schedule, enabled := account.Schedule, account.Enabled
 		if request.Schedule != nil {
 			enabled = *request.Enabled
@@ -161,7 +181,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 				schedule = *request.Schedule
 			}
 		}
-		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, sourceType, source.Identifier, config.MailAccountSync{Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
+		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, source.Identifier, config.MailAccountSync{ScheduleLabel: label, RuleLabels: ruleLabels, Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
 		if err != nil {
 			if errors.Is(err, config.ErrConfigChanged) {
 				s.settingsPendingRestart.Store(true)
@@ -184,7 +204,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			cfg.Sync.IMAPSkipFolders[source.Identifier] = *request.SkipFolders
 		}
 	}
-	response := MailSyncSettings{Schedule: account.Schedule, Enabled: account.Enabled, PendingRestart: s.settingsPendingRestart.Load()}
+	response := MailSyncSettings{Schedule: account.Schedule, Enabled: account.Enabled, PendingRestart: s.settingsPendingRestart.Load(), SharedSchedule: shared}
 	if source.SourceType == "" || source.SourceType == "gmail" {
 		response.SkipSpamTrash = &account.GmailSkipSpamTrash
 	}
@@ -197,7 +217,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	}
 	if s.scheduler != nil {
 		for _, status := range s.scheduler.Status() {
-			if status.Email == config.ScheduleKey(sourceType, source.Identifier) && !status.NextRun.IsZero() {
+			if status.Email == label && !status.NextRun.IsZero() {
 				response.NextSyncAt = nullableTimePtr(status.NextRun)
 				break
 			}

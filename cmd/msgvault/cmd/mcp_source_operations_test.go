@@ -558,7 +558,7 @@ func TestMCPSourceStatusRetainsRealSchedulerQueue(t *testing.T) {
 	requirements.True(ok)
 	t.Cleanup(release)
 	sched := scheduler.New(func(context.Context, string) error { return nil }).WithWorkTracker(gate)
-	key := config.ScheduleKey("gmail", "queued@example.com")
+	key := "queued@example.com"
 	requirements.NoError(sched.AddAccount(key, "0 2 * * *"))
 	t.Cleanup(func() { release(); sched.Stop() })
 	requirements.NoError(sched.TriggerSync(key, false))

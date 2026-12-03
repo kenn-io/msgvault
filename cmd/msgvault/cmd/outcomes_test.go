@@ -126,6 +126,6 @@ func TestScheduledGmailTokenFirstFailureOutcome(t *testing.T) {
 	oauthFailure := func(context.Context, string) (*oauth.Manager, error) {
 		return nil, errors.New("synthetic OAuth failure")
 	}
-	require.Error(runScheduledSync(ctx, config.ScheduleKey("gmail", "gmail@example.com"), st.Store, oauthFailure, state))
+	require.Error(runScheduledSync(ctx, "gmail@example.com", st.Store, oauthFailure, state))
 	assert.Equal([]map[string]any{{"sync_source": "gmail", "reason": "other"}}, events)
 }

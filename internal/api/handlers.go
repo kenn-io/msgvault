@@ -1582,7 +1582,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	if engine := s.queryEngineForContext(r.Context()); engine != nil {
 		if engineAccounts, err := engine.ListAccounts(r.Context()); err == nil {
 			for _, ea := range engineAccounts {
-				sourceIDs[config.ScheduleKey(ea.SourceType, ea.Identifier)] = ea.ID
+				sourceIDs[ea.Identifier] = ea.ID
 			}
 		}
 	}
@@ -1592,7 +1592,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	// Get schedule info from config
 	for _, acc := range cfgAccounts {
 		info := AccountInfo{
-			ID:       sourceIDs[config.ScheduleKey(acc.SourceType, acc.Source)],
+			ID:       sourceIDs[acc.Email],
 			Email:    acc.Email,
 			Schedule: acc.Schedule,
 			Enabled:  acc.Enabled,
@@ -1600,7 +1600,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 
 		// Add scheduler status
 		for _, status := range s.scheduler.Status() {
-			if status.Email == config.ScheduleKey(acc.SourceType, acc.Source) {
+			if status.Email == acc.Email {
 				if !status.LastRun.IsZero() {
 					info.LastSyncAt = status.LastRun.UTC().Format(time.RFC3339)
 				}
@@ -1716,9 +1716,9 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		case sourceScheduleGeneric:
 			schedulerRunning = s.applyGenericJobStatus(&status, scheduling.jobName)
 		case sourceScheduleAccount:
-			status.Scheduled = s.scheduler.IsScheduled(config.ScheduleKey(source.SourceType, source.Identifier))
+			status.Scheduled = s.scheduler.IsScheduled(source.Identifier)
 			for _, scheduled := range s.scheduler.Status() {
-				if scheduled.Email != config.ScheduleKey(source.SourceType, source.Identifier) {
+				if scheduled.Email != source.Identifier {
 					continue
 				}
 				status.Schedule = scheduled.Schedule
@@ -1928,57 +1928,21 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case sourceScheduleAccount:
-		s.triggerScheduledAccounts(w, account, sourceType, manual)
-	}
-}
-
-func (s *Server) scheduledAccountKeys(account, sourceType string) []string {
-	var keys []string
-	if sourceType != "" {
-		keys = append(keys, config.ScheduleKey(sourceType, account))
-	}
-	s.cfgMu.RLock()
-	for _, entry := range s.cfg.Accounts {
-		if (sourceType == "" || entry.SourceType == sourceType) && (entry.Email == account || entry.Source == account) {
-			key := config.ScheduleKey(entry.SourceType, entry.Source)
-			if !slices.Contains(keys, key) {
-				keys = append(keys, key)
-			}
+		if !s.scheduler.IsScheduled(account) {
+			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
+			return
 		}
-	}
-	s.cfgMu.RUnlock()
-	if len(keys) == 0 {
-		keys = append(keys, config.ScheduleKey(sourceType, account))
-	}
-	return keys
-}
-
-func (s *Server) triggerScheduledAccounts(w http.ResponseWriter, account, sourceType string, manual bool) {
-	var errs []error
-	started := false
-	for _, key := range s.scheduledAccountKeys(account, sourceType) {
-		if !s.scheduler.IsScheduled(key) {
-			continue
+		if err := s.scheduler.TriggerSync(account, manual); err != nil {
+			s.logger.Error("failed to trigger sync", "account", account, "error", err)
+			writeError(w, http.StatusConflict, "sync_error", err.Error())
+			return
 		}
-		started = true
-		if err := s.scheduler.TriggerSync(key, manual); err != nil {
-			errs = append(errs, err)
-		}
-		if sourceType != "" {
-			break
-		}
+		s.logger.Info("sync triggered via API", "account", account)
+		writeJSON(w, http.StatusAccepted, TriggerSyncResponse{
+			Status:  "accepted",
+			Message: "Sync started for " + account,
+		})
 	}
-	if !started {
-		writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
-		return
-	}
-	if err := errors.Join(errs...); err != nil {
-		s.logger.Error("failed to trigger sync", "account", account, "error", err)
-		writeError(w, http.StatusConflict, "sync_error", err.Error())
-		return
-	}
-	s.logger.Info("sync triggered via API", "account", account)
-	writeJSON(w, http.StatusAccepted, TriggerSyncResponse{Status: "accepted", Message: "Sync started for " + account})
 }
 
 // handleSchedulerStatus returns the scheduler status.
@@ -1992,12 +1956,6 @@ func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
 	if statuses == nil {
 		statuses = []AccountStatus{}
 	}
-	statuses = slices.Clone(statuses)
-	s.cfgMu.RLock()
-	for i := range statuses {
-		statuses[i].Email = s.cfg.ScheduleLabel(statuses[i].Email)
-	}
-	s.cfgMu.RUnlock()
 
 	writeJSON(w, http.StatusOK, SchedulerStatusResponse{
 		Running:  s.scheduler.IsRunning(),
@@ -2129,12 +2087,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, account := range persisted.Accounts {
-		if account.SourceType == "" && account.Source == "" {
-			s.cfgMu.Unlock()
-			writeError(w, http.StatusConflict, "unbound_schedules", "Restart msgvault after resolving the schedule conversion error before adding an account")
-			return
-		}
-		if account.SourceType == "gmail" && account.Source == req.Email && account.Schedule != "" {
+		if account.Email == req.Email && account.Schedule != "" {
 			s.cfgMu.Unlock()
 			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
 			return
@@ -2146,7 +2099,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	s.cfg.OAuth.ClientSecrets = currentClients.OAuth.ClientSecrets
 	s.cfg.OAuth.ClientSecretsCommand = currentClients.OAuth.ClientSecretsCommand
 	s.cfg.Microsoft.ClientID = currentClients.Microsoft.ClientID
-	_, err = config.EditMailAccountSync(s.cfg.ConfigFilePath(), snapshot.ETag, "gmail", req.Email, config.MailAccountSync{Schedule: req.Schedule, Enabled: req.Enabled})
+	_, err = config.EditMailAccountSync(s.cfg.ConfigFilePath(), snapshot.ETag, req.Email, config.MailAccountSync{Schedule: req.Schedule, Enabled: req.Enabled})
 	if err != nil {
 		if errors.Is(err, config.ErrConfigChanged) {
 			s.settingsPendingRestart.Store(true)
@@ -2162,18 +2115,18 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only the newly registered schedule becomes live. Other saved changes
 	// remain pending until restart.
-	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.SourceType == "gmail" && acc.Source == req.Email })
+	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == req.Email })
 	if index >= 0 {
 		s.cfg.Accounts[index].Schedule = req.Schedule
 		s.cfg.Accounts[index].Enabled = req.Enabled
 	} else {
-		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{Email: req.Email, SourceType: "gmail", Source: req.Email, Schedule: req.Schedule, Enabled: req.Enabled})
+		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{Email: req.Email, Schedule: req.Schedule, Enabled: req.Enabled})
 	}
 	s.cfgMu.Unlock()
 
 	// Register with live scheduler (best-effort — config is already saved)
 	if s.scheduler != nil {
-		if err := s.scheduler.AddAccount(config.ScheduleKey("gmail", req.Email), req.Schedule); err != nil {
+		if err := s.scheduler.AddAccount(req.Email, req.Schedule); err != nil {
 			s.logger.Warn("account saved but scheduler registration failed",
 				"email", req.Email, "error", err)
 		}

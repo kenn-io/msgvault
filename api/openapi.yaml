@@ -7737,6 +7737,10 @@ components:
           type: boolean
         schedule:
           type: string
+        shared_schedule:
+          items:
+            type: string
+          type: array
         skip_folders:
           items:
             type: string

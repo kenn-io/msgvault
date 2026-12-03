@@ -431,46 +431,29 @@ func recoveryStateEnv(t *testing.T, legacy bool) *TestEnv {
 }
 
 func TestGmailRecoveryResumedCatchupKeepsAcquisitionCounts(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
-			t.Parallel()
-			e := recoveryStateEnv(t, false)
-			if !legacy {
-				e.Mock.AddMessage("new-ok", testMIME(), []string{"INBOX"})
-				e.Mock.AddMessage("new-failing", testMIME(), []string{"INBOX"})
-				e.Mock.MessagePages[1] = append(e.Mock.MessagePages[1], "new-ok", "new-failing")
-				e.Mock.GetMessageError["new-failing"] = errors.New("synthetic acquisition failure")
-			}
-			e.Mock.HistoryError = errors.New("synthetic catch-up failure")
-			_, err := e.Syncer.Full(t.Context(), testEmail)
-			require.ErrorContains(t, err, "synthetic catch-up failure")
-			if legacy {
-				source := gmailCoverageSource(t.Context(), t, e)
-				_, err = e.Store.DB().ExecContext(t.Context(), "UPDATE sources SET source_type = '' WHERE id = ?", source.ID)
-				require.NoError(t, err)
-				e.Mock.HistoryError = nil
-				e.Mock.HistoryCalls = nil
-				source.SourceType = sourceTypeGmail
-				_, err = e.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
-				require.NoError(t, err)
-				assert.Equal(t, []uint64{15000}, e.Mock.HistoryCalls)
-				stored, err := e.Store.GetSourceByIDContext(t.Context(), source.ID)
-				require.NoError(t, err)
-				assert.Empty(t, stored.SourceType)
-			} else {
-				gmailCoverageReopen(t, e)
-				e.Mock.HistoryError = nil
-				lists := e.Mock.ListMessagesCalls
-				summary, err := e.Syncer.Full(t.Context(), testEmail)
-				require.NoError(t, err)
-				assert.Equal(t, lists, e.Mock.ListMessagesCalls)
-				assert.Equal(t, int64(2), summary.MessagesAdded)
-				assert.Equal(t, int64(2), summary.Errors)
-				assertRawDataExists(t, e.Store, "new-ok")
-			}
-			assertRawDataExists(t, e.Store, "history-only")
-		})
-	}
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	e := recoveryStateEnv(t, false)
+	e.Mock.AddMessage("new-ok", testMIME(), []string{"INBOX"})
+	e.Mock.AddMessage("new-failing", testMIME(), []string{"INBOX"})
+	e.Mock.MessagePages[1] = append(e.Mock.MessagePages[1], "new-ok", "new-failing")
+	e.Mock.GetMessageError["new-failing"] = errors.New("synthetic acquisition failure")
+	e.Mock.HistoryError = errors.New("synthetic catch-up failure")
+	_, err := e.Syncer.Full(t.Context(), testEmail)
+	require.ErrorContains(err, "synthetic catch-up failure")
+	gmailCoverageReopen(t, e)
+
+	// The retry skips enumeration; its summary still reports what enumeration did.
+	e.Mock.HistoryError = nil
+	lists := e.Mock.ListMessagesCalls
+	summary, err := e.Syncer.Full(t.Context(), testEmail)
+	require.NoError(err)
+	assert.Equal(lists, e.Mock.ListMessagesCalls)
+	assert.Equal(int64(2), summary.MessagesAdded, "new-ok from enumeration and history-only from catch-up")
+	assert.Equal(int64(2), summary.Errors, "enumeration failure plus its failed acquisition retry during catch-up")
+	assertRawDataExists(t, e.Store, "new-ok")
+	assertRawDataExists(t, e.Store, "history-only")
 }
 
 func TestGmailRecoveryRepeatedInterruptions(t *testing.T) {

@@ -7584,6 +7584,7 @@ type MailSyncSettings struct {
 	NextSyncAt     *string  `json:"next_sync_at,omitzero"`
 	PendingRestart bool     `json:"pending_restart"`
 	Schedule       string   `json:"schedule" validate:"required"`
+	SharedSchedule []string `json:"shared_schedule,omitempty"`
 	SkipFolders    []string `json:"skip_folders,omitempty"`
 	SkipSpamTrash  *bool    `json:"skip_spam_trash,omitempty"`
 }

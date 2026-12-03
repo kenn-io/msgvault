@@ -327,11 +327,7 @@ func (s *Scheduler) AddAccountsFromConfig(cfg *config.Config) (int, []error) {
 	scheduled := 0
 
 	for _, acc := range cfg.ScheduledAccounts() {
-		if acc.SourceType == "" || acc.Source == "" {
-			errors = append(errors, fmt.Errorf("%s: add source_type and source to the account in config.toml", acc.Email))
-			continue
-		}
-		if err := s.AddAccount(config.ScheduleKey(acc.SourceType, acc.Source), acc.Schedule); err != nil {
+		if err := s.AddAccount(acc.Email, acc.Schedule); err != nil {
 			errors = append(errors, fmt.Errorf("%s: %w", acc.Email, err))
 		} else {
 			scheduled++

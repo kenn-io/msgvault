@@ -1112,7 +1112,7 @@ func TestScheduledCacheRefreshFailurePreservesCompletedSyncRun(t *testing.T) {
 	getOAuthMgr := func(ctx context.Context, _ string) (*oauth.Manager, error) {
 		return nil, errors.New("unexpected Gmail OAuth path")
 	}
-	err = runScheduledSync(testCtx, config.ScheduleKey(source.SourceType, identifier), st, getOAuthMgr, invocationFromContext(testCtx))
+	err = runScheduledSync(testCtx, identifier, st, getOAuthMgr, invocationFromContext(testCtx))
 	require.ErrorIs(err, sentinel, "cache failure must reach the scheduled job result")
 	require.ErrorContains(err, "refresh analytics cache")
 
