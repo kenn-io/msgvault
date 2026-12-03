@@ -1068,3 +1068,41 @@ func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
 		})
 	}
 }
+
+func TestImportMboxRetryLabelLookupFailure(t *testing.T) {
+	testutil.SkipIfPostgres(t, "renames a SQLite table to fail the label lookup")
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
+	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, Labels: []string{"one"}}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+		return errors.New("unfinished processing")
+	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE message_labels RENAME TO unavailable_message_labels`)
+	require.NoError(t, err)
+	opts.Labels = nil
+	opts.IngestFunc = nil
+	retry, err := ImportMbox(t.Context(), st, path, opts)
+	_, restoreErr := st.DB().ExecContext(t.Context(), `ALTER TABLE unavailable_message_labels RENAME TO message_labels`)
+	require.NoError(t, restoreErr)
+	require.NoError(t, err)
+	assert.True(t, retry.HardErrors)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, "load labels for retry")
+	var status string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status))
+	assert.Equal(t, "failed", status)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&count))
+	assert.Equal(t, 1, count)
+}
