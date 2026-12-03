@@ -38,7 +38,7 @@ func roomRequestError(err error) error {
 }
 
 type RoomState struct {
-	PendingTitle *string `json:"pending_title,omitempty"`
+	PendingTitle *string `json:"pending_title,omitzero"`
 	Backfilled   bool    `json:"backfilled,omitzero"`
 	PrevBatch    string  `json:"prev_batch,omitempty"`
 	// SyncedTo is the /sync next_batch through which this room's timeline is
@@ -605,6 +605,9 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 			start = nextBatch
 		}
 		rs.GapFrom, rs.GapTo = start, nextBatch
+		if err := saveProgress(""); err != nil {
+			return err
+		}
 		if err := imp.paginate(ctx, roomID, start, gapTo, ingest, saveGap); err != nil {
 			return err
 		}
