@@ -408,6 +408,42 @@ func TestGCWithLabelFilterScopesSideEffectsToPurgedMessages(t *testing.T) {
 	assert.Equal(2, trashConvCount)
 }
 
+func TestGCRetiresMicrosoftUnresolvedItems(t *testing.T) {
+	f := newSQLiteGCFixture(t)
+	convID, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "thread", "Thread")
+	require.NoError(t, err)
+	runID, err := f.Store.StartSync(f.Source.ID, "incremental")
+	require.NoError(t, err)
+	for _, kind := range []string{"msmail_download", "msmail_attachment"} {
+		phase := "fetch"
+		if kind == "msmail_attachment" {
+			phase = "ingest"
+		}
+		for _, state := range []string{"purged", "active"} {
+			id := kind + "-" + state
+			_, err = f.Store.UpsertMessage(&store.Message{ConversationID: convID, SourceID: f.Source.ID, SourceMessageID: id, MessageType: store.MessageTypeEmail})
+			require.NoError(t, err)
+			require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: runID, SourceMessageID: id, Phase: phase, Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: "failed"}))
+			if state == "purged" {
+				require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, id))
+			}
+		}
+	}
+	total, _, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), total)
+	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
+	require.NoError(t, err)
+	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted)
+	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	require.Len(t, items, 2)
+	assert.ElementsMatch(t, []string{"msmail_download-active", "msmail_attachment-active"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+}
+
 func TestExecuteGCWithLabelFilterRejectsLabelChangeAfterPlan(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

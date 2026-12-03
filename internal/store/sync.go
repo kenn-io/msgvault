@@ -1215,7 +1215,7 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
 			'gmail_not_found', 'message_gone', 'excluded_gmail_label',
 			'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error',
-			'remote_image_error', 'attachment_remote_image_error')))
+			'remote_image_error', 'attachment_remote_image_error', 'msmail_download', 'msmail_attachment')))
 		UNION ALL
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
