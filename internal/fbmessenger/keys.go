@@ -33,20 +33,21 @@ func contentKey(stamp int64, sender, body string) string {
 }
 
 type archivedMessage struct {
-	id        int64
-	key       string
-	index     uint64
-	stamp     int64
-	sender    string
-	body      string
-	legacy    bool
-	paths     []string
-	names     []string
-	bodyFound bool
+	id              int64
+	key             string
+	index           uint64
+	stamp           int64
+	sender          string
+	body            string
+	legacy          bool
+	paths           []string
+	names           []string
+	bodyFound       bool
+	attachmentCount int
 }
 
 func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, format string, _ bool) ([]archivedMessage, error) {
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at, attachment_count FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
 	if err != nil {
 		return nil, fmt.Errorf("find message keys: %w", err)
 	}
@@ -55,7 +56,7 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 	for rows.Next() {
 		var r archivedMessage
 		var sent sql.NullTime
-		if err := rows.Scan(&r.id, &r.key, &sent); err != nil {
+		if err := rows.Scan(&r.id, &r.key, &sent, &r.attachmentCount); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("scan message key: %w", err)
 		}
@@ -145,8 +146,10 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 	legacy := make([]string, len(messages))
 	used := make([]bool, len(old))
 	occupied := make(map[string]bool)
-	for _, o := range old {
+	byStamp := make(map[int64][]int)
+	for j, o := range old {
 		occupied[o.key] = true
+		byStamp[o.stamp] = append(byStamp[o.stamp], j)
 	}
 	paths := make([][]string, len(messages))
 	for i, m := range messages {
@@ -154,6 +157,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 			paths[i] = append(paths[i], a.URI)
 		}
 		slices.Sort(paths[i])
+		paths[i] = slices.Compact(paths[i])
 	}
 	candidate := func(i, j, mode int) bool {
 		m, o := messages[i], old[j]
@@ -189,7 +193,15 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 			slices.Sort(incoming)
 			return slices.Equal(slices.Compact(names), slices.Compact(incoming))
 		case 3:
-			return !o.legacy && o.bodyFound && len(o.names) == 0 && len(o.paths) == 0 && len(paths[i]) > 0 && o.body == m.Body
+			if o.legacy || !o.bodyFound || len(o.names) != 0 || o.attachmentCount != len(m.Attachments) || len(o.paths) >= len(paths[i]) || o.body != m.Body {
+				return false
+			}
+			for _, path := range o.paths {
+				if !slices.Contains(paths[i], path) {
+					return false
+				}
+			}
+			return true
 		default:
 			return !o.legacy && !o.bodyFound && len(o.names) == 0 && len(o.paths) == 0
 		}
@@ -200,7 +212,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 				continue
 			}
 			matches := []int{}
-			for j := range old {
+			for _, j := range byStamp[messageStamp(messages[i].SentAt, format)] {
 				if candidate(i, j, mode) {
 					matches = append(matches, j)
 				}
