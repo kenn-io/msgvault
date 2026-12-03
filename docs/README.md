@@ -16,16 +16,28 @@ public site has three levels; keep their responsibilities distinct.
 
 ## Write and maintain a page
 
-- Start with the reader's outcome. Explain the smallest amount of context needed
-  to take the next step, then put detailed contracts below it or link to them.
-- Separate what works today, its limitations, and future work. A merged change
-  is not necessarily in the latest release. The [changelog](https://msgvault.io/docs/changelog/) owns
-  release changes and upgrade notes; keep unreleased work separate from dated
-  releases. Task guides own current usage, not a second release catalog.
-- Update the owning section. Do not append a running implementation diary or
-  copy whole command catalogs into README and indexes.
-- Preserve command spelling, defaults, authorization checks, failure behavior,
-  and any active exceptions. Check changes against current commands, tests,
+- Write for the person trying to use or maintain msgvault. Lead with the
+  reader's outcome, name who does what, use short sentences, and explain
+  unfamiliar terms. Explain the smallest amount of context needed to take the
+  next step, then put detailed contracts below it or link to them.
+- Organize around reader questions. Put purpose and current capabilities first,
+  separate what works today from limitations and future work, and use only the
+  sections the topic needs. Give each bullet one main idea; use numbered steps
+  for sequences, paragraphs for rationale, and tables or diagrams when they
+  clarify a comparison or flow.
+- Keep the website, its Markdown companions, `README.md`, and documentation on
+  message. A merged change is not necessarily in the latest release; distinguish
+  the latest release from newer `main` functionality. The
+  [changelog](https://msgvault.io/docs/changelog/) owns release changes and
+  upgrade notes; keep unreleased work separate from dated releases. Task guides
+  own current usage, not a second release catalog.
+- Give each fact an owning guide or reference and link to it elsewhere. Update
+  that section instead of appending a running implementation diary or copying
+  whole command catalogs into `README.md` and indexes. Indexes should route
+  readers, not repeat implementation status.
+- State rules directly. Preserve exact command spelling, field names, defaults,
+  authorization checks, limits, failure behavior, and any active exceptions when
+  simplifying wording. Check changes against current commands, tests,
   configuration types, and `api/openapi.yaml` rather than an old plan alone.
 - Keep the product and lifecycle HTML pages and their Markdown companions
   consistent. Update `website/llms.txt` when adding a useful reader route.
@@ -41,6 +53,10 @@ the output in the source. See the
 for details.
 
 ## Add a release note
+
+Release notes state what changed for the reader. Put any required action in the
+entry for that change. Do not add precautionary warnings, upgrade checklists, or
+internals such as schema versions.
 
 Add each note as its own file, `docs/changelog.d/<topic>.md`, instead of
 editing `## Unreleased` in `docs/changelog.md`. Choose a `<topic>` that no
@@ -128,9 +144,12 @@ Curated and generated docs media live on the `docs-assets` and
 branches. Do not commit hydrated files on the source branch.
 
 Follow the [diagram guide](diagrams/README.md) and the scripts in
-`docs/screenshots/` when changing media. The public Enron screenshot fixture
-has a narrow provenance and privacy-review exception in [AGENTS.md](../AGENTS.md);
-it does not authorize reuse in ordinary tests.
+`docs/screenshots/` when changing media. The provenance-documented Enron Web UI
+fixture on the `docs-fixtures` orphan branch and its derived documentation
+screenshots are the sole exception to synthetic-only test data. Its manifest
+and README must retain provenance, attribution, the completed
+message-by-message sensitive-content review, and the reviewed artifact digest
+before publication; this exception does not authorize reuse in ordinary tests.
 
 `docs-assets` holds curated images: the favicon, social card, and hand-drawn
 diagrams. `docs-generated-assets` holds everything a script produces: the TUI

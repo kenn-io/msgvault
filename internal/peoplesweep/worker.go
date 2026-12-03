@@ -526,6 +526,13 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 			if firstErr == nil {
 				firstErr = personErr
 			}
+			if errors.Is(personErr, ErrLeaseLost) {
+				// The claim that took the lease over finishes this run once it
+				// has no running attempt, so any later person would be claimed
+				// only to fail and be delayed. The person whose lease was lost
+				// is left for the next run.
+				break
+			}
 			continue
 		}
 		result.PeopleSucceeded++
@@ -584,6 +591,8 @@ func (w *Worker) runPerson(
 	catalog personfacts.Catalog,
 	resolvedAt time.Time,
 ) (PersonRunResult, error) {
+	ctx, releaseLease := w.holdLease(ctx, lease)
+	defer releaseLease()
 	plan, err := w.planPersonBrief(ctx, lease.PersonID, briefMode, profile, resolvedAt)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
@@ -1129,6 +1138,54 @@ type leaseHeartbeatResult struct {
 // Even a transient store error leaves lease ownership uncertain for this attempt.
 var errLeaseHeartbeat = errors.New("person sweep lease heartbeat failed")
 
+// holdLease renews lease in the background until the returned release
+// function runs. Assembly alone can outlast a lease on a large archive, and an
+// expired lease lets another claim take the person while this one still works
+// on it. Renewal never outlives the person's work, so a worker that dies still
+// gives the person up when its lease ends.
+//
+// The returned context is canceled only when the store reports the lease
+// lost. Any other renewal error is retried on the next tick: a renewal can
+// wait behind this worker's own save, which locks the work row, until a
+// database timeout ends it, and canceling then would roll back the save. Every
+// write checks the lease, so a lease that expires between ticks is caught by
+// the next renewal or write.
+func (w *Worker) holdLease(ctx context.Context, lease Lease) (context.Context, func()) {
+	leaseCtx, cancel := context.WithCancelCause(ctx)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	interval := max(time.Millisecond, w.Config.LeaseDuration/3)
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-leaseCtx.Done():
+				return
+			case <-ticker.C:
+				renewed, err := w.Store.RenewPersonSweep(leaseCtx, lease, w.Config.LeaseDuration)
+				if err == nil && renewed != nil {
+					lease = *renewed
+					continue
+				}
+				if err == nil || errors.Is(err, ErrLeaseLost) {
+					cancel(fmt.Errorf("%w: %w", errLeaseHeartbeat, ErrLeaseLost))
+					return
+				}
+			}
+		}
+	}()
+	return leaseCtx, func() {
+		close(stop)
+		// Cancel first so a renewal waiting on the database returns now.
+		cancel(nil)
+		<-done
+	}
+}
+
 func (w *Worker) runPreparedWithLeaseHeartbeat(
 	ctx context.Context,
 	lease Lease,
@@ -1292,6 +1349,7 @@ func (w *Worker) finalizeFailure(ctx context.Context, lease Lease, attemptID str
 	reservations []BudgetReservation, completed []CompletedUsage, cause error,
 	startedAt time.Time,
 ) error {
+	cause = withLeaseHeartbeatCause(ctx, cause)
 	class, retryAfter := classifyPersonSweepFailure(cause)
 	now := w.now()
 	retryAt := now.Add(personSweepRetryDelay(attemptID, lease.AttemptCount, retryAfter,
@@ -1337,6 +1395,7 @@ func (w *Worker) deferAttempt(ctx context.Context, lease Lease, attemptID string
 }
 
 func (w *Worker) failClaim(ctx context.Context, lease Lease, attemptID string, cause error) error {
+	cause = withLeaseHeartbeatCause(ctx, cause)
 	if w.Store == nil || w.Clock == nil {
 		return cause
 	}
@@ -1351,6 +1410,17 @@ func (w *Worker) failClaim(ctx context.Context, lease Lease, attemptID string, c
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// withLeaseHeartbeatCause names a failed lease renewal as the reason work
+// stopped when that renewal is what canceled ctx. Otherwise the failure reads
+// as a plain cancellation and is classified as a timeout.
+func withLeaseHeartbeatCause(ctx context.Context, cause error) error {
+	heartbeat := context.Cause(ctx)
+	if !errors.Is(heartbeat, errLeaseHeartbeat) || errors.Is(cause, errLeaseHeartbeat) {
+		return cause
+	}
+	return fmt.Errorf("%w: %w", heartbeat, cause)
 }
 
 func personSweepCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {

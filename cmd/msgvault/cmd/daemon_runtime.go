@@ -448,10 +448,12 @@ func probeRuntime(
 	return info, nil
 }
 
+var daemonProbeTimeout = 500 * time.Millisecond
+
 func probeDaemonRuntimeRecord(ctx context.Context, rec daemon.RuntimeRecord) (daemon.PingInfo, error) {
 	return probeRuntime(ctx, rec, daemon.ProbeOptions{
 		ExpectedService: daemonService,
-		Timeout:         500 * time.Millisecond,
+		Timeout:         daemonProbeTimeout,
 	})
 }
 

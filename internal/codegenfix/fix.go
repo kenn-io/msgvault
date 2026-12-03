@@ -222,5 +222,10 @@ func RewriteGeneratedValidators(source []byte) ([]byte, error) {
 		return nil, errors.New("generated AttributeValue.JSON shape changed")
 	}
 	result = optionalValueJSONTag.ReplaceAll(result, []byte("${1},omitzero${2}"))
+	mailSyncFolders := regexp.MustCompile("(?m)(^type MailSyncUpdate struct \\{\\n(?:\\t[^\\n]*\\n)*?\\tSkipFolders\\s+\\[\\]string `json:\"skip_folders,)(?:omitempty|omitzero)(\"`)")
+	if !mailSyncFolders.Match(result) {
+		return nil, errors.New("generated MailSyncUpdate.SkipFolders shape changed")
+	}
+	result = mailSyncFolders.ReplaceAll(result, []byte("${1}omitzero${2}"))
 	return result, nil
 }

@@ -500,7 +500,7 @@ func TestBeeperMediaGatedStoreWrites(t *testing.T) {
 	stopped := make(chan error, 1)
 	go func() { stopped <- media.TriggerJob(beeperMediaSubmitJob) }()
 	<-otherServer.arrived
-	require.NoError(shutdownServeRuntime(waitCtx, io.Discard, nil, serveSchedulers{sched, media}, gate))
+	require.NoError(shutdownServeRuntime(waitCtx, io.Discard, nil, serveSchedulers{sched, media}, gate, false))
 	shutdownWait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	select {

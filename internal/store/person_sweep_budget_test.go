@@ -579,6 +579,10 @@ func TestFinalizePersonSweepFailureRequiresCurrentLease(t *testing.T) {
 		assert.Equal(1, actualRequests,
 			"the reclaim conservatively charges the started reservation")
 
+		err = f.store.FinalizePersonSweepFailure(t.Context(), staleFinalization(f, lease, reservation))
+		require.ErrorIs(err, peoplesweep.ErrLeaseLost,
+			"a stale worker that recorded a different failure still learns it lost the lease")
+
 		replay := staleFinalization(f, lease, reservation)
 		replay.Class = peoplesweep.FailureLeaseLost
 		replay.Completed = nil

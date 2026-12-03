@@ -130,6 +130,7 @@ type Scheduler struct {
 	logger                  *slog.Logger
 	work                    WorkTracker
 	accountPreemptionPolicy func(string) bool
+	runWrapper              func(func(context.Context) error) func(context.Context) error
 
 	mu        sync.RWMutex
 	jobs      map[string]cron.EntryID // email -> cron entry ID
@@ -226,6 +227,21 @@ func New(syncFunc SyncFunc) *Scheduler {
 		ctx:                ctx,
 		cancel:             cancel,
 	}
+}
+
+// WithRunWrapper wraps every account sync and job run as it starts. Set it
+// before Start.
+func (s *Scheduler) WithRunWrapper(wrap func(func(context.Context) error) func(context.Context) error) *Scheduler {
+	s.runWrapper = wrap
+	return s
+}
+
+// wrapRun applies the run wrapper, if any.
+func (s *Scheduler) wrapRun(run func(context.Context) error) func(context.Context) error {
+	if s.runWrapper == nil {
+		return run
+	}
+	return s.runWrapper(run)
 }
 
 // WithLogger sets the logger for the scheduler.
@@ -586,7 +602,7 @@ func (s *Scheduler) runSync(email string) {
 	s.mu.RUnlock()
 	preemptible := preemptionPolicy == nil || preemptionPolicy(email)
 	runCtx, endRun := s.jobContext("sync "+email, preemptible, false, 0)
-	err := s.syncFunc(runCtx, email)
+	err := s.wrapRun(func(ctx context.Context) error { return s.syncFunc(ctx, email) })(runCtx)
 	endRun()
 	yielded := yieldedToWaiter(runCtx) || jobctx.PreemptionRequested(runCtx)
 
@@ -900,7 +916,7 @@ func (s *Scheduler) runJob(name string, run func(context.Context) error) error {
 	if continuation {
 		runCtx = jobctx.WithContinuation(runCtx)
 	}
-	err := run(runCtx)
+	err := s.wrapRun(run)(runCtx)
 	endRun()
 	s.mu.Lock()
 	var completion func()

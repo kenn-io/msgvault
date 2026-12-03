@@ -450,7 +450,11 @@ import (
 // 5.33.0 adds the refresh_labels option to CLI full sync.
 // 5.36.0 adds the read-only doctor fts check to the daemon CLI runner.
 // 5.37.0 adds mail sign-in and source-scoped imports.
-const APISchemaVersion = "5.37.0"
+// 5.38.0 adds daemon restart and a Settings instance ID.
+// 5.39.0 adds Microsoft contacts device authorization.
+// 5.40.0 adds mail account sync settings.
+// 5.41.0 reports sources that keep failing to sync in health and source status.
+const APISchemaVersion = "5.41.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1551,6 +1555,9 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		},
 		"CardDAVContactSummaryResponse": {
 			"state": {"CardDAVContactSummaryResponseStatePresent", "CardDAVContactSummaryResponseStateDeleted", "CardDAVContactSummaryResponseStateUnavailable"},
+		},
+		"CardDAVMicrosoftAuthorizationStatus": {
+			"status": {"CardDAVMicrosoftAuthorizationStatusStatusPending", "CardDAVMicrosoftAuthorizationStatusStatusAuthorized", "CardDAVMicrosoftAuthorizationStatusStatusFailed"},
 		},
 		"CardDAVPublicationResponse": {
 			"pending_operation": {"CardDAVPublicationResponsePendingOperationCreate", "CardDAVPublicationResponsePendingOperationUpdate", "CardDAVPublicationResponsePendingOperationDelete"},

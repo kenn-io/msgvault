@@ -48,6 +48,7 @@ function api(sources: unknown[], handler: Handler = () => undefined, contacts: A
     if (url.pathname.endsWith('/carddav/status')) return Response.json(contacts.find(contact => contact.connection === url.searchParams.get('connection'))?.status);
     if (url.pathname.endsWith('/carddav/books')) return Response.json({ books: [] });
     if (url.pathname.endsWith('/carddav/runs')) return Response.json({ runs: [] });
+    if (url.pathname.endsWith('/sync-settings')) return Response.json({ enabled: false, schedule: '', pending_restart: false }, { headers: { ETag: '"one"' } });
     return Response.json({}, { status: 404 });
   });
 }
@@ -65,6 +66,19 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
+  it('refreshes source status after restarting the first schedule', async () => {
+    let restarted = false;
+    const fetchFn = api([source({ source_type: 'gmail', scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })], (url, request) => {
+      if (url.pathname === '/api/v1/sources/status' && request.method === 'GET') return Response.json({ sources: [source({ source_type: 'gmail', scheduled: restarted, can_sync: restarted, sync_unavailable_reason: restarted ? '' : 'sync_not_configured' })] });
+      if (url.pathname === '/api/v1/sources/1/sync-settings' && request.method === 'GET') return Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: !restarted }, { headers: { ETag: '"one"' } });
+      if (url.pathname === '/api/v1/daemon/restart' && request.method === 'POST') { restarted = true; return new Response(null, { status: 202 }); }
+      if (url.pathname === '/api/v1/settings' && request.method === 'GET') return Response.json({ instance_id: restarted ? 'after' : 'before' });
+    });
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+    expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
+  });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
@@ -150,11 +164,11 @@ describe('SourcesWorkspace', () => {
   });
 
   it('shows status and only exposes Sync now from server capability truth', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
-      source(),
-      source({ id: 2, source_type: 'imap', identifier: 'readonly@example.com', display_name: null,
+    const fetchFn = api([
+      source({ source_type: 'imap' }),
+      source({ id: 2, source_type: 'teams', identifier: 'readonly@example.com', display_name: null,
         scheduled: false })
-    ] }));
+    ]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
     expect(await screen.findByRole('table', { name: 'Sources' })).toBeDefined();
@@ -163,6 +177,9 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByRole('button', { name: 'Sync now Archive' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
     expect(screen.getByText('Not scheduled')).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
@@ -240,9 +257,9 @@ describe('SourcesWorkspace', () => {
         error_message: 'Malformed MIME header', created_at: '2026-07-19T11:30:00Z'
       }]
     });
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
-      scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
-    })] }));
+    const fetchFn = api([source({
+      source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
+    })]);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
@@ -1157,6 +1174,18 @@ it('publishes source rows while the optional contacts request waits', async () =
     expect(screen.getByText('Succeeded')).toBeDefined();
     expect(reads).toBe(2);
   } finally { view.unmount(); }
+});
+
+it('shows how long a repeatedly failing source has been failing', async () => {
+  const failingSince = '2026-11-27T08:00:00Z';
+  render(SourcesWorkspace, { client: createCaptureClient(api([source({
+    display_name: 'Beeper', consecutive_failures: 180, failing_since: failingSince,
+    latest_sync: run('failed', 0, { error_message: 'unauthorized (401): mint a new token' })
+  })]), []) });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Details for Beeper' }));
+  const failure = within(screen.getByRole('region', { name: 'Failure' }));
+  expect(failure.getByText(`Failing since ${formatDateTime(failingSince)}: 180 failed syncs in a row`)).toBeDefined();
+  expect(failure.getByText('unauthorized (401): mint a new token')).toBeDefined();
 });
 
 it.each(['failed', 'partial'])('shows the latest contacts %s error in the account panel', async state => {

@@ -179,6 +179,18 @@ type ClientInterface interface {
 	CompleteGoogleCardDAVAuthorization(ctx context.Context, options *CompleteGoogleCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteGoogleCardDAVAuthorizationResponse, error)
 	CompleteGoogleCardDAVAuthorizationWithResponse(ctx context.Context, options *CompleteGoogleCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteGoogleCardDAVAuthorizationResp, error)
 
+	// BeginMicrosoftCardDAVAuthorization Start Microsoft Contacts authorization
+	BeginMicrosoftCardDAVAuthorization(ctx context.Context, options *BeginMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMicrosoftCardDAVAuthorizationResponse, error)
+	BeginMicrosoftCardDAVAuthorizationWithResponse(ctx context.Context, options *BeginMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMicrosoftCardDAVAuthorizationResp, error)
+
+	// CancelMicrosoftCardDAVAuthorization Cancel Microsoft Contacts authorization
+	CancelMicrosoftCardDAVAuthorization(ctx context.Context, options *CancelMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CancelMicrosoftCardDAVAuthorizationResponse, error)
+	CancelMicrosoftCardDAVAuthorizationWithResponse(ctx context.Context, options *CancelMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CancelMicrosoftCardDAVAuthorizationResp, error)
+
+	// GetMicrosoftCardDAVAuthorization Get Microsoft Contacts authorization
+	GetMicrosoftCardDAVAuthorization(ctx context.Context, options *GetMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMicrosoftCardDAVAuthorizationResponse, error)
+	GetMicrosoftCardDAVAuthorizationWithResponse(ctx context.Context, options *GetMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMicrosoftCardDAVAuthorizationResp, error)
+
 	// ReconcileCardDAVParticipantBindings Preview, reconcile, or undo automatic CardDAV participant memberships
 	ReconcileCardDAVParticipantBindings(ctx context.Context, options *ReconcileCardDAVParticipantBindingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReconcileCardDAVParticipantBindingsResponse, error)
 	ReconcileCardDAVParticipantBindingsWithResponse(ctx context.Context, options *ReconcileCardDAVParticipantBindingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReconcileCardDAVParticipantBindingsResp, error)
@@ -390,6 +402,10 @@ type ClientInterface interface {
 	// GetConversation Get a bounded containing conversation
 	GetConversation(ctx context.Context, options *GetConversationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetConversationResponse, error)
 	GetConversationWithResponse(ctx context.Context, options *GetConversationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetConversationResp, error)
+
+	// RestartDaemon Restart the daemon
+	RestartDaemon(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
+	RestartDaemonWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RestartDaemonResp, error)
 
 	// DeleteDayEntry Delete an authored daily entry
 	DeleteDayEntry(ctx context.Context, options *DeleteDayEntryRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error)
@@ -1302,6 +1318,14 @@ type ClientInterface interface {
 	// ListSourceIdentities List confirmed identities for one source
 	ListSourceIdentities(ctx context.Context, options *ListSourceIdentitiesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListSourceIdentitiesResponse, error)
 	ListSourceIdentitiesWithResponse(ctx context.Context, options *ListSourceIdentitiesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListSourceIdentitiesResp, error)
+
+	// GetSourceSyncSettings Read or update mail account sync settings
+	GetSourceSyncSettings(ctx context.Context, options *GetSourceSyncSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSourceSyncSettingsResponse, error)
+	GetSourceSyncSettingsWithResponse(ctx context.Context, options *GetSourceSyncSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSourceSyncSettingsResp, error)
+
+	// PutSourceSyncSettings Read or update mail account sync settings
+	PutSourceSyncSettings(ctx context.Context, options *PutSourceSyncSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PutSourceSyncSettingsResponse, error)
+	PutSourceSyncSettingsWithResponse(ctx context.Context, options *PutSourceSyncSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PutSourceSyncSettingsResp, error)
 
 	// GetStats Get archive statistics
 	GetStats(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetStatsResponse, error)
@@ -3546,6 +3570,196 @@ func (c *Client) CompleteGoogleCardDAVAuthorization(ctx context.Context, options
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/google/callback")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// BeginMicrosoftCardDAVAuthorization Start Microsoft Contacts authorization
+func (c *Client) BeginMicrosoftCardDAVAuthorization(ctx context.Context, options *BeginMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMicrosoftCardDAVAuthorizationResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/carddav/microsoft/authorize",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*BeginMicrosoftCardDAVAuthorizationResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(BeginMicrosoftCardDAVAuthorizationErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "BeginMicrosoftCardDAVAuthorizationErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(BeginMicrosoftCardDAVAuthorizationResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "BeginMicrosoftCardDAVAuthorizationResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/microsoft/authorize")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// CancelMicrosoftCardDAVAuthorization Cancel Microsoft Contacts authorization
+func (c *Client) CancelMicrosoftCardDAVAuthorization(ctx context.Context, options *CancelMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CancelMicrosoftCardDAVAuthorizationResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/carddav/microsoft/authorize/{state}",
+		Method:     "DELETE",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*CancelMicrosoftCardDAVAuthorizationResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(CancelMicrosoftCardDAVAuthorizationErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "CancelMicrosoftCardDAVAuthorizationErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(CancelMicrosoftCardDAVAuthorizationResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "CancelMicrosoftCardDAVAuthorizationResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/microsoft/authorize/{state}")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetMicrosoftCardDAVAuthorization Get Microsoft Contacts authorization
+func (c *Client) GetMicrosoftCardDAVAuthorization(ctx context.Context, options *GetMicrosoftCardDAVAuthorizationRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetMicrosoftCardDAVAuthorizationResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/carddav/microsoft/authorize/{state}",
+		Method:     "GET",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*GetMicrosoftCardDAVAuthorizationResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(GetMicrosoftCardDAVAuthorizationErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "GetMicrosoftCardDAVAuthorizationErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(GetMicrosoftCardDAVAuthorizationResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "GetMicrosoftCardDAVAuthorizationResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/carddav/microsoft/authorize/{state}")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -6742,6 +6956,50 @@ func (c *Client) GetConversation(ctx context.Context, options *GetConversationRe
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/conversations/{id}")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// RestartDaemon Restart the daemon
+func (c *Client) RestartDaemon(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/daemon/restart",
+		Method:     "POST",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*struct{}, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 202 {
+			return nil, runtime.NewClientAPIError(fmt.Errorf("unexpected status code: %d", resp.StatusCode),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(struct{})
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "struct{}",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/daemon/restart")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -20965,6 +21223,133 @@ func (c *Client) ListSourceIdentities(ctx context.Context, options *ListSourceId
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/sources/{source_id}/identities")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetSourceSyncSettings Read or update mail account sync settings
+func (c *Client) GetSourceSyncSettings(ctx context.Context, options *GetSourceSyncSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetSourceSyncSettingsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/sources/{source_id}/sync-settings",
+		Method:     "GET",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*GetSourceSyncSettingsResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(GetSourceSyncSettingsErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "GetSourceSyncSettingsErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(GetSourceSyncSettingsResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "GetSourceSyncSettingsResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/sources/{source_id}/sync-settings")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// PutSourceSyncSettings Read or update mail account sync settings
+func (c *Client) PutSourceSyncSettings(ctx context.Context, options *PutSourceSyncSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PutSourceSyncSettingsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/sources/{source_id}/sync-settings",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*PutSourceSyncSettingsResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(PutSourceSyncSettingsErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "PutSourceSyncSettingsErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(PutSourceSyncSettingsResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "PutSourceSyncSettingsResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/sources/{source_id}/sync-settings")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

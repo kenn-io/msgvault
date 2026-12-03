@@ -6,8 +6,10 @@ import type { SyncRunStatus } from "./syncRunStatus";
 export interface SourceStatus {
   active_sync: SyncRunStatus | null;
   can_sync: boolean;
+  consecutive_failures?: number;
   /** @nullable */
   display_name: string | null;
+  failing_since?: string;
   id: number;
   identifier: string;
   last_successful_sync: SyncRunStatus | null;

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -40,29 +41,30 @@ func TestClientRetriesOn429(t *testing.T) {
 
 func TestClientCapsOversizedRetryAfter(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
 
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
-			w.Header().Set("Retry-After", "86400")
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer srv.Close()
+		var calls atomic.Int32
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("Retry-After", "86400")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		}))
 
-	c := NewClient(srv.URL, testToken, 1000)
-	c.retryAfterMax = 10 * time.Millisecond
-	start := time.Now()
-	accounts, err := c.ListAccounts(t.Context())
-	require.NoError(err)
-	assert.Empty(accounts)
-	assert.EqualValues(2, calls.Load())
-	assert.Less(time.Since(start), time.Second,
-		"provider Retry-After must not park a sync for the requested day")
+		c := NewClient(srv.URL, testToken, 1000)
+		c.http.Transport = srv.Client().Transport
+		start := time.Now()
+		accounts, err := c.ListAccounts(t.Context())
+		require.NoError(err)
+		assert.Empty(accounts)
+		assert.EqualValues(2, calls.Load())
+		assert.Equal(c.retryAfterMax, time.Since(start),
+			"provider Retry-After must be capped at retryAfterMax instead of parking for a day")
+	})
 }
 
 func TestClientUnauthorizedMessage(t *testing.T) {
@@ -99,22 +101,24 @@ func TestClientNotFound(t *testing.T) {
 
 func TestClientContextCancelDuringBackoff(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the server always fails, so only the context ends the backoff
-	defer cancel()
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
 
-	c := NewClient(srv.URL, testToken, 1000)
-	start := time.Now()
-	_, err := c.ListAccounts(ctx)
-	require.Error(err)
-	require.ErrorIs(err, context.DeadlineExceeded)
-	assert.Less(time.Since(start), 5*time.Second, "must abort backoff on ctx cancel")
+		c := NewClient(srv.URL, testToken, 1000)
+		c.http.Transport = srv.Client().Transport
+		start := time.Now()
+		_, err := c.ListAccounts(ctx)
+		require.Error(err)
+		require.ErrorIs(err, context.DeadlineExceeded)
+		assert.Equal(100*time.Millisecond, time.Since(start), "must abort backoff on ctx cancel")
+	})
 }
 
 func TestClientSendsBearerToken(t *testing.T) {
@@ -431,16 +435,23 @@ func TestClientPermanentPhraseIgnoredOffAssets(t *testing.T) {
 	assert.EqualValues(2, calls.Load())
 }
 
-// serial: asserts a real-time retry duration.
 func TestClientDoesNotSleepAfterFinalAttempt(t *testing.T) {
-	assert := assert.New(t)
-	c, calls := assetServer(t, assetResponse{status: http.StatusInternalServerError})
-	c.retryAfterMax = 500 * time.Millisecond
-	start := time.Now()
-	_, err := c.GetAssetBytes(t.Context(), "mxc://example.test/a", 1<<20)
-	require.Error(t, err)
-	assert.EqualValues(3, calls.Load())
-	// Two capped waits (1s total) separate three attempts; a third wait
-	// after the last attempt would push this to at least 1.5s.
-	assert.Less(time.Since(start), 1400*time.Millisecond)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		var calls atomic.Int32
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		c := NewClient(srv.URL, testToken, 10000)
+		c.http.Transport = srv.Client().Transport
+		start := time.Now()
+		_, err := c.GetAssetBytes(t.Context(), "mxc://example.test/a", 1<<20)
+		require.Error(t, err)
+		assert.EqualValues(3, calls.Load())
+		// Exponential backoff sleeps 1s after attempt 0 and 2s after attempt 1
+		// (3s total); sleeping after the final attempt would add another 4s.
+		assert.Equal(3*time.Second, time.Since(start))
+	})
 }

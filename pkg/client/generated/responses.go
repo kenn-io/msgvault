@@ -293,6 +293,30 @@ type CompleteGoogleCardDAVAuthorizationErrorResponseJSON = ErrorResponse
 
 type CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
 
+type BeginMicrosoftCardDAVAuthorizationResponse = CardDAVMicrosoftAuthorizeResponse
+
+type BeginMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
+
+type BeginMicrosoftCardDAVAuthorizationErrorResponseJSON = ErrorResponse
+
+type BeginMicrosoftCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
+
+type CancelMicrosoftCardDAVAuthorizationResponse = StatusMessageResponse
+
+type CancelMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
+
+type CancelMicrosoftCardDAVAuthorizationErrorResponseJSON = ErrorResponse
+
+type CancelMicrosoftCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
+
+type GetMicrosoftCardDAVAuthorizationResponse = CardDAVMicrosoftAuthorizationStatus
+
+type GetMicrosoftCardDAVAuthorizationErrorResponse = ErrorResponse
+
+type GetMicrosoftCardDAVAuthorizationErrorResponseJSON = ErrorResponse
+
+type GetMicrosoftCardDAVAuthorizationErrorResponseJSONDefault = ErrorResponse
+
 type ReconcileCardDAVParticipantBindingsResponse = CardDAVParticipantBindingResult
 
 type ReconcileCardDAVParticipantBindingsErrorResponse = ErrorResponse
@@ -4207,6 +4231,38 @@ type ListSourceIdentitiesResponse = SourceIdentitiesResponse
 
 type ListSourceIdentitiesErrorResponse = ErrorResponse
 
+type GetSourceSyncSettingsResponse = MailSyncSettings
+
+type GetSourceSyncSettingsErrorResponse = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON409 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON412 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON422 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSON428 = ErrorResponse
+
+type GetSourceSyncSettingsErrorResponseJSONDefault = ErrorResponse
+
+type PutSourceSyncSettingsResponse = MailSyncSettings
+
+type PutSourceSyncSettingsErrorResponse = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON409 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON412 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON422 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSON428 = ErrorResponse
+
+type PutSourceSyncSettingsErrorResponseJSONDefault = ErrorResponse
+
 type GetStatsResponse = StatsResponse
 
 type GetStatsErrorResponse = ErrorResponse
@@ -4670,6 +4726,41 @@ type CompleteGoogleCardDAVAuthorizationResp struct {
 	JSON503      *CompleteGoogleCardDAVAuthorizationErrorResponseJSON
 	Headers503   *CompleteGoogleCardDAVAuthorizationResp503Headers
 	JSONDefault  *CompleteGoogleCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type BeginMicrosoftCardDAVAuthorizationResp503Headers struct {
+	RetryAfter string `header:"Retry-After"`
+}
+
+type BeginMicrosoftCardDAVAuthorizationResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *BeginMicrosoftCardDAVAuthorizationResponse
+	JSON400      *BeginMicrosoftCardDAVAuthorizationErrorResponse
+	JSON503      *BeginMicrosoftCardDAVAuthorizationErrorResponseJSON
+	Headers503   *BeginMicrosoftCardDAVAuthorizationResp503Headers
+	JSONDefault  *BeginMicrosoftCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type CancelMicrosoftCardDAVAuthorizationResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *CancelMicrosoftCardDAVAuthorizationResponse
+	JSON404      *CancelMicrosoftCardDAVAuthorizationErrorResponse
+	JSON503      *CancelMicrosoftCardDAVAuthorizationErrorResponseJSON
+	JSONDefault  *CancelMicrosoftCardDAVAuthorizationErrorResponseJSONDefault
+}
+
+type GetMicrosoftCardDAVAuthorizationResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetMicrosoftCardDAVAuthorizationResponse
+	JSON404      *GetMicrosoftCardDAVAuthorizationErrorResponse
+	JSON503      *GetMicrosoftCardDAVAuthorizationErrorResponseJSON
+	JSONDefault  *GetMicrosoftCardDAVAuthorizationErrorResponseJSONDefault
 }
 
 type ReconcileCardDAVParticipantBindingsResp503Headers struct {
@@ -5254,6 +5345,12 @@ type GetConversationResp struct {
 	StatusCode   int
 	JSON200      *GetConversationResponse
 	JSONDefault  *GetConversationErrorResponse
+}
+
+type RestartDaemonResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
 }
 
 type DeleteDayEntryResp struct {
@@ -8098,6 +8195,44 @@ type ListSourceIdentitiesResp struct {
 	StatusCode   int
 	JSON200      *ListSourceIdentitiesResponse
 	JSONDefault  *ListSourceIdentitiesErrorResponse
+}
+
+type GetSourceSyncSettingsResp200Headers struct {
+	ETag string `header:"ETag"`
+}
+
+type GetSourceSyncSettingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetSourceSyncSettingsResponse
+	Headers200   *GetSourceSyncSettingsResp200Headers
+	JSON400      *GetSourceSyncSettingsErrorResponse
+	JSON404      *GetSourceSyncSettingsErrorResponseJSON
+	JSON409      *GetSourceSyncSettingsErrorResponseJSON409
+	JSON412      *GetSourceSyncSettingsErrorResponseJSON412
+	JSON422      *GetSourceSyncSettingsErrorResponseJSON422
+	JSON428      *GetSourceSyncSettingsErrorResponseJSON428
+	JSONDefault  *GetSourceSyncSettingsErrorResponseJSONDefault
+}
+
+type PutSourceSyncSettingsResp200Headers struct {
+	ETag string `header:"ETag"`
+}
+
+type PutSourceSyncSettingsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *PutSourceSyncSettingsResponse
+	Headers200   *PutSourceSyncSettingsResp200Headers
+	JSON400      *PutSourceSyncSettingsErrorResponse
+	JSON404      *PutSourceSyncSettingsErrorResponseJSON
+	JSON409      *PutSourceSyncSettingsErrorResponseJSON409
+	JSON412      *PutSourceSyncSettingsErrorResponseJSON412
+	JSON422      *PutSourceSyncSettingsErrorResponseJSON422
+	JSON428      *PutSourceSyncSettingsErrorResponseJSON428
+	JSONDefault  *PutSourceSyncSettingsErrorResponseJSONDefault
 }
 
 type GetStatsResp struct {

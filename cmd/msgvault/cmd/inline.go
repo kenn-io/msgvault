@@ -395,7 +395,8 @@ func runConfiguredInlineSync(ctx context.Context, s *store.Store) error {
 			resumeAt = account.Identifier
 			break
 		}
-		if _, err := runInlineAccount(ctx, state, s, account, false, false, false, 0); err != nil {
+		_, err := runInlineAccount(ctx, state, s, account, false, false, false, 0)
+		if recordSyncAttempt(ctx, sourceTypeInline, account.Identifier, err) != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", account.Identifier, err))
 		}
 		if ctx.Err() != nil || jobctx.PreemptionRequested(ctx) {

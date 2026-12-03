@@ -99,14 +99,14 @@
           ><span aria-hidden="true"><StatusDot status={status.credential_configured ? 'idle' : 'unclean'} /></span>
           {status.credential_configured ? 'Credential ready' : 'Credential needs attention'}</span
         >
-        <span>{status.enabled ? 'Scheduled sync enabled' : 'Scheduled sync disabled'}</span>
-        <span
+        <span class="status-detail">{status.enabled ? 'Scheduled sync enabled' : 'Scheduled sync disabled'}</span>
+        <span class="status-detail"
           >{#if status.scheduled && status.schedule}Scheduled · <span title={status.schedule}
               >{scheduleSummary(status.schedule)}</span
             >{:else if status.scheduled}Scheduled · Schedule unavailable{:else}Manual sync only{/if}</span
         >
         {#if status.next_scheduled_at}
-          <span
+          <span class="status-detail"
             >Next run <time datetime={status.next_scheduled_at} title={status.next_scheduled_at}
               >{formatTimestamp(status.next_scheduled_at)}</time
             ></span
@@ -344,6 +344,10 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
+  }
+  /* StatusDot's 6px width plus the gap beside it. */
+  .status-detail {
+    padding-inline-start: calc(6px + var(--space-2));
   }
   .actions,
   .role-controls {

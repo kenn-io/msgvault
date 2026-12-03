@@ -278,23 +278,6 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if since != "" {
 			maxTime, _ = time.Parse(time.RFC3339Nano, since)
 		}
-		// The overlap window deliberately re-reads messages at the cursor
-		// boundary, so "persisted" no longer implies "new". Resolve which of
-		// these IDs the archive already holds, so MessagesAdded stays a count
-		// of genuinely new messages. Identity is the only reliable test here:
-		// a message sharing the cursor timestamp may be a boundary re-read or
-		// the very tie the overlap exists to recover. On error, fall back to
-		// counting every persist, matching the pre-overlap behavior.
-		var preexisting map[string]int64
-		if since != "" && len(msgs) > 0 {
-			ids := make([]string, 0, len(msgs))
-			for i := range msgs {
-				ids = append(ids, chatSourceMessageID(ch.ID, msgs[i].ID))
-			}
-			if found, eerr := imp.store.MessageExistsBatchContext(ctx, sourceID, ids); eerr == nil {
-				preexisting = found
-			}
-		}
 		var convCount int
 		var persistedIDs []int64
 		for i := range msgs {
@@ -303,16 +286,14 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			}
 			gm := &msgs[i]
 			messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, chatSourceMessageID(ch.ID, gm.ID), gm, chatOpts, sum, toRecips)
+			if added {
+				sum.MessagesAdded++
+			}
 			if perr != nil {
 				return perr
 			}
 			if messageID != 0 {
 				persistedIDs = append(persistedIDs, messageID)
-			}
-			if added {
-				if _, seen := preexisting[chatSourceMessageID(ch.ID, gm.ID)]; !seen {
-					sum.MessagesAdded++
-				}
 			}
 			sum.MessagesProcessed++
 			convCount++
@@ -635,14 +616,14 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 				gm := &collected[i]
 				messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, channelSourceMessageID(team.ID, ch.ID, gm.ID), gm, channelOpts, sum, nil)
+				if added {
+					sum.MessagesAdded++
+				}
 				if perr != nil {
 					return perr
 				}
 				if messageID != 0 {
 					persistedIDs = append(persistedIDs, messageID)
-				}
-				if added {
-					sum.MessagesAdded++
 				}
 				sum.MessagesProcessed++
 				convCount++
@@ -931,10 +912,10 @@ func (imp *Importer) refreshMembership(
 	return roster.memberCount
 }
 
-// persistMessage writes a single message via the granular store path.
-// Returns the internal message ID and true if persisted (best-effort; UpsertMessage upserts).
+// persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
-	if err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID); err != nil {
+	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
+	if err != nil {
 		return 0, false, err
 	}
 	if gm.DeletedDateTime != nil {
@@ -967,7 +948,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		bodyHTML = sql.NullString{String: gm.Body.Content, Valid: true}
 	}
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML); err != nil {
-		return 0, false, err
+		return messageID, !exists, err
 	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {
 		// The attachment rows are already replaced; refresh the message's
@@ -987,13 +968,13 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if len(raw) == 0 {
 		marshaled, marshalErr := json.Marshal(gm, json.Deterministic(true))
 		if marshalErr != nil {
-			return 0, false, fmt.Errorf("marshal teams message raw archive: %w", marshalErr)
+			return messageID, !exists, fmt.Errorf("marshal teams message raw archive: %w", marshalErr)
 		}
 		raw = marshaled
 	}
 	if len(raw) > 0 {
 		if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, raw, "teams_json"); err != nil {
-			return 0, false, fmt.Errorf("archive teams message raw: %w", err)
+			return messageID, !exists, fmt.Errorf("archive teams message raw: %w", err)
 		}
 	}
 	senderName := ""
@@ -1110,7 +1091,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	} else {
 		sum.AttachmentsFound += int64(len(linkAttachments))
 	}
-	return messageID, true, nil
+	return messageID, !exists, nil
 }
 
 func (imp *Importer) enqueueEmbeddings(ctx context.Context, opts ImportOptions, sum *ImportSummary, messageIDs []int64) {

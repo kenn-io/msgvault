@@ -582,6 +582,8 @@ settings shared by that source type. The panel also lists Runs, item errors,
 and **Sync now**, showing a latest run's error ahead of a scheduler error.
 Select **Sync history** to open Past runs filtered to source sync.
 
+Mail account panels let you change each account’s schedule and import rules. Save the changes and select **Restart now** to apply them. **Settings › Sources** controls whether msgvault downloads remote email images.
+
 A contacts panel shows its repair reason and **Open Settings › Contacts** for
 sign-in recovery. That editor keeps the selected OAuth app and gives you
 commands for both shells. Mail sync instructions in the source panel give
@@ -792,9 +794,11 @@ sweep. The bar stays visible on **Contacts** while ordinary settings have
 unsaved changes. Leaving Settings or reloading the page prompts you first when
 either the bar or one of those forms has unsaved edits; switching categories
 keeps the bar's edits but drops unsaved edits in those forms. After a save that
-needs a restart, Settings shows `msgvault daemon restart` to run on the
-computer running msgvault. Reuse any custom `--home` and `--config` options, or
-restart the daemon's service.
+needs a restart, select **Restart now** in Settings. The page reconnects when
+msgvault starts again; if an API key protects it, sign in again. If msgvault
+doesn't come back, start it on its computer and reload the page. **Restart now**
+refuses a changed listening address or port; restart msgvault on its computer
+and open the new address.
 
 Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault

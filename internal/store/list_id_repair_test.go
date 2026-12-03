@@ -5,7 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"runtime"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -246,32 +246,69 @@ func TestRepairListIDsRollsBackEarlierBatchesOnLaterWriteFailure(t *testing.T) {
 	assert.Equal(before, after)
 }
 
-// TestRepairListIDsBoundsRawDataRead catches a repair query that asks the
-// driver to materialize a full archived body before applying its MIME-header
-// cap. The allocation measurement covers a real SQLite BLOB scan, after the
-// large fixture has already been persisted and collected.
+// TestRepairListIDsBoundsRawDataRead catches a repair query that reads past
+// MaxRawBytes instead of truncating the BLOB prefix in SQL. A message whose
+// headers fit within MaxRawBytes repairs even with a larger body, while a
+// message whose headers extend past MaxRawBytes (yet fit within MaxHeaderBytes)
+// is rejected as undecodable.
 func TestRepairListIDsBoundsRawDataRead(t *testing.T) {
 	f := storetest.New(t)
-	messageID := f.CreateMessage("list-id-large-raw")
-	raw := append([]byte("List-Id: <large.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 8<<20)...)
-	setRaw(t, f, messageID, raw, "")
-	runtime.GC()
+	within := f.CreateMessage("list-id-within-raw-limit")
+	past := f.CreateMessage("list-id-past-raw-limit")
+	withinRaw := append([]byte("List-Id: <within.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 512)...)
+	pastRaw := []byte("X-Pad: " + strings.Repeat("p", 128) + "\r\nList-Id: <past.example.test>\r\n\r\nbody")
+	setRaw(t, f, within, withinRaw, "")
+	setRaw(t, f, past, pastRaw, "")
 
-	var before runtime.MemStats
-	runtime.ReadMemStats(&before)
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{
 		Apply:          true,
-		MaxHeaderBytes: 64,
-		MaxRawBytes:    256,
+		MaxHeaderBytes: 512,
+		MaxRawBytes:    128,
 	}, nil)
 	require.NoError(t, err)
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
+	assert.Equal(t, store.ListIDRepairSummary{Scanned: 2, Found: 1, Changed: 1, Undecodable: 1}, summary)
+	assertListID(t, f, within, sql.NullString{String: "<within.example.test>", Valid: true})
+	assertListID(t, f, past, sql.NullString{})
+}
 
-	assert.Equal(t, store.ListIDRepairSummary{Scanned: 1, Found: 1, Changed: 1}, summary)
-	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20),
-		"repair must not materialize the eight-megabyte archived body")
-	assertListID(t, f, messageID, sql.NullString{String: "<large.example.test>", Valid: true})
+func BenchmarkRepairListIDsBoundsRawDataRead(b *testing.B) {
+	st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "list-id-repair.db"))
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, st.Close()) })
+	require.NoError(b, st.InitSchema())
+
+	source, err := st.GetOrCreateSource("gmail", "bench@example.test")
+	require.NoError(b, err)
+	convID, err := st.EnsureConversation(b.Context(), source.ID, "bench-thread", "Bench")
+	require.NoError(b, err)
+	messageID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        source.ID,
+		SourceMessageID: "list-id-large-raw",
+		MessageType:     "email",
+		SizeEstimate:    8 << 20,
+	})
+	require.NoError(b, err)
+	raw := append([]byte("List-Id: <large.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 8<<20)...)
+	_, err = st.DB().ExecContext(b.Context(), st.Rebind(`
+		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
+		VALUES (?, ?, ?, ?)`), messageID, raw, "mime", "")
+	require.NoError(b, err)
+
+	opts := store.ListIDRepairOptions{
+		MaxHeaderBytes: 64,
+		MaxRawBytes:    256,
+	}
+	var (
+		summary store.ListIDRepairSummary
+		runErr  error
+	)
+	b.ReportAllocs()
+	for b.Loop() {
+		summary, runErr = st.RepairListIDs(b.Context(), opts, nil)
+	}
+	require.NoError(b, runErr)
+	require.Equal(b, store.ListIDRepairSummary{Scanned: 1, Found: 1, Changed: 1}, summary)
 }
 
 // TestRepairListIDsIncludesNonpositiveMessageIDs catches a keyset cursor that

@@ -1477,3 +1477,130 @@ func TestStore_ListUnresolvedSyncItemErrors(t *testing.T) {
 	}
 	assert.ElementsMatch([]string{"still-failing", "later-full"}, ids)
 }
+
+func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
+	for _, updateSource := range []bool{false, true} {
+		t.Run(fmt.Sprintf("updateSource=%t", updateSource), func(t *testing.T) {
+			f := storetest.New(t)
+			st := f.Store
+			blob := "cursor-state"
+			start := func(sourceID int64, typ, cursor string) int64 {
+				t.Helper()
+				id, err := st.StartSync(sourceID, typ)
+				require.NoError(t, err)
+				require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: cursor}))
+				return id
+			}
+			other, err := st.GetOrCreateSource("gmail", "other@example.com")
+			require.NoError(t, err)
+			otherID := start(other.ID, "chat", "other-source")
+			require.NoError(t, st.CompleteSync(otherID, "other-source"))
+			typeID := start(f.Source.ID, "media", "other-type")
+			require.NoError(t, st.CompleteSync(typeID, "other-type"))
+			oldID := start(f.Source.ID, "chat", "stale")
+			require.NoError(t, st.FailSync(oldID, "interrupted"))
+			var lastID int64
+			for range 2 {
+				id := start(f.Source.ID, "chat", blob)
+				if updateSource {
+					require.NoError(t, st.CompleteSyncAndUpdateSourceCursorContext(t.Context(), id, f.Source.ID, blob))
+				} else {
+					require.NoError(t, st.CompleteSyncContext(t.Context(), id, blob))
+				}
+				lastID = id
+			}
+			var rows, before, after int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COUNT(cursor_before), COUNT(cursor_after) FROM sync_runs WHERE source_id = ? AND sync_type = ?`), f.Source.ID, "chat").Scan(&rows, &before, &after))
+			assert.Equal(t, 3, rows)
+			assert.Equal(t, 1, before)
+			assert.Equal(t, 1, after)
+			last, err := st.GetLastSuccessfulSync(f.Source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, lastID, last.ID)
+			assert.Equal(t, blob, last.CursorBefore.String)
+			assert.Equal(t, blob, last.CursorAfter.String)
+			for id, want := range map[int64]string{otherID: "other-source", typeID: "other-type", oldID: ""} {
+				var cursor sql.NullString
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), id).Scan(&cursor))
+				assert.Equal(t, want, cursor.String)
+			}
+		})
+	}
+	t.Run("legacy Slack runs", func(t *testing.T) {
+		f := storetest.New(t)
+		st := f.Store
+		source, err := st.GetOrCreateSource("slack", "workspace-example")
+		require.NoError(t, err)
+		startLegacy := func(cursor string, complete bool) int64 {
+			t.Helper()
+			id, err := st.StartSync(source.ID, "")
+			require.NoError(t, err)
+			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: cursor}))
+			if complete {
+				require.NoError(t, st.CompleteSync(id, cursor))
+			} else {
+				require.NoError(t, st.FailSync(id, "failed"))
+			}
+			return id
+		}
+		stale := startLegacy("stale", false)
+		completed := startLegacy("completed", true)
+		media, err := st.StartSync(source.ID, "slack_media")
+		require.NoError(t, err)
+		require.NoError(t, st.FailSyncWithCheckpoint(media, "failed", &store.Checkpoint{PageToken: "media"}))
+		latest := startLegacy("latest", false)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_before = ? WHERE id = ?`), "stale", stale)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET started_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), latest)
+		require.NoError(t, err)
+		id, err := st.StartSync(source.ID, "slack")
+		require.NoError(t, err)
+		require.NoError(t, st.FailSyncWithCheckpoint(id, "failed", &store.Checkpoint{PageToken: "current"}))
+		for runID, want := range map[int64]string{stale: "", completed: "completed", media: "", latest: "latest", id: "current"} {
+			var cursor sql.NullString
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), runID).Scan(&cursor))
+			assert.Equal(t, want, cursor.String)
+		}
+	})
+	for _, baseline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed baseline=%t", baseline), func(t *testing.T) {
+			f := storetest.New(t)
+			st := f.Store
+			if baseline {
+				id, err := st.StartSync(f.Source.ID, "chat")
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSync(id, "baseline"))
+			}
+			var latestID int64
+			for i := range 2 {
+				id, err := st.StartSync(f.Source.ID, "chat")
+				require.NoError(t, err)
+				cp := &store.Checkpoint{PageToken: fmt.Sprintf("checkpoint-%d", i)}
+				require.NoError(t, st.FailSyncWithCheckpoint(id, "failed", cp))
+				latestID = id
+			}
+			id, err := st.StartSync(f.Source.ID, "chat")
+			require.NoError(t, err)
+			require.NoError(t, st.FailSync(id, "no checkpoint"))
+			checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), f.Source.ID, "chat")
+			require.NoError(t, err)
+			assert.Equal(t, latestID, checkpoint.ID)
+			assert.Equal(t, "checkpoint-1", checkpoint.CursorBefore.String)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND cursor_before IS NOT NULL AND cursor_before <> ''`), f.Source.ID).Scan(&count))
+			assert.Equal(t, 1, count)
+			id, err = st.StartSync(f.Source.ID, "chat")
+			require.NoError(t, err)
+			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: "plain-fail"}))
+			require.NoError(t, st.FailSync(id, "failed"))
+			var previous sql.NullString
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), latestID).Scan(&previous))
+			assert.False(t, previous.Valid)
+			if baseline {
+				last, err := st.GetLastSuccessfulSync(f.Source.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "baseline", last.CursorAfter.String)
+			}
+		})
+	}
+}

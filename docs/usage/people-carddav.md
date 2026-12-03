@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-22"
+last_edited: "2026-12-02"
 title: CardDAV Contacts
 description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
 ---
@@ -185,27 +185,36 @@ Graph cannot make a delete conditional, an Outlook edit made right before an
 unpublish is deleted without a conflict, and the contact stays in Outlook's
 Deleted Items.
 
-1. Set up the Microsoft app registration from the
-   [Microsoft Graph mail setup](../guides/oauth-setup.md#microsoft-graph-mail-sync),
-   and add the delegated Microsoft Graph permission `Contacts.ReadWrite`.
-2. Sign in and save the connection:
+1. Register a Microsoft app and set its `client_id` by following the
+   [Microsoft 365 setup](../guides/oauth-setup.md#microsoft-365-outlook-hotmail).
+   Enable **Allow public client flows**, and add the delegated Microsoft Graph
+   permission `Contacts.ReadWrite`.
+2. In **Settings → Contacts**, set **Provider** to
+   **Microsoft 365 or Outlook.com** and enter your **Microsoft account email**.
+3. Click **Sign in with Microsoft…**, open the **Microsoft sign-in** link, and
+   enter the code shown beside it.
+4. Click **Test CardDAV connection**, then click **Save CardDAV account**.
+5. Review the roles of each folder under **Address books**, then click
+   **Sync now**.
 
-   ```bash
-   msgvault add-carddav --microsoft you@example.com --schedule "*/30 * * * *"
-   msgvault carddav books
-   ```
+To sign in and save the connection from the terminal instead, run:
 
-   `add-carddav --microsoft` opens a browser for Microsoft sign-in, or you can
-   pass `--headless` to sign in with a device code. The token is saved as
-   `tokens/mscontacts_<email>.json`, separate from mail and Teams tokens. For a
-   remote daemon, copy that file to the daemon's token directory, preserving
-   private file permissions, before saving the connection.
-3. Review the roles of each folder, then run `msgvault sync-carddav`.
+```bash
+msgvault add-carddav --microsoft you@example.com --schedule "*/30 * * * *"
+msgvault carddav books
+```
 
-To sign in without saving a connection, run
-`msgvault carddav authorize-microsoft you@example.com`, then save the
-connection with the **Microsoft 365 or Outlook.com** provider in
-**Settings → Contacts**. Saving an existing connection keeps its schedule.
+Review the roles of each folder, then run `msgvault sync-carddav`.
+
+`add-carddav --microsoft` opens a browser for Microsoft sign-in, or you can
+pass `--headless` to sign in with a device code. To sign in without saving a
+connection, run `msgvault carddav authorize-microsoft you@example.com`.
+
+msgvault saves the token as `tokens/mscontacts_<email>.json`, separate from mail
+and Teams tokens. Sign-in from Settings saves it on the daemon. The terminal
+commands save it on the machine where you run them. If you use them with a
+remote daemon, copy that file to the daemon's token directory, preserving
+private file permissions, before saving the connection.
 
 Graph stores fewer fields than vCard. msgvault maps names, nickname, email
 addresses, phone numbers, organization, job title, postal addresses, a birthday

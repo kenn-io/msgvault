@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-04"
+last_edited: "2026-12-02"
 title: Matrix
 description: Archive Matrix room history with keys from your account's backup.
 ---
@@ -76,9 +76,9 @@ back to the previous sync token before committing the new one.
 
 To filter rooms, configure include and exclude lists with exact Matrix room IDs
 in the [`[matrix]` settings](../configuration.md#matrix). If a room appears in
-both lists, the exclude list wins. After changing either list, run
-`msgvault sync-matrix --full` so msgvault discovers newly included quiet rooms
-right away.
+both lists, the exclude list wins. After changing either list, the next sync
+archives available history in newly included rooms, including quiet rooms.
+Restart a running daemon after editing the lists so scheduled syncs use them.
 
 Every `/sync` request sends `set_presence=offline`. The Matrix client-server
 specification defines that value as "the client is not marked as being online

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -425,7 +426,19 @@ func Execute() error {
 func ExecuteContext(ctx context.Context) error {
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
-	return executeRootContext(ctx, rootCmd)
+	return executeAndRestart(ctx, rootCmd)
+}
+
+// A requested restart must finish starting its replacement after shutdown cancels ctx.
+func executeAndRestart(ctx context.Context, root *cobra.Command) error {
+	err := executeRootContext(ctx, root)
+	if restart, ok := errors.AsType[*restartError](err); ok {
+		args := append([]string(nil), os.Args...)
+		env := withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone)
+		env = append(env, restartPortEnv+"="+strconv.Itoa(restart.port))
+		return reexecServe(context.WithoutCancel(ctx), args, env)
+	}
+	return err
 }
 
 // executeRootContext gives one root execution a private owner for parsed
@@ -470,6 +483,9 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 	}
 	if err != nil {
 		return fmt.Errorf("execute command: %w", err)
+	}
+	if restart := inv.restart.Load(); restart != nil {
+		return restart
 	}
 	return nil
 }

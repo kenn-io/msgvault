@@ -1960,6 +1960,43 @@ func (c CardDAVGoogleCallbackRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type CardDAVMicrosoftAuthorizationStatus struct {
+	Message *string                                   `json:"message,omitzero"`
+	Status  CardDAVMicrosoftAuthorizationStatusStatus `json:"status" validate:"required"`
+}
+
+func (c CardDAVMicrosoftAuthorizationStatus) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.Status).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Status", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type CardDAVMicrosoftAuthorizeRequest struct {
+	Email string `json:"email" validate:"required"`
+}
+
+func (c CardDAVMicrosoftAuthorizeRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CardDAVMicrosoftAuthorizeResponse struct {
+	ExpiresAt       time.Time `json:"expires_at" validate:"required"`
+	State           string    `json:"state" validate:"required"`
+	UserCode        string    `json:"user_code" validate:"required"`
+	VerificationURI string    `json:"verification_uri" validate:"required"`
+}
+
+func (c CardDAVMicrosoftAuthorizeResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CardDAVParticipantBindingConflict struct {
 	ParticipantID int64                                   `json:"participant_id"`
 	PersonIds     []int64                                 `json:"person_ids" validate:"required"`
@@ -5455,6 +5492,19 @@ func (f FactSummary) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(f))
 }
 
+type FailingSourceHealth struct {
+	ConsecutiveFailures int64      `json:"consecutive_failures"`
+	FailingSince        time.Time  `json:"failing_since" validate:"required"`
+	Identifier          string     `json:"identifier" validate:"required"`
+	LastError           string     `json:"last_error" validate:"required"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	SourceType          string     `json:"source_type" validate:"required"`
+}
+
+func (f FailingSourceHealth) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+}
+
 type FieldDescriptor struct {
 	Cardinality string `json:"cardinality" validate:"required"`
 	Name        string `json:"name" validate:"required"`
@@ -6285,15 +6335,23 @@ func (g GmailIDsResponse) Validate() error {
 }
 
 type HealthResponse struct {
-	AnalyticsEngine  *string          `json:"analytics_engine,omitzero"`
-	APISchemaVersion *string          `json:"api_schema_version,omitzero"`
-	Operation        *OperationHealth `json:"operation,omitempty"`
-	Status           string           `json:"status" validate:"required"`
-	Vector           *VectorHealth    `json:"vector,omitempty"`
+	AnalyticsEngine  *string               `json:"analytics_engine,omitzero"`
+	APISchemaVersion *string               `json:"api_schema_version,omitzero"`
+	FailingSources   []FailingSourceHealth `json:"failing_sources,omitempty"`
+	Operation        *OperationHealth      `json:"operation,omitempty"`
+	Status           string                `json:"status" validate:"required"`
+	Vector           *VectorHealth         `json:"vector,omitempty"`
 }
 
 func (h HealthResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range h.FailingSources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("FailingSources[%d]", i), err)
+			}
+		}
+	}
 	if h.Operation != nil {
 		if v, ok := any(h.Operation).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -7540,6 +7598,27 @@ type MailSignInStatus struct {
 
 func (m MailSignInStatus) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailSyncSettings struct {
+	Enabled        bool     `json:"enabled"`
+	NextSyncAt     *string  `json:"next_sync_at,omitzero"`
+	PendingRestart bool     `json:"pending_restart"`
+	Schedule       string   `json:"schedule" validate:"required"`
+	SharedSchedule []string `json:"shared_schedule,omitempty"`
+	SkipFolders    []string `json:"skip_folders,omitempty"`
+	SkipSpamTrash  *bool    `json:"skip_spam_trash,omitempty"`
+}
+
+func (m MailSyncSettings) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MailSyncUpdate struct {
+	Enabled       *bool    `json:"enabled,omitempty"`
+	Schedule      *string  `json:"schedule,omitzero"`
+	SkipFolders   []string `json:"skip_folders,omitzero"`
+	SkipSpamTrash *bool    `json:"skip_spam_trash,omitempty"`
 }
 
 type Manifest struct {
@@ -16244,6 +16323,7 @@ func (s SettingsPatchRequest) Validate() error {
 type SettingsResponse struct {
 	CredentialEtag            string                            `json:"credential_etag" validate:"required"`
 	Groups                    []SettingGroup                    `json:"groups" validate:"required"`
+	InstanceID                string                            `json:"instance_id" validate:"required"`
 	PendingRestart            bool                              `json:"pending_restart"`
 	PersonEnrichmentProviders []PersonEnrichmentProviderSetting `json:"person_enrichment_providers,omitempty"`
 	Settings                  []Setting                         `json:"settings" validate:"required"`
@@ -16263,6 +16343,9 @@ func (s SettingsResponse) Validate() error {
 				errors = errors.Append(fmt.Sprintf("Groups[%d]", i), err)
 			}
 		}
+	}
+	if err := typesValidator.Var(s.InstanceID, "required"); err != nil {
+		errors = errors.Append("InstanceID", err)
 	}
 	for i, item := range s.PersonEnrichmentProviders {
 		if v, ok := any(item).(runtime.Validator); ok {
@@ -16408,7 +16491,9 @@ func (s SourceReference) Validate() error {
 type SourceStatus struct {
 	ActiveSync            *SyncRunStatus `json:"active_sync,omitempty"`
 	CanSync               bool           `json:"can_sync"`
+	ConsecutiveFailures   *int64         `json:"consecutive_failures,omitempty"`
 	DisplayName           *string        `json:"display_name" validate:"required"`
+	FailingSince          *string        `json:"failing_since,omitzero"`
 	ID                    int64          `json:"id"`
 	Identifier            string         `json:"identifier" validate:"required"`
 	LastSuccessfulSync    *SyncRunStatus `json:"last_successful_sync,omitempty"`

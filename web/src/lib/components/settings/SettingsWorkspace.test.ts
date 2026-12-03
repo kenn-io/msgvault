@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SettingsWorkspace from './SettingsWorkspace.svelte';
@@ -78,6 +78,7 @@ function settingsDoc(overrides: Setting = {}) {
     person_enrichment_providers: [],
     credential_etag: '"credential-a"',
     pending_restart: false,
+    instance_id: 'first',
     ...overrides
   };
 }
@@ -151,6 +152,7 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
 const controllers: OperationsController[] = [];
 afterEach(() => {
   controllers.splice(0).forEach(controller => controller.destroy());
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -198,21 +200,146 @@ it.each([
   if (inferencePending && category === 'people_catalog') await screen.findByText(/running daemon still uses/);
   if (!settingsPending && !inferencePending) {
     await screen.findByText('Add a profile');
-    expect(screen.queryByText('msgvault daemon restart')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
     return;
   }
-  const command = await screen.findByText('msgvault daemon restart');
-  const notice = command.closest('[role="status"]')!;
-  expect(screen.getAllByText('msgvault daemon restart')).toHaveLength(1);
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  const notice = button.closest('[role="status"]')!;
   expect(notice.getAttribute('data-tone')).toBe('warning');
   if (settingsPending && !inferencePending) {
     expect(notice.textContent).toContain('Restart pending.');
-    expect(notice.textContent).toContain('computer running msgvault');
-    expect(notice.textContent).toContain('--home');
-    expect(notice.textContent).toContain('--config');
-    expect(notice.textContent).toContain('restart its service');
-    expect(notice.textContent).toContain('stop and rerun your foreground msgvault serve with the same flags.');
   }
+});
+
+it('requires saving or discarding a draft before restart', async () => {
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ pending_restart: true }));
+  const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText('Stop when idle after');
+  await fireEvent.input(field, { target: { value: '15m' } });
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
+  view.unmount();
+
+  const contact = fixture(settingsDoc({ pending_restart: true }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/carddav/status') return Response.json({ configured: false, available: false, credential_configured: false, enabled: false, scheduled: false, schedule: '' });
+  });
+  render(SettingsWorkspace, { ...contact, category: 'carddav' });
+  await fireEvent.input(await screen.findByLabelText('Base URL'), { target: { value: 'https://contacts.example.test/' } });
+  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
+});
+
+it('shows restart errors and keeps fields locked during the request', async () => {
+  let reads = 0;
+  let finish!: (response: Response) => void;
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ pending_restart: true }), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/settings' && request.method === 'GET' && ++reads === 2) return Response.json({ message: 'Settings unavailable' }, { status: 503 });
+    if (path === '/api/v1/daemon/restart') return new Promise<Response>(resolve => { finish = resolve; });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText('Stop when idle after');
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await screen.findByText('Settings unavailable');
+  expect(seen.some(request => request.path === '/api/v1/daemon/restart')).toBe(false);
+  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(field.matches(':disabled')).toBe(true);
+  await act(async () => { finish(Response.json({ message: 'Invalid configuration' }, { status: 400 })); });
+  await screen.findByText('Invalid configuration');
+  expect(field.matches(':disabled')).toBe(false);
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
+});
+
+it.each(['accepted', 'lost'] as const)('waits for the replacement after a %s restart response', async outcome => {
+  let started = false;
+  let probes = 0;
+  let phase: 'stalled' | 'network' | 'unavailable' | 'same' | 'new' = 'stalled';
+  let finish!: () => void;
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') {
+      started = true;
+      return new Promise<Response>((resolve, reject) => { finish = () => outcome === 'accepted' ? resolve(new Response(null, { status: 202 })) : reject(new TypeError('Network error')); });
+    }
+    if (started && path === '/api/v1/settings') {
+      probes += 1;
+      if (phase === 'stalled') return new Promise<Response>((_resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+      if (phase === 'network') throw new TypeError('Network error');
+      if (phase === 'unavailable') return Response.json({}, { status: 503 });
+      if (phase === 'new') {
+        doc.instance_id = 'second';
+        doc.pending_restart = false;
+        doc.settings.find(candidate => candidate.key === 'server.daemon_idle_timeout')!.value = { string: '15m0s' };
+      }
+    }
+  });
+  const onStatusChange = vi.fn();
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'advanced' });
+  const field = await screen.findByLabelText<HTMLInputElement>('Stop when idle after');
+  const initialValue = field.value;
+  const button = await screen.findByRole('button', { name: 'Restart now' });
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  await fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+  expect(probes).toBe(0);
+  expect(field.matches(':disabled')).toBe(true);
+  await act(async () => { finish(); await vi.advanceTimersByTimeAsync(1000); });
+  expect(probes).toBeGreaterThan(0);
+  phase = 'network';
+  await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+  expect(field.matches(':disabled')).toBe(true);
+  phase = 'unavailable';
+  await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+  expect(field.matches(':disabled')).toBe(true);
+  phase = 'same';
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(field.matches(':disabled')).toBe(true);
+  phase = 'new';
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(field.matches(':disabled')).toBe(false);
+  expect(field.value).not.toBe(initialValue);
+  expect(onStatusChange).toHaveBeenCalledOnce();
+});
+
+it.each(['post', 'poll', 'reload'] as const)('cancels restart during %s when leaving Settings', async phase => {
+  let started = false;
+  let polls = 0;
+  let requestSignal: AbortSignal | undefined;
+  const doc = settingsDoc({ pending_restart: true });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/daemon/restart') {
+      started = true;
+      if (phase === 'post') return new Promise<Response>((_resolve, reject) => {
+        requestSignal = request.signal;
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+      });
+      if (phase === 'reload') { doc.instance_id = 'second'; doc.pending_restart = false; }
+      return new Response(null, { status: 202 });
+    }
+    if (started && path === '/api/v1/settings') { polls += 1; if (phase === 'poll') requestSignal = request.signal; }
+    if (started && phase === 'reload' && path === '/api/v1/settings/people-inference') return new Promise<Response>((_resolve, reject) => {
+      requestSignal = request.signal;
+      request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
+    });
+  });
+  const { unmount } = render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(started).toBe(true));
+  if (phase === 'poll') await waitFor(() => expect(polls).toBeGreaterThan(0), { timeout: 5000 });
+  else await waitFor(() => expect(requestSignal).toBeDefined(), { timeout: 5000 });
+  unmount();
+  expect(requestSignal?.aborted).toBe(true);
 });
 
 it('warns before leaving with drafts, keeps them on Stay, and discards before continuing', async () => {

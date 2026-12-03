@@ -159,7 +159,7 @@ msgvault sync-full you@example.com \
 
 This example scans `INBOX` and `Archive`.
 
-To skip folders on every scheduled and manual sync, set
+To skip folders on every scheduled and manual sync, edit the account in its Sources panel and restart the daemon. Alternatively, set
 [`sync.imap_skip_folders`](../configuration.md#sync) in `config.toml` and
 restart the daemon. Copy the exact `ACCOUNT` identifier from
 `msgvault list-accounts`:

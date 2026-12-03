@@ -3,13 +3,13 @@
     saveCardDAVAccount as generatedSaveCardDAVAccount,
     testCardDAVAccount as generatedTestCardDAVAccount,
   } from '../../api/generated/api/api';
-  import { Disclosure, Button, SettingsSection, TextInput, Toggle, SelectDropdown } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, CopyButton, SettingsSection, TextInput, Toggle, SelectDropdown } from '@kenn-io/kit-ui';
   import { onDestroy, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { CardDAVAccountRequest as GeneratedCardDAVAccountRequest } from '../../api/generated/models';
   import { authorizeGoogleContacts } from '../../settings/google-authorization';
   import { shellQuote } from '../../settings/shell-quote';
-  import type { CardDAVAccountValues } from '../../carddav/account-settings';
+  import { authorizeMicrosoftContacts, type CardDAVAccountValues } from '../../carddav/account-settings';
   import CronField from './CronField.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
   import { trackUnsavedForm } from '../../settings/unsaved-forms.svelte';
@@ -20,11 +20,13 @@
     values,
     connection = undefined,
     onSaved = () => undefined,
+    onAuthorized = () => undefined,
   }: {
     client: APIClient;
     values: CardDAVAccountValues;
     connection?: string;
     onSaved?: () => void | Promise<void>;
+    onAuthorized?: () => void | Promise<void>;
   } = $props();
   const initialValues = untrack(() => values);
   let provider = $state(initialValues.provider);
@@ -58,6 +60,7 @@
   let activeAction = $state<Action | undefined>();
   let error = $state('');
   let status = $state('');
+  let microsoftCode = $state<{ uri: string; code: string } | undefined>();
   let testedTuple = $state('');
   let requestController: AbortController | undefined;
   let actionGeneration = 0;
@@ -159,6 +162,28 @@
       if (current(generation)) error = cause instanceof Error ? cause.message : 'Google sign-in failed.';
     } finally {
       if (current(generation)) { activeAction = undefined; requestController = undefined; }
+    }
+  }
+  async function connectMicrosoft() {
+    if (activeAction !== undefined) return;
+    if (!username.trim()) { error = 'Enter your Microsoft account email first.'; return; }
+    const controller = new AbortController();
+    requestController = controller;
+    const generation = ++actionGeneration;
+    activeAction = 'authorize';
+    error = '';
+    status = '';
+    microsoftCode = undefined;
+    try {
+      await authorizeMicrosoftContacts(client, username, controller.signal, (uri, code) => { if (current(generation)) microsoftCode = { uri, code }; });
+      if (current(generation)) {
+        await onAuthorized();
+        if (current(generation)) status = 'Microsoft Contacts authorized. Test and save the connection.';
+      }
+    } catch (cause) {
+      if (current(generation)) error = cause instanceof Error ? cause.message : 'Microsoft sign-in failed.';
+    } finally {
+      if (current(generation)) { microsoftCode = undefined; activeAction = undefined; requestController = undefined; }
     }
   }
   async function testConnection() {
@@ -303,9 +328,17 @@
         <p>For a remote daemon, copy the authorized token to that host before testing. <a href="https://msgvault.io/docs/usage/people-carddav/#google-contacts" target="_blank" rel="noreferrer">Google Contacts setup</a></p>
       </Disclosure>
     {:else if microsoft}
-      <p>Sign in from the terminal before you save.</p>
-      {@render terminalCommands()}
-      <p>Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft contacts setup</a></p>
+      <div class="actions">
+        <Button label="Sign in with Microsoft…" disabled={activeAction !== undefined} onclick={() => void connectMicrosoft()} />
+        {#if activeAction === 'authorize'}<Button label="Cancel sign-in" onclick={() => requestController?.abort()} />{/if}
+      </div>
+      {#if microsoftCode}
+        <div class="device-code">
+          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <code>{microsoftCode.code}</code>.</p>
+          <CopyButton text={microsoftCode.code} ariaLabel="Copy code" />
+        </div>
+      {/if}
+      <p class="field__hint">Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>
     {:else}
       <div class="field">
         <label class="field__label" for={`${uid}-password`}>Password</label>
@@ -401,5 +434,11 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-group);
+  }
+  .device-code {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-tight);
   }
 </style>

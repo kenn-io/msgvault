@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
@@ -145,6 +146,11 @@ type SourceStatus struct {
 	SchedulerQueued    bool    `json:"scheduler_queued,omitempty"`
 	SchedulerPending   bool    `json:"scheduler_pending,omitempty"`
 	SchedulerStartedAt *string `json:"scheduler_started_at,omitempty"`
+	// ConsecutiveFailures counts the source's sync attempts that failed in a
+	// row. It is set, with FailingSince, only once the source counts as
+	// failing, which takes several failures in a row.
+	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
+	FailingSince        *string `json:"failing_since,omitempty"`
 }
 
 // SyncRunStatus represents the API-visible details for a sync run.
@@ -237,6 +243,20 @@ type HealthResponse struct {
 	// /api/v1/health so remote CLI clients can refuse a major-version mismatch
 	// before issuing commands. Omitted on the public unauthenticated /health.
 	APISchemaVersion string `json:"api_schema_version,omitempty"`
+	// FailingSources lists sources whose last syncs all failed, with the
+	// last error. Only full API-key callers on /api/v1/health receive it;
+	// everyone else sees status "degraded" without source identifiers.
+	FailingSources []FailingSourceHealth `json:"failing_sources,omitempty"`
+}
+
+// FailingSourceHealth is one source that has failed its recent syncs in a row.
+type FailingSourceHealth struct {
+	SourceType          string     `json:"source_type"`
+	Identifier          string     `json:"identifier"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	FailingSince        time.Time  `json:"failing_since"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastError           string     `json:"last_error"`
 }
 
 type MessageListResponse struct {
@@ -1643,12 +1663,37 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledSources := make(map[int64][]AccountStatus)
+	if s.scheduler != nil && slices.ContainsFunc(sources, func(source *store.Source) bool {
+		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
+	}) {
+		resolver, ok := s.store.(scheduleSourceResolver)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+			return
+		}
+		for _, scheduled := range s.scheduler.Status() {
+			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), scheduled.Email)
+			if err != nil {
+				if r.Context().Err() == nil {
+					s.logger.Error("failed to resolve scheduled source", "error", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+				}
+				return
+			}
+			matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
+			for _, match := range matches {
+				scheduledSources[match.ID] = append(scheduledSources[match.ID], scheduled)
+			}
+		}
+	}
+	failing := s.listFailingSources()
 	statuses := make([]SourceStatus, 0, len(sources))
 	for _, source := range sources {
 		if r.Context().Err() != nil {
 			return
 		}
-		status, err := s.sourceStatus(r.Context(), statusStore, source, sources)
+		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, scheduledSources[source.ID])
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -1662,6 +1707,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 			return
 		}
+		applyFailingSource(&status, failing)
 		statuses = append(statuses, status)
 	}
 
@@ -1687,7 +1733,20 @@ func (s *Server) sourceScheduling(sourceType, identifier string, sources []*stor
 	return sourceScheduleClassification{kind: sourceScheduleNonSchedulable}
 }
 
-func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source, sources []*store.Source) (SourceStatus, error) {
+func (s *Server) scheduleSelectsSource(ctx context.Context, label string, source *store.Source) (bool, error) {
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		return false, errors.New("store cannot resolve scheduled sources")
+	}
+	matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
+	if err != nil {
+		return false, err
+	}
+	matches, _ = scheduler.SelectSyncSources(matches, label)
+	return slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }), nil
+}
+
+func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source, sources []*store.Source, schedules []AccountStatus) (SourceStatus, error) {
 	status := SourceStatus{
 		ID:         source.ID,
 		SourceType: source.SourceType,
@@ -1716,11 +1775,8 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		case sourceScheduleGeneric:
 			schedulerRunning = s.applyGenericJobStatus(&status, scheduling.jobName)
 		case sourceScheduleAccount:
-			status.Scheduled = s.scheduler.IsScheduled(source.Identifier)
-			for _, scheduled := range s.scheduler.Status() {
-				if scheduled.Email != source.Identifier {
-					continue
-				}
+			for _, scheduled := range schedules {
+				status.Scheduled = true
 				status.Schedule = scheduled.Schedule
 				status.SchedulerLastError = scheduled.LastError
 				schedulerRunning = scheduled.Running
@@ -1728,7 +1784,9 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 					status.NextSyncAt = nullableTimePtr(scheduled.NextRun)
 				}
 				applySchedulerQueueState(&status, scheduled.Queued, scheduled.Pending, scheduled.StartedAt, scheduled.QueuedAt)
-				break
+				if schedulerRunning || status.SchedulerQueued || status.SchedulerPending {
+					break
+				}
 			}
 		case sourceScheduleNonSchedulable:
 		}
@@ -1767,6 +1825,17 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	}
 
 	return status, nil
+}
+
+// applyFailingSource marks status when its source is in the failing list.
+func applyFailingSource(status *SourceStatus, failing []syncalert.Source) {
+	for _, src := range failing {
+		if src.SourceType == status.SourceType && src.Identifier == status.Identifier {
+			status.ConsecutiveFailures = src.ConsecutiveFailures
+			status.FailingSince = nullableTimePtr(src.FailingSince)
+			return
+		}
+	}
 }
 
 // applyGenericJobStatus populates status.Scheduled/Schedule/SchedulerLastError/
@@ -1928,11 +1997,37 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case sourceScheduleAccount:
-		if !s.scheduler.IsScheduled(account) {
+		label := account
+		if resolver, ok := s.store.(scheduleSourceResolver); ok && (sourceType != "" || !s.scheduler.IsScheduled(account)) {
+			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), account)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+				return
+			}
+			for _, source := range matches {
+				if (sourceType != "" && source.SourceType != sourceType) || classifySourceScheduling(source.SourceType, source.Identifier).kind != sourceScheduleAccount || !strings.EqualFold(source.Identifier, account) || source.MergedIntoSourceID != 0 {
+					continue
+				}
+				label = ""
+				for _, scheduled := range s.scheduler.Status() {
+					selected, err := s.scheduleSelectsSource(r.Context(), scheduled.Email, source)
+					if err != nil {
+						writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+						return
+					}
+					if selected {
+						label = scheduled.Email
+						break
+					}
+				}
+				break
+			}
+		}
+		if label == "" || !s.scheduler.IsScheduled(label) {
 			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return
 		}
-		if err := s.scheduler.TriggerSync(account, manual); err != nil {
+		if err := s.scheduler.TriggerSync(label, manual); err != nil {
 			s.logger.Error("failed to trigger sync", "account", account, "error", err)
 			writeError(w, http.StatusConflict, "sync_error", err.Error())
 			return
@@ -2079,31 +2174,19 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cfgMu.Lock()
-
-	// An existing entry without a schedule holds other account settings, such
-	// as gmail_skip_spam_trash. Keep them and add the schedule to that entry.
-	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool {
-		return acc.Email == req.Email
-	})
-	if index >= 0 && s.cfg.Accounts[index].Schedule != "" {
+	snapshot, persisted, err := s.readPersistedSettings()
+	if err != nil {
 		s.cfgMu.Unlock()
-		writeJSON(w, http.StatusOK, StatusMessageResponse{
-			Status:  "exists",
-			Message: "Account already configured for " + req.Email,
-		})
+		s.logger.Error("failed to read config", "error", err)
+		writeError(w, http.StatusInternalServerError, "save_error", fmt.Errorf("%w: %w", config.ErrSaveRefused, err).Error())
 		return
 	}
-	var previous config.AccountSchedule
-	if index >= 0 {
-		previous = s.cfg.Accounts[index]
-		s.cfg.Accounts[index].Schedule = req.Schedule
-		s.cfg.Accounts[index].Enabled = req.Enabled
-	} else {
-		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{
-			Email:    req.Email,
-			Schedule: req.Schedule,
-			Enabled:  req.Enabled,
-		})
+	for _, account := range persisted.Accounts {
+		if account.Email == req.Email && account.Schedule != "" {
+			s.cfgMu.Unlock()
+			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
+			return
+		}
 	}
 
 	// Preserve clients saved by sign-in since the daemon started.
@@ -2111,12 +2194,10 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	s.cfg.OAuth.ClientSecrets = currentClients.OAuth.ClientSecrets
 	s.cfg.OAuth.ClientSecretsCommand = currentClients.OAuth.ClientSecretsCommand
 	s.cfg.Microsoft.ClientID = currentClients.Microsoft.ClientID
-	// Save config; rollback in-memory state on failure
-	if err := s.cfg.Save(); err != nil {
-		if index >= 0 {
-			s.cfg.Accounts[index] = previous
-		} else {
-			s.cfg.Accounts = s.cfg.Accounts[:len(s.cfg.Accounts)-1]
+	_, err = config.EditMailAccountSync(s.cfg.ConfigFilePath(), snapshot.ETag, req.Email, config.MailAccountSync{Schedule: req.Schedule, Enabled: req.Enabled})
+	if err != nil {
+		if errors.Is(err, config.ErrConfigChanged) {
+			s.settingsPendingRestart.Store(true)
 		}
 		s.cfgMu.Unlock()
 		s.logger.Error("failed to save config", "error", err)
@@ -2127,7 +2208,15 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_error", message)
 		return
 	}
-
+	// Only the newly registered schedule becomes live. Other saved changes
+	// remain pending until restart.
+	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == req.Email })
+	if index >= 0 {
+		s.cfg.Accounts[index].Schedule = req.Schedule
+		s.cfg.Accounts[index].Enabled = req.Enabled
+	} else {
+		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{Email: req.Email, Schedule: req.Schedule, Enabled: req.Enabled})
+	}
 	s.cfgMu.Unlock()
 
 	// Register with live scheduler (best-effort — config is already saved)

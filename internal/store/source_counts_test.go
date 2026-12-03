@@ -84,7 +84,8 @@ func TestSourceMessageCountsFollowWrites(t *testing.T) {
 	require.NoError(st.MarkMessagesDeletedByGmailIDBatch(ctx, []string{"b-1", "b-2"}))
 	check("batched delete from source")
 
-	require.NoError(st.MigrateSourceMessageID(ctx, alice.ID, aliceThread, "a-2", "a-2-renamed"))
+	_, err = st.MigrateSourceMessageID(ctx, alice.ID, aliceThread, "a-2", "a-2-renamed")
+	require.NoError(err)
 	check("migrated source message ID clears the deletion marker")
 
 	_, err = st.MergeDuplicates(ctx, a1, []int64{a3}, "batch-1")

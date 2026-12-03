@@ -268,8 +268,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		state.Anchors = previous.Anchors
 		// Keep known chat IDs so the full listing can reconcile disappearances.
 		// Each chat starts with empty progress so its history is fetched again.
-		for chatID := range previous.Chats {
-			state.EnsureChat(chatID)
+		for chatID, previousChat := range previous.Chats {
+			state.EnsureChat(chatID).PendingReplies = previousChat.PendingReplies
 		}
 	}
 	if opts.stopRequested() {
@@ -2051,17 +2051,27 @@ func (imp *Importer) persistReactions(ctx context.Context, messageID int64, m *M
 // flushReplies links the chat's buffered reply pairs now that both sides of
 // each pair have been archived. SetReplyTo is idempotent; pairs whose parents
 // are beyond locally-available history resolve to NULL. A canceled write
-// keeps every pair buffered so the checkpointed state lets a later run retry.
+// keeps every pair buffered; other failed writes stay buffered for retry.
 func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *ImportSummary) {
-	for _, pr := range cc.cs.PendingReplies {
+	var failed [][2]string
+	seen := make(map[string]bool)
+	for _, pr := range slices.Backward(cc.cs.PendingReplies) {
+		if seen[pr[0]] {
+			continue
+		}
+		seen[pr[0]] = true
 		if err := imp.store.SetReplyToContext(ctx, cc.sourceID, pr[0], pr[1]); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			sum.Errors++
+			imp.recordItem(cc.syncID, pr[0], "reply", store.SyncRunItemStatusError, "beeper_reply_link_error",
+				fmt.Errorf("link reply %s in chat %s: %w", pr[0], cc.chatID, err))
+			failed = append(failed, pr)
 		}
 	}
-	cc.cs.PendingReplies = nil
+	slices.Reverse(failed)
+	cc.cs.PendingReplies = failed
 }
 
 // checkpoint persists the sync state mid-run so an interrupted run resumes.

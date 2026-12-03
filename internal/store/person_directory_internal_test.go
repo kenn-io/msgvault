@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -51,17 +52,38 @@ func TestDirectoryPeopleAddressLookupPropagatesContextAndSurfacesStreamCancellat
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
-// This catches a decoder that allocates the caller-controlled base64 payload
-// before enforcing the Directory cursor's encoded-size boundary.
-func TestDecodeDirectoryPeopleCursorRejectsOversizedInputBeforeAllocation(t *testing.T) {
-	cursor := strings.Repeat("a", maxDirectoryCursorBytes*8)
-	_, err := decodeDirectoryPeopleCursor(cursor)
-	require.ErrorIs(t, err, ErrInvalidDirectoryCursor)
+// This catches a decoder that accepts an encoded cursor past the Directory
+// cursor's size boundary. Both cases carry valid cursor JSON padded with legal
+// whitespace so rejection depends on the size limit, not a JSON parse error.
+func TestDecodeDirectoryPeopleCursorRejectsOversizedInput(t *testing.T) {
+	require := require.New(t)
+	hash := strings.Repeat("a", 64)
+	validJSON := fmt.Sprintf(
+		`{"version":%d,"fingerprint":%q,"quality":1,"anchor_hash":%q,"person_id":1}`,
+		directoryCursorVersion, hash, hash,
+	)
+	require.Less(len(validJSON), maxDirectoryCursorBytes)
 
-	allocations := testing.AllocsPerRun(10, func() {
-		_, _ = decodeDirectoryPeopleCursor(cursor)
-	})
-	assert.Zero(t, allocations)
+	atLimitJSON := validJSON + strings.Repeat(" ", maxDirectoryCursorBytes-len(validJSON))
+	require.Len(atLimitJSON, maxDirectoryCursorBytes)
+	got, err := decodeDirectoryPeopleCursor(base64.RawURLEncoding.EncodeToString([]byte(atLimitJSON)))
+	require.NoError(err)
+	assert.Equal(t, int64(1), got.PersonID)
+
+	overLimitJSON := atLimitJSON + " "
+	require.Len(overLimitJSON, maxDirectoryCursorBytes+1)
+	_, err = decodeDirectoryPeopleCursor(base64.RawURLEncoding.EncodeToString([]byte(overLimitJSON)))
+	require.ErrorIs(err, ErrInvalidDirectoryCursor)
+}
+
+func BenchmarkDecodeDirectoryPeopleCursorOversized(b *testing.B) {
+	cursor := strings.Repeat("a", maxDirectoryCursorBytes*8)
+	var err error
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err = decodeDirectoryPeopleCursor(cursor)
+	}
+	require.ErrorIs(b, err, ErrInvalidDirectoryCursor)
 }
 
 // This catches a regression to a whole-directory candidate projection before

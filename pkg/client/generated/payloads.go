@@ -34,6 +34,8 @@ type BeginGoogleCardDAVAuthorizationBody = CardDAVGoogleAuthorizeRequest
 
 type CompleteGoogleCardDAVAuthorizationBody = CardDAVGoogleCallbackRequest
 
+type BeginMicrosoftCardDAVAuthorizationBody = CardDAVMicrosoftAuthorizeRequest
+
 type ReconcileCardDAVParticipantBindingsBody = CardDAVParticipantBindingOptions
 
 type ApproveCardDAVPublicationBody = CardDAVPublicationApprovalRequest
@@ -263,5 +265,7 @@ type SelectSettingsPeopleInferenceBody = PeopleInferenceSelectionRequest
 type PutSettingsPersonEnrichmentProviderBody = PersonEnrichmentProviderUpdate
 
 type PutSettingsProviderCredentialBody = ProviderCredentialWriteRequest
+
+type PutSourceSyncSettingsBody = MailSyncUpdate
 
 type CaptureTelemetryEventBody = TelemetryEventRequest

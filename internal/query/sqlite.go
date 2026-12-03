@@ -32,6 +32,8 @@ type SQLiteEngine struct {
 
 	metadataFTSMu     sync.Mutex
 	metadataFTSProbed bool
+
+	senderMessageBoundOverride int // test-only override for senderMessageBound when > 0
 }
 
 // The portable marker survives subsets that cannot retain full merge provenance.
@@ -942,6 +944,13 @@ func (e *SQLiteEngine) executeAggregateQuery(ctx context.Context, query string, 
 // senderMessageBound counts distinct messages across both sender representations, including hidden ones.
 const senderMessageBound = 5000
 
+func (e *SQLiteEngine) effectiveSenderMessageBound() int {
+	if e.senderMessageBoundOverride > 0 {
+		return e.senderMessageBoundOverride
+	}
+	return senderMessageBound
+}
+
 // senderMatchSQL owns the address and same-row name rules for both query paths.
 // A zero limit builds the EXISTS predicate; otherwise senderCandidateSQL applies it.
 func senderMatchSQL(filter MessageFilter, limit int) (string, []any) {
@@ -1004,12 +1013,13 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	membership := false
 	if _, sqlite := e.dialect.(SQLiteQueryDialect); sqlite && filter.Sender != "" {
 		// Probe only indexed sender rows, before visibility, name, or other filters.
-		candidateSQL, candidateArgs := senderMatchSQL(MessageFilter{Sender: filter.Sender}, senderMessageBound+1)
+		bound := e.effectiveSenderMessageBound()
+		candidateSQL, candidateArgs := senderMatchSQL(MessageFilter{Sender: filter.Sender}, bound+1)
 		var count int
 		if err := e.queryRowContext(ctx, candidateSQL, candidateArgs...).Scan(&count); err != nil {
 			return nil, fmt.Errorf("probe sender candidates: %w", err)
 		}
-		if count <= senderMessageBound {
+		if count <= bound {
 			candidateSQL, senderArgs = senderMatchSQL(filter, -1)
 			senderPredicate = "m.id IN (" + candidateSQL + ")"
 			membership = true

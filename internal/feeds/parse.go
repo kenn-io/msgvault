@@ -29,14 +29,14 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse feed: %w", err)
 	}
+	dropNUL(feed)
 	switch original := feed.OriginalFeed().(type) {
 	case *atom.Feed:
 		markAtomTextContent(original, feed)
 		markAtomTextSummaries(body, feed)
 	case *gofeedjson.Feed:
-		markJSONText(original, feed)
+		normalizeJSONItems(original, feed)
 	}
-	dropNUL(feed)
 	return feed, nil
 }
 
@@ -168,9 +168,9 @@ func atomTextType(contentType string) bool {
 	}
 }
 
-// markJSONText marks content_text, which JSON Feed defines as plain text,
-// and summary, which it defines as a plain-text sentence or two.
-func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
+// normalizeJSONItems marks plain-text fields and uses external_url for a
+// link-only item with an ID; it skips link-only items without an ID.
+func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 	if len(source.Items) != len(feed.Items) {
 		return
 	}
@@ -182,6 +182,16 @@ func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
 			markText(feed.Items[i], customContentIsText)
 		}
 		markText(feed.Items[i], customDescriptionIsText)
+		parsed := feed.Items[i]
+		if strings.TrimSpace(parsed.Title) == "" {
+			if body, _ := itemBody(parsed); body == "" {
+				if strings.TrimSpace(parsed.GUID) == "" {
+					parsed.Link = ""
+				} else if parsed.Link == "" {
+					parsed.Link = strings.ReplaceAll(item.ExternalURL, "\x00", "")
+				}
+			}
+		}
 	}
 }
 

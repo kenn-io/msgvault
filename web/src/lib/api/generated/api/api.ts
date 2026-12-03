@@ -40,6 +40,7 @@ import type {
   CacheStats,
   CancelDeletionPathParameters,
   CancelDeletionResponse,
+  CancelMicrosoftCardDAVAuthorizationPathParameters,
   CancelSettingsPeopleCodexLoginPathParameters,
   CardDAVAccountRequest,
   CardDAVAccountResponse,
@@ -53,6 +54,9 @@ import type {
   CardDAVGoogleAuthorizeRequest,
   CardDAVGoogleAuthorizeResponse,
   CardDAVGoogleCallbackRequest,
+  CardDAVMicrosoftAuthorizationStatus,
+  CardDAVMicrosoftAuthorizeRequest,
+  CardDAVMicrosoftAuthorizeResponse,
   CardDAVParticipantBindingOptions,
   CardDAVParticipantBindingResult,
   CardDAVPublicationApprovalRequest,
@@ -175,6 +179,7 @@ import type {
   GetMessagePathParameters,
   GetMessageTagsParams,
   GetMessageTagsPathParameters,
+  GetMicrosoftCardDAVAuthorizationPathParameters,
   GetOperationRunPathParameters,
   GetOrganizationHistoryPathParameters,
   GetOrganizationPathParameters,
@@ -202,6 +207,7 @@ import type {
   GetSavedViewPathParameters,
   GetSettingsPeopleCodexLoginPathParameters,
   GetSettingsPeopleCodexModelsPathParameters,
+  GetSourceSyncSettingsPathParameters,
   GetSubAggregatesParams,
   GetTextAggregatesParams,
   GetTextStatsParams,
@@ -288,6 +294,8 @@ import type {
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
+  MailSyncSettings,
+  MailSyncUpdate,
   Manifest,
   MarkLoopDoneParams,
   MarkLoopDonePathParameters,
@@ -406,6 +414,7 @@ import type {
   PutSettingsPeopleInferencePresetPathParameters,
   PutSettingsPersonEnrichmentProviderPathParameters,
   PutSettingsProviderCredentialPathParameters,
+  PutSourceSyncSettingsPathParameters,
   QueryRequest,
   QueryResult,
   RejectPersonBriefPathParameters,
@@ -928,6 +937,57 @@ export const completeGoogleCardDAVAuthorization = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: cardDAVGoogleCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Start Microsoft Contacts authorization
+ */
+export const beginMicrosoftCardDAVAuthorization = (
+  cardDAVMicrosoftAuthorizeRequest: CardDAVMicrosoftAuthorizeRequest,
+  options?: SecondParameter<
+    typeof orvalFetch<CardDAVMicrosoftAuthorizeResponse>
+  >,
+) => {
+  return orvalFetch<CardDAVMicrosoftAuthorizeResponse>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVMicrosoftAuthorizeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Cancel Microsoft Contacts authorization
+ */
+export const cancelMicrosoftCardDAVAuthorization = (
+  { state }: CancelMicrosoftCardDAVAuthorizationPathParameters,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize/${encodeURIComponent(String(state))}`,
+      method: "DELETE",
+    },
+    options,
+  );
+};
+/**
+ * @summary Get Microsoft Contacts authorization
+ */
+export const getMicrosoftCardDAVAuthorization = (
+  { state }: GetMicrosoftCardDAVAuthorizationPathParameters,
+  options?: SecondParameter<
+    typeof orvalFetch<CardDAVMicrosoftAuthorizationStatus>
+  >,
+) => {
+  return orvalFetch<CardDAVMicrosoftAuthorizationStatus>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize/${encodeURIComponent(String(state))}`,
+      method: "GET",
     },
     options,
   );
@@ -1501,6 +1561,17 @@ export const getConversation = (
       method: "GET",
       params,
     },
+    options,
+  );
+};
+/**
+ * @summary Restart the daemon
+ */
+export const restartDaemon = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/daemon/restart`, method: "POST" },
     options,
   );
 };
@@ -4560,6 +4631,39 @@ export const listSourceIdentities = (
     {
       url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/identities`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read or update mail account sync settings
+ */
+export const getSourceSyncSettings = (
+  { sourceId }: GetSourceSyncSettingsPathParameters,
+  options?: SecondParameter<typeof orvalFetch<MailSyncSettings>>,
+) => {
+  return orvalFetch<MailSyncSettings>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/sync-settings`,
+      method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read or update mail account sync settings
+ */
+export const putSourceSyncSettings = (
+  { sourceId }: PutSourceSyncSettingsPathParameters,
+  mailSyncUpdate: MailSyncUpdate,
+  options?: SecondParameter<typeof orvalFetch<MailSyncSettings>>,
+) => {
+  return orvalFetch<MailSyncSettings>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/sync-settings`,
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      data: mailSyncUpdate,
     },
     options,
   );

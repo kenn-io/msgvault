@@ -144,8 +144,10 @@ type workerFailureStore struct {
 
 	idleCompleted []Lease
 
-	renewFailure    error
-	failNextRenewal atomic.Bool
+	// renewFailure is returned by every renewal while failRenewals is set,
+	// whichever heartbeat sends it.
+	renewFailure error
+	failRenewals atomic.Bool
 }
 
 func (s *workerFailureStore) StartPersonSweepRun(context.Context, StartRun) (Run, error) {
@@ -187,7 +189,7 @@ func (s *workerFailureStore) ClaimPersonSweep(context.Context, ClaimRequest) (*L
 }
 func (s *workerFailureStore) RenewPersonSweep(_ context.Context, lease Lease, _ time.Duration) (*Lease, error) {
 	s.renewCalls.Add(1)
-	if s.failNextRenewal.CompareAndSwap(true, false) {
+	if s.failRenewals.Load() {
 		return nil, s.renewFailure
 	}
 	return &lease, nil

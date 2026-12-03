@@ -53,10 +53,10 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.queryByLabelText('Password')).toBeNull();
   });
 
-  it.each([
-    ['google', `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`, 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"'],
-    ['microsoft', `msgvault carddav authorize-microsoft 'bob@example.com'`, 'msgvault carddav authorize-microsoft "bob@example.com"'],
-  ])('shows labeled commands for both shells for %s', (provider, posixCommand, cmdCommand) => {
+  it('shows labeled commands for both shells for google', () => {
+    const provider = 'google';
+    const posixCommand = `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`;
+    const cmdCommand = 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"';
     const oauthValues = { ...values, provider, oauthApp: 'Work App', username: 'bob@example.com' };
     render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values: oauthValues });
 
@@ -65,6 +65,25 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.getByText(posixCommand)).toBeDefined();
     expect(screen.getByText(cmdCommand)).toBeDefined();
     expect(screen.getByText(/Start Command Prompt with/).textContent).toBe('Start Command Prompt with cmd /d /v:off, then paste:');
+  });
+
+  it('shows the Microsoft code and cancels sign-in', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (request.method === 'POST') {
+        expect(await request.json()).toEqual({ email: 'bob@example.com' });
+        return Response.json({ state: 'one', verification_uri: 'https://login.example.com/device', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      }
+      return Response.json({ status: 'pending' });
+    });
+    render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
+    expect(await screen.findByText('ABCD')).toBeDefined();
+    expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://login.example.com/device');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());
+    expect(await screen.findByText('Microsoft sign-in cancelled.')).toBeDefined();
   });
 
   it('refreshes a clean account form when settings props change', async () => {

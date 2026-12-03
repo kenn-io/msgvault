@@ -50,6 +50,48 @@ func TestResumeAfterChecksMessageIdentity(t *testing.T) {
 	}
 }
 
+func TestResumeAfterAdvancesCursorAcrossPages(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES
+		('first', 700000000, 'first'),
+		('second', 700000001, 'second'),
+		('third', 700000002, 'third')`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.pageSize = 2
+
+	first, err := client.ImportWithProgress(t.Context(), st, src.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 3, first.MessagesImported)
+	assert.Equal(t, int64(3), first.LastROWID)
+	assert.Equal(t, "third", first.LastGUID)
+
+	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+	idle, err := client.ImportWithProgress(t.Context(), st, src.ID, nil)
+	require.NoError(t, err)
+	assert.Zero(t, idle.MessagesImported)
+	assert.Equal(t, int64(3), idle.LastROWID)
+	assert.Equal(t, "third", idle.LastGUID)
+
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES
+		('fourth', 100, 'fourth'),
+		('fifth', 101, 'fifth')`)
+	require.NoError(t, err)
+	client.pageSize = 1
+	client.ResumeAfter(t.Context(), idle.LastROWID, idle.LastGUID)
+	next, err := client.ImportWithProgress(t.Context(), st, src.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 2, next.MessagesImported)
+	assert.Equal(t, int64(5), next.LastROWID)
+	assert.Equal(t, "fifth", next.LastGUID)
+}
+
 func TestImportCanceledAfterPageKeepsConversationCount(t *testing.T) {
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'one'), (725760001,'two');

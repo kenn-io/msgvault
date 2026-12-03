@@ -4137,3 +4137,21 @@ func dropReactionsTable(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, `DROP TABLE reactions`)
 	return err
 }
+
+func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
+	f := testWorkspace(t)
+	f.convs = f.convs[:3]
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	opts.AttachmentsDir = t.TempDir()
+	_, err = imp.BackfillMedia(t.Context(), opts)
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	src, err := imp.store.GetSourceByIdentifier(t.Context(), "T01:UME")
+	require.NoError(t, err)
+	state, err := imp.loadResumeState(t.Context(), src.ID)
+	require.NoError(t, err)
+	assert.Len(t, state.Conversations, 3)
+}

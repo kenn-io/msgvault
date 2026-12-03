@@ -955,6 +955,9 @@ type SyncConfig struct {
 	// a missing entry leaves snapshot refresh authorized only by
 	// unambiguous advertised \Sent or \Drafts placement.
 	TrustedIMAPSentMailboxes map[string][]string `toml:"trusted_imap_sent_mailboxes"`
+	// AlertCommand is a program and its arguments the daemon runs when a
+	// source starts failing and when it stops. Empty disables alerts.
+	AlertCommand []string `toml:"alert_command"`
 }
 
 // Validate rejects invalid sync limits and blank saved IMAP folder names.
