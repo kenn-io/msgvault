@@ -341,6 +341,19 @@ func TestMessageKeyLegacySenderlessCompetesWithNamed(t *testing.T) {
 	assert.Equal(t, []string{"", "", ""}, keys)
 }
 
+func TestMessageKeyKnownAttachmentPathDoesNotMatchDifferentDirectory(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true, paths: []string{"a/photo.jpg"}, names: []string{"note.txt"}, attachmentCount: 2}}
+	messages := []Message{{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "b/photo.jpg"}, {URI: "note.txt"}}}}
+	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	require.NoError(t, err)
+	assert.NotEqual(t, old[0].key, keys[0])
+	messages[0].Attachments[0].URI = "a/photo.jpg"
+	keys, err = assignMessageKeys(messages, old, "thread__", true)
+	require.NoError(t, err)
+	assert.Equal(t, old[0].key, keys[0])
+}
+
 func TestImportDYI_HTMLSecondsStayOnOriginalRow(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
