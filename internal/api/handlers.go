@@ -1687,6 +1687,19 @@ func (s *Server) sourceScheduling(sourceType, identifier string, sources []*stor
 	return sourceScheduleClassification{kind: sourceScheduleNonSchedulable}
 }
 
+func (s *Server) scheduleSelectsSource(ctx context.Context, label string, source *store.Source) (bool, error) {
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		return label == source.Identifier, nil
+	}
+	matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
+	if err != nil {
+		return false, err
+	}
+	matches, _ = scheduler.SelectSyncSources(matches, label)
+	return slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }), nil
+}
+
 func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source, sources []*store.Source) (SourceStatus, error) {
 	status := SourceStatus{
 		ID:         source.ID,
@@ -1716,11 +1729,22 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		case sourceScheduleGeneric:
 			schedulerRunning = s.applyGenericJobStatus(&status, scheduling.jobName)
 		case sourceScheduleAccount:
-			status.Scheduled = s.scheduler.IsScheduled(source.Identifier)
+			if s.scheduler.IsScheduled(source.Identifier) {
+				selected, err := s.scheduleSelectsSource(ctx, source.Identifier, source)
+				if err != nil {
+					return SourceStatus{}, fmt.Errorf("resolve scheduled source: %w", err)
+				}
+				status.Scheduled = selected
+			}
 			for _, scheduled := range s.scheduler.Status() {
-				if scheduled.Email != source.Identifier {
+				matches, err := s.scheduleSelectsSource(ctx, scheduled.Email, source)
+				if err != nil {
+					return SourceStatus{}, fmt.Errorf("resolve scheduled source: %w", err)
+				}
+				if !matches {
 					continue
 				}
+				status.Scheduled = true
 				status.Schedule = scheduled.Schedule
 				status.SchedulerLastError = scheduled.LastError
 				schedulerRunning = scheduled.Running
@@ -1728,7 +1752,9 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 					status.NextSyncAt = nullableTimePtr(scheduled.NextRun)
 				}
 				applySchedulerQueueState(&status, scheduled.Queued, scheduled.Pending, scheduled.StartedAt, scheduled.QueuedAt)
-				break
+				if schedulerRunning || status.SchedulerQueued || status.SchedulerPending {
+					break
+				}
 			}
 		case sourceScheduleNonSchedulable:
 		}
@@ -1928,11 +1954,37 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case sourceScheduleAccount:
-		if !s.scheduler.IsScheduled(account) {
+		label := account
+		if resolver, ok := s.store.(scheduleSourceResolver); ok && (sourceType != "" || !s.scheduler.IsScheduled(account)) {
+			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), account)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+				return
+			}
+			for _, source := range matches {
+				if (sourceType != "" && source.SourceType != sourceType) || classifySourceScheduling(source.SourceType, source.Identifier).kind != sourceScheduleAccount || !strings.EqualFold(source.Identifier, account) || source.MergedIntoSourceID != 0 {
+					continue
+				}
+				label = ""
+				for _, scheduled := range s.scheduler.Status() {
+					selected, err := s.scheduleSelectsSource(r.Context(), scheduled.Email, source)
+					if err != nil {
+						writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+						return
+					}
+					if selected {
+						label = scheduled.Email
+						break
+					}
+				}
+				break
+			}
+		}
+		if label == "" || !s.scheduler.IsScheduled(label) {
 			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return
 		}
-		if err := s.scheduler.TriggerSync(account, manual); err != nil {
+		if err := s.scheduler.TriggerSync(label, manual); err != nil {
 			s.logger.Error("failed to trigger sync", "account", account, "error", err)
 			writeError(w, http.StatusConflict, "sync_error", err.Error())
 			return
