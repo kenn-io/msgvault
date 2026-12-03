@@ -173,3 +173,20 @@ func TestSourceSyncSettingsMatchesScheduledSources(t *testing.T) {
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	assert.Contains(t, get.Body.String(), `"skip_spam_trash":true`)
 }
+
+func TestSourceSyncSettingsDisablesAllMatchingSchedules(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "person@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Work"))
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"person@example.test\"\nschedule = \"0 1 * * *\"\nenabled = true\n\n[[accounts]]\nemail = \"Work\"\nschedule = \"0 2 * * *\"\nenabled = true\n\n[[accounts]]\nemail = \"other@example.test\"\nschedule = \"0 3 * * *\"\nenabled = true\n")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"0 2 * * *","enabled":false}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, cfg.ScheduledAccounts(), 1)
+	assert.Equal(t, "other@example.test", cfg.ScheduledAccounts()[0].Email)
+}

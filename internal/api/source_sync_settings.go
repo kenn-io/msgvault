@@ -127,7 +127,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	var account config.AccountSchedule
 	label := source.Identifier
 	var shared []string
-	var ruleLabels []string
+	var ruleLabels, scheduleLabels []string
 	var fallback *config.AccountSchedule
 	var fallbackMatches []*store.Source
 	sharedNames := func(matches []*store.Source) {
@@ -158,6 +158,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			fallbackMatches = matches
 		}
 		if entry.Enabled && entry.Schedule != "" {
+			scheduleLabels = append(scheduleLabels, entry.Email)
 			label = entry.Email
 			account.Schedule, account.Enabled = entry.Schedule, entry.Enabled
 			sharedNames(matches)
@@ -186,7 +187,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 				schedule = *request.Schedule
 			}
 		}
-		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, source.Identifier, config.MailAccountSync{ScheduleLabel: label, RuleLabels: ruleLabels, Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
+		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, source.Identifier, config.MailAccountSync{ScheduleLabel: label, ScheduleLabels: scheduleLabels, RuleLabels: ruleLabels, Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil, SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
 		if err != nil {
 			if errors.Is(err, config.ErrConfigChanged) {
 				s.settingsPendingRestart.Store(true)

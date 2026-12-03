@@ -9,13 +9,14 @@ import (
 )
 
 type MailAccountSync struct {
-	Schedule      string
-	Enabled       bool
-	SkipSpamTrash *bool
-	SkipFolders   *[]string
-	KeepSchedule  bool
-	ScheduleLabel string
-	RuleLabels    []string
+	Schedule       string
+	Enabled        bool
+	SkipSpamTrash  *bool
+	SkipFolders    *[]string
+	KeepSchedule   bool
+	ScheduleLabel  string
+	ScheduleLabels []string
+	RuleLabels     []string
 }
 
 // EditMailAccountSync preserves unrelated config and checks the supplied ETag.
@@ -29,7 +30,7 @@ func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAcco
 		result := content
 		var err error
 		if !update.KeepSchedule {
-			result, err = editMailSchedule(result, label, update)
+			result, err = editMailSchedules(result, label, update)
 		}
 		if err == nil && update.SkipSpamTrash != nil {
 			labels := update.RuleLabels
@@ -94,6 +95,22 @@ func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAcco
 		}
 		return joinTOMLLines(lines), nil
 	}, defaultConfigFileOps(), true)
+}
+
+func editMailSchedules(content []byte, label string, update MailAccountSync) ([]byte, error) {
+	for _, other := range update.ScheduleLabels {
+		var err error
+		content, err = replaceArrayTableEntryWhere(content, []string{"accounts"}, []providerAssignment{{"enabled", false}}, func(entry map[string]any) bool {
+			return entry["email"] == other && entry["enabled"] == true && entry["schedule"] != ""
+		}, "email", false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !update.Enabled && len(update.ScheduleLabels) > 0 {
+		return content, nil
+	}
+	return editMailSchedule(content, label, update)
 }
 
 func editMailSchedule(content []byte, label string, update MailAccountSync) ([]byte, error) {

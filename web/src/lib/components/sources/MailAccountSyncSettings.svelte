@@ -69,8 +69,8 @@
     try {
       const before = await getSettings({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
       if (!before.data) throw new Error(before.error?.message ?? "Can't load settings.");
-      const result = await restartDaemon({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) });
-      if (!result.response.ok) throw new Error(result.error?.message ?? "Couldn't restart msgvault.");
+      const result = await restartDaemon({ ...client, signal: AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]) }).catch(() => undefined);
+      if (result && !result.response.ok) throw new Error(result.error?.message ?? "Couldn't restart msgvault.");
       while (!current.signal.aborted) {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => { current.signal.removeEventListener('abort', abort); resolve(); }, 1000);

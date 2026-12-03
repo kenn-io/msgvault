@@ -4,6 +4,20 @@ import { createAPIClient } from '../../api/client';
 import { formatDateTime } from '../../util/format';
 import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
+it('reconnects when the restart response is lost', async () => {
+  let restarted = false;
+  const onRestart = vi.fn();
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const request = input as Request;
+    if (request.method === 'POST') { restarted = true; throw new TypeError('connection lost'); }
+    if (new URL(request.url).pathname === '/api/v1/settings') return Response.json({ instance_id: restarted ? 'new' : 'old' });
+    return Response.json({ enabled: false, schedule: '', skip_spam_trash: false, pending_restart: !restarted }, { headers: { ETag: '"one"' } });
+  });
+  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail', onRestart });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
+  await waitFor(() => expect(onRestart).toHaveBeenCalledOnce(), { timeout: 5000 });
+});
+
 it('saves IMAP folder names with commas and restarts', async () => {
   let restarted = false;
   let loads = 0;
