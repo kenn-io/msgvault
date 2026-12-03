@@ -228,10 +228,6 @@ test:
 test-install:
 	$(call gotestsum,install,./scripts,-timeout $(TEST_TIMEOUT) -tags "$(BUILD_TAGS)" -run '^TestInstallPath$$' -count=1)
 
-.PHONY: test-benchmark-first-start
-test-benchmark-first-start:
-	python3 -m unittest scripts/test_benchmark_first_start_upgrade.py
-
 # Use an existing built binary when supplied, otherwise build the worktree CLI.
 .PHONY: test-cli-e2e
 test-cli-e2e:

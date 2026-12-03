@@ -83,7 +83,7 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			} else if _, _, err := mime.ParseMediaType(ct); err != nil {
 				ct = "application/octet-stream"
 			}
-			fname := SanitizeFilename(att.Filename)
+			fname := sanitizeFilename(att.Filename)
 			if fname != "" {
 				ah.Set("Content-Type", mime.FormatMediaType(ct, map[string]string{"name": fname}))
 			} else {
@@ -92,9 +92,9 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			if att.ContentID != "" {
 				cid := sanitizeContentID(att.ContentID)
 				ah.Set("Content-Id", "<"+cid+">")
-				ah.Set("Content-Disposition", mime.FormatMediaType("inline", map[string]string{"filename": fname}))
+				ah.Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fname))
 			} else {
-				ah.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fname}))
+				ah.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 			}
 			ah.Set("Content-Transfer-Encoding", "base64")
 			pw, _ := mw.CreatePart(ah)
@@ -154,10 +154,7 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 		if len(field) == 0 {
 			return
 		}
-		name, value, ok := strings.Cut(field[0], ":")
-		if !ok {
-			return
-		}
+		name, value, _ := strings.Cut(field[0], ":")
 		name = strings.ToLower(name)
 		switch name {
 		case "mime-version", "content-type", "content-transfer-encoding":
@@ -256,10 +253,10 @@ func sanitizeHeaderValue(s string) string {
 	}, s)
 }
 
-// SanitizeFilename strips path components and dangerous characters from
+// sanitizeFilename strips path components and dangerous characters from
 // attachment filenames sourced from PST data. Handles both Unix and Windows
 // path separators since PST data originates on Windows.
-func SanitizeFilename(name string) string {
+func sanitizeFilename(name string) string {
 	// Normalize Windows backslash separators before calling filepath.Base.
 	name = strings.ReplaceAll(name, `\`, "/")
 	name = filepath.Base(name)

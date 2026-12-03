@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	msgmime "go.kenn.io/msgvault/internal/mime"
-	"mime"
 	"net/mail"
 	"strings"
 	"testing"
@@ -273,7 +272,7 @@ func TestSanitizeFilename(t *testing.T) {
 		{"", ""},
 	}
 	for _, tt := range tests {
-		got := SanitizeFilename(tt.in)
+		got := sanitizeFilename(tt.in)
 		assert.Equal(t, tt.want, got, "sanitizeFilename(%q)", tt.in)
 	}
 }
@@ -391,16 +390,4 @@ func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, parsed.Header.Get("Bcc"))
 	}
-}
-
-func TestBuildRFC5322_OutlookHeadersAndUnicodeAttachment(t *testing.T) {
-	msg := &MessageEntry{TransportHeaders: "Microsoft Mail Internet Headers Version 2.0\r\nSubject: Example\r\n", BodyText: "Body"}
-	attachments := []AttachmentEntry{{Filename: "Screenshot 10.00\u202fAM.png", Content: []byte("image")}}
-	raw, err := BuildRFC5322(msg, attachments)
-	require.NoError(t, err)
-	parsed, err := mail.ReadMessage(bytes.NewReader(raw))
-	require.NoError(t, err)
-	assert.Equal(t, "Example", parsed.Header.Get("Subject"))
-	assert.NotContains(t, string(raw), "Microsoft Mail Internet Headers Version 2.0")
-	assert.Contains(t, string(raw), mime.FormatMediaType("attachment", map[string]string{"filename": attachments[0].Filename}))
 }
