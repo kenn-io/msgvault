@@ -2232,8 +2232,9 @@ max_media_mb = 250
 
 Grant **Full Disk Access** to the process running the daemon. The first
 scheduled run each day reads all of `chat.db`, including edits and updated
-attachments. Later runs read new messages, including late arrivals. Manual
-imports read all messages unless filtered. Choose an interval that allows time
+attachments. Later runs read new messages, including late arrivals. Failed
+messages and attachments are retried on the next run. Manual imports read all
+messages unless filtered. Choose an interval that allows time
 for a full read.
 
 ### Omi sources

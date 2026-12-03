@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -167,7 +166,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	summary, err := importImessageRecorded(ctx, s, client, src.ID, "")
+	summary, err := importImessageRecorded(ctx, s, client, src.ID)
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted.")
@@ -355,15 +354,7 @@ func defaultChatDBPath() (string, error) {
 }
 
 // importImessageRecorded preserves partial progress even when an import fails.
-func importImessageRecorded(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64, fullReadDay string) (summary *imessage.ImportSummary, retErr error) {
-	var path, fileID string
-	if fullReadDay != "" {
-		var err error
-		path, fileID, err = client.DatabaseIdentity()
-		if err != nil {
-			return nil, fmt.Errorf("identify iMessage database: %w", err)
-		}
-	}
+func importImessageRecorded(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, retErr error) {
 	syncID, err := s.StartSync(sourceID, "imessage_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
@@ -378,14 +369,6 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
 			}
 		}
-		if fullReadDay != "" && (retErr == nil || attachmentImportOnly(retErr)) {
-			endPath, endID, err := client.DatabaseIdentity()
-			if err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("identify iMessage database after import: %w", err))
-			} else if path != endPath || fileID != endID {
-				retErr = errors.Join(retErr, errors.New("iMessage database changed during import"))
-			}
-		}
 		if retErr != nil && !attachmentImportOnly(retErr) {
 			if summary != nil {
 				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
@@ -394,27 +377,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 			}
 			return
 		}
-		complete := scoped.CompleteSyncAndPreserveSourceCursorContext
-		cursor := ""
-		if fullReadDay != "" && fileID != "" && summary != nil {
-			cursorState := imessageCursor{Version: 1, FullReadDay: fullReadDay, ROWID: summary.LastROWID, Path: path, FileID: fileID}
-			if summary.LastROWID > 0 {
-				cursorState.GUID, err = client.MessageGUID(ctx, summary.LastROWID)
-				if err != nil {
-					retErr = errors.Join(retErr, fmt.Errorf("read iMessage cursor row: %w", err))
-					retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
-					return
-				}
-			}
-			encoded, err := json.Marshal(cursorState)
-			if err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("encode iMessage cursor: %w", err))
-				return
-			}
-			cursor = string(encoded)
-			complete = scoped.CompleteSyncAndUpdateSourceCursorContext
-		}
-		if err := complete(context.WithoutCancel(ctx), syncID, sourceID, cursor); err != nil {
+		if err := scoped.CompleteSyncAndPreserveSourceCursorContext(context.WithoutCancel(ctx), syncID, sourceID, ""); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("complete sync: %w", err))
 		}
 	}()

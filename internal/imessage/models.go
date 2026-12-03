@@ -23,6 +23,7 @@ type messageRow struct {
 // ImportSummary holds statistics from a completed import run.
 type ImportSummary struct {
 	LastROWID             int64
+	LastGUID              string
 	MessagesAdded         int
 	MessagesUpdated       int
 	MessagesImported      int

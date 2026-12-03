@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -61,13 +60,13 @@ type imessageCursor struct {
 	FullReadDay string `json:"full_read_day"`
 	ROWID       int64  `json:"rowid"`
 	GUID        string `json:"guid"`
-	Path        string `json:"path"`
-	FileID      string `json:"file_id"`
 }
+
+var scheduledIMessageNow = time.Now
 
 func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessageConfig) (retErr error) {
 	state := invocationFromContext(ctx)
-	today := time.Now().Format(time.DateOnly)
+	today := scheduledIMessageNow().Format(time.DateOnly)
 	defer func() {
 		retErr = errors.Join(retErr, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), api.IMessageJobName))
 	}()
@@ -89,18 +88,6 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	if sources, err := s.ListSourcesContext(ctx, sourceTypeAppleMessages); err == nil {
 		existing = store.SelectImessageSource(sources)
 	}
-	var cursor imessageCursor
-	validCursor := false
-	if existing != nil && existing.SyncCursor.Valid {
-		var header struct {
-			Version int `json:"version"`
-		}
-		data := []byte(existing.SyncCursor.String)
-		if json.Unmarshal(data, &header) == nil && header.Version > 1 {
-			return fmt.Errorf("unsupported iMessage cursor version %d", header.Version)
-		}
-		validCursor = json.Unmarshal(data, &cursor) == nil
-	}
 	client, err := imessage.NewClient(ctx, path, opts...)
 	if err != nil {
 		err = fmt.Errorf("open iMessage database: %w", err)
@@ -108,27 +95,29 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if validCursor && cursor.Version == 1 && cursor.FullReadDay == today && cursor.ROWID >= 0 {
-		path, fileID, err := client.DatabaseIdentity()
-		if err != nil {
-			return fmt.Errorf("identify iMessage database: %w", err)
-		}
-		if fileID != "" && cursor.Path == path && cursor.FileID == fileID && cursor.ROWID > 0 {
-			if guid, err := client.MessageGUID(ctx, cursor.ROWID); err == nil && guid == cursor.GUID {
-				client.ResumeAfter(cursor.ROWID)
-			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("verify iMessage cursor: %w", err)
-			}
-		}
-	}
 	src, err := resolveImessageSource(s)
 	if err != nil {
 		return fmt.Errorf("get or create source: %w", err)
 	}
+	var cursor imessageCursor
+	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &cursor) == nil && cursor.Version == 1 && cursor.FullReadDay == today && cursor.ROWID > 0 {
+		if err := client.ResumeAfter(ctx, cursor.ROWID, cursor.GUID); err != nil {
+			return fmt.Errorf("verify iMessage cursor: %w", err)
+		}
+	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
-	summary, err := importImessageRecorded(ctx, s, client, src.ID, today)
+	summary, err := importImessageRecorded(ctx, s, client, src.ID)
+	if err == nil && summary != nil && summary.Skipped == 0 && summary.AttachmentFailures == 0 {
+		encoded, marshalErr := json.Marshal(imessageCursor{Version: 1, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID})
+		if marshalErr == nil {
+			marshalErr = s.UpdateSourceSyncState(context.WithoutCancel(ctx), src.ID, string(encoded))
+		}
+		if marshalErr != nil {
+			state.logger.Warn("could not save iMessage cursor", "error", marshalErr)
+		}
+	}
 	if attachmentImportOnly(err) {
 		state.logger.Warn("imessage attachment import warning", "error", err)
 	} else if err != nil {
