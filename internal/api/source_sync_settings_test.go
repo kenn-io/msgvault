@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -183,4 +184,12 @@ func TestSourceSyncSettingsSharedSchedule(t *testing.T) {
 	assert.Equal(t, "Work", cfg.Accounts[0].Email)
 	assert.Equal(t, "0 3 * * *", cfg.Accounts[0].Schedule)
 	assert.Equal(t, []string{"Junk"}, cfg.Sync.IMAPSkipFolders[mail.Identifier])
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	restarted, _ := newSettingsTestServer(t, string(content))
+	restarted.store = st
+	get = performSettingsRequest(t, restarted, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.Contains(t, get.Body.String(), `"schedule":"0 3 * * *"`)
+	assert.Contains(t, get.Body.String(), `"shared_schedule":["Teams"]`)
 }
