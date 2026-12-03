@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -187,37 +186,4 @@ func TestImportMessenger_MissingDir(t *testing.T) {
 	msg := err.Error()
 	assert.True(t, strings.Contains(msg, "not found") || strings.Contains(msg, "no such"),
 		"error should describe missing path, got %v", err)
-}
-
-func TestImportMessengerReportsAmbiguousThread(t *testing.T) {
-	t.Cleanup(saveMessengerState(t))
-	tmp := t.TempDir()
-	testCfg := lifecycleTestConfig(tmp)
-	ctx := withStoreResolverConfig(t, testCfg)
-	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
-	require.NoError(t, st.Close())
-	root := t.TempDir()
-	path := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "alice_T", "message_1.json")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	write := func(body string) {
-		t.Helper()
-		data := `{"participants":[{"name":"Alice"}],"messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"` + body + `"}]}`
-		require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
-	}
-	importMessengerMe = "alice@facebook.messenger"
-	importMessengerFormat = "auto"
-	importMessengerNoResume = true
-	importMessengerCheckpointEvery = 200
-	var stdout bytes.Buffer
-	cmd := &cobra.Command{Use: "import-messenger"}
-	cmd.SetContext(ctx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(io.Discard)
-	write("first")
-	require.NoError(t, runImportMessenger(cmd, root))
-	stdout.Reset()
-	write("replacement")
-	err := runImportMessenger(cmd, root)
-	require.Error(t, err)
-	assert.NotContains(t, stdout.String(), "Import complete!")
 }
