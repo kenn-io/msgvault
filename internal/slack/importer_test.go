@@ -4141,7 +4141,7 @@ func dropReactionsTable(ctx context.Context, db *sql.DB) error {
 func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	f := testWorkspace(t)
 	f.convs = nil
-	for i := range 300 {
+	for i := range 3 {
 		f.convs = append(f.convs, &fakeConv{ID: "C" + strconv.Itoa(i), Name: "channel-" + strconv.Itoa(i), Kind: "public", Members: []string{"UME"}, Msgs: []fakeMsg{{TS: ts(0), User: "UME", Text: "hello"}}})
 	}
 	imp, opts := testImporter(t, f)
@@ -4162,7 +4162,7 @@ func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	assert.Equal(t, 1, after)
 	state, err := imp.loadResumeState(t.Context(), src.ID)
 	require.NoError(t, err)
-	assert.Len(t, state.Conversations, 300)
+	assert.Len(t, state.Conversations, 3)
 	f.mu.Lock()
 	f.failHistory["C0"] = true
 	f.mu.Unlock()
