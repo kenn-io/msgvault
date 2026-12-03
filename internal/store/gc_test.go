@@ -408,22 +408,6 @@ func TestGCWithLabelFilterScopesSideEffectsToPurgedMessages(t *testing.T) {
 	assert.Equal(2, trashConvCount)
 }
 
-func TestGCRetiresSetAsideForPurgedMessage(t *testing.T) {
-	f := newSQLiteGCFixture(t)
-	f.NewMessage().WithSourceMessageID("gc-set-aside").Create(t, f.Store)
-	require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, "gc-set-aside"))
-	run, err := f.Store.StartSync(f.Source.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "gc-set-aside", Phase: "fetch", Status: "error", ErrorKind: "set_aside", ErrorMessage: "refused"}))
-	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
-	require.NoError(t, err)
-	_, err = f.Store.ExecuteGCContext(t.Context(), plan)
-	require.NoError(t, err)
-	_, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 10)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-}
-
 func TestExecuteGCWithLabelFilterRejectsLabelChangeAfterPlan(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

@@ -1,7 +1,7 @@
 package store_test
 
 import (
-	"strconv"
+	"encoding/json/v2"
 	"strings"
 	"testing"
 
@@ -49,26 +49,31 @@ func TestRecentFetchRefusals(t *testing.T) {
 			assert.Equal(t, tc.want, count)
 		})
 	}
-	t.Run("recovery with an empty intermediate run", func(t *testing.T) {
-		for i := range 3 {
+	t.Run("recovery runs count once", func(t *testing.T) {
+		for range 2 {
 			id, err := st.StartSync(source.ID, "full")
 			require.NoError(t, err)
-			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: "123"}))
-			if i != 1 {
-				item := refused
-				item.SyncRunID, item.SourceMessageID = id, "interrupted-recovery"
-				require.NoError(t, st.RecordSyncRunItem(item))
-			}
+			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: `gmail-recovery:v1:{"phase":"catchup","recovery_id":123}`}))
+			item := refused
+			item.SyncRunID, item.SourceMessageID = id, "interrupted-recovery"
+			require.NoError(t, st.RecordSyncRunItem(item))
 			require.NoError(t, st.CompleteSync(id, ""))
 		}
 		current, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
-		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "interrupted-recovery", refusal, 4, sameMessage, func(checkpoint string) int64 {
-			id, _ := strconv.ParseInt(checkpoint, 10, 64)
-			return id
-		})
+		decodeID := func(checkpoint string) int64 {
+			var cp struct {
+				RecoveryID int64 `json:"recovery_id"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(checkpoint, "gmail-recovery:v1:")), &cp))
+			return cp.RecoveryID
+		}
+		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "interrupted-recovery", refusal, 4, sameMessage, decodeID)
 		require.NoError(t, err)
 		assert.Equal(t, 1, count)
+		count, err = st.RecentFetchRefusals(t.Context(), current, 123, "interrupted-recovery", refusal, 4, sameMessage, decodeID)
+		require.NoError(t, err)
+		assert.Zero(t, count)
 		require.NoError(t, st.CompleteSync(current, ""))
 	})
 	t.Run("other source and repeated items", func(t *testing.T) {

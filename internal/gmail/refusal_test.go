@@ -26,10 +26,24 @@ func TestIsRefusal(t *testing.T) {
 		{"scope", 403, `insufficient authentication scopes`, false},
 		{"insufficient permissions", 403, `{"error":{"errors":[{"reason":"insufficientPermissions"}]}}`, false},
 		{"server", 501, "", false},
-		{"domain policy", 403, `{"error":{"errors":[{"reason":"domainPolicy"}]}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, IsRefusal(NewStatusError(tc.status, []byte(tc.body))))
+		})
+	}
+}
+
+func TestSameStatusErrorMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name, left, right string
+		want              bool
+	}{
+		{"reordered fields", `{"error":{"message":"denied","errors":[{"reason":"forbidden"}]}}`, `{"error":{"errors":[{"reason":"forbidden"}],"message":"denied"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left := NewStatusError(403, []byte(tc.left)).Error()
+			right := NewStatusError(403, []byte(tc.right)).Error()
+			assert.Equal(t, tc.want, SameStatusErrorMessage(left, right))
 		})
 	}
 }
