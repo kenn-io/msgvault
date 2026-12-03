@@ -467,21 +467,34 @@ func ImportMbox(
 			}
 
 			alreadyExists := false
+			var existingID int64
 			if anyOK {
-				_, alreadyExists = existingAny[p.SourceMsg]
+				existingID, alreadyExists = existingAny[p.SourceMsg]
 			} else {
 				one, err := st.MessageExistsBatchContext(ctx, src.ID, []string{p.SourceMsg})
 				if err != nil {
+					if openErrors["mbox-"+p.RawHash] {
+						runErr = fmt.Errorf("find message for retry: %w", err)
+						return true
+					}
 					cp.ErrorsCount++
 					summary.Errors++
 					log.Warn("existence check failed (any); counting as added", "error", err)
 				} else {
-					_, alreadyExists = one[p.SourceMsg]
+					existingID, alreadyExists = one[p.SourceMsg]
 				}
 			}
 
 			if runErr = startRun(); runErr != nil {
 				return true
+			}
+			if alreadyExists && openErrors["mbox-"+p.RawHash] {
+				archivedLabels, err := st.MessageLabelIDsContext(ctx, existingID)
+				if err != nil {
+					runErr = fmt.Errorf("load labels for retry: %w", err)
+					return true
+				}
+				messageLabelIDs = append(messageLabelIDs, store.MissingLabelIDs(messageLabelIDs, archivedLabels)...)
 			}
 			if err := ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log); err != nil {
 				cp.ErrorsCount++

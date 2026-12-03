@@ -1019,28 +1019,52 @@ func TestImportMboxReconcilesReadErrorsAfterMessagesRemoved(t *testing.T) {
 }
 
 func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "mail.mbox")
-	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
-	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true}
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
-		return errors.New("unfinished processing")
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		want   []string
+	}{
+		{name: "fewer", labels: []string{"one"}, want: []string{"one", "two"}},
+		{name: "different", labels: []string{"three"}, want: []string{"one", "two", "three"}},
+		{name: "none", want: []string{"one", "two"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			path := filepath.Join(t.TempDir(), "mail.mbox")
+			require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
+			opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, Labels: []string{"one", "two"}}
+			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+				require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+				return errors.New("unfinished processing")
+			}
+			summary, err := ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			var retried bool
+			opts.Labels = tc.labels
+			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+				retried = true
+				return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+			}
+			_, err = ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			assert.True(t, retried)
+			items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			require.NoError(t, err)
+			assert.Empty(t, items)
+			var messageID int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&messageID))
+			labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
+			require.NoError(t, err)
+			want := make([]int64, 0, len(tc.want))
+			for _, name := range tc.want {
+				id, err := st.EnsureLabel(t.Context(), summary.SourceID, name, name, "user")
+				require.NoError(t, err)
+				want = append(want, id)
+			}
+			assert.ElementsMatch(t, want, labels)
+		})
 	}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	var retried bool
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		retried = true
-		return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
-	}
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.True(t, retried)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
 }
