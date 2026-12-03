@@ -507,26 +507,11 @@ func writeThreadToStore(
 	rawFormat := "fbmessenger_" + thread.Format
 
 	keyPrefix := threadKey + "__" + prefix
-	needUnnamed := false
-	for _, m := range thread.Messages {
-		needUnnamed = needUnnamed || m.SenderName == "" || identityBody(m) == "[photo]"
-	}
-	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix, needUnnamed)
+	archived, reserved, err := archivedEvidence(ctx, st, sourceID, convID, keyPrefix, prefix, thread.Messages, thread.Participants)
 	if err != nil {
 		return err
 	}
-	existingKeys := make(map[string]bool)
-	for _, message := range archived {
-		existingKeys[message.key] = true
-	}
-	legacyMatches := newLegacyKeyMatches(archived, thread.Messages)
-	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
-	assigned, err := duplicateMessageKeys(ctx, st, keyPrefix, archived, thread.Messages, existingKeys)
-	if err != nil {
-		return err
-	}
-	ordinals := make(map[string]int)
-	claimed := preclaimMessageKeys(thread.Messages, keyPrefix, existingKeys, assigned)
+	assigned := matchMessages(archived, thread.Messages, keyPrefix, reserved)
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
@@ -568,25 +553,7 @@ func writeThreadToStore(
 			}
 		}
 
-		identity := identityText(m)
-		key := contentKey(messageStamp(m.SentAt), m.SenderName, identity)
-		ordinal := ordinals[key]
-		ordinals[key]++
-		srcMsgID := fmt.Sprintf("%s%s-%d", keyPrefix, key, ordinal)
-		if assigned[mi] != "" {
-			srcMsgID = assigned[mi]
-		}
-		if m.SenderName == "" && assigned[mi] == "" && !existingKeys[srcMsgID] {
-			if srcMsgID, err = senderlessMessageKey(ctx, st, archived, claimed, keyPrefix, m, identity, srcMsgID); err != nil {
-				return err
-			}
-		}
-		claimed[srcMsgID] = true
-		if !existingKeys[srcMsgID] {
-			if err := legacyMatches.migrate(ctx, st, sourceID, convID, srcMsgID, m); err != nil {
-				return err
-			}
-		}
+		srcMsgID := assigned[mi]
 
 		// If we couldn't resolve a sender this run but a previous import
 		// of the same message already recorded one, preserve it — the
