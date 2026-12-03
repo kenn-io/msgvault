@@ -143,26 +143,34 @@ func TestImportDYI_CancelInLastThreadFailsSyncAndRefreshesStats(t *testing.T) {
 }
 
 func TestImportDYI_CancelAfterBodyRetriesAttachments(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
-	data := `{"participants":[{"name":"Alice"}],"messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}]}`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
-		return n > 0
-	})
-	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
-	_, err := ImportDYI(ctx, st, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.True(t, canceled())
-	require.Empty(t, attachmentRows(t, st))
-	_, err = ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-	assert.Len(t, attachmentRows(t, st), 1)
+	for _, positional := range []bool{false, true} {
+		t.Run(map[bool]string{false: "content key", true: "positional key"}[positional], func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root := t.TempDir()
+			dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
+			require.NoError(t, os.MkdirAll(dir, 0755))
+			data := `{"participants":[{"name":"Alice"}],"messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}]}`
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+				var n int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
+				return n > 0
+			})
+			opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+			_, err := ImportDYI(ctx, st, opts)
+			require.ErrorIs(t, err, context.Canceled)
+			require.True(t, canceled())
+			require.Empty(t, attachmentRows(t, st))
+			if positional {
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__0'`)
+				require.NoError(t, err)
+			}
+			_, err = ImportDYI(t.Context(), st, opts)
+			require.NoError(t, err)
+			assert.Equal(t, 1, countMessages(t, st, ""))
+			assert.Len(t, attachmentRows(t, st), 1)
+		})
+	}
 }

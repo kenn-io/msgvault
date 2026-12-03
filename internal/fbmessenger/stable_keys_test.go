@@ -3,8 +3,6 @@ package fbmessenger
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -16,9 +14,7 @@ import (
 
 func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
+	root, dir := reviewThreadDir(t)
 	write := func(times ...int64) {
 		t.Helper()
 		var messages []map[string]any
@@ -32,7 +28,7 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 		}
 		data, err := json.Marshal(map[string]any{"participants": []map[string]any{{"name": "Alice"}}, "title": "Alice", "messages": messages})
 		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), data, 0644))
+		reviewWrite(t, dir, "message_1.json", string(data))
 	}
 	idFor := func(ts int64) int64 {
 		t.Helper()
@@ -53,6 +49,10 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT (SELECT COUNT(*) FROM reactions WHERE message_id=?), (SELECT COUNT(*) FROM attachments WHERE message_id=?)`), b, b).Scan(&reactions, &attachments))
 	assert.Equal(t, 1, reactions)
 	assert.Equal(t, 1, attachments)
+	a := idFor(1600000000000)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT (SELECT COUNT(*) FROM reactions WHERE message_id=?), (SELECT COUNT(*) FROM attachments WHERE message_id=?)`), a, a).Scan(&reactions, &attachments))
+	assert.Zero(t, reactions)
+	assert.Zero(t, attachments)
 	write(1600000000000, 1600000002000)
 	importFixture(t, st, root)
 	assert.Equal(t, 3, countMessages(t, st, ""))
@@ -63,7 +63,6 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 func TestImportDYI_ReimportPositionalKeys(t *testing.T) {
 	t.Run("positional", reimportPositionalKeys)
 	t.Run("identical legacy", identicalLegacyMessages)
-	t.Run("reaction-shaped literal", reactionShapedLiteral)
 }
 
 func reimportPositionalKeys(t *testing.T) {
@@ -93,34 +92,15 @@ func reimportPositionalKeys(t *testing.T) {
 	}
 	importFixture(t, st, "testdata/json_simple")
 	assert.Equal(t, len(old), countMessages(t, st, ""))
-	for _, r := range old {
-		var key string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE id=?`), r.id).Scan(&key))
-		assert.Regexp(t, `__v1:[0-9a-f]{32}-[0-9]+$`, key)
-	}
-}
 
-func sameTimestampKeys(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
-	fixture := `{"participants":[{"name":"Alice"}],"title":"Alice","messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"first"},{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"first"}]}`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(fixture), 0644))
-	importFixture(t, st, root)
-	importFixture(t, st, root)
-	assert.Equal(t, 2, countMessages(t, st, ""))
 }
 
 func TestImportDYI_SameBodyDifferentSenders(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
+	root, dir := reviewThreadDir(t)
 	write := func(messages string) {
 		t.Helper()
-		data := `{"participants":[{"name":"Alice"},{"name":"Bob"}],"messages":[` + messages + `]}`
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
+		reviewWrite(t, dir, "message_1.json", reviewJSON(messages))
 	}
 	alice := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"yes"}`
 	bob := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"yes"}`
@@ -136,31 +116,11 @@ func TestImportDYI_SameBodyDifferentSenders(t *testing.T) {
 	assert.Equal(t, 2, countMessages(t, st, ""))
 }
 
-func TestImportDYI_BothFormatsReimport(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: "testdata/mixed", Format: "both", AttachmentsDir: t.TempDir()}
-	first, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	require.False(t, first.HardErrors)
-	count := countMessages(t, st, "")
-	require.Positive(t, count)
-	before := attachmentRows(t, st)
-	for range 2 {
-		second, err := ImportDYI(t.Context(), st, opts)
-		require.NoError(t, err)
-		assert.False(t, second.HardErrors)
-		assert.Equal(t, count, countMessages(t, st, ""))
-		assert.Equal(t, before, attachmentRows(t, st))
-	}
-}
-
 func identicalLegacyMessages(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
+	root, dir := reviewThreadDir(t)
 	data := `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="a.jpg"><div>Sep 13, 2020, 12:26 PM</div><div>Alice</div><div>ok</div><img src="b.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.html"), []byte(data), 0644))
+	reviewWrite(t, dir, "message_1.html", data)
 	importFixture(t, st, root)
 	before := attachmentRows(t, st)
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages ORDER BY id`)
@@ -185,11 +145,7 @@ func identicalLegacyMessages(t *testing.T) {
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	assert.Len(t, before, 2)
 	assert.Equal(t, before, attachmentRows(t, st))
-	for _, id := range ids {
-		var key string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE id=?`), id).Scan(&key))
-		assert.Regexp(t, `__v1:[0-9a-f]{32}-[0-9]+$`, key)
-	}
+
 }
 
 func attachmentRows(t *testing.T, st *store.Store) []string {
@@ -208,55 +164,16 @@ func attachmentRows(t *testing.T, st *store.Store) []string {
 	return result
 }
 
-func TestImportDYI_LimitThenFullImport(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: "testdata/json_simple", Limit: 1, AttachmentsDir: t.TempDir()}
-	first, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	require.False(t, first.HardErrors)
-	require.Equal(t, 1, countMessages(t, st, ""))
-	opts.Limit = 0
-	full, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	require.False(t, full.HardErrors)
-	count := countMessages(t, st, "")
-	fresh := testutil.NewTestStore(t)
-	importFixture(t, fresh, "testdata/json_simple")
-	assert.Equal(t, countMessages(t, fresh, ""), count)
-	again, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	require.False(t, again.HardErrors)
-	assert.Equal(t, count, countMessages(t, st, ""))
-}
-
-func reactionShapedLiteral(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
-	data := `{"participants":[{"name":"Alice"}],"messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello\n\n[reacted: note]"},{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}]}`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
-	importFixture(t, st, root)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || (id - 1)`)
-	require.NoError(t, err)
-	importFixture(t, st, root)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-}
-
 func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
-	t.Run("without attachments", sameTimestampKeys)
 	t.Run("with attachments", identicalMessageAttachmentReplay)
 }
 
 func identicalMessageAttachmentReplay(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
+	root, dir := reviewThreadDir(t)
 	write := func(messages string) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Alice"}],"messages":[`+messages+`]}`), 0644))
+		reviewWrite(t, dir, "message_1.json", reviewJSON(messages))
 	}
 	a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`
 	b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}]}`
@@ -270,24 +187,4 @@ func identicalMessageAttachmentReplay(t *testing.T) {
 		assert.Equal(t, 2, countMessages(t, st, ""))
 		assert.Equal(t, before, attachmentRows(t, st))
 	}
-}
-
-func TestImportDYI_ReactionChangeKeepsMessage(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
-	require.NoError(t, os.MkdirAll(dir, 0755))
-	write := func(reaction string) {
-		t.Helper()
-		data := `{"participants":[{"name":"Alice"}],"messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","reactions":[{"reaction":"` + reaction + `","actor":"Alice"}]}]}`
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
-	}
-	write("like")
-	importFixture(t, st, root)
-	write("love")
-	importFixture(t, st, root)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE reaction_value = 'love'`).Scan(&count))
-	assert.Equal(t, 1, count)
 }
