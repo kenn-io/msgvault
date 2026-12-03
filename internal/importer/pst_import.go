@@ -490,9 +490,6 @@ func importPstWithBatchSize(
 						var parsed *mime.Message
 						var inlineBodies int
 						parsed, inlineBodies, err = mime.ParseWithRecoveryAndInlineBodyCount(archivedRaw, "")
-						if parsed != nil {
-							err = nil
-						}
 						if err == nil {
 							counts := make(map[string]int)
 							counts[""] = inlineBodies
