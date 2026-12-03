@@ -51,6 +51,41 @@ type SyncState struct {
 	MediaDiscoveryIncomplete bool                  `json:"media_discovery_incomplete,omitzero"`
 	NextBatch                string                `json:"next_batch,omitempty"`
 	Rooms                    map[string]*RoomState `json:"rooms"`
+	Selection                *roomSelection        `json:"selection,omitzero"`
+}
+
+type roomSelection struct {
+	Rooms        []string `json:"rooms,omitempty"`
+	ExcludeRooms []string `json:"exclude_rooms,omitempty"`
+}
+
+// newlyIncluded returns the Matrix filter for rooms outside the previous selection.
+func newlyIncluded(old, current roomSelection) (roomSelection, bool) {
+	if len(current.Rooms) > 0 {
+		var rooms []string
+		for _, room := range current.Rooms {
+			if roomIncluded(room, current.Rooms, current.ExcludeRooms) && !roomIncluded(room, old.Rooms, old.ExcludeRooms) {
+				rooms = append(rooms, room)
+			}
+		}
+		return roomSelection{Rooms: rooms}, len(rooms) > 0
+	}
+	if len(old.Rooms) == 0 {
+		var rooms []string
+		for _, room := range old.ExcludeRooms {
+			if roomIncluded(room, current.Rooms, current.ExcludeRooms) {
+				rooms = append(rooms, room)
+			}
+		}
+		return roomSelection{Rooms: rooms}, len(rooms) > 0
+	}
+	excluded := slices.Clone(current.ExcludeRooms)
+	for _, room := range old.Rooms {
+		if roomIncluded(room, old.Rooms, old.ExcludeRooms) {
+			excluded = append(excluded, room)
+		}
+	}
+	return roomSelection{ExcludeRooms: excluded}, true
 }
 
 func newSyncState() *SyncState {
@@ -76,6 +111,14 @@ func loadSyncState(blob string) (*SyncState, error) {
 func (s *SyncState) marshal() (string, error) {
 	b, err := json.Marshal(s, json.Deterministic(true))
 	return string(b), err
+}
+
+func (s *SyncState) adoptMediaScope(scope string) {
+	if s.MediaDiscoveryScope != scope {
+		s.MediaDiscoveryVersion = 0
+		s.MediaDiscoveryScope = scope
+		s.MediaDiscoveryAfter, s.MediaDiscoveryIncomplete = 0, false
+	}
 }
 
 type ImportOptions struct {
@@ -168,16 +211,23 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}()
 
-	since := state.NextBatch
-	// mautrix omits an empty set_presence parameter, which makes the homeserver
-	// mark the client online. The client-server spec defines "offline" as "the
-	// client is not marked as being online when it uses this API": it does not
-	// set the account offline. Synapse only updates presence for values other
-	// than offline, so this leaves presence set by other clients untouched;
-	// "unavailable" would mark the account idle.
-	resp, err := imp.runtime.Client.SyncRequest(ctx, 0, since, "", since == "", event.Presence("offline"))
+	selection := roomSelection{Rooms: opts.Rooms, ExcludeRooms: opts.ExcludeRooms}
+	var snapshot *mautrix.RespSync
+	if state.NextBatch != "" && state.MediaDiscoveryScope != mediaDiscoveryScope(opts) {
+		filter, needed := selection, true
+		if state.Selection != nil {
+			filter, needed = newlyIncluded(*state.Selection, selection)
+		}
+		if needed {
+			snapshot, err = imp.syncRooms(ctx, "", filter)
+			if err != nil {
+				return sum, err
+			}
+		}
+	}
+	resp, err := imp.syncRooms(ctx, state.NextBatch, roomSelection{})
 	if err != nil {
-		return sum, fmt.Errorf("matrix sync: %w", err)
+		return sum, err
 	}
 	directRooms, err := imp.directRooms(ctx)
 	if err != nil {
@@ -186,25 +236,18 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err = imp.reclassifyArchivedRooms(ctx, source.ID, directRooms); err != nil {
 		return sum, err
 	}
-	roomIDs := make([]id.RoomID, 0, len(resp.Rooms.Join))
-	for roomID := range resp.Rooms.Join {
-		if roomIncluded(roomID.String(), opts.Rooms, opts.ExcludeRooms) {
-			roomIDs = append(roomIDs, roomID)
-		}
-	}
-	slices.Sort(roomIDs)
-	for _, roomID := range roomIDs {
-		room := resp.Rooms.Join[roomID]
-		if err = imp.importRoom(ctx, source.ID, syncID, roomID, room, resp.NextBatch, directRooms[roomID], state, opts, sum); err != nil {
-			return sum, err
-		}
+	if err = imp.importSyncedRooms(ctx, source.ID, syncID, snapshot, resp, directRooms, state, opts, sum); err != nil {
+		return sum, err
 	}
 	recoveryErr := imp.recoverPlaceholders(ctx, source.ID, opts, sum)
 	if recoveryErr != nil || sum.BackupFailure != nil {
 		sum.ErrorsCount++
 	}
+	scope := mediaDiscoveryScope(opts)
 	if recoveryErr == nil {
 		state.NextBatch = resp.NextBatch
+		state.adoptMediaScope(scope)
+		state.Selection = &selection
 	}
 	if err = imp.checkpoint(syncID, state, sum); err != nil {
 		return sum, err
@@ -213,12 +256,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, errors.Join(recoveryErr, ctx.Err())
 	}
 	state.NextBatch = resp.NextBatch
-	scope := mediaDiscoveryScope(opts)
-	if state.MediaDiscoveryScope != scope {
-		state.MediaDiscoveryVersion = 0
-		state.MediaDiscoveryScope = scope
-		state.MediaDiscoveryAfter, state.MediaDiscoveryIncomplete = 0, false
-	}
+	state.adoptMediaScope(scope)
+	state.Selection = &selection
 	if state.MediaDiscoveryVersion < mediaDiscoveryVersion {
 		complete, discoveryErr := imp.discoverLegacyMedia(ctx, source.ID, state, opts)
 		if discoveryErr != nil {
@@ -251,6 +290,68 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	completed = true
 	return sum, recoveryErr
+}
+
+// importSyncedRooms imports the catch-up snapshot, then the ordinary response.
+// A room in both is imported once, from the snapshot with the later events
+// appended. A limited later response supplies the history boundary, so the walk
+// covers the whole gap back to the room's saved cursor.
+func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int64, snapshot, resp *mautrix.RespSync, directRooms map[id.RoomID]bool, state *SyncState, opts ImportOptions, sum *ImportSummary) error {
+	for _, response := range []*mautrix.RespSync{snapshot, resp} {
+		if response == nil {
+			continue
+		}
+		roomIDs := make([]id.RoomID, 0, len(response.Rooms.Join))
+		for roomID := range response.Rooms.Join {
+			if roomIncluded(roomID.String(), opts.Rooms, opts.ExcludeRooms) {
+				roomIDs = append(roomIDs, roomID)
+			}
+		}
+		slices.Sort(roomIDs)
+		for _, roomID := range roomIDs {
+			room, nextBatch := response.Rooms.Join[roomID], response.NextBatch
+			if later := resp.Rooms.Join[roomID]; response == snapshot && later != nil {
+				room.State.Events = append(room.State.Events, later.State.Events...)
+				room.Timeline.Events = append(room.Timeline.Events, later.Timeline.Events...)
+				if later.Timeline.Limited {
+					// The incremental sync starts at the old account cursor, so its
+					// gap reaches back past the snapshot's boundary.
+					room.Timeline.Limited, room.Timeline.PrevBatch = true, later.Timeline.PrevBatch
+				}
+				nextBatch = resp.NextBatch
+				delete(resp.Rooms.Join, roomID)
+			}
+			if err := imp.importRoom(ctx, sourceID, syncID, roomID, room, nextBatch, directRooms[roomID], state, opts, sum); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (imp *Importer) syncRooms(ctx context.Context, since string, selection roomSelection) (*mautrix.RespSync, error) {
+	filter := ""
+	if len(selection.Rooms) > 0 || len(selection.ExcludeRooms) > 0 {
+		roomFilter := &mautrix.RoomFilter{}
+		for _, room := range selection.Rooms {
+			roomFilter.Rooms = append(roomFilter.Rooms, id.RoomID(room))
+		}
+		for _, room := range selection.ExcludeRooms {
+			roomFilter.NotRooms = append(roomFilter.NotRooms, id.RoomID(room))
+		}
+		encoded, err := json.Marshal(mautrix.Filter{Room: roomFilter})
+		if err != nil {
+			return nil, fmt.Errorf("encode Matrix room filter: %w", err)
+		}
+		filter = string(encoded)
+	}
+	// Offline leaves presence set by other clients untouched. Omitting this
+	// parameter marks the client online, while unavailable marks it idle.
+	resp, err := imp.runtime.Client.SyncRequest(ctx, 0, since, filter, since == "", event.Presence("offline"))
+	if err != nil {
+		return nil, fmt.Errorf("matrix sync: %w", err)
+	}
+	return resp, nil
 }
 
 func (imp *Importer) reclassifyArchivedRooms(ctx context.Context, sourceID int64, directRooms map[id.RoomID]bool) error {

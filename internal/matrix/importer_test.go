@@ -1392,3 +1392,187 @@ func TestImporterMediaReplayUsesObservedOversize(t *testing.T) {
 	assert.Equal(attachmentpolicy.SkipSizeCap, attachment.SkipReason)
 	assert.Equal(1, downloads)
 }
+
+func TestNewlyIncludedRooms(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		old, current roomSelection
+	}{
+		{name: "narrow all", current: roomSelection{ExcludeRooms: []string{"a"}}},
+		{name: "remove exclusion", old: roomSelection{ExcludeRooms: []string{"a", "b"}}, current: roomSelection{ExcludeRooms: []string{"b"}}},
+		{name: "expand include list", old: roomSelection{Rooms: []string{"a"}}, current: roomSelection{Rooms: []string{"a", "b"}}},
+		{name: "remove include list", old: roomSelection{Rooms: []string{"a", "b"}, ExcludeRooms: []string{"b"}}, current: roomSelection{ExcludeRooms: []string{"c"}}},
+		{name: "exclude wins", old: roomSelection{Rooms: []string{"a"}}, current: roomSelection{Rooms: []string{"a", "b"}, ExcludeRooms: []string{"b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter, needed := newlyIncluded(tc.old, tc.current)
+			for _, room := range []string{"a", "b", "c", "d"} {
+				want := roomIncluded(room, tc.current.Rooms, tc.current.ExcludeRooms) && !roomIncluded(room, tc.old.Rooms, tc.old.ExcludeRooms)
+				got := needed && roomIncluded(room, filter.Rooms, filter.ExcludeRooms)
+				assert.Equal(t, want, got, "room %s", room)
+			}
+		})
+	}
+}
+
+func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		archived    bool
+		interrupted bool
+		active      bool
+		retry       bool
+		incremental bool
+		overlap     bool
+	}{
+		{name: "new quiet room"},
+		{name: "archived quiet room", archived: true},
+		{name: "archived room with new message", archived: true, active: true},
+		{name: "snapshot and incremental overlap", archived: true, overlap: true},
+		{name: "retry interrupted room catch-up", archived: true, retry: true},
+		{name: "keep incremental updates in other rooms", archived: true, interrupted: true, incremental: true},
+		{name: "selection restored after interrupted discovery", archived: true, interrupted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phase := 0
+			refused := false
+			var historyRequests []string
+			var since []string
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, r *http.Request) {
+				since = append(since, r.URL.Query().Get("since"))
+				if r.URL.Query().Get("since") != "" {
+					assert.Empty(t, r.URL.Query().Get("filter"))
+				}
+				if phase == 1 && tc.archived {
+					assert.Equal(t, "first", r.URL.Query().Get("since"))
+				}
+				if phase == 2 && r.URL.Query().Get("since") == "" {
+					if tc.active {
+						_, _ = w.Write([]byte(`{"next_batch":"snapshot","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}},{"type":"m.room.message","event_id":"$latest","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"latest"}}]}}}}}`))
+						return
+					}
+					assert.JSONEq(t, `{"room":{"rooms":["!room:example.org"]}}`, r.URL.Query().Get("filter"))
+				}
+				if phase == 0 && tc.archived {
+					_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$old","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"old"}}]}},"!other:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$legacy","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"legacy"}}]}}}}}`))
+					return
+				}
+				if phase == 2 && r.URL.Query().Get("since") == "" {
+					history := "history-new"
+					if tc.archived {
+						history = "history"
+					}
+					_, _ = fmt.Fprintf(w, `{"next_batch":"snapshot","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":%q,"events":[{"type":"m.room.message","event_id":"$latest","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"latest"}}]}}}}}`, history)
+					return
+				}
+				if phase == 2 {
+					if tc.overlap {
+						_, _ = w.Write([]byte(`{"next_batch":"returned","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":"incremental-history","events":[{"type":"m.room.message","event_id":"$later","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"later"}}]}}}}}`))
+						return
+					}
+					if tc.incremental {
+						_, _ = w.Write([]byte(`{"next_batch":"returned","rooms":{"join":{"!other:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$other-new","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"next_batch":"returned"}`))
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, r *http.Request) {
+				historyRequests = append(historyRequests, r.URL.Query().Get("from"))
+				if r.URL.Query().Get("from") == "incremental-history" {
+					assert.Equal(t, "first", r.URL.Query().Get("to"))
+					_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$between","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.text","body":"between"}},{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+					return
+				}
+				if tc.archived {
+					assert.Equal(t, "history", r.URL.Query().Get("from"))
+					assert.Equal(t, "first", r.URL.Query().Get("to"))
+				} else {
+					assert.Equal(t, "history-new", r.URL.Query().Get("from"))
+					assert.Empty(t, r.URL.Query().Get("to"))
+				}
+				_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 2 && tc.retry && !refused {
+					refused = true
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!other:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"joined":{}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!other:example.org/event/$edit", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+			require.NoError(t, err)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			if tc.archived {
+				_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+				require.NoError(t, err)
+			}
+			if tc.interrupted {
+				ids, err := st.MessageExistsBatch(source.ID, []string{"$legacy"})
+				require.NoError(t, err)
+				require.NoError(t, st.SetMessageMetadata(ids["$legacy"], sql.NullString{String: `{"matrix_edit_event_id":"$edit","matrix_edit_ts":20}`, Valid: true}))
+			}
+			phase = 1
+			opts.ExcludeRooms = []string{"!room:example.org"}
+			_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			if tc.interrupted {
+				require.ErrorContains(t, err, "authenticate legacy Matrix edit lookup")
+				ids, err := st.MessageExistsBatch(source.ID, []string{"$legacy"})
+				require.NoError(t, err)
+				require.NoError(t, st.SetMessageMetadata(ids["$legacy"], sql.NullString{}))
+			} else {
+				require.NoError(t, err)
+			}
+			phase = 2
+			opts.ExcludeRooms = nil
+			if !tc.interrupted {
+				opts.Rooms = []string{"!room:example.org"}
+			}
+			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			if tc.retry {
+				require.Error(t, err)
+				sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			}
+			require.NoError(t, err)
+			if tc.overlap {
+				assert.Equal(t, int64(1), sum.RoomsProcessed)
+				assert.Equal(t, []string{"incremental-history"}, historyRequests)
+				ids, err := st.MessageExistsBatch(source.ID, []string{"$later", "$between"})
+				require.NoError(t, err)
+				assert.Contains(t, ids, "$later")
+				assert.Contains(t, ids, "$between")
+			}
+			phase = 3
+			_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, "returned", since[len(since)-1])
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$missed"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$missed")
+			if tc.incremental {
+				ids, err = st.MessageExistsBatch(source.ID, []string{"$other-new"})
+				require.NoError(t, err)
+				assert.Contains(t, ids, "$other-new")
+			}
+			if tc.active {
+				ids, err = st.MessageExistsBatch(source.ID, []string{"$latest"})
+				require.NoError(t, err)
+				assert.Contains(t, ids, "$latest")
+			}
+		})
+	}
+}
