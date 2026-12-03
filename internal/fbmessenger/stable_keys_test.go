@@ -73,6 +73,7 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 }
 
 func usePositionalKeys(t *testing.T, st *store.Store) {
+	t.Helper()
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, c.source_conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id ORDER BY c.source_conversation_id, m.sent_at, m.id`)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
@@ -147,7 +148,6 @@ func identicalLegacyMessages(t *testing.T) {
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	assert.Len(t, before, 2)
 	assert.Equal(t, before, attachmentRows(t, st))
-
 }
 
 func attachmentRows(t *testing.T, st *store.Store) []string {
@@ -313,7 +313,6 @@ func TestImportDYI_AttachmentIdentity(t *testing.T) {
 		importMessengerFixture(t, st, root, "json")
 		assert.Equal(t, 2, countMessages(t, st, ""))
 	})
-
 }
 
 func TestImportDYI_EditedMessageKeepsRow(t *testing.T) {

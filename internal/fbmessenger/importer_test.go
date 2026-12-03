@@ -17,6 +17,7 @@ import (
 )
 
 func importFixture(t *testing.T, st *store.Store, rootDir string) *ImportSummary {
+	t.Helper()
 	return importFixtureFormat(t, st, rootDir, formatAuto, false)
 }
 
