@@ -276,3 +276,26 @@ func TestSourceSyncSettingsRejectsAmbiguousNewSelector(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, put.Code, put.Body.String())
 	}
 }
+
+func TestSourceSyncSettingsDisableUnscheduledWithConflictingDisplayName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	first, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "first@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), first.ID, "second@example.test"))
+	second, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "second@example.test")
+	require.NoError(t, err)
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"second@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", second.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.Contains(t, get.Body.String(), `"enabled":false`)
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"","enabled":false}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	assert.Equal(t, get.Header().Get("ETag"), put.Header().Get("ETag"))
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, cfg.Accounts, 1)
+	assert.True(t, cfg.Accounts[0].Enabled)
+	assert.Equal(t, "0 2 * * *", cfg.Accounts[0].Schedule)
+}
