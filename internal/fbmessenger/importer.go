@@ -577,8 +577,8 @@ func writeThreadToStore(
 			srcMsgID = assigned[mi]
 		}
 		if m.SenderName == "" && assigned[mi] == "" && !existingKeys[srcMsgID] {
-			if id := senderlessMessageKey(archived, claimed, keyPrefix, m, identity); id != "" {
-				srcMsgID = id
+			if srcMsgID, err = senderlessMessageKey(ctx, st, archived, claimed, keyPrefix, m, identity, srcMsgID); err != nil {
+				return err
 			}
 		}
 		claimed[srcMsgID] = true
