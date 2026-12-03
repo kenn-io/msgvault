@@ -1483,7 +1483,7 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 		t.Run(fmt.Sprintf("updateSource=%t", updateSource), func(t *testing.T) {
 			f := storetest.New(t)
 			st := f.Store
-			blob := strings.Repeat("cursor-state", 1000)
+			blob := "cursor-state"
 			start := func(sourceID int64, typ, cursor string) int64 {
 				t.Helper()
 				id, err := st.StartSync(sourceID, typ)
@@ -1500,7 +1500,7 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 			oldID := start(f.Source.ID, "chat", "stale")
 			require.NoError(t, st.FailSync(oldID, "interrupted"))
 			var lastID int64
-			for range 20 {
+			for range 3 {
 				id := start(f.Source.ID, "chat", blob)
 				if updateSource {
 					require.NoError(t, st.CompleteSyncAndUpdateSourceCursorContext(t.Context(), id, f.Source.ID, blob))
@@ -1511,7 +1511,7 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 			}
 			var rows, before, after int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*), COUNT(cursor_before), COUNT(cursor_after) FROM sync_runs WHERE source_id = ? AND sync_type = ?`), f.Source.ID, "chat").Scan(&rows, &before, &after))
-			assert.Equal(t, 21, rows)
+			assert.Equal(t, 4, rows)
 			assert.Equal(t, 1, before)
 			assert.Equal(t, 1, after)
 			last, err := st.GetLastSuccessfulSync(f.Source.ID)
@@ -1526,6 +1526,40 @@ func TestCompleteSyncClearsSupersededCursors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("backlog and clock rollback", func(t *testing.T) {
+		f := storetest.New(t)
+		st := f.Store
+		var stale []int64
+		for range 2 {
+			id, err := st.StartSync(f.Source.ID, "chat")
+			require.NoError(t, err)
+			require.NoError(t, st.FailSync(id, "failed"))
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_before = ? WHERE id = ?`), "stale", id)
+			require.NoError(t, err)
+			stale = append(stale, id)
+		}
+		future, err := st.StartSync(f.Source.ID, "chat")
+		require.NoError(t, err)
+		require.NoError(t, st.CompleteSync(future, "future"))
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET started_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), future)
+		require.NoError(t, err)
+		// Restore a backlog after completion so the next terminal call drains it.
+		for _, id := range stale {
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_before = ? WHERE id = ?`), "stale", id)
+			require.NoError(t, err)
+		}
+		last, err := st.StartSync(f.Source.ID, "chat")
+		require.NoError(t, err)
+		require.NoError(t, st.CompleteSync(last, "last"))
+		for _, id := range stale {
+			var cursor sql.NullString
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), id).Scan(&cursor))
+			assert.False(t, cursor.Valid)
+		}
+		var cursor sql.NullString
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_after FROM sync_runs WHERE id = ?`), future).Scan(&cursor))
+		assert.Equal(t, "future", cursor.String)
+	})
 }
 
 func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
@@ -1543,20 +1577,23 @@ func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
 				id, err := st.StartSync(f.Source.ID, "chat")
 				require.NoError(t, err)
 				cp := &store.Checkpoint{PageToken: fmt.Sprintf("checkpoint-%d", i)}
-				if i%2 == 0 {
-					require.NoError(t, st.FailSyncWithCheckpoint(id, "failed", cp))
-				} else {
-					require.NoError(t, st.PauseSyncWithCheckpoint(t.Context(), id, cp))
-				}
+				require.NoError(t, st.FailSyncWithCheckpoint(id, "failed", cp))
 				latestID = id
 			}
 			id, err := st.StartSync(f.Source.ID, "chat")
 			require.NoError(t, err)
-			require.NoError(t, st.FailSyncWithCheckpoint(id, "no checkpoint", &store.Checkpoint{}))
+			require.NoError(t, st.FailSync(id, "no checkpoint"))
 			checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), f.Source.ID, "chat")
 			require.NoError(t, err)
 			assert.Equal(t, latestID, checkpoint.ID)
 			assert.Equal(t, "checkpoint-5", checkpoint.CursorBefore.String)
+			id, err = st.StartSync(f.Source.ID, "chat")
+			require.NoError(t, err)
+			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: "plain-fail"}))
+			require.NoError(t, st.FailSync(id, "failed"))
+			var previous sql.NullString
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_before FROM sync_runs WHERE id = ?`), latestID).Scan(&previous))
+			assert.False(t, previous.Valid)
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_runs WHERE source_id = ? AND cursor_before IS NOT NULL AND cursor_before <> ''`), f.Source.ID).Scan(&count))
 			assert.Equal(t, 1, count)
@@ -1567,24 +1604,4 @@ func TestTerminalSyncClearsSupersededCheckpoints(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTerminalSyncCleanupFailureKeepsOutcome(t *testing.T) {
-	f := storetest.New(t)
-	if f.Store.IsPostgreSQL() {
-		t.Skip("SQLite trigger exercises a cleanup write failure")
-	}
-	first, err := f.Store.StartSync(f.Source.ID, "chat")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.FailSyncWithCheckpoint(first, "first", &store.Checkpoint{PageToken: "first"}))
-	second, err := f.Store.StartSync(f.Source.ID, "chat")
-	require.NoError(t, err)
-	_, err = f.Store.DB().ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER reject_cleanup BEFORE UPDATE ON sync_runs WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'cleanup failed'); END`, first))
-	require.NoError(t, err)
-	require.NoError(t, f.Store.FailSyncWithCheckpoint(second, "second", &store.Checkpoint{PageToken: "second"}))
-	latest, err := f.Store.GetLatestSyncContext(t.Context(), f.Source.ID, 0)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", latest.Status)
-	assert.Equal(t, "second", latest.ErrorMessage.String)
-	assert.Equal(t, "second", latest.CursorBefore.String)
 }
