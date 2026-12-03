@@ -721,8 +721,7 @@ func importPstWithBatchSize(
 				}
 			}
 			if err != nil {
-				var iteratorErr *pstreader.AttachmentIteratorError
-				if errors.As(err, &iteratorErr) {
+				if iteratorErr, ok := errors.AsType[*pstreader.AttachmentIteratorError](err); ok {
 					for i := iteratorErr.First; i <= iteratorErr.Last; i++ {
 						notes = append(notes, note{key: fmt.Sprintf("%s#attachments-%d", sourceMsgID, i), kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %d couldn't be read: %v", entry.Subject, fr.Entry.Path, i, err)})
 					}
