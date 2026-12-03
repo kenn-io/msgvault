@@ -799,9 +799,28 @@ func (s *Syncer) processBatchWithArchivedRows(
 			return nil, fmt.Errorf("check archived messages: %w", err)
 		}
 	}
+	if !s.retrySetAside && s.requireLabelRefresh && archivedRows == nil {
+		var asideIDs []string
+		for _, id := range messageIDs {
+			if _, setAside := s.setAsideIDs[id]; setAside {
+				asideIDs = append(asideIDs, id)
+			}
+		}
+		if len(asideIDs) > 0 {
+			archived, err := s.store.MessageExistsBatchContext(ctx, sourceID, asideIDs)
+			if err != nil {
+				return nil, fmt.Errorf("check archived set-aside messages: %w", err)
+			}
+			for id, rowID := range archived {
+				if _, exists := existingMap[id]; !exists {
+					existingMap[id] = store.MessageWithRawMetadata{ID: rowID}
+				}
+			}
+		}
+	}
 	for _, id := range messageIDs {
 		if _, setAside := s.setAsideIDs[id]; setAside && !s.retrySetAside {
-			if archivedRows != nil {
+			if _, archived := existingMap[id]; archived && s.requireLabelRefresh {
 				if !hasLabelReader {
 					return nil, errors.New("cannot refresh labels for a set-aside Gmail message")
 				}
@@ -1414,6 +1433,9 @@ func (s *Syncer) runWithSyncExecution(
 	}
 	s.setAsideSummary = make(map[string]string)
 	summary, err = run(execution)
+	if summary == nil && len(s.setAsideSummary) > 0 {
+		summary = &gmail.SyncSummary{}
+	}
 	if summary != nil {
 		summary.SetAside = s.setAsideSummary
 	}

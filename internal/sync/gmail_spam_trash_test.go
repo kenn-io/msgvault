@@ -41,8 +41,18 @@ func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
 		SyncRunID: previous.ID, SourceMessageID: "normal1", Phase: syncItemPhaseFetch,
 		Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindSetAside, ErrorMessage: "refused",
 	}))
+	rows2, err := env.Store.MessageExistsBatchContext(t.Context(), source.ID, []string{"normal2"})
+	require.NoError(t, err)
+	_, err = env.Store.DB().ExecContext(t.Context(), env.Store.Rebind("DELETE FROM message_raw WHERE message_id = ?"), rows2["normal2"])
+	require.NoError(t, err)
+	trash, err := env.Store.LabelIDContext(t.Context(), source.ID, "TRASH")
+	require.NoError(t, err)
+	_, err = env.Store.ReconcileMessageLabels(t.Context(), rows2["normal2"], []int64{trash}, true)
+	require.NoError(t, err)
+	require.NoError(t, env.Store.MarkMessageDeleted(source.ID, "normal2"))
+	require.NoError(t, env.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: previous.ID, SourceMessageID: "normal2", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindSetAside, ErrorMessage: "refused"}))
 	provider.requests = nil
-	provider.labels = map[string]string{"normal1": "TRASH", "normal2": "SPAM"}
+	provider.labels = map[string]string{"normal1": "TRASH", "normal2": "INBOX"}
 	provider.history, provider.expire = 2000, true
 	env.Syncer = New(client, env.Store, opts)
 	summary, err = env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
@@ -58,7 +68,8 @@ func TestGmailSkipSpamTrashFullAndRecovery(t *testing.T) {
 	aside, err := env.Store.ListSetAsideSyncItemIDs(t.Context(), source.ID)
 	require.NoError(t, err)
 	assert.Contains(t, aside, "normal1")
-	assertMessageHasLabel(t, env.Store, "normal2", "SPAM")
+	assertMessageHasLabel(t, env.Store, "normal2", "INBOX")
+	assertMessageNotHasLabel(t, env.Store, "normal2", "TRASH")
 	gmailCoverageAbsent(t, env, "spam")
 	gmailCoverageAbsent(t, env, "trash")
 	for _, request := range provider.requests {

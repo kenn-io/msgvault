@@ -349,6 +349,7 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 		fmt.Println()
 	})
 	if err != nil {
+		printSetAside(summary)
 		if ctx.Err() != nil {
 			fmt.Println("\nSync interrupted. Run again to resume.")
 			return nil
@@ -379,7 +380,7 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 }
 
 func printSetAside(summary *gmail.SyncSummary) {
-	if len(summary.SetAside) == 0 {
+	if summary == nil || len(summary.SetAside) == 0 {
 		return
 	}
 	fmt.Println("Items failed:")

@@ -1,6 +1,8 @@
 package sync
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -84,6 +86,26 @@ func TestGmailRefusalStopsAfterFiveSyncs(t *testing.T) {
 	assert.Len(t, env.Mock.GetMessageCalls, 5)
 }
 
+func TestSetAsideReportedWhenHistoryFails(t *testing.T) {
+	env := newTestEnv(t)
+	env.CreateSourceWithHistory(t, "1000")
+	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
+	env.SetHistory(1001, historyAdded("refused"))
+	for range 4 {
+		runIncrementalSync(t, env)
+		ageRefusals(t, env)
+		env.SetHistory(1001)
+	}
+	env.SetHistory(1002)
+	env.Mock.HistoryError = errors.New("history failed")
+	source, err := env.Store.GetOrCreateSource("gmail", testEmail)
+	require.NoError(t, err)
+	summary, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
+	require.ErrorContains(t, err, "history failed")
+	require.NotNil(t, summary)
+	assert.Contains(t, summary.SetAside, "refused")
+}
+
 func TestRapidRefusalsRemainRetryable(t *testing.T) {
 	env := newTestEnv(t)
 	env.CreateSourceWithHistory(t, "1000")
@@ -165,6 +187,22 @@ func TestSetAsideDeletionSettlesFailure(t *testing.T) {
 	}
 }
 
+type agingRecoveryAPI struct {
+	*gmail.MockAPI
+
+	t               *testing.T
+	env             *TestEnv
+	profiles, ageAt int
+}
+
+func (a *agingRecoveryAPI) GetProfile(ctx context.Context) (*gmail.Profile, error) {
+	a.profiles++
+	if a.profiles == a.ageAt {
+		ageRefusals(a.t, a.env)
+	}
+	return a.MockAPI.GetProfile(ctx)
+}
+
 func TestRecoveryCountsAsOneSync(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		name := "direct recovery"
@@ -174,6 +212,7 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			env := newTestEnv(t)
 			env.Mock.AddMessage("refused", testMIME(), []string{"INBOX"})
+			env.Mock.MessagePages = [][]string{{"refused"}}
 			env.CreateSourceWithHistory(t, "1000")
 			env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 			env.SetHistory(1001, historyAdded("refused"))
@@ -188,6 +227,12 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 			}
 			source, err := env.Store.GetOrCreateSource("gmail", testEmail)
 			require.NoError(t, err)
+			ageAt := 2
+			if expired {
+				ageAt = 3
+			}
+			api := &agingRecoveryAPI{MockAPI: env.Mock, t: t, env: env, ageAt: ageAt}
+			env.Syncer = New(api, env.Store, nil)
 			if expired {
 				env.Mock.Profile.HistoryID = 1002
 				env.Mock.HistoryError = &gmail.NotFoundError{Path: "/history"}
@@ -199,6 +244,7 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 				_, err := env.Syncer.RecoverExpiredHistory(t.Context(), source)
 				require.NoError(t, err)
 			}
+			assert.GreaterOrEqual(t, api.profiles, ageAt)
 			ageRefusals(t, env)
 			_, items, err := env.Store.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10)
 			require.NoError(t, err)

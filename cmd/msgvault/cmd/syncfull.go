@@ -724,6 +724,7 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		},
 	)
 	if err != nil {
+		printSetAside(summary)
 		if ctx.Err() != nil {
 			if reportInterrupt {
 				if opts.NoResume && opts.RefreshLabels {

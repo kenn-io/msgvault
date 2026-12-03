@@ -54,14 +54,14 @@ func TestRecentFetchRefusals(t *testing.T) {
 		})
 	}
 	t.Run("recovery runs count once", func(t *testing.T) {
-		for range 2 {
+		for attempt := range 2 {
 			id, err := st.StartSync(source.ID, "full")
 			require.NoError(t, err)
 			require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: `gmail-recovery:v1:{"phase":"catchup","recovery_id":123}`}))
 			item := refused
 			item.SyncRunID, item.SourceMessageID = id, "interrupted-recovery"
 			require.NoError(t, st.RecordSyncRunItem(item))
-			age(id, 2)
+			age(id, 4-2*attempt)
 			require.NoError(t, st.CompleteSync(id, ""))
 		}
 		current, err := st.StartSync(source.ID, "incremental")
@@ -108,27 +108,30 @@ func TestRecentFetchRefusals(t *testing.T) {
 	t.Run("other source and repeated items", func(t *testing.T) {
 		other, err := st.GetOrCreateSource("gmail", "other@example.com")
 		require.NoError(t, err)
-		for range 4 {
+		for attempt := range 4 {
 			otherRun, err := st.StartSync(other.ID, "incremental")
 			require.NoError(t, err)
 			item := refused
 			item.SyncRunID, item.SourceMessageID = otherRun, "shared"
 			require.NoError(t, st.RecordSyncRunItem(item))
+			age(otherRun, 14-2*attempt)
 			require.NoError(t, st.CompleteSync(otherRun, ""))
 		}
 		prior, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
 		item := refused
 		item.SyncRunID, item.SourceMessageID = prior, "shared"
-		for range 4 {
+		for attempt := range 4 {
 			require.NoError(t, st.RecordSyncRunItem(item))
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE id = (SELECT MAX(id) FROM sync_run_items WHERE sync_run_id = ?)`), time.Now().Add(-time.Duration(8-2*attempt)*time.Hour), prior)
+			require.NoError(t, err)
 		}
-		age(prior, 2)
 		require.NoError(t, st.CompleteSync(prior, ""))
 		current, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
 		item.SyncRunID = current
 		require.NoError(t, st.RecordSyncRunItem(item))
+		age(current, 1)
 		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "shared", refusal, 4, func(a, b string) bool { return a == b }, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 1, count)
