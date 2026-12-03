@@ -96,7 +96,7 @@ func reimportPositionalKeys(t *testing.T) {
 	for _, r := range old {
 		var key string
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE id=?`), r.id).Scan(&key))
-		assert.Regexp(t, `__[0-9a-f]{32}-[0-9]+$`, key)
+		assert.Regexp(t, `__v1:[0-9a-f]{32}-[0-9]+$`, key)
 	}
 }
 
@@ -188,7 +188,7 @@ func identicalLegacyMessages(t *testing.T) {
 	for _, id := range ids {
 		var key string
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE id=?`), id).Scan(&key))
-		assert.Regexp(t, `__[0-9a-f]{32}-[0-9]+$`, key)
+		assert.Regexp(t, `__v1:[0-9a-f]{32}-[0-9]+$`, key)
 	}
 }
 

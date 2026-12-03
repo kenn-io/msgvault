@@ -29,6 +29,8 @@ func contentKey(stamp int64, sender, body string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+const contentKeyVersion = "v1:"
+
 type archivedMessage struct {
 	id              int64
 	key             string
@@ -136,6 +138,10 @@ func loadArchivedAttachments(ctx context.Context, st *store.Store, message *arch
 }
 
 func contentKeySuffix(s string) bool {
+	s, ok := strings.CutPrefix(s, contentKeyVersion)
+	if !ok {
+		return false
+	}
 	return len(s) > 33 && s[32] == '-' && strings.Trim(s[:32], "0123456789abcdef") == "" && strings.Trim(s[33:], "0123456789") == "" && s[33:] != ""
 }
 
@@ -163,7 +169,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 		} else {
 			suffix := strings.TrimPrefix(o.key, prefix)
 			if contentKeySuffix(suffix) {
-				id := identity{o.stamp, suffix[:32]}
+				id := identity{o.stamp, strings.TrimPrefix(suffix, contentKeyVersion)[:32]}
 				oldByIdentity[id] = append(oldByIdentity[id], j)
 				bodyID := identity{o.stamp, o.body}
 				oldByBody[bodyID] = append(oldByBody[bodyID], j)
@@ -175,11 +181,15 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 	incomingByIdentity := make(map[identity][]int)
 	incomingByBody := make(map[identity][]int)
 	unnamedByBody := make(map[identity][]int)
+	incomingBySender := make(map[identity]bool)
+	incomingByStamp := make(map[int64]bool)
 	for i, m := range messages {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		stamp := messageStamp(m.SentAt)
+		incomingBySender[identity{stamp, m.SenderName}] = true
+		incomingByStamp[stamp] = true
 		hashes[i] = contentKey(stamp, m.SenderName, m.IdentityBody)
 		id := identity{stamp, hashes[i]}
 		incomingByIdentity[id] = append(incomingByIdentity[id], i)
@@ -195,6 +205,11 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 		slices.Sort(paths[i])
 		paths[i] = slices.Compact(paths[i])
 	}
+	for _, o := range old {
+		if o.legacy && !o.bodyFound && (incomingBySender[identity{o.stamp, o.sender}] || o.sender == "" && incomingByStamp[o.stamp]) {
+			return nil, nil, errors.New("incomplete positional message")
+		}
+	}
 	candidate := func(i, j, mode int) bool {
 		m, o := messages[i], old[j]
 		if used[j] || o.stamp != messageStamp(m.SentAt) {
@@ -204,7 +219,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			if !o.bodyFound || o.sender != m.SenderName || o.body != m.Body {
 				return false
 			}
-		} else if !strings.HasPrefix(o.key, prefix+hashes[i]+"-") && (m.SenderName != "" || o.body != m.Body) {
+		} else if !strings.HasPrefix(o.key, prefix+contentKeyVersion+hashes[i]+"-") && (m.SenderName != "" || o.body != m.Body) {
 			return false
 		}
 		switch mode {
@@ -310,7 +325,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 					} else {
 						suffix := strings.TrimPrefix(o.key, prefix)
 						if contentKeySuffix(suffix) {
-							reverse = append([]int(nil), incomingByIdentity[identity{o.stamp, suffix[:32]}]...)
+							reverse = append([]int(nil), incomingByIdentity[identity{o.stamp, strings.TrimPrefix(suffix, contentKeyVersion)[:32]}]...)
 							reverse = append(reverse, unnamedByBody[identity{o.stamp, o.body}]...)
 							slices.Sort(reverse)
 							reverse = slices.Compact(reverse)
@@ -353,7 +368,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			continue
 		}
 		for n := nextOrdinal[hashes[i]]; ; n++ {
-			key := fmt.Sprintf("%s%s-%d", prefix, hashes[i], n)
+			key := fmt.Sprintf("%s%s%s-%d", prefix, contentKeyVersion, hashes[i], n)
 			if !occupied[key] {
 				keys[i] = key
 				occupied[key] = true
