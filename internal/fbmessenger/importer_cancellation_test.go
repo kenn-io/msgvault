@@ -3,16 +3,12 @@ package fbmessenger
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -142,77 +138,4 @@ func TestImportDYI_CancelInLastThreadFailsSyncAndRefreshesStats(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&stored))
 	assert.Equal(3, stored)
 	assert.Equal(stored, counted, "conversation message counts must cover every committed message")
-}
-
-func importUntilCanceled(t *testing.T, st *store.Store, opts ImportOptions, ready func() bool) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := testutil.CancelAfterCommit(t, cancel, ready)
-	_, err := ImportDYI(ctx, st, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.True(t, canceled())
-}
-
-func TestImportDYI_RetryPartialAttachments(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]}`))
-	opts := ImportOptions{Me: "test.user" + "@" + Domain, RootDir: root, AttachmentsDir: t.TempDir()}
-	importUntilCanceled(t, st, opts, func() bool {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
-		return n > 0
-	})
-	require.Len(t, attachmentRows(t, st), 1)
-	_, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-	assert.Len(t, attachmentRows(t, st), 2)
-}
-
-func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "photos"), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/a.jpg"), []byte("photo a"), 0644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/b.jpg"), []byte("photo b"), 0644))
-	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`)
-	opts := ImportOptions{Me: "user-a" + "@" + Domain, RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
-	importUntilCanceled(t, st, opts, func() bool {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
-		return n > 0
-	})
-	_, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	assert.Len(t, attachmentRows(t, st), 2)
-}
-
-func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`))
-	opts := ImportOptions{Me: "user-a" + "@" + Domain, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
-	_, err := ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	usePositionalKeys(t, st)
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
-	require.NoError(t, err)
-	require.NoError(t, st.UpsertAttachment(t.Context(), id, "a.jpg", "image/jpeg", "", "", 0))
-
-	importUntilCanceled(t, st, opts, func() bool {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
-		return n == 2
-	})
-	require.Len(t, attachmentRows(t, st), 2)
-
-	_, err = ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-	assert.Equal(t, []string{fmt.Sprintf("%d:a.jpg:a.jpg", id)}, attachmentRows(t, st))
 }
