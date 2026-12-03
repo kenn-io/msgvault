@@ -1324,7 +1324,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if revErr != nil && ctx.Err() == nil {
 				logger.Warn("read initial conversation policy revision failed", "error", revErr)
 			}
-			runConversationPolicyBackground(ctx, s, cfg, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), policyTicks.C, func(err error) {
+			runConversationPolicyBackground(ctx, s, cfg, idleTracker, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), policyTicks.C, func(err error) {
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("conversation policy refresh incomplete; the next tick retries", "error", err)
 				}

@@ -59,7 +59,7 @@ func (s *Store) ValidateSchemaContext(ctx context.Context) error {
 }
 
 // InitSchemaUnlessCurrentContext prepares an archive for writes. Current
-// archives validate identity, repair account identity keys, reconcile metadata
+// archives validate identity, repair account identity keys, reconcile SQLite
 // FTS capability, and reconcile system seeds and the default collection
 // without running full schema DDL or index builds. Concurrent index retries
 // wait for the full initializer on upgrade, msgvault migrate, or setup. Other
@@ -70,26 +70,88 @@ func (s *Store) InitSchemaUnlessCurrentContext(ctx context.Context) error {
 		return err
 	}
 	if version == SchemaVersion {
-		if err := s.validateArchiveUIDContext(ctx); err != nil {
-			return err
-		}
-		if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
-			return err
-		}
-		if !s.IsPostgreSQL() {
-			if err := s.ensureMetadataFTS(ctx, s.fts5Available); err != nil {
-				return fmt.Errorf("initialize metadata substring index: %w", err)
-			}
-		}
-		if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
-			return fmt.Errorf("ensure seeded attribute definitions: %w", err)
-		}
-		if err := s.EnsureSeededRelationshipTypesContext(ctx); err != nil {
-			return err
-		}
-		return s.EnsureDefaultCollectionContext(ctx)
+		return s.initCurrentSchemaContext(ctx, nil)
 	}
 	return s.InitSchemaContext(ctx)
+}
+
+func (s *Store) initCurrentSchemaContext(ctx context.Context, deferred *[]func(context.Context) error) error {
+	if err := s.validateArchiveUIDContext(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
+		return err
+	}
+	if err := s.reconcileSQLiteFTSCapabilityContext(ctx, deferred); err != nil {
+		return err
+	}
+	if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
+		return fmt.Errorf("ensure seeded attribute definitions: %w", err)
+	}
+	if err := s.EnsureSeededRelationshipTypesContext(ctx); err != nil {
+		return err
+	}
+	return s.EnsureDefaultCollectionContext(ctx)
+}
+
+func (s *Store) ensureSQLiteFTSSchemaContext(ctx context.Context) error {
+	ftsFile := s.dialect.SchemaFTS()
+	if ftsFile == "" {
+		return nil
+	}
+	ftsSchema, err := schemaFS.ReadFile(ftsFile)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", ftsFile, err)
+	}
+	if _, err := s.db.ExecContext(ctx, string(ftsSchema)); err != nil {
+		if !s.dialect.IsNoSuchModuleError(err) {
+			return fmt.Errorf("init FTS schema: %w", err)
+		}
+	}
+	available, err := s.dialect.FTSAvailable(ctx, ReadDBContext(ctx, s.db.DB))
+	if err != nil {
+		return fmt.Errorf("probe FTS availability: %w", err)
+	}
+	s.fts5Available = available
+	return nil
+}
+
+// reconcileSQLiteFTSCapabilityContext reconciles FTS5 virtual tables and
+// metadata trigram indexes on a current-version SQLite archive when reopening
+// across builds with different FTS5 support. Steady-state restarts run only
+// read-only probes. Removing stale triggers in a non-FTS5 build runs
+// synchronously so live writes do not fail; when deferred is non-nil, full
+// 3-table metadata FTS rebuilds append to deferred.
+func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferred *[]func(context.Context) error) error {
+	if s.IsPostgreSQL() {
+		return nil
+	}
+	if !s.fts5Available {
+		if err := s.ensureSQLiteFTSSchemaContext(ctx); err != nil {
+			return err
+		}
+	}
+	needsWork, err := s.metadataFTSNeedsWork(ctx, s.fts5Available)
+	if err != nil {
+		return fmt.Errorf("initialize metadata substring index: %w", err)
+	}
+	if !needsWork {
+		return nil
+	}
+	if !s.fts5Available || deferred == nil {
+		if err := s.ensureMetadataFTS(ctx, s.fts5Available); err != nil {
+			return fmt.Errorf("initialize metadata substring index: %w", err)
+		}
+		return nil
+	}
+	*deferred = append(*deferred, func(ctx context.Context) error {
+		if err := s.ensureMetadataFTS(ctx, true); err != nil {
+			return fmt.Errorf("initialize metadata substring index: %w", err)
+		}
+		s.optimizeSQLiteBestEffort(ctx, "metadata FTS reconciliation", false)
+		return nil
+	})
+	return nil
 }
 
 // PrepareSchemaForDaemonContext installs the schema needed for runtime reads
@@ -100,8 +162,26 @@ func (s *Store) PrepareSchemaForDaemonContext(ctx context.Context) (func(context
 	if err != nil {
 		return nil, err
 	}
-	if version >= SchemaVersion {
-		return nil, s.InitSchemaUnlessCurrentContext(ctx)
+	if version == SchemaVersion {
+		var deferred []func(context.Context) error
+		if err := s.initCurrentSchemaContext(ctx, &deferred); err != nil {
+			return nil, err
+		}
+		var finish func(context.Context) error
+		if len(deferred) > 0 {
+			finish = func(ctx context.Context) error {
+				for _, work := range deferred {
+					if err := work(ctx); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+		}
+		return finish, nil
+	}
+	if version > SchemaVersion {
+		return nil, s.InitSchemaContext(ctx)
 	}
 	if version == 0 {
 		exists, err := s.tableExistsContext(ctx, "messages")

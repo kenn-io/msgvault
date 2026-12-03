@@ -859,9 +859,13 @@ func TestPrepareSchemaForDaemonPostgreSQLDefersWork(t *testing.T) {
 		"idx_messages_source_sent_at",
 		"idx_attachments_thumbnail_hash",
 		"idx_attachments_storage_path",
-		"idx_messages_search_fts",
+		"messages_search_fts_idx",
 	}
 	for _, idx := range deferredIndexes {
+		var preCount int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&preCount))
+		require.Equal(1, preCount, "precondition: PostgreSQL index %s must exist before drop", idx)
 		_, err := f.Store.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
 		require.NoError(err)
 	}
@@ -954,4 +958,188 @@ func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
 	version, err := s.SchemaVersionContext(ctx)
 	require.NoError(err)
 	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite-specific FTS5 capability switch test")
+
+	prepareNonFTSArchive := func(t *testing.T) string {
+		t.Helper()
+		require := require.New(t)
+		ctx := t.Context()
+		dbPath := filepath.Join(t.TempDir(), "capability-switch.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		src, err := seed.GetOrCreateSource("gmail", "fts-capability@example.com")
+		require.NoError(err)
+		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-cap", "FTS Capability")
+		require.NoError(err)
+		_, err = seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-cap",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Capability Restore Subject", Valid: true},
+		})
+		require.NoError(err)
+
+		// Simulate a current-version archive created by a build without FTS5:
+		// messages_fts and metadata FTS objects are absent while schema_version
+		// is already at SchemaVersion.
+		_, err = seed.DB().ExecContext(ctx, `
+			DROP TABLE IF EXISTS messages_fts;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_update;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_delete;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_update;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_delete;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_update;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_delete;
+			DROP TABLE IF EXISTS messages_metadata_fts;
+			DROP TABLE IF EXISTS participants_metadata_fts;
+			DROP TABLE IF EXISTS recipients_metadata_fts;
+			DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
+		`)
+		require.NoError(err)
+		require.NoError(seed.Close())
+		return dbPath
+	}
+
+	t.Run("InitSchemaUnlessCurrentContext restores messages_fts and metadata FTS", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		dbPath := prepareNonFTSArchive(t)
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
+
+		require.NoError(reopened.InitSchemaUnlessCurrentContext(ctx))
+		assert.True(reopened.FTS5Available(), "messages_fts must be restored on an FTS5-capable build")
+
+		var ftsTable int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages_fts'`).Scan(&ftsTable))
+		assert.Equal(1, ftsTable)
+
+		var metaVersion string
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
+		assert.Equal("2", metaVersion)
+	})
+
+	t.Run("PrepareSchemaForDaemonContext restores messages_fts synchronously and defers metadata FTS rebuild", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		dbPath := prepareNonFTSArchive(t)
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
+
+		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish, "metadata FTS rebuild must be deferred into background upgrade work")
+		assert.True(reopened.FTS5Available(), "messages_fts virtual table must be restored before HTTP starts")
+
+		var metaVersionCount int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersionCount))
+		assert.Zero(metaVersionCount, "3-table metadata FTS rebuild must stay deferred until finish runs")
+
+		require.NoError(finish(ctx))
+		var metaVersion string
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
+		assert.Equal("2", metaVersion)
+
+		// Steady-state restart once reconciled returns no deferred work.
+		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		assert.Nil(finishAgain, "reconciled steady-state SQLite archive must return no deferred work")
+	})
+}
+
+func TestPrepareSchemaForDaemonDefersActivityProjectionRequeue(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific activity trigger deferral test")
+	}
+	ctx := t.Context()
+
+	src, err := s.GetOrCreateSource("gmail", "activity-defer@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-activity-defer", "Activity Defer")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-activity-defer",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Draft message", Valid: true},
+	})
+	require.NoError(err)
+
+	// Mark message as unsent with an existing activity_events row so the
+	// activity_projection_triggers_v6 migration's requeue scan has a real row
+	// to enqueue, then clear the queue and install a stale blanket trigger.
+	_, err = s.DB().ExecContext(ctx, `
+		UPDATE messages SET is_sent = 0 WHERE id = ?;
+		INSERT INTO activity_events (
+			message_id, ref_kind, source_id, conversation_id, channel,
+			occurred_at, date_origin, date_precision, timezone, utc_offset_minutes,
+			local_date, direction, owner_source_id, owner_address,
+			projected_last_modified, projected_identity_revision, projected_account_identity_revision
+		) VALUES (
+			?, 'message', ?, ?, 'email',
+			'2026-01-01 00:00:00', 'sent_at', 'timestamp', 'UTC', 0,
+			'2026-01-01', 'outbound', ?, 'activity-defer@example.com',
+			'2026-01-01 00:00:00', 0, 0
+		);
+		DELETE FROM activity_projection_queue;
+		DROP TRIGGER IF EXISTS trg_activity_queue_messages_update;
+		CREATE TRIGGER trg_activity_queue_messages_update
+		AFTER UPDATE ON messages FOR EACH ROW
+		BEGIN
+			INSERT INTO activity_projection_queue (message_id, revision, queued_at)
+			VALUES (NEW.id, 1, CURRENT_TIMESTAMP)
+			ON CONFLICT(message_id) DO UPDATE SET revision = activity_projection_queue.revision + 1;
+		END;
+		DELETE FROM applied_migrations WHERE name = 'activity_projection_triggers_v6';
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, msgID, msgID, src.ID, convID, src.ID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+
+	// Trigger DDL must already be repaired synchronously (scoped UPDATE OF),
+	// while the activity_events JOIN messages requeue scan stays deferred.
+	var triggerSQL string
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_activity_queue_messages_update'`).Scan(&triggerSQL))
+	assert.Contains(triggerSQL, "UPDATE OF", "activity trigger DDL must be installed synchronously")
+
+	var queuedBefore int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM activity_projection_queue WHERE message_id = ?`, msgID).Scan(&queuedBefore))
+	assert.Zero(queuedBefore, "activity projection requeue scan must stay deferred until finish runs")
+
+	appliedBefore, err := s.IsMigrationAppliedContext(ctx, "activity_projection_triggers_v6", 1)
+	require.NoError(err)
+	assert.False(appliedBefore)
+
+	require.NoError(finish(ctx))
+
+	var queuedAfter int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM activity_projection_queue WHERE message_id = ?`, msgID).Scan(&queuedAfter))
+	assert.Equal(1, queuedAfter, "finish must execute the deferred activity projection requeue scan")
+
+	appliedAfter, err := s.IsMigrationAppliedContext(ctx, "activity_projection_triggers_v6", 1)
+	require.NoError(err)
+	assert.True(appliedAfter)
 }
