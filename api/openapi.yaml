@@ -18983,6 +18983,30 @@ paths:
           schema:
             format: date-time
             type: string
+        - description: Narrow delegated reads to a granted account; ignored for owner reads
+          in: query
+          name: account
+          schema:
+            type: string
+        - description: Narrow delegated reads to granted sources in a collection; ignored for owner reads
+          in: query
+          name: collection
+          schema:
+            type: string
+        - description: Narrow delegated reads to a granted source; ignored for owner reads
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
+        - description: Granted source IDs for delegated reads; overrides source_id; ignored for owner reads
+          in: query
+          name: source_ids
+          schema:
+            items:
+              format: int64
+              type: integer
+            type: array
       responses:
         "200":
           content:
