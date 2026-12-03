@@ -3,93 +3,112 @@ package syncalert_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
-func TestTrackerNotifiesOnceWhenFailingAndOnRecovery(t *testing.T) {
+// history stands in for sync history: the test sets the failing sources the
+// store would report.
+type history struct {
+	mu      sync.Mutex
+	sources []syncalert.Source
+	err     error
+}
+
+func (h *history) set(sources ...syncalert.Source) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sources = sources
+}
+
+func (h *history) list(context.Context) ([]syncalert.Source, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]syncalert.Source(nil), h.sources...), h.err
+}
+
+var beeper = syncalert.Source{
+	SourceType: "beeper", Identifier: "acct-1", ConsecutiveFailures: 3,
+	FailingSince: time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC),
+	LastError:    "unauthorized (401): mint a new token",
+}
+
+func TestMonitorReportsEachSourceStartingAndStoppingToFail(t *testing.T) {
+	h := &history{}
 	var got []syncalert.Transition
-	tracker := syncalert.NewTracker(func(tr syncalert.Transition) { got = append(got, tr) })
+	m := syncalert.NewMonitor(h.list, func(tr syncalert.Transition) { got = append(got, tr) }, nil)
 	ctx := t.Context()
-	unauthorized := errors.New("unauthorized (401): mint a new token")
 
-	for range syncalert.FailingThreshold - 1 {
-		tracker.Record(ctx, "beeper", "acct-1", unauthorized)
-	}
-	assert.Empty(t, got, "below the threshold nothing is failing yet")
-	assert.Empty(t, tracker.Failing())
-
-	for range 3 {
-		tracker.Record(ctx, "beeper", "acct-1", unauthorized)
-	}
-	require.Len(t, got, 1, "only the crossing notifies, not every later failure")
-	assert.True(t, got[0].Failing)
-	assert.Equal(t, syncalert.FailingThreshold, got[0].ConsecutiveFailures)
-	assert.Equal(t, unauthorized.Error(), got[0].LastError)
-
-	failing := tracker.Failing()
-	require.Len(t, failing, 1)
-	assert.Equal(t, syncalert.FailingThreshold+2, failing[0].ConsecutiveFailures)
-	assert.False(t, failing[0].FailingSince.IsZero())
-
-	tracker.Record(ctx, "beeper", "acct-1", nil)
-	require.Len(t, got, 2)
-	assert.False(t, got[1].Failing)
-	assert.Equal(t, unauthorized.Error(), got[1].LastError, "recovery reports the error it recovered from")
-	assert.False(t, got[1].LastSuccessAt.IsZero())
-	assert.Empty(t, tracker.Failing())
-
-	tracker.Record(ctx, "beeper", "acct-1", nil)
-	assert.Len(t, got, 2, "a success while healthy is not a transition")
-}
-
-func TestTrackerIgnoresInterruptedAttempts(t *testing.T) {
-	tracker := syncalert.NewTracker(nil)
-	for range syncalert.FailingThreshold {
-		tracker.Record(t.Context(), "gmail", "a@example.com", errors.New("boom"))
-	}
-	require.Len(t, tracker.Failing(), 1)
-
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	tracker.Record(cancelled, "gmail", "a@example.com", nil)
-	tracker.Record(t.Context(), "gmail", "a@example.com", fmt.Errorf("sync: %w", jobctx.ErrYieldedToWaiter))
-	tracker.Record(t.Context(), "gmail", "a@example.com", context.Canceled)
-	failing := tracker.Failing()
-	require.Len(t, failing, 1, "interrupted attempts neither fail nor recover a source")
-	assert.Equal(t, syncalert.FailingThreshold, failing[0].ConsecutiveFailures)
-}
-
-func TestTrackerSeedKeepsFailingSourcesWithoutNotifying(t *testing.T) {
-	var got []syncalert.Transition
-	tracker := syncalert.NewTracker(func(tr syncalert.Transition) { got = append(got, tr) })
-	since := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
-	tracker.Seed([]syncalert.Source{{
-		SourceType: "beeper", Identifier: "acct-1", ConsecutiveFailures: 180,
-		FailingSince: since, LastError: "unauthorized",
-	}})
-
-	failing := tracker.Failing()
-	require.Len(t, failing, 1)
-	assert.Equal(t, since, failing[0].FailingSince)
-	assert.Empty(t, got, "seeding restores state without announcing it again")
-
-	tracker.Record(t.Context(), "beeper", "acct-1", errors.New("unauthorized"))
-	assert.Empty(t, got, "a seeded failing source does not re-enter the failing state")
-	tracker.Record(t.Context(), "beeper", "acct-1", nil)
+	require.NoError(t, m.Refresh(ctx))
+	h.set(beeper)
+	require.NoError(t, m.Refresh(ctx))
 	require.Len(t, got, 1)
-	assert.False(t, got[0].Failing)
-	assert.Equal(t, 181, got[0].ConsecutiveFailures)
+	assert.Equal(t, syncalert.Transition{Source: beeper, Failing: true}, got[0])
+	assert.Equal(t, []syncalert.Source{beeper}, m.Failing())
+
+	later := beeper
+	later.ConsecutiveFailures = 4
+	h.set(later)
+	require.NoError(t, m.Refresh(ctx))
+	assert.Len(t, got, 1, "another failure of a failing source is not a new transition")
+	assert.Equal(t, 4, m.Failing()[0].ConsecutiveFailures)
+
+	h.set()
+	require.NoError(t, m.Refresh(ctx))
+	require.Len(t, got, 2)
+	assert.Equal(t, syncalert.Transition{Source: later, Failing: false}, got[1])
+	assert.Empty(t, m.Failing())
+}
+
+func TestMonitorFirstLoadIsBaseline(t *testing.T) {
+	h := &history{}
+	h.set(beeper)
+	var got []syncalert.Transition
+	m := syncalert.NewMonitor(h.list, func(tr syncalert.Transition) { got = append(got, tr) }, nil)
+
+	require.NoError(t, m.Refresh(t.Context()))
+	assert.Equal(t, []syncalert.Source{beeper}, m.Failing(), "a restart still reports sources that were failing")
+	assert.Empty(t, got, "a restart does not announce them again")
+}
+
+func TestMonitorKeepsLastListWhenHistoryIsUnreadable(t *testing.T) {
+	h := &history{}
+	h.set(beeper)
+	m := syncalert.NewMonitor(h.list, nil, nil)
+	require.NoError(t, m.Refresh(t.Context()))
+
+	h.mu.Lock()
+	h.err = errors.New("database is locked")
+	h.mu.Unlock()
+	require.Error(t, m.Refresh(t.Context()))
+	assert.Equal(t, []syncalert.Source{beeper}, m.Failing())
+}
+
+func TestMonitorRunRefreshesWhenPoked(t *testing.T) {
+	h := &history{}
+	m := syncalert.NewMonitor(h.list, nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx, time.Hour)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	h.set(beeper)
+	require.Eventually(t, func() bool {
+		m.Poke()
+		return len(m.Failing()) == 1
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
@@ -97,19 +116,15 @@ func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
 		t.Skip("uses a POSIX shell")
 	}
 	out := filepath.Join(t.TempDir(), "alert.env")
-	notify := syncalert.CommandNotifier(t.Context(), []string{"sh", "-c", `env > "$0"`, out}, nil)
+	notify := syncalert.CommandNotifier(t.Context(), []string{"sh", "-c", `env > "$0.tmp" && mv "$0.tmp" "$0"`, out}, nil)
 	require.NotNil(t, notify)
-	notify(syncalert.Transition{Failing: true, Source: syncalert.Source{
-		SourceType: "beeper", Identifier: "acct-1", ConsecutiveFailures: 3,
-		FailingSince: time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC),
-		LastError:    "unauthorized (401): mint a new token",
-	}})
+	notify(syncalert.Transition{Source: beeper, Failing: true})
 
 	var env string
 	require.Eventually(t, func() bool {
 		data, err := os.ReadFile(out)
 		env = string(data)
-		return err == nil && strings.Contains(env, "MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT=")
+		return err == nil
 	}, 10*time.Second, 20*time.Millisecond)
 	for _, want := range []string{
 		"MSGVAULT_SYNC_ALERT_STATE=failing",
@@ -118,8 +133,9 @@ func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
 		"MSGVAULT_SYNC_ALERT_CONSECUTIVE_FAILURES=3",
 		"MSGVAULT_SYNC_ALERT_LAST_ERROR=unauthorized (401): mint a new token",
 		"MSGVAULT_SYNC_ALERT_FAILING_SINCE=2026-11-27T08:00:00Z",
+		"MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT=",
 	} {
-		assert.Contains(t, env, want+"\n")
+		assert.True(t, strings.Contains(env, "\n"+want+"\n") || strings.HasPrefix(env, want+"\n"), "missing %s", want)
 	}
 }
 

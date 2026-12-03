@@ -1,10 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,23 +17,36 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func failingBeeperTracker(t *testing.T) *syncalert.Tracker {
+// failingBeeper returns a monitor that reports one failing Beeper source
+// until heal is called.
+func failingBeeper(t *testing.T) (monitor *syncalert.Monitor, heal func()) {
 	t.Helper()
-	tracker := syncalert.NewTracker(nil)
-	for range syncalert.FailingThreshold {
-		tracker.Record(t.Context(), "beeper", "acct-1", errors.New("unauthorized (401): mint a new token"))
+	var mu sync.Mutex
+	failing := []syncalert.Source{{
+		SourceType: "beeper", Identifier: "acct-1", ConsecutiveFailures: syncalert.FailingThreshold,
+		FailingSince: time.Now().UTC(), LastError: "unauthorized (401): mint a new token",
+	}}
+	monitor = syncalert.NewMonitor(func(context.Context) ([]syncalert.Source, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return failing, nil
+	}, nil, testLogger())
+	require.NoError(t, monitor.Refresh(t.Context()))
+	return monitor, func() {
+		mu.Lock()
+		failing = nil
+		mu.Unlock()
+		require.NoError(t, monitor.Refresh(t.Context()))
 	}
-	tracker.Record(t.Context(), "gmail", "ok@example.com", nil)
-	return tracker
 }
 
 func TestHealthDegradesWhileSourceIsFailing(t *testing.T) {
 	t.Parallel()
-	tracker := failingBeeperTracker(t)
+	monitor, recoverSource := failingBeeper(t)
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080, APIKey: "secret-key"}},
 		Logger:         testLogger(),
-		FailingSources: tracker.Failing,
+		FailingSources: monitor.Failing,
 	})
 
 	public := healthResponseForServer(t, srv)
@@ -56,7 +70,7 @@ func TestHealthDegradesWhileSourceIsFailing(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), got.FailingSince, time.Minute)
 	assert.Nil(t, got.LastSuccessAt)
 
-	tracker.Record(t.Context(), "beeper", "acct-1", nil)
+	recoverSource()
 	assert.Equal(t, HealthStatusOK, healthResponseForServer(t, srv).Status, "health recovers with the source")
 }
 
@@ -65,12 +79,12 @@ func TestSourceStatusReportsFailingRun(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_, err := st.GetOrCreateSource("beeper", "acct-1")
 	require.NoError(t, err)
-	tracker := failingBeeperTracker(t)
+	monitor, _ := failingBeeper(t)
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:          st,
 		Logger:         testLogger(),
-		FailingSources: tracker.Failing,
+		FailingSources: monitor.Failing,
 	})
 
 	status := sourceStatusFor(t, srv)

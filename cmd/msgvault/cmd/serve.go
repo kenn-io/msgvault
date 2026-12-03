@@ -515,7 +515,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
-	state.syncAlerts = newSyncAlertTracker(ctx, s, cfg.Sync.AlertCommand, logger)
+	state.syncAlerts = newSyncAlertMonitor(ctx, s, cfg.Sync.AlertCommand, logger)
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
@@ -1358,6 +1358,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		apiServer.SetLocalEmbeddings(localController)
 		apiServer.StartLocalEmbeddings(localController.Start)
+		syncAlertsDone := make(chan struct{})
+		go func() {
+			defer close(syncAlertsDone)
+			state.syncAlerts.Run(ctx, syncAlertInterval)
+		}()
+		// Stop the monitor before the store closes.
+		defer func() {
+			cancel()
+			<-syncAlertsDone
+		}()
 		telemetryHeartbeatDone := make(chan struct{})
 		go func() {
 			defer close(telemetryHeartbeatDone)
@@ -4611,6 +4621,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 	var errs []error
 	for _, src := range srcs {
 		startTime := time.Now()
+		previousRunID := latestSyncRunID(ctx, s, src)
 		sourceType := src.SourceType
 		if sourceType == "" {
 			sourceType = sourceTypeGmail
@@ -4643,6 +4654,11 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 				errs = append(errs, fmt.Errorf("%s (%s): %w", identifier, sourceType, err))
 			}
 			return scheduledSyncYieldResult(ctx, errs...)
+		}
+		if err != nil {
+			// An expired credential fails before the sync records a run.
+			// Record one so Sources and failing-source alerts see it.
+			recordNotStartedAttempt(ctx, s, src, previousRunID, err, logger)
 		}
 		state.recordSyncOutcome(ctx, sourceType, src.Identifier, err)
 		if err != nil {

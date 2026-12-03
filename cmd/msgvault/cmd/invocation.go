@@ -61,7 +61,7 @@ type invocation struct {
 
 	liveMailClients    bool
 	syncFailures       *telemetry.SyncFailures
-	syncAlerts         *syncalert.Tracker
+	syncAlerts         *syncalert.Monitor
 	imapFolderAccounts *sync.Once
 }
 
@@ -113,11 +113,11 @@ func recordSyncAttempt(ctx context.Context, sourceType, identifier string, err e
 	return err
 }
 
-// recordSyncOutcome reports one sync attempt to telemetry and to the
-// tracker that marks sources failing after repeated failures.
+// recordSyncOutcome reports one sync attempt to telemetry and asks the
+// daemon to recheck sync history for failing sources.
 func (inv *invocation) recordSyncOutcome(ctx context.Context, sourceType, identifier string, err error) {
 	inv.syncFailures.Record(ctx, sourceType, identifier, err)
-	inv.syncAlerts.Record(ctx, sourceType, identifier, err)
+	inv.syncAlerts.Poke()
 }
 
 func invocationFromCommand(cmd *cobra.Command) *invocation {

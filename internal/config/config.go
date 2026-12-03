@@ -956,7 +956,7 @@ type SyncConfig struct {
 	// unambiguous advertised \Sent or \Drafts placement.
 	TrustedIMAPSentMailboxes map[string][]string `toml:"trusted_imap_sent_mailboxes"`
 	// AlertCommand is a program and its arguments the daemon runs when a
-	// source starts failing and when it recovers. Empty disables alerts.
+	// source starts failing and when it stops. Empty disables alerts.
 	AlertCommand []string `toml:"alert_command"`
 }
 
