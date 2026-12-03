@@ -57,6 +57,9 @@ var ErrNotFound = errors.New("not found")
 // unreadable, as distinct from one missing thread or message inside it.
 var ErrChannelNotFound = fmt.Errorf("channel %w", ErrNotFound)
 
+// ErrNotInChannel reports that the token cannot access a channel it has not joined.
+var ErrNotInChannel = errors.New("not in channel")
+
 // ErrAssetTooLarge reports a file exceeding the caller's size cap; the cap is
 // enforced while reading so oversized bodies are never fully buffered.
 var ErrAssetTooLarge = errors.New("file exceeds size cap")
@@ -233,6 +236,8 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 // apiError maps a Slack method-level error string to a typed error.
 func apiError(method string, envelope *apiResponse) error {
 	switch {
+	case envelope.Error == "not_in_channel":
+		return fmt.Errorf("slack %s: %s: %w", method, envelope.Error, ErrNotInChannel)
 	case envelope.Error == "channel_not_found":
 		return fmt.Errorf("slack %s: %s: %w", method, envelope.Error, ErrChannelNotFound)
 	case notFoundAPIErrors[envelope.Error]:
