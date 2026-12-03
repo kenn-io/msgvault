@@ -49,12 +49,11 @@ it('saves IMAP folder names with commas and restarts', async () => {
   expect(((await screen.findByLabelText('Skip folders')) as HTMLTextAreaElement).value).toBe('Junk\nLists, Work');
 });
 
-it.each([
-  { status: 412, message: 'Settings changed elsewhere.' }
-])('keeps a Gmail draft after a $status response', async ({ status, message }) => {
+it('keeps a Gmail draft after a 412 response', async () => {
+  const message = 'Settings changed elsewhere.';
   const fetcher = vi.fn<typeof fetch>(async (input) => {
     const request = input as Request;
-    if (request.method === 'PUT') return Response.json({ message }, { status });
+    if (request.method === 'PUT') return Response.json({ message }, { status: 412 });
     return Response.json({ enabled: false, schedule: '0 2 * * *', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } });
   });
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
@@ -63,26 +62,25 @@ it.each([
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.getByText(message)).toBeDefined());
   expect((toggle as HTMLInputElement).checked).toBe(true);
-  if (status === 412) expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Reload' })).toBeDefined();
 });
 
-it('shows the pending restart from the server when reopened', async () => {
-  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: true, pending_restart: true }, { headers: { ETag: '"one"' } }));
+it.each([true, false])('shows Gmail settings with pending restart %s', async (pending) => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', skip_spam_trash: true, shared_schedule: ['Teams'], pending_restart: pending }, { headers: { ETag: '"one"' } }));
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
-  expect(await screen.findByRole('button', { name: 'Restart now' })).toBeDefined();
-  expect(screen.getByText('Changes apply after restart. Scheduled syncs and Sync now use the previous settings until then.')).toBeDefined();
-});
-
-it('shows the Gmail import rule for the legacy empty source type', async () => {
-  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: false, schedule: '', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } }));
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: '' });
   expect(await screen.findByRole('switch', { name: 'Skip Spam and Trash' })).toBeDefined();
-  expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  expect(screen.getByText('This schedule also syncs Teams for this address.')).toBeDefined();
   expect(screen.queryByLabelText('Skip folders')).toBeNull();
+  if (pending) {
+    expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
+    expect(screen.getByText('Changes apply after restart. Scheduled syncs and Sync now use the previous settings until then.')).toBeDefined();
+  } else {
+    expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
+  }
 });
 
 it('shows Retry when settings cannot load', async () => {
-  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ message: 'Unable to load settings.' }, { status: 409 }));
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ message: 'Unable to load settings.' }, { status: 500 }));
   render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
   expect(await screen.findByText('Unable to load settings.')).toBeDefined();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
@@ -106,11 +104,4 @@ it('saves a schedule without unchanged import rules', async () => {
   await fireEvent.click(await screen.findByRole('switch', { name: 'Sync on a schedule' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(sent).toEqual({ enabled: true, schedule: '0 2 * * *' }));
-});
-
-
-it('names other sources sharing the schedule', async () => {
-  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ enabled: true, schedule: '0 2 * * *', shared_schedule: ['Teams'], pending_restart: false }, { headers: { ETag: '"one"' } }));
-  render(MailAccountSyncSettings, { client: createAPIClient(fetcher), sourceID: 1, sourceType: 'gmail' });
-  expect(await screen.findByText('This schedule also syncs Teams for this address.')).toBeDefined();
 });

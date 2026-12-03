@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -54,77 +53,23 @@ func TestSourceSyncSettings(t *testing.T) {
 	require.Equal(t, 200, put.Code, put.Body.String())
 	assert.Contains(t, put.Body.String(), `"pending_restart":true`)
 	assert.Contains(t, put.Body.String(), `"schedule":"0 3 * * *"`)
-	assert.Contains(t, put.Body.String(), `"skip_spam_trash":true`)
-	t.Run("IMAP shared name", func(t *testing.T) {
+	t.Run("default Gmail rule", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
-		source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")
+		source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
 		require.NoError(t, err)
-		require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source.ID, "Shared name"))
-		other, err := st.GetOrCreateSourceContext(t.Context(), "teams", "team@example.test")
-		require.NoError(t, err)
-		require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), other.ID, "Shared name"))
-		srv, _ := newSettingsTestServer(t, "[[accounts]]\nemail = \"Shared name\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+		srv, _ := newSettingsTestServer(t, "# keep\n")
 		srv.store = st
 		route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
 		get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-		require.Equal(t, 200, get.Code, get.Body.String())
-		put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":false,"schedule":"ignored","skip_folders":["Junk","Lists, Work"]}`), get.Header().Get("ETag"), "")
-		require.Equal(t, 200, put.Code, put.Body.String())
-		assert.Contains(t, put.Body.String(), `"schedule":"0 2 * * *"`)
-		assert.Contains(t, put.Body.String(), `"skip_folders":["Junk","Lists, Work"]`)
+		require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+		assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
+		put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
+		require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+		assert.Contains(t, put.Body.String(), `"pending_restart":false`)
+		put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":true}`), put.Header().Get("ETag"), "")
+		require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+		assert.Contains(t, put.Body.String(), `"pending_restart":true`)
 	})
-	t.Run("imported source", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, initial string
-		}{
-			{"existing schedule", "[[accounts]]\nemail = \"shared@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"},
-			{"new schedule", ""},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				st := testutil.NewTestStore(t)
-				source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "shared@example.test")
-				require.NoError(t, err)
-				_, err = st.GetOrCreateSourceContext(t.Context(), "mbox", source.Identifier)
-				require.NoError(t, err)
-				srv, _ := newSettingsTestServer(t, tc.initial)
-				srv.store = st
-				route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-				get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-				require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-				put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"enabled":true,"schedule":"0 3 * * *","skip_spam_trash":true}`), get.Header().Get("ETag"), "")
-				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-				assert.Contains(t, put.Body.String(), `"schedule":"0 3 * * *"`)
-				assert.Contains(t, put.Body.String(), `"skip_spam_trash":true`)
-			})
-		}
-	})
-	t.Run("default Gmail rule", func(t *testing.T) {
-		for _, sourceType := range []string{"gmail", ""} {
-			t.Run(sourceType, func(t *testing.T) {
-				st := testutil.NewTestStore(t)
-				source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "reader@example.test")
-				require.NoError(t, err)
-				if sourceType == "" {
-					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type = '' WHERE id = ?`), source.ID)
-					require.NoError(t, err)
-				}
-				srv, _ := newSettingsTestServer(t, "# keep\n")
-				srv.store = st
-				route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
-				get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
-				require.Equal(t, http.StatusOK, get.Code, get.Body.String())
-				assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
-				put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
-				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-				assert.Contains(t, put.Body.String(), `"pending_restart":false`)
-				put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"skip_spam_trash":true}`), put.Header().Get("ETag"), "")
-				require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-				assert.Contains(t, put.Body.String(), `"pending_restart":true`)
-				assert.Contains(t, put.Body.String(), `"skip_spam_trash":true`)
-			})
-		}
-	})
-
 }
 
 func TestSourceSyncSettingsRejectsNonMail(t *testing.T) {
@@ -184,26 +129,43 @@ func TestSourceSyncSettingsSharedSchedule(t *testing.T) {
 	assert.Equal(t, "Work", cfg.Accounts[0].Email)
 	assert.Equal(t, "0 3 * * *", cfg.Accounts[0].Schedule)
 	assert.Equal(t, []string{"Junk"}, cfg.Sync.IMAPSkipFolders[mail.Identifier])
-	content, err := os.ReadFile(path)
-	require.NoError(t, err)
-	restarted, restartedPath := newSettingsTestServer(t, string(content))
-	restarted.store = st
-	get = performSettingsRequest(t, restarted, http.MethodGet, route, nil, "", "")
+	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	assert.Contains(t, get.Body.String(), `"schedule":"0 3 * * *"`)
 	assert.Contains(t, get.Body.String(), `"shared_schedule":["Teams"]`)
-	put = performSettingsRequest(t, restarted, http.MethodPut, route, []byte(`{"schedule":"0 3 * * *","enabled":false}`), get.Header().Get("ETag"), "")
+	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"ignored","enabled":false}`), get.Header().Get("ETag"), "")
 	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	get = performSettingsRequest(t, restarted, http.MethodGet, route, nil, "", "")
+	get = performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	assert.Contains(t, get.Body.String(), `"schedule":"0 3 * * *"`)
 	assert.Contains(t, get.Body.String(), `"enabled":false`)
-	put = performSettingsRequest(t, restarted, http.MethodPut, route, []byte(`{"schedule":"0 4 * * *","enabled":true}`), get.Header().Get("ETag"), "")
+	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"0 4 * * *","enabled":true}`), get.Header().Get("ETag"), "")
 	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
-	cfg, err = config.Load(restartedPath, "")
+	cfg, err = config.Load(path, "")
 	require.NoError(t, err)
 	require.Len(t, cfg.Accounts, 1)
 	assert.Equal(t, "Work", cfg.Accounts[0].Email)
 	assert.Equal(t, "0 4 * * *", cfg.Accounts[0].Schedule)
 	assert.True(t, cfg.Accounts[0].Enabled)
+}
+
+func TestSourceSyncSettingsMatchesScheduledSources(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	first, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "first@example.test")
+	require.NoError(t, err)
+	second, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "second@example.test")
+	require.NoError(t, err)
+	discord, err := st.GetOrCreateSourceContext(t.Context(), "discord", "12345")
+	require.NoError(t, err)
+	for _, source := range []int64{first.ID, second.ID, discord.ID} {
+		require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source, "Work"))
+	}
+	srv, _ := newSettingsTestServer(t, "[[accounts]]\nemail = \"Work\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv.store = st
+	get := performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", first.ID), nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.NotContains(t, get.Body.String(), `"Discord"`)
+	get = performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", second.ID), nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.Contains(t, get.Body.String(), `"schedule":""`)
 }

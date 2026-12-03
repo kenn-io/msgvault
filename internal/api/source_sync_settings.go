@@ -43,7 +43,7 @@ func isMailSyncSource(sourceType string) bool {
 }
 
 type scheduleSourceResolver interface {
-	GetSourcesByIdentifierOrDisplayNameContext(context.Context, string) ([]*store.Source, error)
+	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 }
 
 func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
@@ -147,19 +147,14 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			writeError(w, 500, "internal_error", "Failed to resolve schedule")
 			return
 		}
-		matched := false
-		for _, match := range matches {
-			if match.ID == source.ID {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		if entry.GmailSkipSpamTrash {
+		matched := slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID })
+		if matched && entry.GmailSkipSpamTrash {
 			account.GmailSkipSpamTrash = true
 			ruleLabels = append(ruleLabels, entry.Email)
+		}
+		matches, _ = scheduler.SelectSyncSources(matches, entry.Email)
+		if !slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }) {
+			continue
 		}
 		if fallback == nil || entry.Schedule != "" || fallback.Schedule == "" {
 			fallback = &entry
@@ -182,6 +177,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 				writeError(w, 500, "internal_error", "Failed to resolve schedule")
 				return
 			}
+			matches, _ = scheduler.SelectSyncSources(matches, label)
 			sharedNames(matches)
 		}
 	}

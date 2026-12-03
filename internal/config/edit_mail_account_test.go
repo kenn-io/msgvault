@@ -34,18 +34,17 @@ func TestEditMailAccountSync(t *testing.T) {
 		_, err = EditMailAccountSync(path, before.ETag, "x@example.test", MailAccountSync{Schedule: "0 2 * * *", Enabled: true})
 		require.ErrorContains(t, err, "accounts must use array tables")
 	})
-}
-
-func TestEditMailAccountFoldersWithoutSchedule(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	require.NoError(t, os.WriteFile(path, []byte("[sync]\n"), 0600))
-	before, err := ReadConfigFile(path)
-	require.NoError(t, err)
-	folders := []string{"Junk"}
-	written, err := EditMailAccountSync(path, before.ETag, "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
-	require.NoError(t, err)
-	cfg, err := LoadConfigFile(written, "")
-	require.NoError(t, err)
-	assert.Empty(t, cfg.Accounts)
-	assert.Equal(t, folders, cfg.Sync.IMAPSkipFolders["imap://example.test"])
+	t.Run("folders without schedule", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte("[sync]\n"), 0600))
+		before, err := ReadConfigFile(path)
+		require.NoError(t, err)
+		folders := []string{"Junk"}
+		written, err := EditMailAccountSync(path, before.ETag, "imap://example.test", MailAccountSync{KeepSchedule: true, SkipFolders: &folders})
+		require.NoError(t, err)
+		cfg, err := LoadConfigFile(written, "")
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Accounts)
+		assert.Equal(t, folders, cfg.Sync.IMAPSkipFolders["imap://example.test"])
+	})
 }

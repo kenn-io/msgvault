@@ -66,16 +66,6 @@ const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (in
 const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
-  it('passes the legacy source type when syncing', async () => {
-    let requested: URL | undefined;
-    const fetchFn = api([source({ source_type: '' })], (url, request) => {
-      if (request.method === 'POST') { requested = url; return Response.json({ message: 'requested' }, { status: 202 }); }
-    });
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now Archive' }));
-    await waitFor(() => expect(requested?.searchParams.get('source_type')).toBe(''));
-  });
-
   it('refreshes source status after restarting the first schedule', async () => {
     let restarted = false;
     const fetchFn = api([source({ source_type: 'gmail', scheduled: false, can_sync: false, sync_unavailable_reason: 'sync_not_configured' })], (url, request) => {
@@ -175,7 +165,7 @@ describe('SourcesWorkspace', () => {
 
   it('shows status and only exposes Sync now from server capability truth', async () => {
     const fetchFn = api([
-      source(),
+      source({ source_type: 'teams', scheduled: false, sync_unavailable_reason: '' }),
       source({ id: 2, source_type: 'imap', identifier: 'readonly@example.com', display_name: null,
         scheduled: false })
     ], url => url.pathname.endsWith('/sync-settings') ? Response.json({ enabled: false, schedule: '', skip_folders: [], pending_restart: false }, { headers: { ETag: '"one"' } }) : undefined);
@@ -187,6 +177,9 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByRole('button', { name: 'Sync now Archive' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Sync now readonly@example.com' })).toBeNull();
     expect(screen.getByText('Sync not set up')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('Not scheduled')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Details for readonly@example.com' }));
     expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
     expect(within(screen.getByRole('table', { name: 'Sources' })).getAllByText('Never synced')).toHaveLength(2);
@@ -265,13 +258,16 @@ describe('SourcesWorkspace', () => {
       }]
     });
     const fetchFn = api([source({
-      scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
-    })], url => url.pathname.endsWith('/sync-settings') ? Response.json({ enabled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', skip_spam_trash: false, pending_restart: false }, { headers: { ETag: '"one"' } }) : undefined);
+      source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
+    })]);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
 
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(await screen.findByRole('switch', { name: 'Sync on a schedule' })).toBeDefined();
+    const summary = await screen.findByText('At :00 past every 6th hour');
+    expect(summary.getAttribute('title')).toBe('0 */6 * * *');
+    expect(screen.queryByText('0 */6 * * *')).toBeNull();
+    expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();

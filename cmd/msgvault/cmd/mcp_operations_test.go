@@ -224,8 +224,7 @@ func TestDaemonMCPOperationsRealSyncAcceptance(t *testing.T) {
 	requirements.NoError(err)
 	started := make(chan string, 1)
 	sched := scheduler.New(func(_ context.Context, account string) error { started <- account; return nil })
-	key := "sender@example.com"
-	requirements.NoError(sched.AddAccount(key, "0 2 * * *"))
+	requirements.NoError(sched.AddAccount("sender@example.com", "0 2 * * *"))
 	t.Cleanup(func() { sched.Stop() })
 	fixture := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: &storeAPIAdapter{store: st}, Scheduler: &schedulerAdapter{scheduler: sched}, Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(fixture.Router())
@@ -250,7 +249,7 @@ func TestDaemonMCPOperationsRealSyncAcceptance(t *testing.T) {
 	assertions.False(result.IsError)
 	select {
 	case account := <-started:
-		assertions.Equal(key, account)
+		assertions.Equal("sender@example.com", account)
 	case <-time.After(10 * time.Second):
 		requirements.FailNow("accepted scheduled sync did not start")
 	}
