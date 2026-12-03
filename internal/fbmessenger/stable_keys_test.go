@@ -300,3 +300,23 @@ func TestImportDYI_IdenticalLegacyMessages(t *testing.T) {
 	importMessengerFixture(t, st, root, "json")
 	assert.Equal(t, 2, countMessages(t, st, ""))
 }
+
+func TestSenderlessChangedReactionAttachmentCollation(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	st.DB().SetMaxOpenConns(1)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"Z.jpg"},{"uri":"a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`))
+	importMessengerFixture(t, st, root, "json")
+	var sourceID, convID int64
+	var key string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, conversation_id, source_message_id FROM messages`).Scan(&sourceID, &convID, &key))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TEMP VIEW attachments AS SELECT message_id, source_attachment_id COLLATE NOCASE AS source_attachment_id FROM main.attachments`)
+	require.NoError(t, err)
+	old, err := archivedMessages(t.Context(), st, sourceID, convID, "inbox/alice_TEST__", map[int64]bool{1600000000000: true})
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+	incoming := Message{SentAt: time.UnixMilli(1600000000000), Body: "ok\n\n[reacted: y (Alice)]", IdentityBody: "ok", Attachments: []Attachment{{URI: "Z.jpg"}, {URI: "a.jpg"}}}
+	keys, err := assignMessageKeys([]Message{incoming}, old, "inbox/alice_TEST__")
+	require.NoError(t, err)
+	assert.Equal(t, key, keys[0])
+}
