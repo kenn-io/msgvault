@@ -549,7 +549,6 @@ func newMCPServerWithPolicy(
 		} else {
 			sdkmcp.AddTool[map[string]any, any](s, definition.definition.tool(), officialToolHandler(definition.bind(opts.Operations, opts.downloads), confirmation))
 		}
-
 	}
 
 	return s
