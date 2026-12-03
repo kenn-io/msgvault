@@ -27,6 +27,7 @@ type leaseClockStore struct {
 	fence       int64
 	leaseUntil  time.Time
 	availableAt time.Time
+	claimCalls  int
 	claimedBy   []string
 	failures    []WorkFailure
 	// renewFailures is how many of the next renewals fail with renewErr
@@ -38,6 +39,7 @@ type leaseClockStore struct {
 func (s *leaseClockStore) ClaimPersonSweep(_ context.Context, request ClaimRequest) (*Lease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.claimCalls++
 	now := time.Now()
 	if slices.Contains(request.ExcludePersonIDs, s.personID) ||
 		now.Before(s.leaseUntil) || now.Before(s.availableAt) {
@@ -209,7 +211,7 @@ func TestPersonSweepWorkerKeepsWorkingThroughFailedRenewal(t *testing.T) {
 	})
 }
 
-func TestPersonSweepWorkerStopsAndSkipsPersonWhenLeaseIsLost(t *testing.T) {
+func TestPersonSweepWorkerEndsRunWhenLeaseIsLost(t *testing.T) {
 	tests := []struct {
 		name        string
 		expireLease bool
@@ -247,8 +249,8 @@ func TestPersonSweepWorkerStopsAndSkipsPersonWhenLeaseIsLost(t *testing.T) {
 				assert.True(t, source.interrupted, "losing the lease must stop assembly")
 				assert.Equal(t, 1, got.result.PeopleAttempted)
 				assert.Zero(t, got.result.PeopleSucceeded)
-				assert.Equal(t, []string{"worker-fixture"}, store.claimedBy,
-					"a run must not re-claim a person whose lease it lost")
+				assert.Equal(t, 1, store.claimCalls,
+					"a run that lost a lease must stop claiming people")
 				assert.Empty(t, store.failures, "an expired lease cannot record a retry")
 			})
 		})

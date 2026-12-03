@@ -481,11 +481,11 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	}
 	var firstErr error
 	deferred := 0
-	excludedPeople := make([]int64, 0)
+	deferredPeople := make([]int64, 0)
 	for result.PeopleAttempted < limit {
 		lease, claimErr := w.Store.ClaimPersonSweep(ctx, ClaimRequest{
 			WorkerID: w.WorkerID, LeaseDuration: w.Config.LeaseDuration,
-			AvailableAt: w.now(), PersonID: request.PersonID, ExcludePersonIDs: excludedPeople,
+			AvailableAt: w.now(), PersonID: request.PersonID, ExcludePersonIDs: deferredPeople,
 		})
 		if claimErr != nil {
 			firstErr = claimErr
@@ -517,7 +517,7 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 			if request.PersonID == 0 {
 				// The deferred row remains immediately claimable by the next run.
 				// Exclude it here so other due people can use this run's budget.
-				excludedPeople = append(excludedPeople, lease.PersonID)
+				deferredPeople = append(deferredPeople, lease.PersonID)
 				continue
 			}
 			break
@@ -527,14 +527,11 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 				firstErr = personErr
 			}
 			if errors.Is(personErr, ErrLeaseLost) {
-				// A lost lease leaves no retry time on the work row, so the
-				// person is claimable again at once. Retrying it in this run
-				// would repeat the same work, and the claim that took the
-				// lease over may already have marked this run failed.
-				if request.PersonID > 0 {
-					break
-				}
-				excludedPeople = append(excludedPeople, lease.PersonID)
+				// The claim that took the lease over finishes this run once it
+				// has no running attempt, so any later person would be claimed
+				// only to fail and be delayed. The person whose lease was lost
+				// is left for the next run.
+				break
 			}
 			continue
 		}
