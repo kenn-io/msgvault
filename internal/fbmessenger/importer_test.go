@@ -138,6 +138,34 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
+func TestImportDYI_MultifileNumericSort(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	_ = importFixture(t, st, "testdata/json_multifile")
+	rows, err := st.DB().QueryContext(t.Context(), `
+		SELECT source_message_id, sent_at FROM messages
+		WHERE source_id = (SELECT id FROM sources WHERE source_type='facebook_messenger')
+		ORDER BY sent_at ASC
+	`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	var lastTime time.Time
+	for rows.Next() {
+		var id string
+		var sentAt sql.NullTime
+		require.NoError(rows.Scan(&id, &sentAt))
+		if sentAt.Valid {
+			assert.True(sentAt.Time.After(lastTime), "non-monotonic sent_at at %s", id)
+			lastTime = sentAt.Time
+		}
+		ids = append(ids, id)
+	}
+	require.NoError(rows.Err(), "message rows")
+	require.Len(ids, 4)
+}
+
 func TestImportDYI_Idempotent(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_ = importFixture(t, st, "testdata/json_simple")
@@ -731,6 +759,8 @@ func TestImportDYI_MissingAttachmentReimportMigratesLegacyEmptyHashRow(t *testin
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/missing_MIS", 0)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET source_message_id = ? WHERE id = ?"), "inbox/missing_MIS__0", messageID)
+	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "gone.png", "", "", "", 0), "seed legacy empty-hash attachment")
@@ -856,14 +886,18 @@ func TestImportDYI_FormatBoth(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{
+	opts := ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        "testdata/mixed",
 		Format:         "both",
 		AttachmentsDir: t.TempDir(),
-	})
-	require.NoError(err)
-	assert.False(summary.HardErrors, "HardErrors")
+	}
+	for range 2 {
+		summary, err := ImportDYI(t.Context(), st, opts)
+		require.NoError(err)
+		assert.False(summary.HardErrors, "HardErrors")
+	}
+	var err error
 	var n int
 	err = st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&n)
 	require.NoError(err)
@@ -1285,10 +1319,12 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 		"ThreadsProcessed (full re-scan)")
 }
 
-// TestImportDYI_ReimportPicksUpNewMessages verifies that re-importing a root
-// after a successful import picks up new messages added to an existing thread,
-// rather than treating the completed run as resumable and skipping threads.
-// Regression test for: GetLatestCheckpointedSync matching completed runs.
+// TestImportDYI_SynthesizedSenderLinkedToConversation verifies that when a
+// message's sender_name is not in the thread's participants array (a
+// system/orphan sender), the synthesized participant is still linked to the
+// conversation via conversation_participants. Regression for the case where
+// senderID was recorded on the message but not joined to the conversation,
+// skewing participant-based analytics.
 func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
 	require := require.New(t)
 	// Copy json_simple fixture to a temp dir so we can mutate it.
@@ -1329,6 +1365,7 @@ func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
 }
 
 // cpDir recursively copies src into dst.
+
 func cpDir(t *testing.T, src, dst string) {
 	t.Helper()
 	entries, err := os.ReadDir(src)
@@ -1353,6 +1390,7 @@ func cpDir(t *testing.T, src, dst string) {
 // conversation via conversation_participants. Regression for the case where
 // senderID was recorded on the message but not joined to the conversation,
 // skewing participant-based analytics.
+
 func TestImportDYI_SynthesizedSenderLinkedToConversation(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)

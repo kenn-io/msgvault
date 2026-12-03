@@ -92,6 +92,8 @@ type Message struct {
 	// Body is the rendered message body. Placeholders like "[sticker]" or
 	// "[call: 3m 12s]" are produced for non-text messages per plan D10.
 	Body string
+	// IdentityBody is the rendered body before reactions are appended.
+	IdentityBody string
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment
 	// Reactions are reactions applied to this message.

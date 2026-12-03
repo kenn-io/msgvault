@@ -366,9 +366,10 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 		ts, _ := parseHTMLTimestamp(remaining[end])
 
 		msg := Message{
-			SenderName: sender,
-			SentAt:     ts,
-			Body:       body,
+			SenderName:   sender,
+			SentAt:       ts,
+			Body:         body,
+			IdentityBody: body,
 		}
 
 		// Attach images whose DOM position falls within this message
