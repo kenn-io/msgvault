@@ -23,6 +23,9 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 	cc.mediaQueue = &pending
 	defer func() { cc.mediaQueue = nil }()
 	saved := *sum
+	// The page's participants were resolved before it opened; the next page
+	// resolves its own.
+	defer func() { imp.res.page = nil }()
 	if err := imp.store.WithSourceIdentityWriteTxContext(ctx, cc.sourceID, write); err != nil {
 		// Identities cached during the transaction may have rolled back.
 		clear(imp.res.rich)
@@ -42,6 +45,9 @@ func (imp *Importer) writePage(ctx context.Context, cc *convScope, sum *ImportSu
 func (imp *Importer) processPage(ctx context.Context, cc *convScope, msgs []Message, sum *ImportSummary) error {
 	existing, err := imp.preloadPageExisting(ctx, cc, msgs)
 	if err != nil {
+		return err
+	}
+	if err := imp.res.resolvePage(ctx, cc.convID, msgs); err != nil {
 		return err
 	}
 	return imp.writePage(ctx, cc, sum, func(ctx context.Context) error {

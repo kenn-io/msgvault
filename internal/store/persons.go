@@ -96,6 +96,11 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
+		// Binding rebuilds message context, so take this lock before message
+		// and person rows, as recipient replacement does.
+		if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
+			return err
+		}
 		var exists int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM participants WHERE id = ?`, participantID,
@@ -215,7 +220,7 @@ func (s *Store) bindPersonParticipantsTx(
 	if err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
+	changed, err := s.linkPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
 	if err != nil {
 		return false, err
 	}
@@ -228,29 +233,51 @@ func (s *Store) bindPersonParticipantsTx(
 }
 
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
-// membership receives the supplied policy.
+// membership receives the supplied policy. A participant merge calls it
+// directly and leaves message context to the merge itself.
 func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
+	bound, err := s.bindPersonParticipantIDsOwnedTx(ctx, tx, personID, members, owned)
+	return len(bound) > 0, err
+}
+
+// linkPersonParticipantsOwnedTx binds like bindPersonParticipantsOwnedTx and
+// rebuilds the newly bound participants' message context. Its transaction
+// must take lockRecipientContextInvalidationTxContext after the identity lock.
+func (s *Store) linkPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
+	bound, err := s.bindPersonParticipantIDsOwnedTx(ctx, tx, personID, members, owned)
+	if err != nil {
+		return false, err
+	}
+	if err := s.invalidatePersonLinkedParticipantContextTx(ctx, tx, bound); err != nil {
+		return false, err
+	}
+	return len(bound) > 0, nil
+}
+
+func (s *Store) bindPersonParticipantIDsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) ([]int64, error) {
 	insert := s.dialect.InsertOrIgnore(
 		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
 	)
-	bindingsChanged := false
+	var bound []int64
 	for _, memberID := range members {
 		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
 		if err != nil {
-			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
+			return nil, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
 		changed, err := result.RowsAffected()
 		if err != nil {
-			return false, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
+			return nil, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
 		}
-		bindingsChanged = bindingsChanged || changed > 0
+		if changed > 0 {
+			bound = append(bound, memberID)
+		}
 	}
-	if bindingsChanged {
+	if len(bound) > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
-	return bindingsChanged, nil
+	return bound, nil
 }
 
 func (s *Store) DeletePerson(id, expectedRevision int64) error {
@@ -339,6 +366,11 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 			return err
 		}
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		// Recipient replacement takes this lock before message and person rows,
+		// which contact changes invalidate below.
+		if err := s.lockRecipientContextInvalidationTxContext(ctx, tx); err != nil {
 			return err
 		}
 		var revision int64
@@ -486,6 +518,9 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`, id); err != nil {
 			return fmt.Errorf("clear deleted person's display-name ownership: %w", err)
+		}
+		if err := s.invalidatePersonContactPointParticipantsTx(ctx, tx, id); err != nil {
+			return fmt.Errorf("invalidate participant projections before deleting person %d: %w", id, err)
 		}
 
 		var deletedUID string

@@ -192,6 +192,11 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int6
 		return 0, false, err
 	}
 	expected.ConversationID = convID
+	// Record the name before the message, so a cancellation after the
+	// message commits cannot leave the name unrecorded.
+	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, sms.ContactName.String); err != nil {
+		return 0, false, err
+	}
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, sms)
 	return id, isNew, err
 }
@@ -277,6 +282,9 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return 0, false, err
 	}
 	expected.ConversationID = convID
+	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, call.ContactName.String); err != nil {
+		return 0, false, err
+	}
 	id, err := i.upsertTextMessage(ctx, expected, recipientIDs, call)
 	if err != nil {
 		return id, isNew, err
@@ -285,6 +293,23 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return id, isNew, fmt.Errorf("record call length: %w", err)
 	}
 	return id, isNew, nil
+}
+
+func (i *Importer) recordNativeContactName(ctx context.Context, sourceID, conversationID, participantID int64, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	_, err := i.store.RecordContactObservationContext(ctx, participantID, store.ParticipantContactObservationInput{
+		SourceID:       &sourceID,
+		ConversationID: &conversationID,
+		AddressKind:    store.ContactAddressDisplayName,
+		OriginalValue:  value,
+		Envelope:       store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	if err != nil {
+		return fmt.Errorf("record native contact name: %w", err)
+	}
+	return nil
 }
 
 func (i *Importer) upsertTextMessage(ctx context.Context, msg *store.Message, recipientIDs []int64, raw any) (int64, error) {

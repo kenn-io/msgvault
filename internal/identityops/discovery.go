@@ -627,6 +627,9 @@ func mergeIdentityObservations(
 		}
 	}
 	for _, observation := range observations {
+		if observation.Withheld {
+			continue
+		}
 		identifier, reason := validateDiscoveredIdentifier(observation.Identifier)
 		if reason != "" {
 			rejected[RejectedCandidate{Identifier: strings.TrimSpace(observation.Identifier), Reason: reason}] = struct{}{}
