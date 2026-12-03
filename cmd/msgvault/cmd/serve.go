@@ -223,6 +223,27 @@ func runServe(cmd *cobra.Command, args []string) error {
 	state.liveMailClients = true
 	cfg := state.cfg
 	logger := state.logger
+	overrides := serveRuntimeOverrides(cmd)
+	restartAddress, err := os.ReadFile(restartPortPath(cfg.Data.DataDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read restart listener: %w", err)
+	}
+	if err == nil {
+		bind, portString, splitErr := net.SplitHostPort(string(restartAddress))
+		if splitErr != nil {
+			return fmt.Errorf("invalid restart listener: %w", splitErr)
+		}
+		port, parseErr := strconv.Atoi(portString)
+		if parseErr != nil || port < 1 || port > 65535 || bind == "" {
+			return errors.New("invalid restart listener")
+		}
+		overrides.BindAddr, overrides.APIPort = &bind, &port
+		cfg, err = config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, overrides)
+		if err != nil {
+			return err
+		}
+		state.cfg = cfg
+	}
 	// Resolve the interface before reserving a listener. Credential creation
 	// waits until this process owns the daemon lock.
 	if _, err := cfg.ResolveServerBindAddress(); err != nil {
@@ -249,7 +270,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if bindAddr == "" {
 		bindAddr = defaultDaemonBindAddr
 	}
-	port, err := restartListenPort(cfg.Data.DataDir, cfg.Server.APIPort)
+	port, err := restartListenPort(cfg.Server.APIPort)
 	if err != nil {
 		return err
 	}
@@ -1163,7 +1184,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		ShutdownToken:          ownership.shutdownToken,
 		ShutdownFunc:           cancel,
 		RestartFunc: func() error {
-			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, serveRuntimeOverrides(cmd))
+			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, overrides)
 			if err != nil {
 				return err
 			}
@@ -1478,8 +1499,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("API server: %w", serverStartupErr)
 	}
 	if state.restart.Load() != nil {
-		if err := os.WriteFile(restartPortPath(cfg.Data.DataDir), []byte(strconv.Itoa(boundPort)), 0o600); err != nil {
-			return fmt.Errorf("save restart port: %w", err)
+		if err := os.WriteFile(restartPortPath(cfg.Data.DataDir), []byte(net.JoinHostPort(bindAddr, strconv.Itoa(boundPort))), 0o600); err != nil {
+			return fmt.Errorf("save restart listener: %w", err)
 		}
 	}
 
@@ -1603,21 +1624,14 @@ func restartListenerChangedError(setting string) error {
 	return fmt.Errorf("%s changed; msgvault is still running. Restore the old value, or restart msgvault on its computer and open the new address", setting)
 }
 
-func restartListenPort(dataDir string, configPort int) (int, error) {
+func restartListenPort(configPort int) (int, error) {
 	restartPort := os.Getenv(restartPortEnv)
 	_ = os.Unsetenv(restartPortEnv)
 	if configPort != 0 {
 		return configPort, nil
 	}
 	if restartPort == "" {
-		data, err := os.ReadFile(restartPortPath(dataDir))
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
-		if err != nil {
-			return 0, fmt.Errorf("read restart port: %w", err)
-		}
-		restartPort = string(data)
+		return 0, nil
 	}
 	port, err := strconv.Atoi(restartPort)
 	if err != nil {

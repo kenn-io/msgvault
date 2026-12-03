@@ -34,12 +34,12 @@ func TestRestartArgumentsPreserveFlags(t *testing.T) {
 
 func TestRestartPortIsOneShot(t *testing.T) {
 	t.Setenv(restartPortEnv, "4321")
-	port, err := restartListenPort(t.TempDir(), 0)
+	port, err := restartListenPort(0)
 	require.NoError(t, err)
 	assert.Equal(t, 4321, port)
 	assert.Empty(t, os.Getenv(restartPortEnv))
 	t.Setenv(restartPortEnv, "4321")
-	port, err = restartListenPort(t.TempDir(), 5678)
+	port, err = restartListenPort(5678)
 	require.NoError(t, err)
 	assert.Equal(t, 5678, port)
 	assert.Empty(t, os.Getenv(restartPortEnv))

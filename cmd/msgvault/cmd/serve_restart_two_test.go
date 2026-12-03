@@ -38,9 +38,20 @@ allowed_sources = ['meeting_text']
 source_since = '2025-01-01'`
 
 func TestServeRestartKeepsAutomaticPort(t *testing.T) {
+	testServeRestartKeepsListener(t, false)
+}
+
+func TestServeRestartKeepsOverriddenListener(t *testing.T) {
+	testServeRestartKeepsListener(t, true)
+}
+
+func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 	home := t.TempDir()
 	configPath := filepath.Join(home, "config.toml")
 	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '127.0.0.1'\napi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home)
+	if overridden {
+		config = strings.Replace(config, "[analytics]", fmt.Sprintf("api_port = %d\n[analytics]", freeTCPPort(t)), 1)
+	}
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 	originalArgs, originalReexec := os.Args, reexecServe
 	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
@@ -51,6 +62,9 @@ func TestServeRestartKeepsAutomaticPort(t *testing.T) {
 		return nil
 	}
 	args := []string{"msgvault", "--home", home, "--config", configPath, "serve"}
+	if overridden {
+		args = append(args, "--bind", "127.0.0.2", "--port", strconv.Itoa(freeTCPPort(t)))
+	}
 	var oldPort int
 	for cycle := range 3 {
 		os.Args = args
@@ -77,8 +91,14 @@ func TestServeRestartKeepsAutomaticPort(t *testing.T) {
 		address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
 		if cycle == 0 {
 			oldPort = runtime.Port
+			if overridden {
+				assert.Equal(t, "127.0.0.2", runtime.Host)
+			}
 		} else {
 			assert.Equal(t, oldPort, runtime.Port)
+			if overridden {
+				assert.Equal(t, "127.0.0.2", runtime.Host)
+			}
 		}
 		if cycle == 2 {
 			cancel()
@@ -102,6 +122,9 @@ func TestServeRestartKeepsAutomaticPort(t *testing.T) {
 		require.NoError(t, <-done)
 		cancel()
 		args = next.args
+		if overridden && cycle == 0 {
+			args = []string{"msgvault", "--home", home, "--config", configPath, "serve"}
+		}
 		for _, entry := range next.env {
 			key, value, ok := strings.Cut(entry, "=")
 			if ok && key == "MSGVAULT_RESTART_PORT" {
