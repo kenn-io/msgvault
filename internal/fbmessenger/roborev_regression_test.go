@@ -33,7 +33,7 @@ func reviewJSON(messages string) string {
 
 func reviewImport(t *testing.T, st *store.Store, root, format string) {
 	t.Helper()
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: format, AttachmentsDir: t.TempDir(), NoResume: true})
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "example@facebook.messenger", RootDir: root, Format: format, AttachmentsDir: t.TempDir(), NoResume: true})
 	require.NoError(t, err)
 	require.False(t, summary.HardErrors)
 }
