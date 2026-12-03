@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -30,8 +31,20 @@ const (
 var errRelationTargetMissing = errors.New("matrix relation target is not archived yet")
 var errRoomRefused = errors.New("matrix room refused")
 
+// isRoomRefusal reports whether a room request failed with M_FORBIDDEN, or
+// with M_UNKNOWN on HTTP 403, which some homeservers send for refused rooms.
+// A bare 403 or another errcode, such as M_USER_ACCOUNT_SUSPENDED, is not one.
+func isRoomRefusal(err error) bool {
+	var httpErr mautrix.HTTPError
+	return errors.Is(err, mautrix.MForbidden) ||
+		errors.As(err, &httpErr) &&
+			httpErr.IsStatus(http.StatusForbidden) &&
+			httpErr.RespError != nil &&
+			httpErr.RespError.ErrCode == mautrix.MUnknown.ErrCode
+}
+
 func roomRequestError(err error) error {
-	if errors.Is(err, mautrix.MForbidden) {
+	if isRoomRefusal(err) {
 		return fmt.Errorf("%w: %w", errRoomRefused, err)
 	}
 	return err
