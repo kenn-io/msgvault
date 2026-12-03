@@ -1398,6 +1398,9 @@ func buildCacheLockedAttempt(
 		return nil, fmt.Errorf("inspect recipient envelope schema: %w", err)
 	}
 	sourceSnapshot.hasRecipientEnvelope = recipientEnvelopeColumnCount > 0
+	if err := inspectRelatedSnapshotColumns(ctx, sourceSnapshot); err != nil {
+		return nil, err
+	}
 	publicationPlan := cachePublishPlanForMode(replaceAll)
 	for dataset, changed := range relatedKinds.datasets() {
 		if changed {
@@ -2234,7 +2237,7 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 			identityColumns("recipient_type", "email_address")},
 		{"message_labels", "SELECT message_id, label_id FROM message_labels" + childFilter("message_labels"),
 			"types={'message_id': 'BIGINT', 'label_id': 'BIGINT'}", nil},
-		{"mailbox_state", store.MailboxStateSelectSQL(""),
+		{"mailbox_state", s.mailboxStateSelectSQL(""),
 			"types={'message_id': 'BIGINT', 'inbox_state': 'VARCHAR', 'read_state': 'VARCHAR'}", nil},
 		{tableAttachments, attachmentQuery + childFilter(tableAttachments),
 			"types={'id': 'BIGINT', 'message_id': 'BIGINT', 'size': 'BIGINT', 'filename': 'VARCHAR', 'mime_type': 'VARCHAR', 'attachment_metadata': 'VARCHAR'}", nil},

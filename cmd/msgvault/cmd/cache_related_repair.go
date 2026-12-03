@@ -93,6 +93,7 @@ func warnRelatedChangePrune(ctx context.Context, dbPath string, relatedSeq, deri
 }
 
 func inspectRelatedSnapshotColumns(ctx context.Context, snapshot *cacheSourceSnapshot) error {
+	var hasProviderObservations, hasIMAPFolderState, hasIMAPMemberships, hasSourceMergeArchiveOnlyMessages bool
 	for _, column := range []struct {
 		table   string
 		name    string
@@ -101,7 +102,10 @@ func inspectRelatedSnapshotColumns(ctx context.Context, snapshot *cacheSourceSna
 		{"message_recipients", "email_address", &snapshot.hasRecipientEnvelope},
 		{"attachments", "mime_type", &snapshot.hasAttachmentMIME},
 		{"attachments", "attachment_metadata", &snapshot.hasAttachmentMetadata},
-		{"provider_mailbox_observations", "message_id", &snapshot.hasMailboxObservations},
+		{"provider_mailbox_observations", "message_id", &hasProviderObservations},
+		{"imap_folder_state", "mailbox", &hasIMAPFolderState},
+		{"imap_message_memberships", "message_id", &hasIMAPMemberships},
+		{"source_merge_archive_only_messages", "message_id", &hasSourceMergeArchiveOnlyMessages},
 	} {
 		var count int
 		statement := fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name = '%s'",
@@ -111,6 +115,8 @@ func inspectRelatedSnapshotColumns(ctx context.Context, snapshot *cacheSourceSna
 		}
 		*column.present = count > 0
 	}
+	snapshot.hasMailboxObservations = hasProviderObservations && hasIMAPFolderState &&
+		hasIMAPMemberships && hasSourceMergeArchiveOnlyMessages
 	return nil
 }
 
