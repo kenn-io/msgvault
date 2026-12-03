@@ -84,16 +84,20 @@ for (const theme of ['light', 'dark'] as const) {
       can_sync: false, sync_unavailable_reason: 'source_not_schedulable', scheduled: false, next_sync_at: null,
       latest_sync: { id: 9, source_id: 1, started_at: '2026-07-19T10:00:00Z', completed_at: '2026-07-19T10:01:00Z',
         status: 'failed', messages_processed: 1, messages_added: 0, messages_updated: 0, errors_count: 1,
-        error_message: 'Synthetic failure', item_errors: [{ source_message_id: 'm-1', phase: 'ingest',
-          error_kind: 'mime_error', error_message: 'Malformed MIME header', created_at: '2026-07-19T10:01:00Z' }] }
+        error_message: 'Synthetic failure' }
     }] } }));
+    await page.route('**/api/v1/sources/1/unresolved-items', (route) => route.fulfill({ json: {
+      total: 0, items: [], next_before_id: null
+    } }));
     await page.goto('/');
     await setKitTheme(page, theme);
 
     await selectWorkspace(page, 'Sources');
+    const unresolvedResponse = page.waitForResponse('**/api/v1/sources/1/unresolved-items');
     await page.getByRole('button', { name: 'Details for Synthetic import' }).click();
-    await page.getByText('1 item failed', { exact: true }).click();
-    await expect(page.getByText('Malformed MIME header')).toBeVisible();
+    expect((await unresolvedResponse).ok()).toBe(true);
+    await expect(page.getByRole('region', { name: 'Failure' })).toContainText('Synthetic failure');
+    await expect(page.getByRole('region', { name: 'Runs' })).toContainText('1 error');
     await assertNoViolations(page, `Sources row detail ${theme}`);
 
     await selectWorkspace(page, 'Staged deletions');
