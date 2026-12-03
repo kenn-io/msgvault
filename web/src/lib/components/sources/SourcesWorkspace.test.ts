@@ -138,7 +138,7 @@ describe('SourcesWorkspace', () => {
       if (!url.pathname.endsWith('/unresolved-items')) return undefined;
       const before = url.searchParams.get('before_id');
       requested.push(before ?? 'first');
-      const retry = current.latest_sync.id === 10;
+      const retry = current.latest_sync?.id === 10;
       const items = before && retry ? [] : [{ id: retry ? 300 : before ? 100 : 200, source_message_id: 'message', phase: 'fetch', error_kind: 'fetch_error', error_message: retry ? 'retry failure' : before ? 'second page' : 'first page', created_at: '2026-07-18T10:00:00Z' }];
       return Response.json({ total: 101, items, next_before_id: before ? null : retry ? 201 : 101 });
     });

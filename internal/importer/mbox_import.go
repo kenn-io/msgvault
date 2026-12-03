@@ -667,9 +667,9 @@ func newMboxReadErrors(export, member string, open map[string]bool, record func(
 	pathHash := sha256.Sum256([]byte(export))
 	cacheHash := sha256.Sum256([]byte(member))
 	memberHash := sha256.Sum256([]byte(filepath.Base(member)))
-	path := fmt.Sprintf("%x", pathHash)
-	cache := fmt.Sprintf("%x", cacheHash)
-	name := fmt.Sprintf("%x", memberHash)
+	path := hex.EncodeToString(pathHash[:])
+	cache := hex.EncodeToString(cacheHash[:])
+	name := hex.EncodeToString(memberHash[:])
 	r := &mboxReadErrors{prefix: fmt.Sprintf("mbox-read-%s-%s-%s-", path, cache, name), prior: make(map[string]bool), recordItem: record}
 	for id, unresolved := range open {
 		parts := strings.Split(id, "-")
