@@ -55,11 +55,6 @@ func (c *Client) ResumeAfter(ctx context.Context, rowID int64, guid string) {
 	}
 }
 
-// ResumeBefore starts the next import at the given message.
-func (c *Client) ResumeBefore(rowID int64) {
-	c.afterROWID, c.afterGUID = rowID-1, ""
-}
-
 // WithAfterDate filters to messages on or after this date.
 func WithAfterDate(t time.Time) ClientOption {
 	return func(c *Client) { c.afterDate = t }

@@ -60,31 +60,6 @@ type imessageCursor struct {
 	FullReadDay string `json:"full_read_day"`
 	ROWID       int64  `json:"rowid"`
 	GUID        string `json:"guid"`
-	// RetryROWID is the earliest message whose text could not be read; the next
-	// run starts there so the message keeps being reported until it reads.
-	RetryROWID int64 `json:"retry_rowid,omitempty"`
-}
-
-// resumeIMessage starts the client after the saved cursor, or at its retry message.
-func resumeIMessage(ctx context.Context, client *imessage.Client, cursor imessageCursor) {
-	if cursor.RetryROWID > 0 {
-		client.ResumeBefore(cursor.RetryROWID)
-		return
-	}
-	client.ResumeAfter(ctx, cursor.ROWID, cursor.GUID)
-}
-
-// nextIMessageCursor reports the cursor to save, or false when the run must be repeated.
-// A truncated unreadable list loses the earliest message, so it saves nothing.
-func nextIMessageCursor(today string, summary *imessage.ImportSummary) (imessageCursor, bool) {
-	if summary == nil || summary.Skipped != 0 || len(summary.Unreadable) < summary.BodiesUndecoded {
-		return imessageCursor{}, false
-	}
-	cursor := imessageCursor{Version: 1, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID}
-	if len(summary.Unreadable) > 0 {
-		cursor.RetryROWID = summary.Unreadable[0].RowID
-	}
-	return cursor, true
 }
 
 func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessageConfig) (retErr error) {
@@ -132,7 +107,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	}
 	var cursor imessageCursor
 	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &cursor) == nil && cursor.Version == 1 && cursor.FullReadDay == today {
-		resumeIMessage(ctx, client, cursor)
+		client.ResumeAfter(ctx, cursor.ROWID, cursor.GUID)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
@@ -148,8 +123,8 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 			state.logger.Info("imessage chat titles refreshed", "count", count)
 		}
 	})
-	if next, ok := nextIMessageCursor(today, summary); err == nil && ok {
-		encoded, marshalErr := json.Marshal(next)
+	if err == nil && summary.Errors() == 0 {
+		encoded, marshalErr := json.Marshal(imessageCursor{Version: 1, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID})
 		if marshalErr == nil {
 			marshalErr = s.UpdateSourceSyncState(context.WithoutCancel(ctx), src.ID, string(encoded))
 		}
