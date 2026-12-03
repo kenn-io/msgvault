@@ -144,13 +144,20 @@ func TestImportDYI_GroupChat(t *testing.T) {
 }
 
 func TestImportDYI_Idempotent(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_simple")
-	before := snapshotRowCounts(t, st)
-	_ = importFixture(t, st, "testdata/json_simple")
-	after := snapshotRowCounts(t, st)
-	for k, v := range before {
-		assert.Equal(t, v, after[k], "%s", k)
+	for _, positional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			_ = importFixture(t, st, "testdata/json_simple")
+			if positional {
+				usePositionalKeys(t, st)
+			}
+			before := snapshotRowCounts(t, st)
+			_ = importFixture(t, st, "testdata/json_simple")
+			after := snapshotRowCounts(t, st)
+			for k, v := range before {
+				assert.Equal(t, v, after[k], "%s", k)
+			}
+		})
 	}
 }
 
@@ -1286,8 +1293,10 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 		"ThreadsProcessed (full re-scan)")
 }
 
-// TestImportDYI_ReimportPicksUpNewMessages verifies that a completed import
-// does not prevent later imports from discovering new messages.
+// TestImportDYI_ReimportPicksUpNewMessages verifies that re-importing a root
+// after a successful import picks up new messages added to an existing thread,
+// rather than treating the completed run as resumable and skipping threads.
+// Regression test for: GetLatestCheckpointedSync matching completed runs.
 func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
 	require := require.New(t)
 	// Copy json_simple fixture to a temp dir so we can mutate it.
