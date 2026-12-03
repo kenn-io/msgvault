@@ -91,7 +91,9 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"invalid"}`).Code)
 	cfg.Microsoft.ClientID = ""
-	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"person@example.com"}`).Code)
+	rec = request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"person@example.com"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Set a Microsoft app client ID in your configuration. See Microsoft Contacts setup.")
 }
 
 func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {

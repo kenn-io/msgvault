@@ -178,7 +178,7 @@
       await authorizeMicrosoftContacts(client, username, controller.signal, (uri, code) => { if (current(generation)) microsoftCode = { uri, code }; });
       if (current(generation)) {
         await onAuthorized();
-        if (current(generation)) status = 'Microsoft contacts authorized. Test and save the connection.';
+        if (current(generation)) status = 'Microsoft Contacts authorized. Test and save the connection.';
       }
     } catch (cause) {
       if (current(generation)) error = cause instanceof Error ? cause.message : 'Microsoft sign-in failed.';
@@ -338,7 +338,7 @@
           <CopyButton text={microsoftCode.code} ariaLabel="Copy code" />
         </div>
       {/if}
-      <p>Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft contacts setup</a></p>
+      <p>Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>
     {:else}
       <div class="field">
         <label class="field__label" for={`${uid}-password`}>Password</label>
