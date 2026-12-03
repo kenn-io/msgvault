@@ -210,26 +210,24 @@ func TestPersonSweepWorkerKeepsWorkingThroughFailedRenewal(t *testing.T) {
 }
 
 func TestPersonSweepWorkerStopsAndSkipsPersonWhenLeaseIsLost(t *testing.T) {
-	renewalTimeout := errors.New("canceling statement due to statement timeout")
 	tests := []struct {
 		name        string
 		expireLease bool
 		prepare     func(*leaseClockStore)
-		wantErr     error
 	}{
 		{
 			name:        "store reports the lease lost",
 			expireLease: true,
 			prepare:     func(*leaseClockStore) {},
-			wantErr:     ErrLeaseLost,
 		},
 		{
-			name: "renewals fail until the lease may have expired",
+			// Renewals time out at a third, two thirds, and the whole of the
+			// lease. The next one reaches the store after the lease expired.
+			name: "renewals fail until the lease expires",
 			prepare: func(store *leaseClockStore) {
-				store.renewFailures = 100
-				store.renewErr = renewalTimeout
+				store.renewFailures = 3
+				store.renewErr = errors.New("canceling statement due to statement timeout")
 			},
-			wantErr: renewalTimeout,
 		},
 	}
 	for _, test := range tests {
@@ -245,7 +243,6 @@ func TestPersonSweepWorkerStopsAndSkipsPersonWhenLeaseIsLost(t *testing.T) {
 				}
 
 				got := <-done
-				require.ErrorIs(t, got.err, test.wantErr)
 				require.ErrorIs(t, got.err, ErrLeaseLost)
 				assert.True(t, source.interrupted, "losing the lease must stop assembly")
 				assert.Equal(t, 1, got.result.PeopleAttempted)

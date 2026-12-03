@@ -460,6 +460,8 @@ type briefBlockingDriver struct {
 	workerRepairDriver
 
 	onBrief func()
+	// onCanceled runs once the blocked brief call sees its context end.
+	onCanceled func()
 }
 
 func (d *briefBlockingDriver) GeneratePrepared(
@@ -472,6 +474,9 @@ func (d *briefBlockingDriver) GeneratePrepared(
 		d.onBrief()
 	}
 	<-ctx.Done()
+	if d.onCanceled != nil {
+		d.onCanceled()
+	}
 	return DriverResponse{}, ctx.Err()
 }
 
@@ -523,7 +528,11 @@ func TestPersonSweepWorkerBriefCallFailure(t *testing.T) {
 						wantErr = ErrLeaseLost
 					}
 					store.renewFailure = wantErr
+					// Renewals fail from the brief call until it is canceled.
+					// Later renewals succeed, so only the provider-call
+					// heartbeat can turn the failure into the attempt's error.
 					driver.onBrief = func() { store.failRenewals.Store(true) }
+					driver.onCanceled = func() { store.failRenewals.Store(false) }
 				}
 				sink := &workerProductionSink{}
 				worker := Worker{Config: config, Store: store, Source: source,

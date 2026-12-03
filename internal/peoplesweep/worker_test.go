@@ -144,8 +144,8 @@ type workerFailureStore struct {
 
 	idleCompleted []Lease
 
-	// renewFailure is returned by every renewal once failRenewals is set,
-	// the way a failing store keeps failing for every renewing goroutine.
+	// renewFailure is returned by every renewal while failRenewals is set,
+	// whichever heartbeat sends it.
 	renewFailure error
 	failRenewals atomic.Bool
 }
