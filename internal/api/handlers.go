@@ -1643,12 +1643,36 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledSources := make(map[int64][]AccountStatus)
+	if s.scheduler != nil && slices.ContainsFunc(sources, func(source *store.Source) bool {
+		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
+	}) {
+		resolver, ok := s.store.(scheduleSourceResolver)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+			return
+		}
+		for _, scheduled := range s.scheduler.Status() {
+			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), scheduled.Email)
+			if err != nil {
+				if r.Context().Err() == nil {
+					s.logger.Error("failed to resolve scheduled source", "error", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+				}
+				return
+			}
+			matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
+			for _, match := range matches {
+				scheduledSources[match.ID] = append(scheduledSources[match.ID], scheduled)
+			}
+		}
+	}
 	statuses := make([]SourceStatus, 0, len(sources))
 	for _, source := range sources {
 		if r.Context().Err() != nil {
 			return
 		}
-		status, err := s.sourceStatus(r.Context(), statusStore, source, sources)
+		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, scheduledSources[source.ID])
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -1690,7 +1714,7 @@ func (s *Server) sourceScheduling(sourceType, identifier string, sources []*stor
 func (s *Server) scheduleSelectsSource(ctx context.Context, label string, source *store.Source) (bool, error) {
 	resolver, ok := s.store.(scheduleSourceResolver)
 	if !ok {
-		return label == source.Identifier, nil
+		return false, errors.New("store cannot resolve scheduled sources")
 	}
 	matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
 	if err != nil {
@@ -1700,7 +1724,7 @@ func (s *Server) scheduleSelectsSource(ctx context.Context, label string, source
 	return slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }), nil
 }
 
-func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source, sources []*store.Source) (SourceStatus, error) {
+func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source, sources []*store.Source, schedules []AccountStatus) (SourceStatus, error) {
 	status := SourceStatus{
 		ID:         source.ID,
 		SourceType: source.SourceType,
@@ -1729,21 +1753,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		case sourceScheduleGeneric:
 			schedulerRunning = s.applyGenericJobStatus(&status, scheduling.jobName)
 		case sourceScheduleAccount:
-			if s.scheduler.IsScheduled(source.Identifier) {
-				selected, err := s.scheduleSelectsSource(ctx, source.Identifier, source)
-				if err != nil {
-					return SourceStatus{}, fmt.Errorf("resolve scheduled source: %w", err)
-				}
-				status.Scheduled = selected
-			}
-			for _, scheduled := range s.scheduler.Status() {
-				matches, err := s.scheduleSelectsSource(ctx, scheduled.Email, source)
-				if err != nil {
-					return SourceStatus{}, fmt.Errorf("resolve scheduled source: %w", err)
-				}
-				if !matches {
-					continue
-				}
+			for _, scheduled := range schedules {
 				status.Scheduled = true
 				status.Schedule = scheduled.Schedule
 				status.SchedulerLastError = scheduled.LastError

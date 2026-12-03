@@ -4312,6 +4312,16 @@ func TestMailScheduleLabelStatusAndTrigger(t *testing.T) {
 	}
 }
 
+type countingScheduleStore struct {
+	*store.Store
+	lookups int
+}
+
+func (s *countingScheduleStore) GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, label string) ([]*store.Source, error) {
+	s.lookups++
+	return s.Store.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
+}
+
 func TestMailScheduleLabelSelectsOnlyFirstSourceOfType(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	first, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "first@example.test")
@@ -4323,10 +4333,12 @@ func TestMailScheduleLabelSelectsOnlyFirstSourceOfType(t *testing.T) {
 	sched := newMockScheduler()
 	sched.scheduled["Work"] = true
 	sched.statuses = []AccountStatus{{Email: "Work", Schedule: "0 2 * * *"}}
-	srv := NewServer(config.NewDefaultConfig(), st, sched, testLogger())
+	countingStore := &countingScheduleStore{Store: st}
+	srv := NewServer(config.NewDefaultConfig(), countingStore, sched, testLogger())
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=gmail", nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, countingStore.lookups)
 	var response SourceStatusResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 	require.Len(t, response.Sources, 2)
