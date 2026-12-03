@@ -1371,7 +1371,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ? AND conversation_id = ? AND source_message_id = ?`, sourceID, conversationID, legacySourceMessageID); err != nil {
 				return fmt.Errorf("preserve meeting decisions: %w", err)
 			}
-			_, err = tx.ExecContext(
+			deleted, err := tx.ExecContext(
 				ctx,
 				`DELETE FROM messages
 				 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
@@ -1379,6 +1379,17 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			)
 			if err != nil {
 				return fmt.Errorf("delete legacy source_message_id: %w", err)
+			}
+			deletedRows, err := deleted.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("count deleted legacy messages: %w", err)
+			}
+			// Teams rereads land here for every message already on its new key,
+			// so only scan evidence when a legacy row was actually removed.
+			if deletedRows > 0 {
+				if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+					return err
+				}
 			}
 			if legacyErr == nil && !s.IsPostgreSQL() {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', ?)`, legacyID); err != nil {

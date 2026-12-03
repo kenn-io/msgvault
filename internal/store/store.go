@@ -1745,6 +1745,16 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("migrate person sweep attempt brief failure class: %w", err)
 	}
 	if err := s.runOnceMigration(
+		ctx, migrationPersonFactEvidenceErase, 1, false,
+		func(ctx context.Context) error {
+			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				return s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction())
+			})
+		},
+	); err != nil {
+		return fmt.Errorf("erase person fact evidence of deleted messages: %w", err)
+	}
+	if err := s.runOnceMigration(
 		ctx, migrationMatrixEncryptedEventsV1, 1, false,
 		s.registerLegacyMatrixPlaceholders,
 	); err != nil {

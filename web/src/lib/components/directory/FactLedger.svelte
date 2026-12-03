@@ -115,9 +115,10 @@
           {#each controller.evidence.rows as row (row.rowToken)}
             <Card level="default" padding="sm" ariaLabel="Fact evidence">
               <dl><div><dt>Source</dt><dd>{evidenceSourceWords(row.sourceClass, row.directness)}</dd></div><div><dt>Authority</dt><dd>{sentenceCase(row.authority)}</dd></div><div><dt>Identity score</dt><dd>{row.identityScore}</dd></div><div><dt>Event time</dt><dd>{formatShortDateTime(row.eventTime)}</dd></div><div><dt>Recorded time</dt><dd>{formatShortDateTime(row.recordedTime)}</dd></div><div><dt>Support</dt><dd>{row.supported ? 'Supported' : 'Unsupported'}</dd></div><div><dt>Current support status</dt><dd>{row.currentSupportLabel}</dd></div><div><dt>Created</dt><dd>{formatShortDateTime(row.createdAt)}</dd></div></dl>
-              {#if row.excerpt !== null}
+              {#if row.excerpt}
                 {#if controller.revealedEvidence.has(row.rowToken)}<p class="revealed"><strong>Evidence excerpt</strong><span>{row.excerpt}</span></p>
                 {:else}<Button label="Reveal evidence excerpt" size="sm" onclick={() => controller.revealEvidence(row.rowToken)} />{/if}
+              {:else}<p class="hidden-value">Excerpt unavailable</p>
               {/if}
               <span data-fact-focus={`history-trigger:${row.rowToken}`}><Button label="View support history" size="sm" onclick={() => void controller.openEvidenceHistory(row.rowToken)} /></span>
             </Card>

@@ -230,6 +230,9 @@ func (s *Store) insertPersonFactEvidenceTx(
 	if computedKey != evidenceKey || input.PersonID != personID {
 		return personfacts.Evidence{}, errors.New("prepared person fact evidence failed integrity verification")
 	}
+	if err := s.checkCitedMessageTx(ctx, tx, input); err != nil {
+		return personfacts.Evidence{}, err
+	}
 	var insertedID int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO person_fact_evidence

@@ -299,6 +299,9 @@ func (s *Store) ExecuteGCContext(
 				deleted,
 			)
 		}
+		if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+			return err
+		}
 		for _, conversationID := range affectedConversationIDs {
 			if err := s.recomputeConversationStatsWith(
 				q, "id = ?", conversationID,

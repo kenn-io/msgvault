@@ -6196,6 +6196,9 @@ content hash. A Discord bot token stays stored while another registered guild
 uses it and is deleted once its last source is removed. The daemon rebuilds the
 shared Parquet analytics cache automatically.
 
+People fact evidence that quoted the account's messages keeps its record but
+loses the quoted text. Backups made before the removal still contain it.
+
 ---
 
 ## stage-delete

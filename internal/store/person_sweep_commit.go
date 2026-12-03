@@ -297,7 +297,10 @@ func (s *Store) applyPersonSweepWithAligner(
 	}
 
 	var result peoplesweep.ApplyResult
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	// The maintenance gate keeps message deletes out until this commit ends,
+	// so the evidence inserts can trust their cited-message check. It comes
+	// first because source removal locks messages before persons.
+	err = s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 		attempt, err := s.lockPersonSweepBudgetAttempt(ctx, tx, request.AttemptID)
 		if err != nil {
 			return err
