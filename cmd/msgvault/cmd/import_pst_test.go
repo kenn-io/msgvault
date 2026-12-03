@@ -258,6 +258,7 @@ func TestImportPstPrintsErrors(t *testing.T) {
 				assert.Contains(t, stdout.String(), "Import complete (with errors).")
 			} else {
 				require.NoError(t, err)
+				assert.Contains(t, stdout.String(), "Import complete (with errors).")
 				assert.Contains(t, stdout.String(), "Not imported:")
 				assert.Contains(t, stdout.String(), "Attachment report.pdf was left out")
 			}
