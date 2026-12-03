@@ -700,6 +700,47 @@ func TestImportPst_SameNamedAttachmentRetry(t *testing.T) {
 	assert.Equal(t, key, items[0].SourceMessageID)
 }
 
+func TestImportPst_UnnamedAttachmentRetryWithInlineBodyHeaders(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	// Make the first attachment's name an empty allocation in the encrypted heap.
+	copy(data[596658:596660], data[596654:596656])
+	copy(data[596656:596658], data[596654:596656])
+	original := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...)
+	inflated := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3<<30)...)
+	require.Equal(t, 2, bytes.Count(data, original))
+	data = bytes.ReplaceAll(data, original, inflated)
+	path := filepath.Join(t.TempDir(), "unnamed.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+
+	st := openIntegrationStore(t)
+	opts := PstImportOptions{Identifier: "unnamed@example.test", NoResume: true, MaxMessageBytes: 4600}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, items, 2)
+	var key string
+	for _, item := range items {
+		if strings.Contains(item.ErrorMessage, `attachment ""`) {
+			key = item.SourceMessageID
+		}
+	}
+	require.NotEmpty(t, key)
+	messageID, _, _ := strings.Cut(key, "#")
+	for _, header := range []string{"Content-ID: <body>", "Content-Disposition: inline"} {
+		_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = (SELECT id FROM messages WHERE source_message_id = ?)`, []byte("Content-Type: text/plain\r\n"+header+"\r\n\r\nBody\r\n"), messageID)
+		require.NoError(t, err)
+		for range 2 {
+			retry, err := ImportPst(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			assert.Equal(t, int64(2), retry.Errors)
+			items = unresolvedPstItems(t, st, first.SourceID)
+			require.Len(t, items, 2)
+			assert.Contains(t, []string{items[0].SourceMessageID, items[1].SourceMessageID}, key)
+		}
+	}
+}
+
 func TestImportPst_ReportsIngestFailures(t *testing.T) {
 	st := openIntegrationStore(t)
 	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{
