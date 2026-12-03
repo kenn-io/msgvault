@@ -123,6 +123,7 @@ func loadArchivedAttachments(ctx context.Context, st *store.Store, message *arch
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read archived attachments: %w", err)
 	}
+	slices.Sort(message.paths)
 	return nil
 }
 
