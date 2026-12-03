@@ -149,12 +149,13 @@ func (c *CardDAVController) googleCredentialUsable(ctx context.Context, credenti
 }
 
 func (c *CardDAVController) googleOAuthManager(ctx context.Context, credential carddav.Credential) (*oauth.Manager, error) {
-	secrets, err := c.cfg.OAuth.CredentialsFor(credential.OAuthApp)
+	cfg := c.cfg.ReloadMailClients()
+	secrets, err := cfg.OAuth.CredentialsFor(credential.OAuthApp)
 	if err != nil {
 		return nil, errors.Join(carddav.ErrGoogleAuthorizationRequired, err)
 	}
-	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(ctx, secrets, c.cfg.TokensDir(),
-		c.cfg.OAuth.Tokens, credential.OAuthApp, credential.Username, slog.Default())
+	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(ctx, secrets, cfg.TokensDir(),
+		cfg.OAuth.Tokens, credential.OAuthApp, credential.Username, slog.Default())
 	if errors.Is(err, oauth.ErrClientConfig) {
 		return nil, errors.Join(carddav.ErrGoogleAuthorizationRequired, err)
 	}

@@ -535,6 +535,9 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
+		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+			return err
+		}
 		fmt.Printf("Account %s authorized via service account.\n", email)
 		fmt.Println("Next step:")
 		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
@@ -639,6 +642,9 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		} else {
 			fmt.Printf("Account %s is already authorized.\n", email)
 		}
+		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+			return err
+		}
 		fmt.Println("Next step:")
 		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
 		return nil
@@ -695,6 +701,9 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
 	}
 
+	if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+		return err
+	}
 	fmt.Printf("\nAccount %s authorized successfully!\n", email)
 	fmt.Println("You can now run:")
 	oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
@@ -868,21 +877,10 @@ func decideAddAccountGrant(
 // credentials die together — with every duplicate file removed before the
 // single re-add.
 func refuseReadonlyUnderAliasSpelling(ctx context.Context, mgr *oauth.Manager, email, resolvedApp string) error {
-	equivalents, err := mgr.EquivalentTokenEmails(ctx, email)
+	equivalents, err := mgr.SameClientEquivalentTokenEmails(ctx, email)
 	if err != nil {
-		return fmt.Errorf("check equivalent Google credentials: %w", err)
+		return err
 	}
-	var sameClient []string
-	for _, candidate := range equivalents {
-		info, err := mgr.InspectToken(ctx, candidate)
-		if err != nil && mgr.CommandTokens() {
-			return err
-		}
-		if !info.DifferentClient {
-			sameClient = append(sameClient, candidate)
-		}
-	}
-	equivalents = sameClient
 	if len(equivalents) == 0 {
 		return nil
 	}
@@ -1082,6 +1080,7 @@ func findGmailSource(
 }
 
 func registerAddAccountFlags(cmd *cobra.Command) {
+	registerMailAccountResultFlag(cmd)
 	cmd.Flags().BoolVar(&headless, "headless", false, "Show instructions for headless server setup")
 	cmd.Flags().BoolVar(&forceReauth, "force", false, "Delete existing token and re-authorize")
 	cmd.Flags().StringVar(&accountDisplayName, "display-name", "", "Display name for the account (e.g., \"Work\", \"Personal\")")

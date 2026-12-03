@@ -64,12 +64,13 @@ func (s *Server) handleGoogleCardDAVAuthorize(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "bad_request", "Provide an account email and this Web UI's root URL as the OAuth callback")
 		return
 	}
-	secrets, err := s.cardDAV.cfg.OAuth.CredentialsFor(req.OAuthApp)
+	cfg := s.cardDAV.cfg.ReloadMailClients()
+	secrets, err := cfg.OAuth.CredentialsFor(req.OAuthApp)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Configure the selected Google OAuth app's client_secrets before connecting")
 		return
 	}
-	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(r.Context(), secrets, s.cardDAV.cfg.TokensDir(), s.cardDAV.cfg.OAuth.Tokens, req.OAuthApp, req.Email, s.logger)
+	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(r.Context(), secrets, cfg.TokensDir(), cfg.OAuth.Tokens, req.OAuthApp, req.Email, s.logger)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

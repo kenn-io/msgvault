@@ -663,25 +663,34 @@ func TestAddAccount_AuthenticatedPreflightRejectsCalendarOnlyToken(t *testing.T)
 }
 
 func TestAddAccount_ImplicitDefaultRejectsKnownDifferentClient(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	saveAddAccountFlags(t)
-	otherClientToken := strings.Replace(
-		gmailReadonlyTokenJSON,
-		"test.apps.googleusercontent.com",
-		"other.apps.googleusercontent.com",
-		1,
-	)
-	_, restore := seedTokenEnv(t, otherClientToken)
-	defer restore()
-
-	out, err := runAddAccountForTest(t,
-		scopeEscalationAccount, "--readonly", "--no-default-identity")
-
-	require.ErrorIs(err, context.Canceled)
-	assert.Contains(out, "Starting browser authorization")
-	assert.NotContains(out, "already authorized")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"implicit default", nil},
+		{"named client on new registration", []string{"--oauth-app", "acme"}},
+		{"explicit default", []string{"--oauth-app", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveAddAccountFlags(t)
+			otherClientToken := strings.Replace(gmailReadonlyTokenJSON, "test.apps.googleusercontent.com", "other.apps.googleusercontent.com", 1)
+			_, restore := seedTokenEnv(t, otherClientToken)
+			defer restore()
+			home := os.Getenv("MSGVAULT_HOME")
+			secrets := filepath.Join(home, "client_secret.json")
+			cfg := config.NewDefaultConfig()
+			cfg.HomeDir, cfg.Data.DataDir = home, home
+			cfg.OAuth.ClientSecrets = secrets
+			cfg.OAuth.Apps = map[string]config.OAuthApp{"acme": {ClientSecrets: secrets}}
+			ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+			cancel()
+			args := append([]string{scopeEscalationAccount, "--readonly", "--no-default-identity"}, tc.args...)
+			out, err := runAddAccountForTestContext(ctx, t, args...)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Contains(t, out, "Starting browser authorization")
+			assert.NotContains(t, out, "already authorized")
+		})
+	}
 }
 
 // TestAddAccount_HeadlessAppliesGrantDecision is the regression for a bypass:

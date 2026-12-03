@@ -143,6 +143,35 @@ func TestAddO365StoresAndChangesAppBinding(t *testing.T) {
 	}
 }
 
+func TestAddO365ReportsUpdatedIdentifier(t *testing.T) {
+	oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
+	t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Microsoft.ClientID = "client"
+	state := testInvocationWithConfig(cfg)
+	ctx := withInvocation(t.Context(), state)
+	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource(sourceTypeIMAP, "imaps://user@example.com@outlook.office.com:993")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncConfig(ctx, src.ID, `{"host":"outlook.office.com","username":"user@example.com","auth_method":"xoauth2"}`))
+	cleanup()
+	mgr := microsoft.NewManager("", "", "", cfg.TokensDir(), nil)
+	require.NoError(t, os.MkdirAll(cfg.TokensDir(), 0o700))
+	require.NoError(t, os.WriteFile(mgr.TokenPath("user@example.com"), []byte(`{"access_token":"token"}`), 0o600))
+	cmd := newAddO365LocalCmd()
+	cmd.SetContext(ctx)
+	require.NoError(t, cmd.Flags().Set("oauth-preflighted", "true"))
+	require.NoError(t, cmd.Flags().Set("no-default-identity", "true"))
+	require.NoError(t, cmd.Flags().Set("result-json", "true"))
+	output := captureStdout(t)
+	err = runAddO365Local(cmd, []string{"user@example.com"})
+	got := output()
+	require.NoError(t, err)
+	assert.Contains(t, got, `"identifier":"imaps://user@example.com@outlook.office365.com:993"`)
+	assert.Contains(t, got, fmt.Sprintf(`"source_id":%d,`, src.ID))
+}
+
 func TestAddO365FailedRegistrationPreservesOldSource(t *testing.T) {
 	oldGraph, oldApp, oldIdentity := o365Graph, o365OAuthApp, noDefaultIdentityAddO365
 	t.Cleanup(func() { o365Graph, o365OAuthApp, noDefaultIdentityAddO365 = oldGraph, oldApp, oldIdentity })

@@ -81,7 +81,7 @@ try {
               }
             },
             ...Object.fromEntries(
-              ['getFileContent', 'getRemoteImage', 'getMessageInlinePart'].map((operation) => [
+              ['getFileContent', 'getRemoteImage', 'getMessageInlinePart', 'startMailSignIn'].map((operation) => [
                 operation,
                 {
                   mutator: {

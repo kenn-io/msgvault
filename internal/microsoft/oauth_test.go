@@ -14,11 +14,27 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 )
+
+func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
+	redirect := "http://127.0.0.1:0/callback/microsoft"
+	wantErr := errors.New("stop after presenting URL")
+	var presentedURL string
+	m := NewManager("client", "", redirect, t.TempDir(), nil).WithAuthURLHandler(func(_ context.Context, authURL string) error {
+		presentedURL = authURL
+		return wantErr
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, _, err := m.browserFlow(ctx, "person@example.com", nil)
+	assert.Contains(t, presentedURL, "client_id=client")
+	assert.ErrorIs(t, err, wantErr)
+}
 
 func TestTokenPath(t *testing.T) {
 	dir := filepath.Join("tmp", "tokens")
@@ -492,6 +508,23 @@ func TestAuthorize_NoScopeCorrection(t *testing.T) {
 	require.NoError(err)
 	require.NotEmpty(tf.Scopes, "saved scopes should not be empty")
 	assert.Equal(ScopeIMAPPersonal, tf.Scopes[0], "saved scopes[0]")
+}
+
+func TestAuthorizePreservesTokenWhenClientSaveFails(t *testing.T) {
+	m := NewManager("client", "", "http://localhost:0/callback", t.TempDir(), nil)
+	m.verifyIDTokenFn = testVerifyFn
+	email := "reader@example.com"
+	require.NoError(t, m.saveToken(email, &oauth2.Token{AccessToken: "old", RefreshToken: "old-refresh"}, nil, ""))
+	m.browserFlowFn = func(context.Context, string, []string) (*oauth2.Token, string, error) {
+		idToken := makeIDToken(t, map[string]any{"email": email, "tid": "org-tenant-123"})
+		return (&oauth2.Token{AccessToken: "new", RefreshToken: "new-refresh"}).WithExtra(map[string]any{"id_token": idToken}), "test-nonce", nil
+	}
+	conflict := errors.New("settings changed")
+	m = m.WithBeforeTokenSave(func() error { return conflict })
+	require.ErrorIs(t, m.Authorize(t.Context(), email), conflict)
+	token, err := m.loadTokenFile(email)
+	require.NoError(t, err)
+	assert.Equal(t, "old-refresh", token.RefreshToken)
 }
 
 func TestAuthorize_PersistsTenantID(t *testing.T) {

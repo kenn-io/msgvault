@@ -1255,6 +1255,23 @@ func (l LoopItemKind) Validate() error {
 	}
 }
 
+type MailSignInRequestProvider string
+
+const (
+	Gmail                              MailSignInRequestProvider = "gmail"
+	MailSignInRequestProviderMicrosoft MailSignInRequestProvider = "microsoft"
+)
+
+// Validate checks if the MailSignInRequestProvider value is valid
+func (m MailSignInRequestProvider) Validate() error {
+	switch m {
+	case Gmail, MailSignInRequestProviderMicrosoft:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MailSignInRequestProvider value, got: %v", m))
+	}
+}
+
 type MediaSearchResultOrigin string
 
 const (

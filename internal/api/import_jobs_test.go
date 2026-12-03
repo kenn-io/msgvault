@@ -411,6 +411,29 @@ func TestImportJobReturnsBusyInsteadOfBuildingASecondQueue(t *testing.T) { //nol
 	assert.Equal(t, http.StatusServiceUnavailable, resp.Code, resp.Body.String())
 }
 
+func TestImportJobSelectsSourceID(t *testing.T) {
+	t.Parallel()
+	st := newImportJobTestStore()
+	st.sources[43] = &store.Source{ID: 43, SourceType: "imap", Identifier: "imaps://archive%40example.com@imap.example.com:993", DisplayName: sql.NullString{String: "archive@example.com", Valid: true}}
+	st.sourcesByLookup["archive@example.com"] = append(st.sourcesByLookup["archive@example.com"], st.sources[43])
+	srv := NewServer(&config.Config{}, st, nil, testLogger())
+	t.Cleanup(func() {
+		st.releaseMu.Do(func() { close(st.release) })
+		_ = srv.Shutdown(context.WithoutCancel(t.Context()))
+	})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports", strings.NewReader(`{"account":"archive@example.com","source_id":43}`))
+	req.Header.Set("Content-Type", applicationJSONMediaType)
+	resp := httptest.NewRecorder()
+	srv.Router().ServeHTTP(resp, req)
+	require.Equal(t, http.StatusAccepted, resp.Code, resp.Body.String())
+	select {
+	case run := <-st.started:
+		assert.EqualValues(t, 43, run.SourceID)
+	case <-t.Context().Done():
+		require.FailNow(t, "import did not start")
+	}
+}
+
 func TestImportJobRequestValidation(t *testing.T) {
 	t.Parallel()
 	st := newImportJobTestStore()

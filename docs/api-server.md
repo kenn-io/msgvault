@@ -729,6 +729,10 @@ Keys listed under `[[server.remote_clients]]` authenticate the same way, but
 they only reach a fixed set of read operations; every other route returns 403.
 See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clients).
 
+## Mail sign-in
+
+`GET /api/v1/mail-sign-in` reports whether Google and Microsoft clients are configured and returns the Microsoft redirect URI. `POST /api/v1/mail-sign-in` accepts `provider`, `email`, and, when needed, `client_json` for Gmail or `client_id` for Microsoft. It streams newline-delimited JSON events: `url` supplies a consent URL, `complete` reports success and whether the Gmail grant is read-only, and `error` reports a failure. Closing the request cancels sign-in.
+
 ## Historical import jobs {#historical-import-jobs}
 
 You can start a Gmail or IMAP history backfill and poll its progress without
@@ -749,6 +753,7 @@ limit is 16 KiB, and the endpoint rejects unknown fields and extra JSON values.
 | Field | Required | Meaning |
 |---|---|---|
 | `account` | Yes | Exact account identifier or display name, matched case-insensitively, for one Gmail or IMAP source |
+| `source_id` | Optional | Restrict matching accounts to this Gmail or IMAP source ID |
 | `after` | No | Lower date bound in `YYYY-MM-DD` form |
 | `before` | No | Upper date bound in `YYYY-MM-DD` form; must be later than `after` when both are present |
 | `limit` | No | Non-negative message limit; `0` or omission means unlimited |

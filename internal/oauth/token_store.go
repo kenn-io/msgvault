@@ -96,9 +96,9 @@ func (s *TokenStore) withLock(ctx context.Context, email string, fn func() error
 
 // Write stores data for email without comparing it to the current token.
 func (s *TokenStore) Write(ctx context.Context, email string, data []byte) error {
-	return s.replace(ctx, email, data, nil)
+	return s.replace(ctx, email, data, nil, nil)
 }
-func (s *TokenStore) replace(ctx context.Context, email string, data []byte, expected *tokenSnapshot) error {
+func (s *TokenStore) replace(ctx context.Context, email string, data []byte, expected *tokenSnapshot, beforeSave func() error) error {
 	return s.withLock(ctx, email, func() error {
 		if expected != nil {
 			current, err := s.Read(ctx, email)
@@ -108,6 +108,11 @@ func (s *TokenStore) replace(ctx context.Context, email string, data []byte, exp
 			}
 			if exists != expected.exists || !bytes.Equal(current, expected.data) {
 				return ErrTokenChanged
+			}
+		}
+		if beforeSave != nil {
+			if err := beforeSave(); err != nil {
+				return err
 			}
 		}
 		if s.commands.Enabled() {
