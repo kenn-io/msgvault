@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -53,8 +55,16 @@ func runScheduledWhatsAppApple(ctx context.Context, s *store.Store, src config.W
 	return nil
 }
 
+type imessageCursor struct {
+	Version     int    `json:"version"`
+	FullReadDay string `json:"full_read_day"`
+	ROWID       int64  `json:"rowid"`
+	GUID        string `json:"guid"`
+}
+
 func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessageConfig) (retErr error) {
 	state := invocationFromContext(ctx)
+	today := time.Now().Format(time.DateOnly)
 	defer func() {
 		retErr = errors.Join(retErr, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), api.IMessageJobName))
 	}()
@@ -87,10 +97,31 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	if err != nil {
 		return fmt.Errorf("get or create source: %w", err)
 	}
+	var header struct {
+		Version int `json:"version"`
+	}
+	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &header) == nil && header.Version > 1 {
+		err := fmt.Errorf("unsupported iMessage cursor version %d", header.Version)
+		recordNotStartedAttempt(ctx, s, src, latestSyncRunID(ctx, s, src), err, state.logger)
+		return err
+	}
+	var cursor imessageCursor
+	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &cursor) == nil && cursor.Version == 1 && cursor.FullReadDay == today {
+		client.ResumeAfter(ctx, cursor.ROWID, cursor.GUID)
+	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 	summary, err := importImessageRecorded(ctx, s, client, src.ID)
+	if err == nil && summary.Skipped == 0 {
+		encoded, marshalErr := json.Marshal(imessageCursor{Version: 1, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID})
+		if marshalErr == nil {
+			marshalErr = s.UpdateSourceSyncState(context.WithoutCancel(ctx), src.ID, string(encoded))
+		}
+		if marshalErr != nil {
+			state.logger.Warn("could not save iMessage cursor", "error", marshalErr)
+		}
+	}
 	if attachmentImportOnly(err) {
 		state.logger.Warn("imessage attachment import warning", "error", err)
 	} else if err != nil {

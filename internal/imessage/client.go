@@ -27,6 +27,8 @@ const defaultPageSize = 500
 // directly into the msgvault store.
 type Client struct {
 	db                *sql.DB
+	afterROWID        int64
+	afterGUID         string
 	afterDate         time.Time // only import messages after this date
 	beforeDate        time.Time // only import messages before this date
 	limit             int       // max total messages to import (0 = unlimited)
@@ -44,6 +46,14 @@ type Client struct {
 
 // ClientOption configures a Client.
 type ClientOption func(*Client)
+
+// ResumeAfter starts the next import after the saved message when it still exists.
+func (c *Client) ResumeAfter(ctx context.Context, rowID int64, guid string) {
+	var found int
+	if c.db.QueryRowContext(ctx, `SELECT 1 FROM message WHERE ROWID = ? AND guid = ?`, rowID, guid).Scan(&found) == nil {
+		c.afterROWID, c.afterGUID = rowID, guid
+	}
+}
 
 // WithAfterDate filters to messages on or after this date.
 func WithAfterDate(t time.Time) ClientOption {
@@ -125,9 +135,11 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 		c.messagesRoot = filepath.Join(home, "Library", "Messages")
 	}
 
-	if err := c.detectTimestampFormat(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("detect timestamp format: %w", err)
+	if !c.afterDate.IsZero() || !c.beforeDate.IsZero() {
+		if err := c.detectTimestampFormat(ctx); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("detect timestamp format: %w", err)
+		}
 	}
 
 	return c, nil
@@ -192,7 +204,7 @@ func (c *Client) Import(
 
 // ImportWithProgress reports cumulative progress after each page.
 func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (summary *ImportSummary, err error) {
-	summary = &ImportSummary{}
+	summary = &ImportSummary{LastROWID: c.afterROWID, LastGUID: c.afterGUID}
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -244,7 +256,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	emailCache := map[string]int64{} // email -> participantID
 	convCache := map[string]int64{}  // chatGUID -> conversationID
 	imported := 0
-	lastROWID := int64(0)
 	// Recompute counts even when cancellation stops the scan after messages were saved.
 	finalize := func(err error) error {
 		if statsErr := s.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
@@ -263,7 +274,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			break
 		}
 
-		rows, err := c.fetchPage(ctx, lastROWID)
+		rows, err := c.fetchPage(ctx, summary.LastROWID)
 		if err != nil {
 			return summary, fmt.Errorf("fetch page: %w", err)
 		}
@@ -300,7 +311,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				break
 			}
 
-			lastROWID = msg.ROWID
+			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
 				imessageLabelID, smsLabelID,
@@ -511,7 +522,7 @@ func (c *Client) importMessage(
 			}
 		}
 		summary.BodiesUndecoded++
-		// Every run rereads all of chat.db, so warn once and count the rest.
+		// Warn once per run and count the rest.
 		level := slog.LevelDebug
 		if summary.BodiesUndecoded == 1 {
 			level = slog.LevelWarn
