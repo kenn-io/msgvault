@@ -283,8 +283,13 @@ func importPstWithBatchSize(
 	unresolved := make(map[string]bool, len(unresolvedItems))
 	archiveUnresolved := false
 	heldAttachments := make(map[string][]store.SyncRunItem)
+	missingMessages := make(map[string][]string)
 	for _, item := range unresolvedItems {
 		unresolved[item.SourceMessageID] = true
+		if strings.HasPrefix(item.SourceMessageID, "pst-"+archiveID+"-") {
+			messageID, _, _ := strings.Cut(item.SourceMessageID, "#")
+			missingMessages[messageID] = append(missingMessages[messageID], item.SourceMessageID)
+		}
 		if strings.HasPrefix(item.SourceMessageID, "pst-"+archiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-"+folderArchiveID+"-") || strings.HasPrefix(item.SourceMessageID, "pst-folder-messages-"+folderArchiveID+"-") {
 			archiveUnresolved = true
 		}
@@ -329,6 +334,7 @@ func importPstWithBatchSize(
 	failedFolders := make(map[string]bool)
 	presentFolders := make(map[string]bool)
 	blockedFolders := make(map[string]bool)
+	incompleteMessages := false
 
 	// Open PST file.
 	pstFile, err := pstreader.Open(absPath)
@@ -680,6 +686,7 @@ func importPstWithBatchSize(
 				continue
 			}
 			failedFolders[entry.Path] = true
+			incompleteMessages = true
 			_ = recordItem("pst-folder-messages-"+folderArchiveID+"-"+entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", entry.Path, err))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)
 			continue
@@ -704,6 +711,7 @@ func importPstWithBatchSize(
 
 			// EntryIDs are unique only within one PST archive.
 			sourceMsgID := fmt.Sprintf("pst-%s-%s", archiveID, entry.EntryID)
+			delete(missingMessages, sourceMsgID)
 			// Revisit messages in recovered folders and messages with unresolved items.
 			recoveredFolder := false
 			for path := fr.Entry.Path; path != ""; {
@@ -805,6 +813,7 @@ func importPstWithBatchSize(
 
 		if err := msgIter.Err(); err != nil {
 			failedFolders[fr.Entry.Path] = true
+			incompleteMessages = true
 			_ = recordItem("pst-folder-messages-"+folderArchiveID+"-"+fr.Entry.Path, "pst_messages_unreadable", fmt.Sprintf("Folder %q: messages could not be read: %v", fr.Entry.Path, err))
 			log.Warn("message iterator error", "path", fr.Entry.Path, "error", err)
 		} else {
@@ -819,6 +828,17 @@ func importPstWithBatchSize(
 	}
 
 	if ctx.Err() == nil && ledgerErr == nil {
+		// Message warnings don't store their folder, so clear absent messages
+		// only when every folder in the archive was readable and included.
+		if len(blockedFolders) == 0 && !incompleteMessages {
+			for _, keys := range missingMessages {
+				for _, key := range keys {
+					if resolve(key) != nil {
+						break
+					}
+				}
+			}
+		}
 		for _, item := range unresolvedItems {
 			key := item.SourceMessageID
 			path, ok := strings.CutPrefix(key, "pst-folder-"+folderArchiveID+"-")
@@ -872,6 +892,8 @@ func importPstWithBatchSize(
 		return summary, nil
 	}
 	if err := st.UpdateSyncCheckpointContext(ctx, syncID, &cp); err != nil {
+		summary.HardErrors = true
+		failSync(err.Error())
 		return summary, fmt.Errorf("save final checkpoint: %w", err)
 	}
 	finalMsg := fmt.Sprintf("folders:%d messages:%d", summary.FoldersImported, summary.MessagesProcessed)
