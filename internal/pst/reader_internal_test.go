@@ -204,8 +204,7 @@ func TestReadAttachments_ReportsOmissionsAndReadErrors(t *testing.T) {
 			}{{"first read fails", 0}, {"second read fails", 1}} {
 				t.Run(tc.name, func(t *testing.T) {
 					reader.failAt = -1
-					for i := len(offsets[tc.index]) - 1; i >= 0; i-- {
-						offset := offsets[tc.index][i]
+					for _, offset := range slices.Backward(offsets[tc.index]) {
 						if !slices.Contains(offsets[1-tc.index], offset) {
 							reader.failAt = offset
 							break
