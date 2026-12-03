@@ -3490,3 +3490,158 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 		})
 	}
 }
+
+func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
+	for _, initialCursor := range []string{"", "2025-01-01T00:00:00Z"} {
+		t.Run(fmt.Sprintf("cursor=%s", initialCursor), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("teams", "me@example.com")
+			require.NoError(t, err)
+			if initialCursor != "" {
+				state := NewSyncState()
+				state.SetChatCursor("chat-a", initialCursor)
+				blob, err := state.Marshal()
+				require.NoError(t, err)
+				id, err := st.StartSync(src.ID, "teams")
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSync(id, blob))
+			}
+
+			recovered := false
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/me/chats":
+					_, _ = w.Write([]byte(`{"value":[{"id":"chat-a","chatType":"group","topic":"Project"},{"id":"chat-b","chatType":"group"}]}`))
+				case strings.HasSuffix(r.URL.Path, "/members"):
+					_, _ = w.Write([]byte(`{"value":[]}`))
+				case r.URL.Path == "/page2":
+					if !recovered {
+						http.Error(w, "forbidden", http.StatusForbidden)
+						return
+					}
+					_, _ = w.Write([]byte(`{"value":[{"id":"m2","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"second"}}]}`))
+				case strings.Contains(r.URL.Path, "/chat-a/messages"):
+					filter := r.URL.Query().Get("$filter")
+					if initialCursor != "" && !strings.Contains(filter, "2024-12-31") {
+						_, _ = w.Write([]byte(`{"value":[]}`))
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"value":[{"id":"m1","createdDateTime":"2025-03-01T00:00:00Z","lastModifiedDateTime":"2025-03-01T00:00:00Z","body":{"contentType":"text","content":"first"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
+				case strings.Contains(r.URL.Path, "/chat-b/messages"):
+					_, _ = w.Write([]byte(`{"value":[{"id":"other","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"other"}}]}`))
+				default:
+					http.Error(w, "404", http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			var progress []string
+			opts := ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }}
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.Errors)
+			assert.EqualValues(t, 2, sum.MessagesAdded)
+			assert.Contains(t, strings.Join(progress, "\n"), "Project")
+			var body string
+			err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), chatSourceMessageID("chat-a", "m1")).Scan(&body)
+			require.NoError(t, err)
+			assert.Equal(t, "first", body)
+			run, err := st.GetLastSuccessfulSync(src.ID)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, run.ErrorsCount)
+			state, err := LoadSyncState(run.CursorAfter.String)
+			require.NoError(t, err)
+			assert.Equal(t, initialCursor, state.ChatCursor("chat-a"))
+
+			recovered = true
+			sum, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.Errors)
+			assert.EqualValues(t, 1, sum.MessagesAdded)
+			var count int
+			err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id IN (?, ?)`), chatSourceMessageID("chat-a", "m1"), chatSourceMessageID("chat-a", "m2")).Scan(&count)
+			require.NoError(t, err)
+			assert.Equal(t, 2, count)
+			run, err = st.GetLastSuccessfulSync(src.ID)
+			require.NoError(t, err)
+			state, err = LoadSyncState(run.CursorAfter.String)
+			require.NoError(t, err)
+			assert.Equal(t, "2025-03-01T00:00:00Z", state.ChatCursor("chat-a"))
+		})
+	}
+}
+func TestSelfChatRefusedLaterPageKeepsEarlierPage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	recovered := false
+	var messageCalls atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/me/chats":
+			fmt.Fprint(w, `{"value":[{"id":"other","chatType":"group"}]}`)
+		case "/chats/other/members", "/me/chats/other/messages":
+			fmt.Fprint(w, `{"value":[]}`)
+		case "/me/chats/48:notes/messages":
+			messageCalls.Add(1)
+			fmt.Fprintf(w, `{"value":[{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","from":{"user":{"id":"u-me","displayName":"Me"}},"body":{"contentType":"text","content":"note"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
+		case "/page2":
+			if !recovered {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"value":[{"id":"n2","createdDateTime":"2026-01-01T00:00:00Z","lastModifiedDateTime":"2026-01-01T00:00:00Z","body":{"contentType":"text","content":"older"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	var progress []string
+	opts := ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	assert.EqualValues(t, 2, messageCalls.Load())
+	first, err := st.MessageExistsBatch(sum.SourceID, []string{chatSourceMessageID(SelfChatID, "n1")})
+	require.NoError(t, err)
+	assert.Len(t, first, 1, "first page should be archived")
+	assert.Contains(t, strings.Join(progress, "\n"), SelfChatID, "error should name chat")
+	assert.Empty(t, chatCursorAfterLastSync(t, st, SelfChatID))
+	recovered = true
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	assert.EqualValues(t, 1, sum.MessagesAdded, "only the missing page is new")
+	assert.Equal(t, 2, teamsMessageCount(t, st))
+	assert.Equal(t, "2026-01-02T00:00:00Z", chatCursorAfterLastSync(t, st, SelfChatID))
+}
+
+func TestSelfChatEmptyPageWithFailedNextPage(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/me/chats":
+			fmt.Fprint(w, `{"value":[{"id":"other","chatType":"group"}]}`)
+		case "/chats/other/members", "/me/chats/other/messages":
+			fmt.Fprint(w, `{"value":[]}`)
+		case "/me/chats/48:notes/messages":
+			fmt.Fprintf(w, `{"value":[],"@odata.nextLink":%q}`, srv.URL+"/page2")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	var progress []string
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, sum.Errors)
+	assert.EqualValues(t, 1, sum.ChatsProcessed)
+	assert.Contains(t, strings.Join(progress, "\n"), SelfChatID)
+}
