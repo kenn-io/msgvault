@@ -61,20 +61,16 @@ func TestImportDYI_CrossFormatPhotoDirectories(t *testing.T) {
 	data := `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div><div><div>Alice</div><div>caption</div><img src="two/a.jpg"><div>Sep 13, 2020, 12:26:40 PM</div></div></body></html>`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.html"), []byte(data), 0644))
 	var before []string
-	var twoID int64
 	for i, format := range []string{"json", "html"} {
 		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("user-a@example.org").Email, RootDir: root, Format: format, AttachmentsDir: t.TempDir()})
 		require.NoError(t, err)
 		if i == 0 {
 			before = attachmentRows(t, st)
 			require.Len(t, before, 2)
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM attachments WHERE source_attachment_id LIKE '%/two/a.jpg'`).Scan(&twoID))
 		}
 	}
 	assert.Equal(t, 2, countMessages(t, st, ""))
-	var htmlID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM attachments WHERE source_attachment_id LIKE '%/two/a.jpg'`).Scan(&htmlID))
-	assert.Equal(t, twoID, htmlID)
+	assert.Equal(t, before, attachmentRows(t, st))
 }
 
 func TestImportDYI_BodylessPositionalRetry(t *testing.T) {
