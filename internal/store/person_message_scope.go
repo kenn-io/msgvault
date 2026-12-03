@@ -25,63 +25,8 @@ func (s *Store) PersonProvenanceForMessages(
 	messageIDs = slices.Clone(messageIDs)
 	slices.Sort(messageIDs)
 	messageIDs = slices.Compact(messageIDs)
-	messageRows := make([]string, len(messageIDs))
-	participantRows := make([]string, len(scope.ParticipantIDs))
-	args := make([]any, 0, len(messageIDs)+len(scope.ParticipantIDs))
-	for i, id := range messageIDs {
-		messageRows[i] = "(CAST(? AS BIGINT))"
-		args = append(args, id)
-	}
-	for i, id := range scope.ParticipantIDs {
-		participantRows[i] = "(CAST(? AS BIGINT))"
-		args = append(args, id)
-	}
-	directionEvidence := `(m.is_from_me = TRUE OR m.sender_id IS NOT NULL OR EXISTS (
-		SELECT 1 FROM message_recipients known_from
-		WHERE known_from.message_id = m.id AND LOWER(known_from.recipient_type) = 'from'))`
-	rosterCondition := `LOWER(COALESCE(c.conversation_type, '')) IN ('group_chat', 'channel')`
-	if scope.IncludeUnclassifiedRosterRows {
-		rosterCondition = `(LOWER(COALESCE(c.conversation_type, '')) <> 'direct_chat' OR NOT ` + directionEvidence + `)`
-	}
-	query := `WITH selected_messages(message_id) AS (VALUES ` + strings.Join(messageRows, ",") + `),
-	person_ids(participant_id) AS (VALUES ` + strings.Join(participantRows, ",") + `),
-	person_edges AS (
-		SELECT mr.message_id, mr.participant_id, LOWER(mr.recipient_type) AS role
-		FROM selected_messages sm
-		JOIN message_recipients mr ON mr.message_id = sm.message_id
-		JOIN person_ids p ON p.participant_id = mr.participant_id
-		WHERE LOWER(mr.recipient_type) IN ('from', 'to', 'cc', 'bcc')
-		UNION ALL
-		SELECT m.id, m.sender_id, 'from'
-		FROM selected_messages sm JOIN messages m ON m.id = sm.message_id
-		JOIN person_ids p ON p.participant_id = m.sender_id
-		UNION ALL
-		SELECT m.id, cp.participant_id, 'to'
-		FROM selected_messages sm JOIN messages m ON m.id = sm.message_id
-		JOIN conversations c ON c.id = m.conversation_id
-		JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
-		JOIN person_ids p ON p.participant_id = cp.participant_id
-		WHERE LOWER(COALESCE(c.conversation_type, '')) = 'direct_chat'
-		  AND ` + directionEvidence + `
-		  AND NOT EXISTS (
-			SELECT 1 FROM person_ids sender_person
-			WHERE sender_person.participant_id = m.sender_id OR (
-				m.sender_id IS NULL AND EXISTS (
-					SELECT 1 FROM message_recipients mr_from
-					WHERE mr_from.message_id = m.id
-					  AND LOWER(mr_from.recipient_type) = 'from'
-					  AND mr_from.participant_id = sender_person.participant_id)))
-		UNION ALL
-		SELECT m.id, cp.participant_id, 'conversation_member'
-		FROM selected_messages sm JOIN messages m ON m.id = sm.message_id
-		JOIN conversations c ON c.id = m.conversation_id
-		JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
-		JOIN person_ids p ON p.participant_id = cp.participant_id
-		WHERE ` + rosterCondition + `
-	)
-	SELECT message_id, participant_id, role FROM person_edges
-	ORDER BY message_id, participant_id, role`
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(query), args...)
+	query, args := s.personProvenanceQuery(messageIDs, scope)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read person message provenance: %w", err)
 	}
@@ -135,4 +80,84 @@ func (s *Store) PersonProvenanceForMessages(
 		result[messageID] = provenance
 	}
 	return result, nil
+}
+
+// personProvenanceQuery builds the statement PersonProvenanceForMessages runs
+// over sorted, deduplicated message IDs.
+func (s *Store) personProvenanceQuery(messageIDs []int64, scope personscope.Scope) (string, []any) {
+	messageRows := make([]string, len(messageIDs))
+	participantRows := make([]string, len(scope.ParticipantIDs))
+	args := make([]any, 0, len(messageIDs)+len(scope.ParticipantIDs))
+	for i, id := range messageIDs {
+		messageRows[i] = "(CAST(? AS BIGINT))"
+		args = append(args, id)
+	}
+	for i, id := range scope.ParticipantIDs {
+		participantRows[i] = "(CAST(? AS BIGINT))"
+		args = append(args, id)
+	}
+	directionEvidence := `(m.is_from_me = TRUE OR m.sender_id IS NOT NULL OR EXISTS (
+		SELECT 1 FROM message_recipients known_from
+		WHERE known_from.message_id = m.id AND LOWER(known_from.recipient_type) = 'from'))`
+	rosterCondition := `LOWER(COALESCE(c.conversation_type, '')) IN ('group_chat', 'channel')`
+	if scope.IncludeUnclassifiedRosterRows {
+		rosterCondition = `(LOWER(COALESCE(c.conversation_type, '')) <> 'direct_chat' OR NOT ` + directionEvidence + `)`
+	}
+	// Each branch walks the bound message and participant IDs and probes the
+	// archive tables by key. Left to choose, both planners instead scan
+	// messages or recipients, or walk every message in the person's
+	// conversations, so each call costs the size of the archive. SQLite keeps
+	// the left table of a CROSS JOIN in the outer loop. PostgreSQL treats that
+	// as an inner join it may reorder, but cannot flatten a LATERAL subquery
+	// with OFFSET 0, so it runs the subquery once per outer row. The WHERE
+	// clauses repeat each key, which PostgreSQL has already applied.
+	probe := func(table, alias, columns, key string) string {
+		if s.IsPostgreSQL() {
+			return `CROSS JOIN LATERAL (SELECT ` + columns + ` FROM ` + table + ` ` + alias +
+				` WHERE ` + key + ` OFFSET 0) ` + alias
+		}
+		return `CROSS JOIN ` + table + ` ` + alias
+	}
+	recipientKey := `mr.message_id = sm.message_id AND mr.participant_id = p.participant_id`
+	messageKey := `m.id = sm.message_id`
+	conversationKey := `c.id = m.conversation_id`
+	memberKey := `cp.conversation_id = m.conversation_id AND cp.participant_id = p.participant_id`
+	messages := probe("messages", "m", "id, conversation_id, sender_id, is_from_me", messageKey)
+	rosterRoots := `selected_messages sm CROSS JOIN person_ids p ` + messages + `
+		` + probe("conversations", "c", "id, conversation_type", conversationKey) + `
+		` + probe("conversation_participants", "cp", "conversation_id, participant_id", memberKey)
+	rosterJoin := messageKey + ` AND ` + conversationKey + ` AND ` + memberKey
+	query := `WITH selected_messages(message_id) AS (VALUES ` + strings.Join(messageRows, ",") + `),
+	person_ids(participant_id) AS (VALUES ` + strings.Join(participantRows, ",") + `),
+	person_edges AS (
+		SELECT mr.message_id, mr.participant_id, LOWER(mr.recipient_type) AS role
+		FROM selected_messages sm CROSS JOIN person_ids p
+		` + probe("message_recipients", "mr", "message_id, participant_id, recipient_type", recipientKey) + `
+		WHERE ` + recipientKey + `
+		  AND LOWER(mr.recipient_type) IN ('from', 'to', 'cc', 'bcc')
+		UNION ALL
+		SELECT m.id, m.sender_id, 'from'
+		FROM selected_messages sm CROSS JOIN person_ids p ` + messages + `
+		WHERE ` + messageKey + ` AND m.sender_id = p.participant_id
+		UNION ALL
+		SELECT m.id, cp.participant_id, 'to'
+		FROM ` + rosterRoots + `
+		WHERE ` + rosterJoin + `
+		  AND LOWER(COALESCE(c.conversation_type, '')) = 'direct_chat'
+		  AND ` + directionEvidence + `
+		  AND NOT EXISTS (
+			SELECT 1 FROM person_ids sender_person
+			WHERE sender_person.participant_id = m.sender_id OR (
+				m.sender_id IS NULL AND EXISTS (
+					SELECT 1 FROM message_recipients mr_from
+					WHERE mr_from.message_id = m.id
+					  AND LOWER(mr_from.recipient_type) = 'from'
+					  AND mr_from.participant_id = sender_person.participant_id)))
+		UNION ALL
+		SELECT m.id, cp.participant_id, 'conversation_member'
+		FROM ` + rosterRoots + `
+		WHERE ` + rosterJoin + ` AND ` + rosterCondition + `
+	)
+	SELECT message_id, participant_id, role FROM person_edges`
+	return s.dialect.Rebind(query), args
 }
