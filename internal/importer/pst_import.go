@@ -268,9 +268,11 @@ func importPstWithBatchSize(
 		}
 	}
 
-	if err := initializePstCheckpoint(st, syncID, cpFile, archiveID, summary.WasResumed, &cp); err != nil {
-		failSync(err.Error())
-		return nil, fmt.Errorf("save initial checkpoint: %w", err)
+	if !summary.WasResumed {
+		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
+			failSync(err.Error())
+			return nil, fmt.Errorf("save initial checkpoint: %w", err)
+		}
 	}
 	unresolvedItems, err := listPstUnresolved(context.WithoutCancel(ctx), st, src.ID) // Preserve the interrupted import's summary.
 	if err != nil {
@@ -868,13 +870,6 @@ func pstArchiveFingerprint(path string) (string, error) {
 
 	sum := sha256.Sum256(buf[:n])
 	return hex.EncodeToString(sum[:6]), nil
-}
-
-func initializePstCheckpoint(st *store.Store, syncID int64, path, archiveID string, resumed bool, cp *store.Checkpoint) error {
-	if resumed {
-		return st.UpdateSyncCheckpoint(syncID, cp)
-	}
-	return savePstCheckpoint(st, syncID, path, archiveID, 0, "", 0, cp)
 }
 
 func savePstCheckpoint(st *store.Store, syncID int64, file, archiveID string, folderIndex int, folderPath string, msgIndex int64, cp *store.Checkpoint) error {
