@@ -5519,13 +5519,14 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 	})
 }
 
-// Recount affected Teams rosters, accounting for a duplicate removed by the merge.
+// Recount affected rosters unless a source reports more members than it archives.
 func repairMergedParticipantCounts(ctx context.Context, tx *loggedTx, oldID, newID int64) error {
 	_, err := tx.ExecContext(ctx, `UPDATE conversations SET participant_count =
 		(SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id) -
 		CASE WHEN EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id = conversations.id AND participant_id = ?) THEN 1 ELSE 0 END
-		WHERE source_id IN (SELECT id FROM sources WHERE source_type = 'teams')
-		AND id IN (SELECT conversation_id FROM conversation_participants WHERE participant_id = ?)`, newID, oldID)
+		WHERE id IN (SELECT conversation_id FROM conversation_participants WHERE participant_id = ?)
+		AND (source_id IN (SELECT id FROM sources WHERE source_type = 'teams') OR
+		participant_count <= (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id))`, newID, oldID)
 	if err != nil {
 		return fmt.Errorf("repair merged participant counts: %w", err)
 	}
@@ -5668,9 +5669,9 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 }
 
 // AssociateParticipantIdentifierContext merges an address-free owner into pid
-// and binds the identifier to the survivor in the same identity transaction.
+// and binds the identifier to pid in the same identity transaction. A person
+// binding conflict leaves the existing identifier intact.
 func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, identifierType, identifierValue string, pid int64) (int64, error) {
-	survivor := pid
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		ctx := withWritableSnapshot(ctx, s.db.DB, tx)
 		previous, exists, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
@@ -5687,16 +5688,16 @@ func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, ident
 					if !errors.Is(err, ErrPersonBindingConflict) {
 						return err
 					}
-					survivor = previous
+					return nil
 				}
 			}
 		}
-		return s.SetParticipantIdentifierContext(ctx, survivor, identifierType, identifierValue)
+		return s.SetParticipantIdentifierContext(ctx, pid, identifierType, identifierValue)
 	})
 	if err != nil {
 		return 0, err
 	}
-	return survivor, nil
+	return pid, nil
 }
 
 // SetParticipantIdentifier points identifier (type, value) at participantID,

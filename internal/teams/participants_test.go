@@ -111,6 +111,24 @@ func TestResolveParticipantLookupRecovers(t *testing.T) {
 	assert.Equal(t, emailID, resolved)
 }
 
+func TestResolveParticipantRefreshesCachedAliasAfterMerge(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	r := newParticipantResolver(st, nil)
+	fallback, err := r.resolve(ctx, &Identity{ID: "first", UserIdentityType: "aadUser"})
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(ctx, fallback, "teams", "alias"))
+	alias, err := r.resolve(ctx, &Identity{ID: "alias", UserIdentityType: "aadUser"})
+	require.NoError(t, err)
+	require.Equal(t, fallback, alias)
+	survivor, err := r.resolveMember(ctx, ChatMember{UserID: "first", Email: "bob@example.com"})
+	require.NoError(t, err)
+	require.NotEqual(t, fallback, survivor)
+	alias, err = r.resolve(ctx, &Identity{ID: "alias", UserIdentityType: "aadUser"})
+	require.NoError(t, err)
+	assert.Equal(t, survivor, alias)
+}
+
 func TestResolveParticipantRepairsOtherSourceCounts(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
@@ -140,6 +158,11 @@ func TestResolveParticipantRepairsOtherSourceCounts(t *testing.T) {
 	require.NoError(t, st.ReplaceConversationParticipants(slackConv, []store.ConversationParticipantRef{{ParticipantID: fallback}, {ParticipantID: emailID}}))
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE conversations SET participant_count = 10 WHERE id = ?`), slackConv)
 	require.NoError(t, err)
+	slackExact, err := st.EnsureConversationWithType(slack.ID, "exact", "group", "Channel")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceConversationParticipants(slackExact, []store.ConversationParticipantRef{{ParticipantID: fallback}, {ParticipantID: emailID}}))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE conversations SET participant_count = 2 WHERE id = ?`), slackExact)
+	require.NoError(t, err)
 	_, err = newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"obj-1": "bob@example.com"}}).resolve(ctx, identity)
 	require.NoError(t, err)
 	require.NoError(t, st.RecomputeConversationStatsContext(ctx, second.ID))
@@ -151,6 +174,8 @@ func TestResolveParticipantRepairsOtherSourceCounts(t *testing.T) {
 	var slackCount int
 	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT participant_count FROM conversations WHERE id = ?`), slackConv).Scan(&slackCount))
 	assert.Equal(t, 10, slackCount)
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT participant_count FROM conversations WHERE id = ?`), slackExact).Scan(&slackCount))
+	assert.Equal(t, 1, slackCount)
 }
 
 func TestResolveMemberReconcilesCachedFallback(t *testing.T) {
@@ -195,11 +220,11 @@ func TestResolveParticipantConflictingPersons(t *testing.T) {
 	require.NoError(t, err)
 	resolved, err := newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"obj-1": "bob@example.com"}}).resolve(t.Context(), id)
 	require.NoError(t, err)
-	assert.Equal(t, fallback, resolved)
+	assert.Equal(t, emailID, resolved)
 	owner, _, err := st.ParticipantByIdentifierContext(t.Context(), "teams", "obj-1")
 	require.NoError(t, err)
 	assert.Equal(t, fallback, owner)
 	resolved, err = newParticipantResolver(st, nil).resolveMember(t.Context(), ChatMember{UserID: "obj-1", Email: "bob@example.com", DisplayName: "Bob"})
 	require.NoError(t, err)
-	assert.Equal(t, fallback, resolved)
+	assert.Equal(t, emailID, resolved)
 }
