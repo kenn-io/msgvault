@@ -41,6 +41,7 @@ type archivedMessage struct {
 	stamp           int64
 	sender          string
 	body            string
+	reactionBody    sql.NullString
 	legacy          bool
 	paths           []string
 	bodyFound       bool
@@ -92,6 +93,11 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		}
 		old[i].body = body.String
 		old[i].bodyFound = err == nil
+		if old[i].legacy && stripReactionSuffix(body.String) != body.String {
+			if err := loadReactionBody(ctx, st, &old[i]); err != nil {
+				return nil, err
+			}
+		}
 		err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COALESCE(NULLIF((SELECT display_name FROM message_recipients WHERE message_id = m.id AND recipient_type = 'from' LIMIT 1), ''), p.display_name, '') FROM messages m LEFT JOIN participants p ON p.id = m.sender_id WHERE m.id = ?`), old[i].id).Scan(&sender)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("read message sender: %w", err)
@@ -102,6 +108,30 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		}
 	}
 	return old, nil
+}
+
+func loadReactionBody(ctx context.Context, st *store.Store, message *archivedMessage) error {
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT r.reaction_value, COALESCE(p.display_name, '') FROM reactions r JOIN participants p ON p.id = r.participant_id WHERE r.message_id = ? ORDER BY r.id`), message.id)
+	if err != nil {
+		return fmt.Errorf("read archived reactions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var reactions []Reaction
+	for rows.Next() {
+		var r Reaction
+		if err := rows.Scan(&r.Reaction, &r.Actor); err != nil {
+			return fmt.Errorf("scan archived reaction: %w", err)
+		}
+		reactions = append(reactions, r)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read archived reactions: %w", err)
+	}
+	body := stripReactionSuffix(message.body)
+	if len(reactions) > 0 && appendReactionSummary(body, reactions) == message.body {
+		message.reactionBody = sql.NullString{String: body, Valid: true}
+	}
+	return nil
 }
 
 func loadArchivedAttachments(ctx context.Context, st *store.Store, message *archivedMessage) error {
@@ -150,7 +180,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			return false
 		}
 		if o.legacy {
-			return !o.bodyFound || o.body == m.Body
+			return !o.bodyFound || o.body == m.Body || o.reactionBody.Valid && o.reactionBody.String == m.IdentityBody
 		}
 		keyPrefix := prefix + contentKeyVersion + messageContentKey(o.stamp, o.sender, stripReactionSuffix(o.body), o.paths) + "-"
 		return o.bodyFound && stripReactionSuffix(o.body) == m.IdentityBody && strings.HasPrefix(o.key, keyPrefix)
@@ -159,7 +189,26 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		stamp := messageStamp(m.SentAt)
 		hash := messageContentKey(stamp, m.SenderName, m.IdentityBody, paths[i])
 		best := -1
-		if m.SenderName == "" {
+		keyPrefix := prefix + contentKeyVersion + hash + "-"
+		var lowest uint64
+		for _, j := range oldByStamp[stamp] {
+			o := old[j]
+			if used[j] || !strings.HasPrefix(o.key, keyPrefix) {
+				continue
+			}
+			n, err := strconv.ParseUint(strings.TrimPrefix(o.key, keyPrefix), 10, 64)
+			if err == nil && (best < 0 || o.body == m.Body && old[best].body != m.Body || (o.body == m.Body) == (old[best].body == m.Body) && n < lowest) {
+				best, lowest = j, n
+			}
+		}
+		for _, j := range oldByStamp[stamp] {
+			o := old[j]
+			if best < 0 && !used[j] && o.legacy && (o.sender == m.SenderName || o.sender == "" && !o.bodyFound) && o.attachmentCount == len(m.Attachments) &&
+				(m.SenderName != "" && !o.bodyFound || o.bodyFound && (o.body == m.Body || o.reactionBody.Valid && o.reactionBody.String == m.IdentityBody) && slices.Equal(o.paths, paths[i])) {
+				best = j
+			}
+		}
+		if best < 0 && m.SenderName == "" {
 			for _, j := range oldByStamp[stamp] {
 				if !used[j] && senderlessMatches(i, j) {
 					if best != -1 {
@@ -173,28 +222,6 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 				for _, k := range incomingByStamp[stamp] {
 					if k != i && !paired[k] && senderlessMatches(k, best) {
 						best = -1
-						break
-					}
-				}
-			}
-		} else {
-			keyPrefix := prefix + contentKeyVersion + hash + "-"
-			var lowest uint64
-			for _, j := range oldByStamp[stamp] {
-				o := old[j]
-				if used[j] || !strings.HasPrefix(o.key, keyPrefix) {
-					continue
-				}
-				n, err := strconv.ParseUint(strings.TrimPrefix(o.key, keyPrefix), 10, 64)
-				if err == nil && (best < 0 || o.body == m.Body && old[best].body != m.Body || (o.body == m.Body) == (old[best].body == m.Body) && n < lowest) {
-					best, lowest = j, n
-				}
-			}
-			if best < 0 {
-				for _, j := range oldByStamp[stamp] {
-					o := old[j]
-					if !used[j] && o.legacy && o.sender == m.SenderName && (!o.bodyFound || o.body == m.Body) && o.attachmentCount == len(m.Attachments) {
-						best = j
 						break
 					}
 				}
