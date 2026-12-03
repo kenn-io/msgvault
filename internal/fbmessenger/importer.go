@@ -511,13 +511,9 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	assigned, legacy, err := assignMessageKeys(ctx, thread.Messages, archived, keyPrefix)
+	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix)
 	if err != nil {
 		return err
-	}
-	ambiguous := false
-	for _, key := range assigned {
-		ambiguous = ambiguous || key == ""
 	}
 
 	// Iterate messages.
@@ -565,11 +561,6 @@ func writeThreadToStore(
 		}
 
 		srcMsgID := assigned[mi]
-		if legacy[mi] != "" {
-			if err := st.MigrateSourceMessageID(ctx, sourceID, convID, legacy[mi], srcMsgID); err != nil {
-				return fmt.Errorf("migrate message key: %w", err)
-			}
-		}
 
 		// If we couldn't resolve a sender this run but a previous import
 		// of the same message already recorded one, preserve it — the
@@ -655,7 +646,7 @@ func writeThreadToStore(
 		}
 
 		// Keep one raw export per thread and format.
-		if mi == 0 && !ambiguous && len(thread.RawBytes) > 0 {
+		if mi == 0 && len(thread.RawBytes) > 0 {
 			if err := st.UpsertMessageRawWithFormatContext(ctx, messageID, thread.RawBytes, rawFormat); err != nil {
 				logger.Warn("fbmessenger: upsert raw", "err", err)
 			} else if _, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_raw WHERE raw_format = ? AND message_id <> ? AND message_id IN (SELECT id FROM messages WHERE source_id = ? AND conversation_id = ?)`), rawFormat, messageID, sourceID, convID); err != nil {

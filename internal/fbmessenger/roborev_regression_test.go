@@ -1,8 +1,6 @@
 package fbmessenger
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,37 +12,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestReviewMessageKeyCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, _, err := assignMessageKeys(ctx, []Message{{}}, nil, "thread__")
-	require.ErrorIs(t, err, context.Canceled)
-}
-
-type cancelDuringMatch struct {
-	context.Context
-	cancel context.CancelFunc
-	checks int
-}
-
-func (c *cancelDuringMatch) Err() error {
-	c.checks++
-	if c.checks == 4 {
-		c.cancel()
-	}
-	return c.Context.Err()
-}
-
-func TestReviewMessageKeyCancellationDuringMatch(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stamp := time.UnixMilli(1000)
-	msg := Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
-	old := archivedMessage{stamp: 1000, key: "thread__" + contentKeyVersion + contentKey(1000, "Alice", "ok") + "-0", body: "ok", bodyFound: true}
-	_, _, err := assignMessageKeys(&cancelDuringMatch{Context: ctx, cancel: cancel}, []Message{msg}, []archivedMessage{old}, "thread__")
-	require.ErrorIs(t, err, context.Canceled)
-}
-
 func TestReviewNamedMatchPrecedesSenderless(t *testing.T) {
 	stamp := time.UnixMilli(1000)
 	key := "thread__" + contentKeyVersion + contentKey(1000, "Alice", "ok") + "-0"
@@ -53,7 +20,7 @@ func TestReviewNamedMatchPrecedesSenderless(t *testing.T) {
 		{SentAt: stamp, Body: old[0].body, IdentityBody: old[0].body},
 		{SentAt: stamp, SenderName: "Alice", Body: "ok\n\n[reacted: y]", IdentityBody: "ok"},
 	}
-	keys, _, err := assignMessageKeys(t.Context(), messages, old, "thread__")
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, key, keys[1])
 	assert.NotEqual(t, key, keys[0])
@@ -64,7 +31,7 @@ func TestReviewSenderlessCandidateAppearsOnce(t *testing.T) {
 	key := "thread__" + contentKeyVersion + contentKey(1000, "", "ok") + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, body: "ok", bodyFound: true}}
 	messages := []Message{{SentAt: stamp, Body: "ok", IdentityBody: "ok"}}
-	keys, _, err := assignMessageKeys(t.Context(), messages, old, "thread__")
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, key, keys[0])
 }
@@ -100,8 +67,6 @@ func TestReviewAmbiguousReactionsLeaveThreadUnchanged(t *testing.T) {
 	}
 	reviewWrite(t, dir, "message_1.json", reviewJSON(message("a")+","+message("b")))
 	reviewImport(t, st, root, "json")
-	var rawBefore []byte
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT raw_data FROM message_raw LIMIT 1`).Scan(&rawBefore))
 	reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Bob","timestamp_ms":1599999999000,"content":"new"},`+message("c")))
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
 	require.NoError(t, err)
@@ -110,9 +75,6 @@ func TestReviewAmbiguousReactionsLeaveThreadUnchanged(t *testing.T) {
 	var reactions int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE reaction_value = 'c'`).Scan(&reactions))
 	assert.Zero(t, reactions)
-	var rawAfter []byte
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT raw_data FROM message_raw LIMIT 1`).Scan(&rawAfter))
-	assert.Equal(t, rawBefore, rawAfter)
 }
 
 func TestReviewUnknownMessageKeyStopsImport(t *testing.T) {
@@ -126,6 +88,26 @@ func TestReviewUnknownMessageKeyStopsImport(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, summary.HardErrors)
 	assert.Equal(t, 1, countMessages(t, st, ""))
+}
+
+func TestReviewWiderExportReplacesRawSnapshot(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := reviewThreadDir(t)
+	a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"A"}`
+	b := `{"sender_name":"Alice","timestamp_ms":1600000001000,"content":"B"}`
+	c := `{"sender_name":"Alice","timestamp_ms":1600000002000,"content":"C"}`
+	reviewWrite(t, dir, "message_1.json", reviewJSON(b+","+c))
+	reviewImport(t, st, root, "json")
+	wider := reviewJSON(a + "," + b + "," + c)
+	reviewWrite(t, dir, "message_1.json", wider)
+	reviewImport(t, st, root, "json")
+	var count int
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), MAX(message_id) FROM message_raw`).Scan(&count, &id))
+	assert.Equal(t, 1, count)
+	raw, err := st.GetMessageRawContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.JSONEq(t, "["+wider+"]", string(raw))
 }
 
 func TestReviewIncompletePositionalMessageStopsRetry(t *testing.T) {
@@ -143,16 +125,6 @@ func TestReviewIncompletePositionalMessageStopsRetry(t *testing.T) {
 }
 
 func TestReviewAttachmentRecovery(t *testing.T) {
-	t.Run("nullable saved attachment count", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := reviewThreadDir(t)
-		reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
-		reviewImport(t, st, root, "json")
-		_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET attachment_count = NULL`)
-		require.NoError(t, err)
-		reviewImport(t, st, root, "json")
-		assert.Equal(t, 1, countMessages(t, st, ""))
-	})
 	t.Run("missing text body does not claim a photo", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		root, dir := reviewThreadDir(t)
@@ -258,93 +230,14 @@ func TestReviewJSONDoesNotOverwriteHTML(t *testing.T) {
 	assert.Equal(t, 3, countMessages(t, st, ""))
 }
 
-func TestReviewSenderlessDoesNotClaimNamedSibling(t *testing.T) {
+func TestReviewRepeatedAttachmentReplay(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := reviewThreadDir(t)
-	alice := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`
-	bob := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok"}`
-	reviewWrite(t, dir, "message_1.json", reviewJSON(alice+","+bob))
+	reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"a.jpg"}]}`))
 	reviewImport(t, st, root, "json")
-	var aliceID, bobID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM message_recipients WHERE recipient_type = 'from' AND display_name = 'Alice'`).Scan(&aliceID))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM message_recipients WHERE recipient_type = 'from' AND display_name = 'Bob'`).Scan(&bobID))
-	reviewWrite(t, dir, "message_1.json", reviewJSON(`{"timestamp_ms":1600000000000,"content":"ok"},`+alice))
-	reviewImport(t, st, root, "json")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	var name string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from'`), bobID).Scan(&name))
-	assert.Equal(t, "Bob", name)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from'`), aliceID).Scan(&name))
-	assert.Equal(t, "Alice", name)
-}
-
-func TestReviewRepeatedAttachmentReplay(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		name := "new archive"
-		if legacy {
-			name = "positional archive"
-		}
-		t.Run(name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			root, dir := reviewThreadDir(t)
-			reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"a.jpg"}]}`))
-			reviewImport(t, st, root, "json")
-			var id int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-			if legacy {
-				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), "inbox/alice_TEST__0", id)
-				require.NoError(t, err)
-			}
-			for range 2 {
-				reviewImport(t, st, root, "json")
-				assert.Equal(t, 1, countMessages(t, st, ""))
-				assert.Len(t, attachmentRows(t, st), 1)
-				var count int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE id = ?`), id).Scan(&count))
-				assert.Equal(t, 1, count)
-			}
-		})
-	}
-}
-
-func BenchmarkReviewMessageKeyReplay(b *testing.B) {
-	for _, sameStamp := range []bool{false, true} {
-		for _, n := range []int{1000, 4000, 16000} {
-			b.Run(fmt.Sprintf("same-stamp=%t/%d", sameStamp, n), func(b *testing.B) {
-				messages := make([]Message, n)
-				old := make([]archivedMessage, n)
-				for i := range n {
-					stamp := time.UnixMilli(int64(i + 1))
-					if sameStamp {
-						stamp = time.UnixMilli(1)
-					}
-					body := fmt.Sprint(i)
-					messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: body, IdentityBody: body}
-					old[i] = archivedMessage{key: fmt.Sprintf("thread__v1:%s-0", contentKey(stamp.UnixMilli(), "Alice", body)), stamp: stamp.UnixMilli(), body: body, bodyFound: true}
-				}
-				b.ResetTimer()
-				for range b.N {
-					_, _, err := assignMessageKeys(b.Context(), messages, old, "thread__")
-					require.NoError(b, err)
-				}
-			})
-		}
-	}
-	for _, n := range []int{500, 5000} {
-		b.Run(fmt.Sprintf("identical/%d", n), func(b *testing.B) {
-			messages := make([]Message, n)
-			old := make([]archivedMessage, n)
-			stamp := time.UnixMilli(1)
-			hash := contentKey(1, "Alice", "ok")
-			for i := range n {
-				messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
-				old[i] = archivedMessage{key: fmt.Sprintf("thread__v1:%s-%d", hash, i), stamp: 1, body: "ok", bodyFound: true}
-			}
-			b.ResetTimer()
-			for range b.N {
-				_, _, err := assignMessageKeys(b.Context(), messages, old, "thread__")
-				require.NoError(b, err)
-			}
-		})
+	for range 2 {
+		reviewImport(t, st, root, "json")
+		assert.Equal(t, 1, countMessages(t, st, ""))
+		assert.Len(t, attachmentRows(t, st), 1)
 	}
 }

@@ -857,13 +857,12 @@ func TestImportDYI_FormatBoth(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	opts := ImportOptions{
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        "testdata/mixed",
 		Format:         "both",
 		AttachmentsDir: t.TempDir(),
-	}
-	summary, err := ImportDYI(t.Context(), st, opts)
+	})
 	require.NoError(err)
 	assert.False(summary.HardErrors, "HardErrors")
 	var n int
