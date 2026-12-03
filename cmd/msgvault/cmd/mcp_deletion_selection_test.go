@@ -68,14 +68,14 @@ func TestMCPDeletionSelectionNativePreflightAndStage(t *testing.T) {
 	require.NoError(t, err)
 	longQuery := strings.Repeat("a", 42) + "é"
 	for _, id := range []string{"first", "second"} {
-		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: id, MessageType: "email", Subject: sql.NullString{String: longQuery, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+		_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: id, MessageType: "email", Subject: sql.NullString{String: longQuery, Valid: true}, Snippet: sql.NullString{String: "synthetic preview", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
 		require.NoError(t, err)
 	}
 	other, err := st.GetOrCreateSource("gmail", "other@example.test")
 	require.NoError(t, err)
 	otherConversation, err := st.EnsureConversation(t.Context(), other.ID, "other-thread", "Synthetic")
 	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{SourceID: other.ID, ConversationID: otherConversation, SourceMessageID: "other", MessageType: "email", Subject: sql.NullString{String: "Synthetic", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+	_, err = st.UpsertMessage(&store.Message{SourceID: other.ID, ConversationID: otherConversation, SourceMessageID: "other", MessageType: "email", Subject: sql.NullString{String: "Synthetic", Valid: true}, Snippet: sql.NullString{String: "synthetic preview", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
 	require.NoError(t, err)
 	_, err = st.CreateCollection("selected", "", []int64{source.ID})
 	require.NoError(t, err)
@@ -183,7 +183,7 @@ func TestMCPDeletionSelectionNativePreflightAndStage(t *testing.T) {
 	assert.True(t, utf8.ValidString(queryDescription))
 	assert.LessOrEqual(t, len(queryDescription), 50)
 	preflight = loopToolOutput[generated.ExplorePreflightResponse](t, call("preflight_deletion_selection", map[string]any{"selection": selection}))
-	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "third", MessageType: "email", Subject: sql.NullString{String: "Synthetic", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "third", MessageType: "email", Subject: sql.NullString{String: "Synthetic", Valid: true}, Snippet: sql.NullString{String: "synthetic preview", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
 	require.NoError(t, err)
 	_, err = buildCache(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
