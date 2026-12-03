@@ -26,11 +26,15 @@ func cardDAVOAuthProvider(provider string) bool {
 }
 
 func (c *CardDAVController) microsoftContactsManager(username string) (*microsoft.GraphManager, error) {
-	if c.cfg == nil || c.cfg.Microsoft.ClientID == "" {
+	cfg, err := c.currentOAuthConfig()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Microsoft.ClientID == "" {
 		return nil, errors.Join(carddav.ErrMicrosoftAuthorizationRequired, errors.New("[microsoft] client_id is not configured"))
 	}
-	mgr := microsoft.NewGraphContactsManager(c.cfg.Microsoft.ClientID, c.cfg.Microsoft.EffectiveTenantID(),
-		c.cfg.Microsoft.EffectiveRedirectURI(), c.cfg.TokensDir(), slog.Default())
+	mgr := microsoft.NewGraphContactsManager(cfg.Microsoft.ClientID, cfg.Microsoft.EffectiveTenantID(),
+		cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), slog.Default())
 	if ok, err := mgr.HasScopes(username); err != nil || !ok {
 		return nil, carddav.ErrMicrosoftAuthorizationRequired
 	}

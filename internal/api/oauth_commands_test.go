@@ -117,6 +117,7 @@ func TestGoogleCardDAVReusesAccessTokenUntilReconcile(t *testing.T) {
 	})
 	// Each record can be read once; a second resolution fails.
 	cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "read-once")
+	require.NoError(cfg.Save())
 	credential := carddav.Credential{Username: cfg.CardDAV.Username}
 	for range 3 {
 		access, err := controller.googleBearerToken(t.Context(), credential)
@@ -149,6 +150,7 @@ func TestGoogleCardDAVReconcileHonorsCancellation(t *testing.T) {
 		return nil
 	})
 	cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "wait")
+	require.NoError(cfg.Save())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
