@@ -88,6 +88,23 @@ func TestImportSlackdumpEndToEnd(t *testing.T) {
 	assert.Equal([]byte("standard attachment bytes\n"), content)
 }
 
+func TestImportSlackdumpSanitizesMissingFolderName(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveMessengerState(t))
+	resetImportSlackdumpFlagsAfterTest(t)
+	fixture := t.TempDir()
+	require.NoError(t, os.CopyFS(fixture, os.DirFS("../../../internal/slack/testdata/slackdump/standard")))
+	require.NoError(t, os.WriteFile(filepath.Join(fixture, "users.json"), []byte(`[{"id":"UALICE","team_id":"T_TEST","profile":{"email":"alice@example.com"}},{"id":"UBOB","team_id":"T_TEST","profile":{"display_name":"evil\u001b[2J\nforged"}}]`), 0o600))
+	require.NoError(t, os.RemoveAll(filepath.Join(fixture, "D001")))
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", t.TempDir(), "import-slackdump", "--me", "alice@example.com", fixture})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.NotContains(t, stdout.String(), "\x1b")
+	assert.Contains(t, stdout.String(), "No folder:     evil forged (D001) (empty, or missing from the export)\n")
+}
+
 func TestImportSlackdumpNoDefaultIdentity(t *testing.T) {
 	require := require.New(t)
 

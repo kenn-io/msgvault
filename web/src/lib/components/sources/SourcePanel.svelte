@@ -58,8 +58,10 @@
       if (!current.signal.aborted) error = cause instanceof Error ? cause.message : "Can't load attachment rules.";
     } finally { if (!current.signal.aborted) loading = false; }
   }
-  function runLine(run: { messages_processed: number; messages_added: number; errors_count: number }): string {
+  function runLine(run: { messages_processed: number; messages_added: number; skipped_count?: number; errors_count: number }, sourceType: string): string {
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
+    const skipped = run.skipped_count ?? 0;
+    if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
@@ -105,7 +107,7 @@
         <ul class="runs">
           {#each runs as run (run.id)}
             {@const runChip = operationStateChip(sourceRunState({ latest_sync: run, active_sync: null }) ?? run.status)}
-            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run)}</span></li>
+            <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span></li>
           {/each}
         </ul>
         {#if latest?.item_errors?.length}
@@ -188,7 +190,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--control-gap);
+    gap: var(--label-gap) var(--control-gap);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
   }
