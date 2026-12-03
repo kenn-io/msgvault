@@ -200,5 +200,5 @@ func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
 	_, err = ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
 	assert.Equal(t, 1, countMessages(t, st, ""))
-	assert.Len(t, attachmentRows(t, st), 1)
+	assert.Equal(t, []string{fmt.Sprintf("%d:a.jpg:a.jpg", id)}, attachmentRows(t, st))
 }

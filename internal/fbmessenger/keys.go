@@ -151,17 +151,17 @@ func matchAttachmentNames(old archivedMessage, paths []string) bool {
 		}
 	}
 	names := slices.Clone(old.names)
+	for _, path := range old.paths {
+		if i := slices.Index(names, filepath.Base(path)); i >= 0 {
+			names = slices.Delete(names, i, i+1)
+		}
+	}
 	for _, path := range paths {
 		if !slices.Contains(old.paths, path) {
 			i := slices.Index(names, filepath.Base(path))
 			if i < 0 {
 				return false
 			}
-			names = slices.Delete(names, i, i+1)
-		}
-	}
-	for _, path := range old.paths {
-		if i := slices.Index(names, filepath.Base(path)); i >= 0 {
 			names = slices.Delete(names, i, i+1)
 		}
 	}
