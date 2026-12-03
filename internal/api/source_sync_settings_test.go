@@ -160,12 +160,19 @@ func TestSourceSyncSettingsMatchesScheduledSources(t *testing.T) {
 	for _, source := range []int64{first.ID, second.ID, discord.ID} {
 		require.NoError(t, st.UpdateSourceDisplayNameContext(t.Context(), source, "Work"))
 	}
-	srv, _ := newSettingsTestServer(t, "[[accounts]]\nemail = \"Work\"\nschedule = \"0 2 * * *\"\nenabled = true\n")
+	srv, _ := newSettingsTestServer(t, "[[accounts]]\nemail = \"Work\"\nschedule = \"0 2 * * *\"\nenabled = true\ngmail_skip_spam_trash = true\n")
 	srv.store = st
 	get := performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", first.ID), nil, "", "")
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	assert.NotContains(t, get.Body.String(), `"Discord"`)
+	assert.Contains(t, get.Body.String(), `"skip_spam_trash":true`)
 	get = performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", second.ID), nil, "", "")
 	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 	assert.Contains(t, get.Body.String(), `"schedule":""`)
+	assert.Contains(t, get.Body.String(), `"skip_spam_trash":false`)
+	put := performSettingsRequest(t, srv, http.MethodPut, fmt.Sprintf("/api/v1/sources/%d/sync-settings", second.ID), []byte(`{"skip_spam_trash":false}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	get = performSettingsRequest(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sources/%d/sync-settings", first.ID), nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.Contains(t, get.Body.String(), `"skip_spam_trash":true`)
 }

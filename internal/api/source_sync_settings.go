@@ -147,14 +147,13 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			writeError(w, 500, "internal_error", "Failed to resolve schedule")
 			return
 		}
-		matched := slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID })
-		if matched && entry.GmailSkipSpamTrash {
-			account.GmailSkipSpamTrash = true
-			ruleLabels = append(ruleLabels, entry.Email)
-		}
 		matches, _ = scheduler.SelectSyncSources(matches, entry.Email)
 		if !slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }) {
 			continue
+		}
+		if entry.GmailSkipSpamTrash {
+			account.GmailSkipSpamTrash = true
+			ruleLabels = append(ruleLabels, entry.Email)
 		}
 		if fallback == nil || entry.Schedule != "" || fallback.Schedule == "" {
 			fallback = &entry
