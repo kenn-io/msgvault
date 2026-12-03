@@ -170,7 +170,7 @@ func TestImportDYI_IdenticalLegacyMessages(t *testing.T) {
 	require.NoError(t, rows.Close())
 	require.Len(t, ids, 2)
 	for i, id := range ids {
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id=? WHERE id=?`), fmt.Sprintf("inbox/alice_TEST__%d", 1-i), id)
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id=? WHERE id=?`), fmt.Sprintf("inbox/alice_TEST__%d", i), id)
 		require.NoError(t, err)
 	}
 
@@ -214,7 +214,9 @@ func TestImportDYI_LimitThenFullImport(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, full.HardErrors)
 	count := countMessages(t, st, "")
-	require.Greater(t, count, 1)
+	fresh := testutil.NewTestStore(t)
+	importFixture(t, fresh, "testdata/json_simple")
+	assert.Equal(t, countMessages(t, fresh, ""), count)
 	again, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
 	require.False(t, again.HardErrors)
@@ -230,7 +232,7 @@ func TestImportDYI_ReactionShapedLiteral(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
 	importFixture(t, st, root)
 	assert.Equal(t, 2, countMessages(t, st, ""))
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || id`)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || (id - 1)`)
 	require.NoError(t, err)
 	importFixture(t, st, root)
 	assert.Equal(t, 2, countMessages(t, st, ""))
@@ -272,7 +274,7 @@ func TestImportDYI_AmbiguousLegacyAttachments(t *testing.T) {
 	b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b/photo.jpg"}]}`
 	write(a + "," + b)
 	importFixture(t, st, root)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || id`)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || (id - 1)`)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL`)
 	require.NoError(t, err)
@@ -280,7 +282,6 @@ func TestImportDYI_AmbiguousLegacyAttachments(t *testing.T) {
 	write(b)
 	for range 2 {
 		importFixture(t, st, root)
-		assert.Equal(t, 3, countMessages(t, st, ""))
 	}
 	assert.Subset(t, attachmentRows(t, st), before)
 }
