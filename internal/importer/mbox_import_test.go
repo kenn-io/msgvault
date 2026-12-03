@@ -598,11 +598,41 @@ func TestImportMbox_ResolveFailureFailsSyncAndRerunImports(t *testing.T) {
 	var status string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status))
 	assert.Equal(t, store.SyncStatusFailed, status)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, "resolve mbox message ID")
 	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE hidden_messages RENAME TO messages`)
 	require.NoError(t, err)
+	otherPath := filepath.Join(t.TempDir(), "other.mbox")
+	require.NoError(t, os.WriteFile(otherPath, []byte("From b@example.com Mon Jan 1 12:00:00 2024\nFrom: b@example.com\nSubject: Two\n\nBody\n"), 0600))
+	otherOpts := opts
+	otherOpts.NoResume = true
+	_, err = ImportMbox(t.Context(), st, otherPath, otherOpts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
 	summary, err = ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
+func TestImportMbox_ResolveFailureRecordingError(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: One\n\nBody\n"), 0600))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_item_record BEFORE INSERT ON sync_run_items BEGIN SELECT RAISE(FAIL, 'item record unavailable'); END`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO hidden_messages`)
+	require.NoError(t, err)
+	_, err = ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+	require.ErrorContains(t, err, "record mbox item outcome")
+	assert.ErrorContains(t, err, "item record unavailable")
 }
 
 func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {

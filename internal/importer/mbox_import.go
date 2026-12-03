@@ -594,6 +594,9 @@ func ImportMbox(
 			summary.Errors++
 			checkpointBlocked, hardErrors = true, true
 			log.Warn("failed to resolve mbox message ID", "error", err)
+			if err := recordItem("mbox-"+rawHash, store.SyncRunItemStatusError, fmt.Sprintf("resolve mbox message ID: %v", err)); err != nil {
+				return summary, err
+			}
 			continue
 		}
 		if storedKey != "" {
