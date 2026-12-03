@@ -126,23 +126,7 @@ func identicalLegacyMessages(t *testing.T) {
 	writeMessengerFile(t, dir, "message_1.html", data)
 	importFixture(t, st, root)
 	before := attachmentRows(t, st)
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages ORDER BY id`)
-	require.NoError(t, err)
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		require.NoError(t, rows.Scan(&id))
-		ids = append(ids, id)
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
-	require.Len(t, ids, 2)
-	for i, id := range ids {
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id=? WHERE id=?`), fmt.Sprintf("inbox/alice_TEST__%d", i), id)
-		require.NoError(t, err)
-	}
-
+	usePositionalKeys(t, st)
 	importFixture(t, st, root)
 	importFixture(t, st, root)
 	assert.Equal(t, 2, countMessages(t, st, ""))
@@ -253,142 +237,90 @@ func TestImportDYI_SkipAmbiguousReactionsAndAddMessage(t *testing.T) {
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("a")+","+message("b")))
 	importMessengerFixture(t, st, root, "json")
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Bob","timestamp_ms":1599999999000,"content":"new"},`+message("c")))
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
-	require.NoError(t, err)
-	assert.False(t, summary.HardErrors)
+	importMessengerFixture(t, st, root, "json")
 	assert.Equal(t, 3, countMessages(t, st, ""))
 	var reactions int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE reaction_value = 'c'`).Scan(&reactions))
 	assert.Zero(t, reactions)
 }
 
-func TestImportDYI_UnknownMessageKeyStopsImport(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
-	importMessengerFixture(t, st, root, "json")
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = REPLACE(source_message_id, '__v1:', '__v2:')`)
-	require.NoError(t, err)
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
-	require.NoError(t, err)
-	assert.True(t, summary.HardErrors)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-}
-
-func TestImportDYI_IncompletePositionalMessageStopsRetry(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
-	importMessengerFixture(t, st, root, "json")
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__0'`)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
-	require.NoError(t, err)
-	summary := importFixtureFormat(t, st, root, "json", true)
-	assert.True(t, summary.HardErrors)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-}
-
 func TestImportDYI_AttachmentIdentity(t *testing.T) {
-	t.Run("missing text body does not claim a photo", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
-		importMessengerFixture(t, st, root, "json")
-		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
-		require.NoError(t, err)
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`))
-		importMessengerFixture(t, st, root, "json")
-		assert.Equal(t, 2, countMessages(t, st, ""))
-	})
-	t.Run("complete text stays separate", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		write := func(extra string) {
-			writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"`+extra+`}`))
-		}
-		write("")
-		importMessengerFixture(t, st, root, "json")
-		write(`,"photos":[{"uri":"a.jpg"}]`)
-		importMessengerFixture(t, st, root, "json")
-		assert.Equal(t, 2, countMessages(t, st, ""))
-	})
-}
-
-func TestImportDYI_EditedMessageKeepsRow(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	write := func(body string) {
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"`+body+`"}`))
+	for _, missingBody := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missingBody=%t", missingBody), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"`
+			writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`}`))
+			importMessengerFixture(t, st, root, "json")
+			if missingBody {
+				_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+				require.NoError(t, err)
+			}
+			writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`,"photos":[{"uri":"a.jpg"}]}`))
+			importMessengerFixture(t, st, root, "json")
+			assert.Equal(t, 2, countMessages(t, st, ""))
+		})
 	}
-	write("before")
-	importMessengerFixture(t, st, root, "json")
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	write("after")
-	importMessengerFixture(t, st, root, "json")
-	assert.Equal(t, 1, countMessages(t, st, ""))
-	body, err := st.GetMessageBodyText(t.Context(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "after", body)
 }
 
-func TestImportDYI_HTMLChangedTextKeepsBothMessages(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	write := func(body string) {
-		t.Helper()
-		writeMessengerFile(t, dir, "message_1.html", fmt.Sprintf(`<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>%s</div><div>Sep 13, 2020, 12:26 PM</div></body></html>`, body))
+func TestImportDYI_ChangedText(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, format, template, body string
+		rows                               int
+	}{
+		{"JSON edit keeps row", "message_1.json", "json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"%s"}`), "after", 1},
+		{"HTML minute keeps both", "message_1.html", "html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>%s</div><div>Sep 13, 2020, 12:26 PM</div></body></html>`, "before", 2},
+		{"missing timestamp keeps both", "message_1.json", "json", messengerJSON(`{"sender_name":"Alice","content":"%s"}`), "before", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			writeMessengerFile(t, dir, tc.file, fmt.Sprintf(tc.template, "before"))
+			importMessengerFixture(t, st, root, tc.format)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+			writeMessengerFile(t, dir, tc.file, fmt.Sprintf(tc.template, "after"))
+			importMessengerFixture(t, st, root, tc.format)
+			assert.Equal(t, tc.rows, countMessages(t, st, ""))
+			body, err := st.GetMessageBodyText(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.body, body)
+		})
 	}
-	write("before")
-	importMessengerFixture(t, st, root, "html")
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	write("after")
-	importMessengerFixture(t, st, root, "html")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	body, err := st.GetMessageBodyText(t.Context(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "before", body)
 }
 
-func TestImportDYI_LegacySenderless(t *testing.T) {
-	t.Run("unchanged senderless message", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"timestamp_ms":1600000000000,"content":"system update"}`))
-		importMessengerFixture(t, st, root, "json")
-		usePositionalKeys(t, st)
-		summary := importFixtureFormat(t, st, root, "json", true)
-		assert.False(t, summary.HardErrors)
-		assert.Equal(t, 1, countMessages(t, st, ""))
-	})
-	t.Run("missing sender retains saved sender", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
-		importMessengerFixture(t, st, root, "json")
-		usePositionalKeys(t, st)
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"timestamp_ms":1600000000000,"content":"hello"}`))
-		summary := importFixtureFormat(t, st, root, "json", true)
-		require.False(t, summary.HardErrors)
-		assert.Equal(t, 1, countMessages(t, st, ""))
-		var sender string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM message_recipients WHERE recipient_type='from'`).Scan(&sender))
-		assert.Equal(t, "Alice", sender)
-	})
-	t.Run("sender metadata without name stays incomplete", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"timestamp_ms":1600000000000,"content":"hello"}`))
-		importMessengerFixture(t, st, root, "json")
-		usePositionalKeys(t, st)
-		_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET sender_id = (SELECT id FROM participants WHERE display_name = '' LIMIT 1)`)
-		require.NoError(t, err)
-		summary := importFixtureFormat(t, st, root, "json", true)
-		assert.True(t, summary.HardErrors)
-		assert.Equal(t, 1, countMessages(t, st, ""))
-	})
+func TestImportDYI_PositionalRowRetry(t *testing.T) {
+	named := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`
+	unnamed := `{"timestamp_ms":1600000000000,"content":"hello"}`
+	for _, tc := range []struct {
+		name, first, damage, second string
+		hardErrors                  bool
+	}{
+		{"unchanged senderless message", unnamed, "", unnamed, false},
+		{"missing sender retains saved sender", named, "", unnamed, false},
+		{"missing body stays incomplete", named, `DELETE FROM message_bodies`, named, true},
+		{"sender metadata without name stays incomplete", unnamed, `UPDATE messages SET sender_id = (SELECT id FROM participants WHERE display_name = '' LIMIT 1)`, unnamed, true},
+		{"unknown key stops import", named, `UPDATE messages SET source_message_id = REPLACE(source_message_id, '__', '__v2:')`, named, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			writeMessengerFile(t, dir, "message_1.json", messengerJSON(tc.first))
+			importMessengerFixture(t, st, root, "json")
+			usePositionalKeys(t, st)
+			if tc.damage != "" {
+				_, err := st.DB().ExecContext(t.Context(), tc.damage)
+				require.NoError(t, err)
+			}
+			writeMessengerFile(t, dir, "message_1.json", messengerJSON(tc.second))
+			summary := importFixtureFormat(t, st, root, "json", true)
+			assert.Equal(t, tc.hardErrors, summary.HardErrors)
+			assert.Equal(t, 1, countMessages(t, st, ""))
+			var alice int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE recipient_type='from' AND display_name='Alice'`).Scan(&alice))
+			assert.Equal(t, tc.first == named, alice == 1, "saved sender")
+		})
+	}
 }
 
 func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
@@ -415,25 +347,6 @@ func TestMessageKeyLegacySenderlessCompetesWithNamed(t *testing.T) {
 	keys, err := assignMessageKeys(messages, old, "thread__", true)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"", "", ""}, keys)
-}
-
-func TestImportDYI_MissingTimestampKeepsBothMessages(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	write := func(body string) {
-		t.Helper()
-		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","content":"`+body+`"}`))
-	}
-	write("before")
-	importMessengerFixture(t, st, root, "json")
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	write("after")
-	importMessengerFixture(t, st, root, "json")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	body, err := st.GetMessageBodyText(t.Context(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "before", body)
 }
 
 func TestImportDYI_HTMLSecondsStayOnOriginalRow(t *testing.T) {
