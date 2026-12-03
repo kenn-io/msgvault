@@ -37,6 +37,7 @@ type archivedMessage struct {
 	key             string
 	index           uint64
 	stamp           int64
+	exactStamp      int64
 	sender          string
 	body            string
 	legacy          bool
@@ -71,9 +72,12 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 				_ = rows.Close()
 				return nil, fmt.Errorf("parse positional message key: %w", err)
 			}
+		} else if !contentKeySuffix(suffix) {
+			continue
 		}
 		if sent.Valid {
 			r.stamp = messageStamp(sent.Time, format)
+			r.exactStamp = sent.Time.UnixMilli()
 		}
 		old = append(old, r)
 	}
@@ -164,6 +168,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 		if used[j] || o.stamp != messageStamp(m.SentAt, format) {
 			return false
 		}
+		if format == "html" && o.exactStamp%60000 != 0 && m.SentAt.UnixMilli()%60000 != 0 && o.exactStamp != m.SentAt.UnixMilli() {
+			return false
+		}
 		hash := contentKey(messageStamp(m.SentAt, format), m.SenderName, m.IdentityBody)
 		if o.legacy {
 			if !o.bodyFound || o.sender != m.SenderName || o.body != m.Body {
@@ -207,39 +214,44 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 		}
 	}
 	for mode := range 5 {
-		for i := range messages {
-			if keys[i] != "" || legacy[i] != "" {
-				continue
-			}
-			matches := []int{}
-			for _, j := range byStamp[messageStamp(messages[i].SentAt, format)] {
-				if candidate(i, j, mode) {
-					matches = append(matches, j)
-				}
-			}
-			if len(matches) == 0 {
-				continue
-			}
-			if mode > 0 {
-				if len(matches) != 1 {
+		for senderless := range 2 {
+			for i := range messages {
+				if (messages[i].SenderName == "") != (senderless == 1) {
 					continue
 				}
-				count := 0
-				for k := range messages {
-					if keys[k] == "" && legacy[k] == "" && candidate(k, matches[0], mode) {
-						count++
+				if keys[i] != "" || legacy[i] != "" {
+					continue
+				}
+				matches := []int{}
+				for _, j := range byStamp[messageStamp(messages[i].SentAt, format)] {
+					if candidate(i, j, mode) {
+						matches = append(matches, j)
 					}
 				}
-				if count != 1 {
+				if len(matches) == 0 {
 					continue
 				}
-			}
-			j := matches[0]
-			used[j] = true
-			if old[j].legacy {
-				legacy[i] = old[j].key
-			} else {
-				keys[i] = old[j].key
+				if mode > 0 || senderless == 1 {
+					if len(matches) != 1 {
+						continue
+					}
+					count := 0
+					for k := range messages {
+						if keys[k] == "" && legacy[k] == "" && candidate(k, matches[0], mode) {
+							count++
+						}
+					}
+					if count != 1 {
+						continue
+					}
+				}
+				j := matches[0]
+				used[j] = true
+				if old[j].legacy {
+					legacy[i] = old[j].key
+				} else {
+					keys[i] = old[j].key
+				}
 			}
 		}
 	}
