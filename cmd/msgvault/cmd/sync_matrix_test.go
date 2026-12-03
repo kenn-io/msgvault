@@ -131,7 +131,7 @@ func TestMatrixSyncSummaryMediaOutput(t *testing.T) {
 	check.Contains(out.String(), "1 media pending, 1 media failed")
 }
 
-func newMatrixRefusalSync(t *testing.T, mux *http.ServeMux) (*store.Store, *config.Config, matrixsource.Credentials, *store.Source) {
+func newMatrixRefusalSync(t *testing.T, mux *http.ServeMux) (*store.Store, *config.Config, matrixsource.Credentials) {
 	t.Helper()
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -140,9 +140,9 @@ func newMatrixRefusalSync(t *testing.T, mux *http.ServeMux) (*store.Store, *conf
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	creds := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "ARCHIVE", AccessToken: "token"}
 	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), creds))
-	source, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
+	_, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
 	require.NoError(t, err)
-	return s, cfg, creds, source
+	return s, cfg, creds
 }
 
 func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
@@ -153,9 +153,9 @@ func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 	mux.HandleFunc("GET /_matrix/client/v3/user/{user}/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied\u001b[31m"}`))
+		_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
 	})
-	s, cfg, creds, _ := newMatrixRefusalSync(t, mux)
+	s, cfg, creds := newMatrixRefusalSync(t, mux)
 	var err error
 	var out bytes.Buffer
 	var captured []string
@@ -168,7 +168,6 @@ func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 	require.ErrorContains(t, err, "!room:example.org")
 	require.ErrorContains(t, err, "M_FORBIDDEN")
 	require.ErrorContains(t, err, "!other:example.org")
-	assert.NotContains(t, err.Error(), "\x1b")
 	assert.Equal(t, []string{telemetry.EventSyncFailed}, captured)
 	assert.Contains(t, out.String(), "Matrix @archive:example.org: 0 rooms")
 }
@@ -188,16 +187,9 @@ func TestMatrixSyncRefusalBeforeFatalRoom(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`))
 	})
-	s, cfg, creds, source := newMatrixRefusalSync(t, mux)
+	s, cfg, creds := newMatrixRefusalSync(t, mux)
 	var out bytes.Buffer
 	err := runMatrixSync(t.Context(), s, cfg, creds.UserID, false, true, nil, nil, &out)
 	require.ErrorContains(t, err, "!a:example.org")
 	require.ErrorContains(t, err, "expired")
-	run, err := s.GetLatestSync(source.ID)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, run.ErrorsCount)
-	items, err := s.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "!a:example.org", items[0].SourceMessageID)
 }

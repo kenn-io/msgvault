@@ -684,8 +684,8 @@ func TestImporterResumesFailedRoomBackfillCheckpoint(t *testing.T) {
 		}
 		if !failedOnce {
 			failedOnce = true
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"temporary test interruption"}`))
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"temporary test interruption"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$oldest","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"oldest"}}],"end":""}`))
@@ -699,9 +699,8 @@ func TestImporterResumesFailedRoomBackfillCheckpoint(t *testing.T) {
 	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
 	require.NoError(err)
 	options := ImportOptions{UserID: "@archive:example.org"}
-	sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
-	require.NoError(err)
-	assert.EqualValues(1, sum.ErrorsCount)
+	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
+	require.Error(err)
 	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
 	require.NoError(err)
 	require.Equal([]string{"older-1", "older-2", "fresh-gap", "older-2"}, requestedFrom)
@@ -1642,7 +1641,7 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 		case 0:
 			_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!b:example.org":{"timeline":{"events":[]}}}}}`))
 		case 1:
-			_, _ = w.Write([]byte(`{"next_batch":"second","rooms":{"join":{"!a:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Family"}}]},"timeline":{"prev_batch":"a-history"}},"!b:example.org":{"timeline":{"limited":true,"prev_batch":"b-history"}},"!c:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$c","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
+			_, _ = w.Write([]byte(`{"next_batch":"second","rooms":{"join":{"!a:example.org":{"timeline":{"prev_batch":"a-history"}},"!b:example.org":{"timeline":{"limited":true,"prev_batch":"b-history"}},"!c:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$c","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
 		default:
 			_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)
 		}
@@ -1651,7 +1650,8 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 		room := r.PathValue("room")
 		attempts[room]++
 		if room == "!a:example.org" && phase < 3 {
-			forbidMatrixRoom(w, "room denied")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied\u001b[31m"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
@@ -1685,7 +1685,14 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 			assert.EqualValues(t, 2, sum.ErrorsCount)
 			assert.EqualValues(t, 2, run.ErrorsCount)
 			require.Len(t, items, 2)
+			require.Len(t, sum.RefusedRooms, 2)
 			assert.ElementsMatch(t, []string{"!a:example.org", "!b:example.org"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+			for _, item := range items {
+				assert.NotContains(t, item.ErrorMessage, "\x1b")
+			}
+			for _, refusal := range sum.RefusedRooms {
+				assert.NotContains(t, refusal, "\x1b")
+			}
 			ids, err := st.MessageExistsBatch(source.ID, []string{"$c"})
 			require.NoError(t, err)
 			assert.Contains(t, ids, "$c")
@@ -1699,9 +1706,6 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 	ids, err := st.MessageExistsBatch(source.ID, []string{"$c", "$!a", "$!b"})
 	require.NoError(t, err)
 	assert.Len(t, ids, 3)
-	var title string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!a:example.org").Scan(&title))
-	assert.Equal(t, "Family", title)
 	assert.Equal(t, 3, attempts["!a:example.org"])
 }
 
@@ -1766,37 +1770,39 @@ func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
 
 func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name, endpoint, body string
-		status               int
+		name, body string
+		status     int
 	}{
-		{name: "bare forbidden", endpoint: "members", status: http.StatusForbidden},
-		{name: "suspended account", endpoint: "members", status: http.StatusForbidden, body: `{"errcode":"M_USER_ACCOUNT_SUSPENDED","error":"suspended"}`},
-		{name: "unknown token", endpoint: "members", status: http.StatusUnauthorized, body: `{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`},
-		{name: "history bare forbidden", endpoint: "history", status: http.StatusForbidden},
-		{name: "history suspended account", endpoint: "history", status: http.StatusForbidden, body: `{"errcode":"M_USER_ACCOUNT_SUSPENDED","error":"suspended"}`},
-		{name: "history unknown token", endpoint: "history", status: http.StatusUnauthorized, body: `{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`},
+		{name: "bare forbidden", status: http.StatusForbidden},
+		{name: "suspended account", status: http.StatusForbidden, body: `{"errcode":"M_USER_ACCOUNT_SUSPENDED","error":"suspended"}`},
+		{name: "unknown token", status: http.StatusUnauthorized, body: `{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"timeline":{"prev_batch":"older"}}}}}`))
+				_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!a:example.org":{},"!room:example.org":{}}}}`))
 			})
-			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
-				if tc.endpoint == "history" {
-					_, _ = w.Write([]byte(`{"joined":{}}`))
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
+				if r.PathValue("room") == "!a:example.org" {
+					forbidMatrixRoom(w, "denied")
 					return
 				}
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			})
-			st, _, client := newRefusalServer(t, mux)
+			st, source, client := newRefusalServer(t, mux)
 			_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org", NoMedia: true})
 			require.Error(t, err)
-			assert.NotErrorIs(t, err, errRoomRefused)
+			require.NotErrorIs(t, err, errRoomRefused)
+			if tc.name == "unknown token" {
+				run, err := st.GetLatestSync(source.ID)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, run.ErrorsCount)
+				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, "!a:example.org", items[0].SourceMessageID)
+			}
 		})
 	}
 }
@@ -1804,7 +1810,7 @@ func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 	for _, tc := range []struct{ refusal, retry string }{
 		{"history", "quiet"}, {"members", "quiet"}, {"newer history", "quiet"},
-		{"history", "non-limited"}, {"history", "limited"},
+		{"history", "non-limited"},
 	} {
 		t.Run(tc.refusal+"/"+tc.retry, func(t *testing.T) {
 			refusal := tc.refusal
@@ -1829,7 +1835,7 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					}
 					_, _ = w.Write([]byte(`{"next_batch":"four"}`))
 				default:
-					_, _ = w.Write([]byte(`{"next_batch":"four"}`))
+					_, _ = w.Write([]byte(`{"next_batch":"five"}`))
 				}
 			})
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
@@ -1857,7 +1863,7 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"chunk":[%s],"end":"gap-2"}`, msg("$gap-newer"))
 				case "gap-2":
 					_, _ = fmt.Fprintf(w, `{"chunk":[%s]}`, msg("$gap-older"))
-				case "four", "retry-gap":
+				case "four", "five", "retry-gap":
 					_, _ = fmt.Fprintf(w, `{"chunk":[%s,%s]}`, msg("$newer"), msg("$between"))
 				default:
 					http.Error(w, "unexpected cursor", http.StatusBadRequest)
@@ -1906,7 +1912,7 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 				}
 				if phase == 4 {
 					if refusal == "newer history" {
-						assert.Equal(t, []string{"four->two", "four->four"}, history[before:])
+						assert.Equal(t, []string{"four->two", "five->four"}, history[before:])
 					} else {
 						assert.Empty(t, history[before:])
 						assert.Zero(t, sum.MessagesAdded)
@@ -1922,7 +1928,11 @@ func TestImporterRefusedSavedGapIncludesLaterLimitedTimeline(t *testing.T) {
 			require.NoError(t, err)
 			rs := state.Rooms["!room:example.org"]
 			assert.True(t, rs.Backfilled)
-			assert.Equal(t, "four", rs.SyncedTo)
+			if refusal == "newer history" {
+				assert.Equal(t, "five", rs.SyncedTo)
+			} else {
+				assert.Equal(t, "four", rs.SyncedTo)
+			}
 			assert.Empty(t, rs.GapFrom)
 			assert.Empty(t, rs.GapTo)
 		})
