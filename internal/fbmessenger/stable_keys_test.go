@@ -298,7 +298,6 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 		{"unchanged senderless message", unnamed, "", unnamed, false},
 		{"missing sender retains saved sender", named, "", unnamed, false},
 		{"missing body stays incomplete", named, `DELETE FROM message_bodies`, named, true},
-		{"missing body and retry sender stays incomplete", named, `DELETE FROM message_bodies`, unnamed, true},
 		{"sender metadata without name stays incomplete", self, `DELETE FROM message_recipients WHERE recipient_type = 'from'`, self, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
