@@ -13,6 +13,7 @@ func ageRefusals(t *testing.T, env *TestEnv) {
 	t.Helper()
 	rows, err := env.Store.DB().QueryContext(t.Context(), `SELECT id, created_at FROM sync_run_items WHERE error_kind = 'fetch_error'`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	type item struct {
 		id      int64
 		created time.Time

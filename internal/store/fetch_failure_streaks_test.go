@@ -82,7 +82,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, st.CompleteSync(current, ""))
 	})
 	t.Run("unrelated runs do not break the streak", func(t *testing.T) {
-		for attempt := 0; attempt < 4; attempt++ {
+		for attempt := range 4 {
 			if attempt > 0 {
 				for range 100 {
 					id, err := st.StartSync(source.ID, "incremental")
