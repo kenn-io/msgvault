@@ -3645,3 +3645,37 @@ func TestSelfChatEmptyPageWithFailedNextPage(t *testing.T) {
 	assert.EqualValues(t, 1, sum.ChatsProcessed)
 	assert.Contains(t, strings.Join(progress, "\n"), SelfChatID)
 }
+
+func TestSelfChatProbeFollowsPageWithoutUser(t *testing.T) {
+	var page2Calls atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/me/chats":
+			fmt.Fprint(w, `{"value":[]}`)
+		case "/me/chats/48:notes/messages":
+			fmt.Fprintf(w, `{"value":[{"id":"s1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","messageType":"systemEventMessage","from":null,"body":{"contentType":"html","content":"<systemEventMessage/>"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
+		case "/page2":
+			page2Calls.Add(1)
+			fmt.Fprint(w, `{"value":[{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","messageType":"message","from":{"user":{"id":"u-me","displayName":"Me"}},"body":{"contentType":"text","content":"note"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors, "the continuation identifies the self chat's member")
+	assert.EqualValues(t, 2, sum.MessagesAdded)
+	assert.EqualValues(t, 2, page2Calls.Load(), "one probe read and one import read")
+	ref, err := st.MessageExistsBatch(sum.SourceID, []string{chatSourceMessageID(SelfChatID, "n1")})
+	require.NoError(t, err)
+	messageID, ok := ref[chatSourceMessageID(SelfChatID, "n1")]
+	require.True(t, ok)
+	membership, err := st.AttachmentConversationMembership(messageID)
+	require.NoError(t, err)
+	assert.True(t, membership.RosterArchived)
+	assert.Equal(t, "2026-01-03T00:00:00Z", chatCursorAfterLastSync(t, st, SelfChatID))
+}

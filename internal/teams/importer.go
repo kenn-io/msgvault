@@ -363,11 +363,12 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 // cannot silently omit the chat from the archive.
 //
 // Graph also rejects a members read on the thread, so the roster is taken from
-// a user-authored message in a bounded probe instead. System and application
-// messages do not identify the chat's sole member. A user sender carries the
-// same object ID a members read would have returned, preserving the participant
-// cache key that sender and mention resolution read. If the probe finds no
-// user, chatMembers leaves the roster unresolved so a later sync can retry it.
+// a user-authored message in a bounded probe instead, which follows later pages
+// while the first holds none. System and application messages do not identify
+// the chat's sole member. A user sender carries the same object ID a members
+// read would have returned, preserving the participant cache key that sender
+// and mention resolution read. If the probe finds no user, chatMembers leaves
+// the roster unresolved so a later sync can retry it.
 func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error) {
 	var page msgraph.ListResponse[ChatMessage]
 	err := imp.client.GetJSON(ctx, "/me/chats/"+SelfChatID+"/messages?$top=50", &page)
@@ -380,14 +381,33 @@ func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []Chat
 	if len(page.Value) == 0 && page.NextLink == "" {
 		return nil, nil, nil
 	}
-	var members []ChatMember
-	for _, msg := range page.Value {
-		if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
-			members = []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
-			break
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, imp.selfChatRoster(ctx, page, email), nil
+}
+
+// selfChatRoster finds the self chat's sole member in the first user-authored
+// message of page, following @odata.nextLink only until one is found and
+// reading at most 50 messages. A page that cannot be read ends the search with
+// no roster, which chatMembers reports and the message import retries.
+func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) []ChatMember {
+	for seen := 0; seen < 50; {
+		for _, msg := range page.Value {
+			if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
+				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
+			}
+			if seen++; seen == 50 {
+				return nil
+			}
+		}
+		if len(page.Value) == 0 {
+			seen++ // an empty page still spends budget so a link cycle ends
+		}
+		next := page.NextLink
+		page = msgraph.ListResponse[ChatMessage]{}
+		if next == "" || imp.client.GetJSON(ctx, next, &page) != nil {
+			return nil
 		}
 	}
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, nil
+	return nil
 }
 
 // chatMembers reads a chat's roster, using the roster selfChat already resolved
