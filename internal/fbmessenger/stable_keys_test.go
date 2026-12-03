@@ -177,19 +177,16 @@ func TestMessageKeySenderlessChangedReaction(t *testing.T) {
 	}
 	incoming := Message{SentAt: stamp, Body: "ok\n\n[reacted: y (Alice)]", IdentityBody: "ok"}
 	t.Run("unique", func(t *testing.T) {
-		keys, err := assignMessageKeys([]Message{incoming}, []archivedMessage{archived("Alice")}, "thread__")
-		require.NoError(t, err)
+		keys := assignMessageKeys([]Message{incoming}, []archivedMessage{archived("Alice")}, "thread__")
 		assert.Equal(t, key("Alice"), keys[0])
 	})
 	t.Run("multiple saved messages", func(t *testing.T) {
-		keys, err := assignMessageKeys([]Message{incoming}, []archivedMessage{archived("Alice"), archived("Bob")}, "thread__")
-		require.NoError(t, err)
+		keys := assignMessageKeys([]Message{incoming}, []archivedMessage{archived("Alice"), archived("Bob")}, "thread__")
 		assert.NotEqual(t, key("Alice"), keys[0])
 		assert.NotEqual(t, key("Bob"), keys[0])
 	})
 	t.Run("multiple incoming messages", func(t *testing.T) {
-		keys, err := assignMessageKeys([]Message{incoming, incoming}, []archivedMessage{archived("Alice")}, "thread__")
-		require.NoError(t, err)
+		keys := assignMessageKeys([]Message{incoming, incoming}, []archivedMessage{archived("Alice")}, "thread__")
 		assert.NotContains(t, keys, key("Alice"))
 	})
 }
@@ -316,7 +313,6 @@ func TestSenderlessChangedReactionAttachmentCollation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, old, 1)
 	incoming := Message{SentAt: time.UnixMilli(1600000000000), Body: "ok\n\n[reacted: y (Alice)]", IdentityBody: "ok", Attachments: []Attachment{{URI: "Z.jpg"}, {URI: "a.jpg"}}}
-	keys, err := assignMessageKeys([]Message{incoming}, old, "inbox/alice_TEST__")
-	require.NoError(t, err)
+	keys := assignMessageKeys([]Message{incoming}, old, "inbox/alice_TEST__")
 	assert.Equal(t, key, keys[0])
 }

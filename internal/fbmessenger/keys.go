@@ -136,7 +136,7 @@ func contentKeySuffix(s string) bool {
 }
 
 // assignMessageKeys reuses matching archived keys and assigns free ordinals to new messages.
-func assignMessageKeys(messages []Message, old []archivedMessage, prefix string) ([]string, error) {
+func assignMessageKeys(messages []Message, old []archivedMessage, prefix string) []string {
 	keys := make([]string, len(messages))
 	used := make([]bool, len(old))
 	paired := make([]bool, len(messages))
@@ -228,5 +228,5 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			}
 		}
 	}
-	return keys, nil
+	return keys
 }
