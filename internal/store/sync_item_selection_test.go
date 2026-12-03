@@ -236,7 +236,7 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	for range 2 {
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"}))
 	}
-	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label"} {
+	for _, kind := range []string{"gmail_not_found", "message_gone", "excluded_gmail_label", "fetch_error", "batch_fetch_error", "ingest_error", "attachment_error", "remote_image_error", "attachment_remote_image_error"} {
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: kind, Phase: "fetch", Status: "skipped", ErrorKind: kind}))
 	}
 	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
