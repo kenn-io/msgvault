@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +25,8 @@ import (
 )
 
 type MboxImportOptions struct {
+	// Export identifies the original export when mboxPath is an extracted member.
+	Export string
 	// SourceType is the sources.source_type value (e.g. "mbox" or "hey").
 	SourceType string
 
@@ -35,6 +38,9 @@ type MboxImportOptions struct {
 
 	// NoResume forces a fresh import even if an active sync run exists for the source.
 	NoResume bool
+
+	// MoreFiles keeps the export resumable until its last member finishes.
+	MoreFiles bool
 
 	// CheckpointInterval controls how often (in messages) to persist progress.
 	// If zero, a default of 200 is used.
@@ -62,7 +68,6 @@ type MboxImportOptions struct {
 type MboxImportSummary struct {
 	SourceID       int64
 	WasResumed     bool
-	ResumedOffset  int64
 	FinalOffset    int64
 	Duration       time.Duration
 	BytesProcessed int64
@@ -78,8 +83,7 @@ type MboxImportSummary struct {
 
 type mboxCheckpoint struct {
 	File   string `json:"file"`
-	Offset int64  `json:"offset"`
-	Seq    int64  `json:"seq,omitzero"`
+	Export string `json:"export,omitempty"`
 }
 
 const defaultMaxMboxMessageBytes int64 = 128 << 20 // 128 MiB
@@ -131,6 +135,16 @@ func ImportMbox(
 	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
 		cpFile = resolved
 	}
+	ident := cpFile
+	if opts.Export != "" {
+		ident, err = filepath.Abs(opts.Export)
+		if err != nil {
+			return nil, fmt.Errorf("abs export path: %w", err)
+		}
+		if resolved, err := filepath.EvalSymlinks(ident); err == nil {
+			ident = resolved
+		}
+	}
 	// Ensure / get the source.
 	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
 	if err != nil {
@@ -155,8 +169,6 @@ func ImportMbox(
 	var (
 		syncID int64
 		cp     store.Checkpoint
-		offset int64
-		seq    int64
 		active *store.SyncRun
 	)
 
@@ -166,32 +178,17 @@ func ImportMbox(
 	}
 	if !opts.NoResume {
 		if active != nil {
-			cp.MessagesProcessed = active.MessagesProcessed
-			cp.MessagesAdded = active.MessagesAdded
-			cp.MessagesUpdated = active.MessagesUpdated
-			cp.ErrorsCount = active.ErrorsCount
 			if active.CursorBefore.Valid && active.CursorBefore.String != "" {
 				var mcp mboxCheckpoint
 				if err := json.Unmarshal([]byte(active.CursorBefore.String), &mcp); err == nil {
-					sameFile := false
-					if mcp.File == absPath || mcp.File == cpFile {
-						sameFile = true
-					} else if mcp.File != "" {
-						if curInfo, err := os.Stat(absPath); err == nil {
-							if cpInfo, err := os.Stat(mcp.File); err == nil && os.SameFile(curInfo, cpInfo) {
-								sameFile = true
-							}
-						}
+					if resolved, err := filepath.EvalSymlinks(mcp.File); err == nil {
+						mcp.File = resolved
 					}
-
-					if sameFile && mcp.Offset > 0 {
-						offset = mcp.Offset
-						seq = mcp.Seq
+					if sameMboxExport(mcp, ident, cpFile) {
 						summary.WasResumed = true
-						summary.ResumedOffset = offset
-						log.Info("resuming mbox import", "file", absPath, "offset", offset, "processed", cp.MessagesProcessed)
-					} else if mcp.File != "" && !sameFile {
-						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", mcp.File, absPath)
+						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
+					} else if mcp.File != "" {
+						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", cmp.Or(mcp.Export, mcp.File), ident)
 					}
 				}
 			}
@@ -209,7 +206,7 @@ func ImportMbox(
 			return fmt.Errorf("start sync: %w", err)
 		}
 		st = st.ScopedToSync(src.ID, syncID)
-		if err := saveMboxCheckpoint(st, syncID, cpFile, offset, seq, &initialCheckpoint); err != nil {
+		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &initialCheckpoint); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save initial checkpoint", "error", err)
@@ -248,7 +245,7 @@ func ImportMbox(
 		labelIDs = append(labelIDs, labelID)
 	}
 
-	// Open file and (if resuming) seek.
+	// Open the file.
 	f, err := os.Open(absPath)
 	if err != nil {
 		failSync(err.Error())
@@ -256,45 +253,18 @@ func ImportMbox(
 	}
 	defer func() { _ = f.Close() }()
 
-	fi, err := f.Stat()
-	if err != nil {
+	if err := mbox.Validate(f, 8<<20); err != nil {
 		failSync(err.Error())
-		return nil, fmt.Errorf("stat mbox: %w", err)
+		return summary, err
 	}
-	if offset > fi.Size() {
-		resumeErr := fmt.Errorf("resume offset %d is beyond end of file (size %d) for %q; rerun with --no-resume to start fresh", offset, fi.Size(), absPath)
-		failSync(resumeErr.Error())
-		return nil, resumeErr
-	}
-	if offset > 0 && offset == fi.Size() {
-		log.Info("resume offset at end of file; no work to do", "file", absPath, "offset", offset, "size", fi.Size())
-	}
-
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			failSync(err.Error())
-			return nil, fmt.Errorf("seek mbox: %w", err)
-		}
-	}
-
-	if offset == 0 && cp.MessagesProcessed == 0 {
-		if err := mbox.Validate(f, 8<<20); err != nil {
-			failSync(err.Error())
-			return summary, err
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			failSync(err.Error())
-			return nil, fmt.Errorf("seek mbox: %w", err)
-		}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		failSync(err.Error())
+		return nil, fmt.Errorf("seek mbox: %w", err)
 	}
 
 	r := mbox.NewReaderWithMaxMessageBytes(f, opts.MaxMessageBytes)
 
-	// If we resumed at a saved offset, the reader's logical Offset() should now be that.
-	// However, if the offset lands in the middle of a line (corrupt checkpoint), the
-	// reader will scan to the next separator.
-	var lastCheckpointOffset = offset
-	var lastCheckpointSeq = seq
+	var lastCheckpointOffset int64
 	checkpointBlocked := false
 	hardErrors := false
 
@@ -302,7 +272,6 @@ func ImportMbox(
 		Msg        *mbox.Message
 		RawHash    string
 		SourceMsg  string
-		Seq        int64
 		NextOffset int64
 	}
 
@@ -315,19 +284,19 @@ func ImportMbox(
 	var pendingBytes int64
 	groupLabelIDs := make(map[string]int64)
 
-	msgSeq := seq
+	var msgSeq int64
 
 	var runErr error
 
 	stopCancelled := func() {
 		summary.FinalOffset = lastCheckpointOffset
 		summary.Duration = time.Since(start)
-		if syncID == 0 && lastCheckpointOffset > offset {
+		if syncID == 0 && lastCheckpointOffset > 0 {
 			if runErr = startRun(); runErr != nil {
 				return
 			}
 		}
-		if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
+		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
@@ -457,13 +426,12 @@ func ImportMbox(
 					}
 				}
 
-				// Update checkpoint offset even when skipping so resumption progresses.
+				// Track the processed offset for partial-file reporting.
 				if !checkpointBlocked {
 					lastCheckpointOffset = p.NextOffset
-					lastCheckpointSeq = p.Seq
 				}
 				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
+					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 						cp.ErrorsCount++
 						summary.Errors++
 						log.Warn("failed to save checkpoint", "error", err)
@@ -507,11 +475,10 @@ func ImportMbox(
 
 			if !checkpointBlocked {
 				lastCheckpointOffset = p.NextOffset
-				lastCheckpointSeq = p.Seq
 			}
 
 			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				if err := saveMboxCheckpoint(st, syncID, cpFile, lastCheckpointOffset, lastCheckpointSeq, &cp); err != nil {
+				if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
 					log.Warn("failed to save checkpoint", "error", err)
@@ -578,7 +545,6 @@ func ImportMbox(
 			Msg:        msg,
 			RawHash:    rawHash,
 			SourceMsg:  sourceMsgID,
-			Seq:        msgSeq,
 			NextOffset: nextOffset,
 		})
 		pendingBytes += int64(len(msg.Raw))
@@ -612,7 +578,7 @@ func ImportMbox(
 	}
 
 	// Final checkpoint and mark sync complete.
-	if err := saveMboxCheckpoint(st, syncID, cpFile, finalOffset, lastCheckpointSeq, &cp); err != nil {
+	if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 		cp.ErrorsCount++
 		summary.Errors++
 		log.Warn("failed to save checkpoint", "error", err)
@@ -621,6 +587,12 @@ func ImportMbox(
 	if hardErrors {
 		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
 			return summary, fmt.Errorf("fail sync: %w", err)
+		}
+		return summary, nil
+	}
+	if opts.MoreFiles {
+		if err := st.PauseSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil {
+			return summary, fmt.Errorf("pause sync: %w", err)
 		}
 		return summary, nil
 	}
@@ -636,11 +608,35 @@ func ImportMbox(
 	return summary, nil
 }
 
-func saveMboxCheckpoint(st *store.Store, syncID int64, file string, offset int64, seq int64, cp *store.Checkpoint) error {
+// member differs from ident only when it was extracted from a ZIP.
+func sameMboxExport(checkpoint mboxCheckpoint, ident, member string) bool {
+	if ident == member {
+		if checkpoint.Export != "" {
+			return false
+		}
+		if checkpoint.File == ident {
+			return true
+		}
+		previous, err := os.Stat(checkpoint.File)
+		if err != nil {
+			return false
+		}
+		current, err := os.Stat(ident)
+		return err == nil && os.SameFile(previous, current)
+	}
+	// The path matches a replaced ZIP; the content-keyed directory matches a moved one, including older checkpoints.
+	return checkpoint.Export == ident || filepath.Dir(checkpoint.File) == filepath.Dir(member)
+}
+
+func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *store.Checkpoint) error {
 	if syncID == 0 {
 		return nil
 	}
-	b, err := json.Marshal(mboxCheckpoint{File: file, Offset: offset, Seq: seq}, json.Deterministic(true))
+	mcp := mboxCheckpoint{File: file}
+	if export != file {
+		mcp.Export = export
+	}
+	b, err := json.Marshal(mcp, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("marshal checkpoint: %w", err)
 	}

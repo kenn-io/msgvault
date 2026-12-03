@@ -2677,6 +2677,9 @@ msgvault import-mbox <identifier> <export-file>
 The export file can be a plain mbox file with any extension, or a `.zip` archive
 containing one or more `.mbox` or `.mbx` files.
 
+Resuming rereads the entire MBOX or every ZIP member and skips mail already archived.
+If an earlier version's interrupted ZIP import is followed by a changed ZIP, rerun once with `--no-resume`.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--source-type` | `mbox` | Source type recorded in database (e.g., `hey` or `google-groups`) |
