@@ -258,6 +258,46 @@ func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, a
 			}
 		}
 	}
+	return assignCrossPhotoKeys(ctx, st, prefix, archived, messages, existing, assigned)
+}
+
+func assignCrossPhotoKeys(ctx context.Context, st *store.Store, prefix string, archived []archivedMessage, messages []Message, existing map[string]bool, assigned map[int]string) (map[int]string, error) {
+	claimed := preclaimMessageKeys(messages, prefix, existing, assigned)
+	byStamp := make(map[int64][]archivedMessage)
+	for _, candidate := range archived {
+		if !candidate.legacy && !claimed[candidate.key] && contentKeySuffix(strings.TrimPrefix(candidate.key, prefix)) {
+			byStamp[candidate.stamp] = append(byStamp[candidate.stamp], candidate)
+		}
+	}
+	pairs := make(map[int][]string)
+	uses := make(map[string]int)
+	for i, message := range messages {
+		if identityBody(message) != "[photo]" || existing[assigned[i]] {
+			continue
+		}
+		for _, candidate := range byStamp[messageStamp(message.SentAt)] {
+			if message.SenderName != "" && candidate.sender != message.SenderName {
+				continue
+			}
+			details, err := storedDuplicateDetails(ctx, st, candidate.id)
+			if err != nil {
+				return nil, err
+			}
+			body, err := legacyIdentityBody(ctx, st, candidate.id, details.body)
+			if err != nil {
+				return nil, err
+			}
+			if body == "[photo]" && len(details.paths) > 0 && attachmentSubset(details, incomingDuplicateDetails(message).paths) {
+				pairs[i] = append(pairs[i], candidate.key)
+				uses[candidate.key]++
+			}
+		}
+	}
+	for i, candidates := range pairs {
+		if len(candidates) == 1 && uses[candidates[0]] == 1 {
+			assigned[i] = candidates[0]
+		}
+	}
 	return assigned, nil
 }
 
