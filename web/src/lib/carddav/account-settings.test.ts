@@ -11,7 +11,7 @@ it.each(['network', 408, 429, 503] as const)('retries %s and stops after repeate
     let giveUp = false;
     const client = createAPIClient(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
-      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2000-01-01T00:00:00Z' });
+      if (request.method === 'POST') return Response.json({ state: 'one', verification_uri: 'https://microsoft.com/devicelogin', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
       if (request.method === 'DELETE') { cancelled = true; return Response.json({ status: 'ok' }); }
       checks++;
       if (!giveUp && checks > 1) return Response.json({ status: 'authorized' });

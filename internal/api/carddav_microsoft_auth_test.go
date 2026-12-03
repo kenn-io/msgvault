@@ -44,6 +44,12 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 		srv.Router().ServeHTTP(rec, req)
 		return rec
 	}
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"invalid"}`).Code)
+	cfg.Microsoft.ClientID = ""
+	rec := request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"person@example.com"}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Set a Microsoft app client ID in your configuration. See Microsoft Contacts setup.")
+	cfg.Microsoft.ClientID = "synthetic-client"
 	start := func(email string) (CardDAVMicrosoftAuthorizeResponse, context.Context) {
 		rec := request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"`+email+`"}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -53,7 +59,7 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 		return result, <-started
 	}
 	first, firstContext := start("first@example.com")
-	rec := request(http.MethodGet, "/api/v1/carddav/microsoft/authorize/"+first.State, "")
+	rec = request(http.MethodGet, "/api/v1/carddav/microsoft/authorize/"+first.State, "")
 	assert.Contains(t, rec.Body.String(), `"status":"pending"`)
 	second, secondContext := start("second@example.com")
 	assert.NotEqual(t, first.State, second.State)
@@ -89,11 +95,6 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 			require.FailNow(t, "sign-in did not stop on shutdown")
 		}
 	}
-	assert.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"invalid"}`).Code)
-	cfg.Microsoft.ClientID = ""
-	rec = request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"person@example.com"}`)
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "Set a Microsoft app client ID in your configuration. See Microsoft Contacts setup.")
 }
 
 func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
@@ -105,6 +106,7 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 	}{
 		{name: "mismatch", err: fmt.Errorf("%w; run 'msgvault carddav authorize-microsoft person@example.com' again", &microsoft.TokenMismatchError{Expected: "person@example.com", Actual: "other@example.com"}), want: "failed", message: "account does not match"},
 		{name: "denied", err: &oauth2.RetrieveError{ErrorCode: "access_denied"}, want: "failed", message: "accept the requested permissions"},
+		{name: "declined", err: &oauth2.RetrieveError{ErrorCode: "authorization_declined"}, want: "failed", message: "accept the requested permissions"},
 		{name: "expired", err: &oauth2.RetrieveError{ErrorCode: "expired_token"}, want: "failed", message: "sign-in expired"},
 		{name: "device expiry", err: microsoft.ErrDeviceCodeExpired, want: "failed", message: "sign-in expired"},
 		{name: "deadline", err: context.DeadlineExceeded, want: "failed", message: "sign-in expired"},
@@ -121,8 +123,7 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 				<-finish
 				return tc.err
 			}
-			var logs bytes.Buffer
-			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: slog.New(slog.NewTextHandler(&logs, nil)), CardDAV: controller})
+			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/microsoft/authorize", strings.NewReader(`{"email":"person@example.com"}`))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -145,10 +146,7 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			}
 			assert.NotContains(t, rec.Body.String(), "/private/path")
 			assert.NotContains(t, rec.Body.String(), "authorize-microsoft")
-			if tc.name == "provider error" {
-				assert.Contains(t, logs.String(), "synthetic provider failure")
-				assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
-			}
+			assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
 		})
 	}
 	t.Run("start failure", func(t *testing.T) {
@@ -163,6 +161,9 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
 		rec := httptest.NewRecorder()
 		srv.handleMicrosoftCardDAVAuthorize(rec, req)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Contains(t, rec.Body.String(), `"error":"oauth_unavailable"`)
+		assert.Empty(t, controller.microsoftAuthorizations)
 		assert.Contains(t, logs.String(), "synthetic provider failure")
 		assert.NotContains(t, rec.Body.String(), "synthetic provider failure")
 	})

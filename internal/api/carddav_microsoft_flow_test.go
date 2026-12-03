@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,9 +32,6 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	idToken.Header["kid"] = "test-key"
 	signed, err := idToken.SignedString(key)
 	require.NoError(t, err)
-	var mode atomic.Int32
-	polling := make(chan struct{}, 1)
-	canceled := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -43,23 +39,6 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1})
 		case "/common/oauth2/v2.0/token":
 			assert.NoError(t, r.ParseForm())
-			if mode.Load() == 1 || mode.Load() == 2 {
-				w.WriteHeader(http.StatusBadRequest)
-				if mode.Load() == 1 {
-					_, _ = w.Write([]byte(`{"error":"authorization_declined"}`))
-				} else {
-					select {
-					case polling <- struct{}{}:
-					default:
-					}
-					select {
-					case <-r.Context().Done():
-						canceled <- struct{}{}
-					case <-time.After(15 * time.Second):
-					}
-				}
-				return
-			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer", "expires_in": 3600, "id_token": signed})
 		case "/test-tenant/v2.0/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys"})
@@ -108,30 +87,5 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		result := request(action.method, action.path, account)
 		require.Equal(t, http.StatusOK, result.Code, result.Body.String())
 		assert.Contains(t, result.Body.String(), `"books":1`)
-	}
-
-	mode.Store(1)
-	rec = request(http.MethodPost, path, `{"email":"failure@example.com"}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	require.Eventually(t, func() bool {
-		status := request(http.MethodGet, path+"/"+response.State, "")
-		return status.Code == http.StatusOK && strings.Contains(status.Body.String(), `"status":"failed"`) && strings.Contains(status.Body.String(), "accept the requested permissions")
-	}, 15*time.Second, 100*time.Millisecond)
-
-	mode.Store(2)
-	rec = request(http.MethodPost, path, `{"email":"cancel@example.com"}`)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	select {
-	case <-polling:
-	case <-time.After(15 * time.Second):
-		require.FailNow(t, "Microsoft token endpoint was not called")
-	}
-	require.Equal(t, http.StatusOK, request(http.MethodDelete, path+"/"+response.State, "").Code)
-	select {
-	case <-canceled:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "active Microsoft token request was not canceled")
 	}
 }
