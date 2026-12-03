@@ -5715,6 +5715,30 @@ components:
         - has_values
         - has_fact_history
       type: object
+    FailingSourceHealth:
+      properties:
+        consecutive_failures:
+          format: int64
+          type: integer
+        failing_since:
+          format: date-time
+          type: string
+        identifier:
+          type: string
+        last_error:
+          type: string
+        last_success_at:
+          format: date-time
+          type: string
+        source_type:
+          type: string
+      required:
+        - source_type
+        - identifier
+        - consecutive_failures
+        - failing_since
+        - last_error
+      type: object
     FieldDescriptor:
       properties:
         cardinality:
@@ -6549,6 +6573,10 @@ components:
           type: string
         api_schema_version:
           type: string
+        failing_sources:
+          items:
+            $ref: "#/components/schemas/FailingSourceHealth"
+          type: array
         operation:
           $ref: "#/components/schemas/OperationHealth"
         status:
@@ -16167,8 +16195,13 @@ components:
           type: ""
         can_sync:
           type: boolean
+        consecutive_failures:
+          format: int64
+          type: integer
         display_name:
           nullable: true
+          type: string
+        failing_since:
           type: string
         id:
           format: int64
@@ -17587,7 +17620,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.40.0
+  version: 5.41.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

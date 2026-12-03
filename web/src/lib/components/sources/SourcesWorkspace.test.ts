@@ -1176,6 +1176,18 @@ it('publishes source rows while the optional contacts request waits', async () =
   } finally { view.unmount(); }
 });
 
+it('shows how long a repeatedly failing source has been failing', async () => {
+  const failingSince = '2026-11-27T08:00:00Z';
+  render(SourcesWorkspace, { client: createCaptureClient(api([source({
+    display_name: 'Beeper', consecutive_failures: 180, failing_since: failingSince,
+    latest_sync: run('failed', 0, { error_message: 'unauthorized (401): mint a new token' })
+  })]), []) });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Details for Beeper' }));
+  const failure = within(screen.getByRole('region', { name: 'Failure' }));
+  expect(failure.getByText(`Failing since ${formatDateTime(failingSince)}: 180 failed syncs in a row`)).toBeDefined();
+  expect(failure.getByText('unauthorized (401): mint a new token')).toBeDefined();
+});
+
 it.each(['failed', 'partial'])('shows the latest contacts %s error in the account panel', async state => {
   const connection = { ...contact, status: { ...contact.status, latest: { ...contact.status.latest, state, error_code: 'upstream_failed', error_message: 'CardDAV server request failed.' } } };
   const view = render(SourcesWorkspace, { client: createCaptureClient(api([], () => undefined, [connection]), []) });

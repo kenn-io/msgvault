@@ -515,7 +515,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
+	state.syncAttempts = newSyncAttempts(ctx, s, cfg.Sync.AlertCommand, logger)
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
+	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
 	})
@@ -1239,6 +1241,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
 		MessageRecordings:             messageRecordings,
 		DocbankAttachments:            docbankAttachments,
+		FailingSources:                state.syncAttempts.monitor.Failing,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(
@@ -1356,6 +1359,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		apiServer.SetLocalEmbeddings(localController)
 		apiServer.StartLocalEmbeddings(localController.Start)
+		syncAlertsDone := make(chan struct{})
+		go func() {
+			defer close(syncAlertsDone)
+			state.syncAttempts.monitor.Run(ctx, syncAlertInterval)
+		}()
+		// Stop the monitor before the store closes.
+		defer func() {
+			cancel()
+			<-syncAlertsDone
+		}()
 		telemetryHeartbeatDone := make(chan struct{})
 		go func() {
 			defer close(telemetryHeartbeatDone)
@@ -4594,7 +4607,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 		if scheduledSyncYielded(ctx) {
 			return scheduledSyncYieldResult(ctx, syncErr)
 		}
-		state.syncFailures.Record(ctx, sourceTypeGmail, identifier, syncErr)
+		state.recordSyncOutcome(ctx, sourceTypeGmail, identifier, syncErr)
 		if syncErr == nil {
 			logger.Info("sync completed",
 				"identifier", identifier,
@@ -4642,7 +4655,7 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 			}
 			return scheduledSyncYieldResult(ctx, errs...)
 		}
-		state.syncFailures.Record(ctx, sourceType, src.Identifier, err)
+		state.recordSyncOutcome(ctx, sourceType, src.Identifier, err)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s (%s): %w", identifier, sourceType, err))
 			continue

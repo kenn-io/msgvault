@@ -38,6 +38,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
 	"go.kenn.io/msgvault/internal/vector"
@@ -443,6 +444,7 @@ type Server struct {
 	// an empty list.
 	messageRecordings  *MessageRecordingReader
 	docbankAttachments *DocbankAttachmentReader
+	failingSources     func() []syncalert.Source
 	// remoteImages is the SSRF-hardened fetcher behind
 	// POST /api/v1/content/remote-image. Tests replace it to inject a fake
 	// resolver and dialer.
@@ -599,6 +601,9 @@ type ServerOptions struct {
 	// GET /api/v1/messages/{id}/recordings. Nil serves an empty list.
 	MessageRecordings  *MessageRecordingReader
 	DocbankAttachments *DocbankAttachmentReader
+	// FailingSources lists sources whose syncs keep failing, for /health and
+	// source status. Nil reports none.
+	FailingSources func() []syncalert.Source
 	// RequestTimeout caps each request by adding a deadline to the request
 	// context. Zero defaults to 60s. The underlying http.Server's WriteTimeout
 	// is set to RequestTimeout + 5s so handlers that honor cancellation can
@@ -710,6 +715,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		blobStore:          opts.BlobStore,
 		messageRecordings:  opts.MessageRecordings,
 		docbankAttachments: opts.DocbankAttachments,
+		failingSources:     opts.FailingSources,
 		remoteImages:       remoteimage.NewFetcher(),
 		inlineCache:        newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
 		spaHandler:         opts.SPAHandler,
@@ -1644,7 +1650,7 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:          "ok",
+		Status:          healthStatus(s.listFailingSources()),
 		Vector:          s.vectorHealthPublic(),
 		Operation:       s.operationBusyHealth(),
 		AnalyticsEngine: s.analyticsModeForContext(r.Context()),
@@ -1661,7 +1667,7 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
 		writeJSON(w, http.StatusOK, HealthResponse{
-			Status:           "ok",
+			Status:           healthStatus(s.listFailingSources()),
 			Vector:           s.vectorHealthPublic(),
 			Operation:        s.operationBusyHealth(),
 			AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
@@ -1669,13 +1675,57 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	failing := s.listFailingSources()
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:           "ok",
+		Status:           healthStatus(failing),
 		Vector:           s.vectorHealth(),
 		Operation:        s.operationHealth(),
 		AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
 		APISchemaVersion: APISchemaVersion,
+		FailingSources:   failingSourceHealth(failing),
 	})
+}
+
+// Health statuses. A failing source degrades health but keeps HTTP 200, so
+// liveness checks built on /health stay green while the daemon serves.
+const (
+	HealthStatusOK       = "ok"
+	HealthStatusDegraded = "degraded"
+)
+
+func (s *Server) listFailingSources() []syncalert.Source {
+	if s.failingSources == nil {
+		return nil
+	}
+	return s.failingSources()
+}
+
+func healthStatus(failing []syncalert.Source) string {
+	if len(failing) > 0 {
+		return HealthStatusDegraded
+	}
+	return HealthStatusOK
+}
+
+func failingSourceHealth(failing []syncalert.Source) []FailingSourceHealth {
+	if len(failing) == 0 {
+		return nil
+	}
+	out := make([]FailingSourceHealth, 0, len(failing))
+	for _, src := range failing {
+		item := FailingSourceHealth{
+			SourceType:          src.SourceType,
+			Identifier:          src.Identifier,
+			ConsecutiveFailures: src.ConsecutiveFailures,
+			FailingSince:        src.FailingSince.UTC(),
+			LastError:           src.LastError,
+		}
+		if !src.LastSuccessAt.IsZero() {
+			item.LastSuccessAt = new(src.LastSuccessAt.UTC())
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (s *Server) archiveUpgradePending() bool {

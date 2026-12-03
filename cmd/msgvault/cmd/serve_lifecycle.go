@@ -156,6 +156,7 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), urlFromDaemonRuntime(rt), apiKey); health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
+			lines = append(lines, failingSourceStatusLines(health)...)
 		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
@@ -277,6 +278,30 @@ func operationStatusLines(op *api.OperationHealth) []string {
 	}
 	return []string{fmt.Sprintf("  busy:    %s (running for %s)",
 		op.Label, time.Since(*op.StartedAt).Round(time.Second))}
+}
+
+// failingSourceStatusLines names each failing source and its last error. A
+// caller without the API key sees only that some source is failing.
+func failingSourceStatusLines(health *api.HealthResponse) []string {
+	if health.Status != api.HealthStatusDegraded {
+		return nil
+	}
+	if len(health.FailingSources) == 0 {
+		return []string{"  sync:    sources are failing; details need the daemon API key"}
+	}
+	lines := make([]string, 0, 2*len(health.FailingSources))
+	for _, src := range health.FailingSources {
+		line := fmt.Sprintf("  failing: %s %s, %d failed syncs in a row since %s",
+			src.SourceType, src.Identifier, src.ConsecutiveFailures, src.FailingSince.Local().Format(time.DateTime))
+		if src.LastSuccessAt != nil {
+			line += ", last success " + src.LastSuccessAt.Local().Format(time.DateTime)
+		}
+		lines = append(lines, line)
+		if src.LastError != "" {
+			lines = append(lines, "           "+src.LastError)
+		}
+	}
+	return lines
 }
 
 func daemonRunningLine(state string, rt *DaemonRuntime, pid int) string {

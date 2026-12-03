@@ -60,6 +60,7 @@ type invocation struct {
 
 	liveMailClients    bool
 	syncFailures       *telemetry.SyncFailures
+	syncAttempts       *syncAttempts
 	imapFolderAccounts *sync.Once
 }
 
@@ -106,9 +107,16 @@ func invocationFromContext(ctx context.Context) *invocation {
 
 func recordSyncAttempt(ctx context.Context, sourceType, identifier string, err error) error {
 	if state := invocationFromContext(ctx); state != nil {
-		state.syncFailures.Record(ctx, sourceType, identifier, err)
+		state.recordSyncOutcome(ctx, sourceType, identifier, err)
 	}
 	return err
+}
+
+// recordSyncOutcome reports one sync attempt to telemetry and keeps sync
+// history complete for failing-source alerts.
+func (inv *invocation) recordSyncOutcome(ctx context.Context, sourceType, identifier string, err error) {
+	inv.syncFailures.Record(ctx, sourceType, identifier, err)
+	inv.syncAttempts.record(ctx, sourceType, identifier, err)
 }
 
 func invocationFromCommand(cmd *cobra.Command) *invocation {

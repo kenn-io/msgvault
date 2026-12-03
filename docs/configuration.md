@@ -970,6 +970,7 @@ To view and tail logs from the selected local or remote daemon, run
 | `archive_remote_images` | `false` | Download remote email images during Gmail/IMAP sync and EML, EMLX, MBOX, and PST imports |
 | `imap_skip_folders` | `{}` | Per-IMAP-account folders excluded from scheduled syncs and manual syncs without folder flags |
 | `trusted_imap_sent_mailboxes` | `{}` | Per-IMAP-account Sent-folder names (keyed by the ACCOUNT identifier from `msgvault list-accounts`) that enable edited-copy snapshot refresh for servers without advertised special-use roles |
+| `alert_command` | `[]` | Program and arguments the daemon runs when a source starts failing to sync and when it stops. See [Sync failure alerts](#sync-failure-alerts). |
 
 Set remote image downloads in **Settings > Sources**. A mail account's Sources panel can set its IMAP folder exclusions.
 
@@ -1031,6 +1032,44 @@ and `\Drafts` folders are trusted automatically, while `INBOX` and any mailbox
 carrying `\All`, `\Junk`, or `\Trash` roles are never trusted, even if you list
 them here. If the server advertises a listed folder as `\Drafts`, it keeps its
 Drafts meaning and cannot be treated as the account's Sent folder.
+
+#### Sync failure alerts
+
+A source counts as failing after three sync attempts in a row fail. The daemon
+then reports `degraded` from `/health`, lists the source in `msgvault daemon
+status`, and shows how long it has been failing on the Sources page. The state
+clears on the source's next successful sync, or when the source is retired or
+made history-only.
+
+The count comes from the sync history, so it includes syncs started from the
+CLI and survives a daemon restart. Attachment backfills and webhook deliveries
+do not count, and neither do runs cut short by a daemon restart.
+
+To be told when this happens, set `alert_command`. The daemon runs it once when
+a source starts failing and once when it stops, not on every failed run:
+
+```toml
+[sync]
+alert_command = ["/usr/local/bin/msgvault-alert"]
+```
+
+The command runs without a shell and receives the details in its environment:
+
+| Variable | Value |
+|---|---|
+| `MSGVAULT_SYNC_ALERT_STATE` | `failing`, or `cleared` when the source synced again or was retired |
+| `MSGVAULT_SYNC_ALERT_SOURCE_TYPE` | Source type, such as `beeper` or `gmail` |
+| `MSGVAULT_SYNC_ALERT_IDENTIFIER` | Source identifier |
+| `MSGVAULT_SYNC_ALERT_CONSECUTIVE_FAILURES` | Failed attempts in a row |
+| `MSGVAULT_SYNC_ALERT_LAST_ERROR` | The last sync error, which usually says how to fix it |
+| `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
+| `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
+
+For a webhook, call `curl` from the command. The daemon stops the command after
+30 seconds and logs a failure, which never affects syncing. It checks the sync
+history after each daemon sync and every 5 minutes, so an alert for a sync run
+from the CLI can take up to 5 minutes. Restart the daemon
+after changing `alert_command`.
 
 ### `[server]`
 

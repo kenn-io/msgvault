@@ -1183,7 +1183,32 @@ or builds, `sql` for deliberate live SQL, `postgres` for PostgreSQL, and
 available during startup, while analytics routes return `503` until the required
 engine is ready.
 
-Authenticated `GET /api/v1/health` adds `api_schema_version`. Starting in schema
+`status` is `degraded` while any source is failing to sync: its last three or
+more sync attempts in a row failed. The response is still `200`, so liveness
+checks stay healthy; monitor `status` to catch a source that stopped syncing.
+`status` returns to `ok` after the source's next successful sync.
+
+Authenticated `GET /api/v1/health` adds `api_schema_version`. With the full API
+key it also lists each failing source in `failing_sources`:
+
+```json
+{
+  "status": "degraded",
+  "failing_sources": [{
+    "source_type": "beeper",
+    "identifier": "acct-1",
+    "consecutive_failures": 180,
+    "failing_since": "2026-11-27T08:00:00Z",
+    "last_success_at": "2026-11-27T07:30:00Z",
+    "last_error": "verify beeper sync anchor: unauthorized (401): ..."
+  }]
+}
+```
+
+`last_success_at` is omitted when the source has never synced. Delegated,
+remote-client, and source-scoped callers get `status` without the list.
+`GET /api/v1/sources/status` marks the same sources with
+`consecutive_failures` and `failing_since`. Starting in schema
 2.28.0, its `vector` object can also include `text_enabled` and `visual_enabled`.
 Each flag reflects whether its own lane is configured, reporting `false` for an
 unconfigured lane and `true` for a configured lane, even while that lane

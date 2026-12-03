@@ -1,0 +1,152 @@
+package syncalert_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/syncalert"
+)
+
+// history stands in for sync history: the test sets the failing sources the
+// store would report.
+type history struct {
+	mu      sync.Mutex
+	sources []syncalert.Source
+	err     error
+	reads   int
+}
+
+func (h *history) readCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads
+}
+
+func (h *history) set(sources ...syncalert.Source) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sources = sources
+}
+
+func (h *history) list(context.Context) ([]syncalert.Source, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.reads++
+	return append([]syncalert.Source(nil), h.sources...), h.err
+}
+
+var beeper = syncalert.Source{
+	SourceType: "beeper", Identifier: "acct-1", ConsecutiveFailures: 3,
+	FailingSince: time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC),
+	LastError:    "unauthorized (401): mint a new token",
+}
+
+func TestMonitorReportsEachSourceStartingAndStoppingToFail(t *testing.T) {
+	h := &history{}
+	var got []syncalert.Transition
+	m := syncalert.NewMonitor(h.list, func(tr syncalert.Transition) { got = append(got, tr) }, nil)
+	ctx := t.Context()
+
+	require.NoError(t, m.Refresh(ctx))
+	h.set(beeper)
+	require.NoError(t, m.Refresh(ctx))
+	require.Len(t, got, 1)
+	assert.Equal(t, syncalert.Transition{Source: beeper, Failing: true}, got[0])
+	assert.Equal(t, []syncalert.Source{beeper}, m.Failing())
+
+	later := beeper
+	later.ConsecutiveFailures = 4
+	h.set(later)
+	require.NoError(t, m.Refresh(ctx))
+	assert.Len(t, got, 1, "another failure of a failing source is not a new transition")
+	assert.Equal(t, 4, m.Failing()[0].ConsecutiveFailures)
+
+	h.set()
+	require.NoError(t, m.Refresh(ctx))
+	require.Len(t, got, 2)
+	assert.Equal(t, syncalert.Transition{Source: later, Failing: false}, got[1])
+	assert.Empty(t, m.Failing())
+}
+
+func TestMonitorFirstLoadIsBaseline(t *testing.T) {
+	h := &history{}
+	h.set(beeper)
+	var got []syncalert.Transition
+	m := syncalert.NewMonitor(h.list, func(tr syncalert.Transition) { got = append(got, tr) }, nil)
+
+	require.NoError(t, m.Refresh(t.Context()))
+	assert.Equal(t, []syncalert.Source{beeper}, m.Failing(), "a restart still reports sources that were failing")
+	assert.Empty(t, got, "a restart does not announce them again")
+}
+
+func TestMonitorKeepsLastListWhenHistoryIsUnreadable(t *testing.T) {
+	h := &history{}
+	h.set(beeper)
+	m := syncalert.NewMonitor(h.list, nil, nil)
+	require.NoError(t, m.Refresh(t.Context()))
+
+	h.mu.Lock()
+	h.err = errors.New("database is locked")
+	h.mu.Unlock()
+	require.Error(t, m.Refresh(t.Context()))
+	assert.Equal(t, []syncalert.Source{beeper}, m.Failing())
+}
+
+func TestMonitorRunRefreshesWhenPoked(t *testing.T) {
+	h := &history{}
+	m := syncalert.NewMonitor(h.list, nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx, time.Hour)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	// Wait for the startup read so only the poke can see the new failure.
+	require.Eventually(t, func() bool { return h.readCount() == 1 }, 10*time.Second, 10*time.Millisecond)
+	h.set(beeper)
+	m.Poke()
+	require.Eventually(t, func() bool { return len(m.Failing()) == 1 }, 10*time.Second, 10*time.Millisecond)
+}
+
+func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	out := filepath.Join(t.TempDir(), "alert.env")
+	notify := syncalert.CommandNotifier(t.Context(), []string{"sh", "-c", `env > "$0.tmp" && mv "$0.tmp" "$0"`, out}, nil)
+	require.NotNil(t, notify)
+	notify(syncalert.Transition{Source: beeper, Failing: true})
+
+	var env string
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(out)
+		env = string(data)
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+	for _, want := range []string{
+		"MSGVAULT_SYNC_ALERT_STATE=failing",
+		"MSGVAULT_SYNC_ALERT_SOURCE_TYPE=beeper",
+		"MSGVAULT_SYNC_ALERT_IDENTIFIER=acct-1",
+		"MSGVAULT_SYNC_ALERT_CONSECUTIVE_FAILURES=3",
+		"MSGVAULT_SYNC_ALERT_LAST_ERROR=unauthorized (401): mint a new token",
+		"MSGVAULT_SYNC_ALERT_FAILING_SINCE=2026-11-27T08:00:00Z",
+		"MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT=",
+	} {
+		assert.True(t, strings.Contains(env, "\n"+want+"\n") || strings.HasPrefix(env, want+"\n"), "missing %s", want)
+	}
+}
+
+func TestCommandNotifierDisabledWithoutCommand(t *testing.T) {
+	assert.Nil(t, syncalert.CommandNotifier(t.Context(), nil, nil))
+}

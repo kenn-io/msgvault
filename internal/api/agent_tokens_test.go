@@ -72,6 +72,8 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 		VectorCfg:     vector.Config{Enabled: true},
 		VectorStatus:  VectorStatusReady,
 	})
+	monitor, _ := failingBeeper(t)
+	srv.failingSources = monitor.Failing
 	reg := agentgrant.NewRegistry()
 	srv.agentGrants = reg
 
@@ -118,10 +120,13 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 		srv.Router().ServeHTTP(wD, reqD)
 		require.Equal(http.StatusOK, wD.Code, "restricted health: %s", wD.Body.String())
 
+		restrictedBody := wD.Body.String()
 		var restrictedResp HealthResponse
-		require.NoError(json.NewDecoder(wD.Body).Decode(&restrictedResp))
+		require.NoError(json.Unmarshal([]byte(restrictedBody), &restrictedResp))
 
-		assert.Equal("ok", restrictedResp.Status)
+		assert.Equal(HealthStatusDegraded, restrictedResp.Status)
+		assert.Empty(restrictedResp.FailingSources, "restricted callers must not see failing source identifiers")
+		assert.NotContains(restrictedBody, "acct-1")
 		assert.Equal(ownerResp.APISchemaVersion, restrictedResp.APISchemaVersion)
 		require.NotNil(restrictedResp.Operation)
 		assert.True(restrictedResp.Operation.Busy)
@@ -131,7 +136,9 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 		assert.Nil(restrictedResp.Vector.TextEnabled)
 		assert.Nil(restrictedResp.Vector.VisualEnabled)
 	}
-	assert.Equal("ok", ownerResp.Status)
+	assert.Equal(HealthStatusDegraded, ownerResp.Status)
+	require.Len(ownerResp.FailingSources, 1)
+	assert.Equal("acct-1", ownerResp.FailingSources[0].Identifier)
 	assert.NotEmpty(ownerResp.APISchemaVersion)
 	require.NotNil(ownerResp.Operation)
 	assert.Equal("test-operation", ownerResp.Operation.Label)
