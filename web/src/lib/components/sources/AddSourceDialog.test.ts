@@ -171,7 +171,7 @@ it('aborts sign-in and refreshes saved client status on Start over', async () =>
 
 
 
-it.each(['Gmail', 'IMAP'])('retries registration after setup fails (%s)', async scenario => {
+it.each(['Gmail', 'IMAP'])('keeps account setup after registration fails (%s)', async scenario => {
   if (scenario === 'Gmail') {
     const fake = daemon({ googleClient: true });
     let registrations = 0, refreshed = 0;
