@@ -21,7 +21,7 @@ func TestCLIOutputWithoutAckContinues(t *testing.T) {
 	stub.runFunc = func(_ context.Context, _ CLIRunRequest, emit func(CLIRunEvent) error) error {
 		return emit(CLIRunEvent{Type: "dedup-undo", Data: "To undo: example\n"})
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", bytes.NewBufferString(`{"args":["deduplicate"]}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewBufferString(`{"args":["deduplicate"]}`))
 	req.Header.Set("Authorization", "Bearer test-owner-key")
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
