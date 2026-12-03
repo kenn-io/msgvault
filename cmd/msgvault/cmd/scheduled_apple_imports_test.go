@@ -132,6 +132,50 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	assert.Equal("3", items[0].SourceMessageID)
 }
 
+func TestScheduledIMessageRetriesUnreadableTextAfterCursorAdvances(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+	path, chat := testutil.NewIMessageChatDB(t)
+	cfg.IMessage.DBPath = path
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test');
+INSERT INTO message (guid, date, attributedBody) VALUES ('unreadable', 725760000, X'00');
+INSERT INTO message (guid, date, text) VALUES ('later', 725760001, 'later');
+INSERT INTO chat_message_join VALUES (1, 1), (1, 2)`)
+	require.NoError(t, err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
+	src, err := resolveImessageSource(st)
+	require.NoError(t, err)
+	var cursor imessageCursor
+	require.NoError(t, json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
+	require.Equal(t, int64(2), cursor.ROWID)
+
+	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
+	run, err := st.GetLatestSync(src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), run.ErrorsCount)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "1", items[0].SourceMessageID)
+
+	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Repaired' WHERE ROWID = 1`)
+	require.NoError(t, err)
+	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
+	run, err = st.GetLatestSync(src.ID)
+	require.NoError(t, err)
+	assert.Zero(t, run.ErrorsCount)
+	var messageID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`, src.ID).Scan(&messageID))
+	body, err := st.GetMessageBodyText(t.Context(), messageID)
+	require.NoError(t, err)
+	assert.Equal(t, "Repaired", body)
+}
+
 func TestScheduledIMessageReportsNamedChatWithoutGUID(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DataDir = t.TempDir()
