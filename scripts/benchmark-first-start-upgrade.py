@@ -138,13 +138,6 @@ def check_freshness(results, pending):
             raise RuntimeError(f"{name} returned the wrong upgrade header")
 
 
-def check_health_upgrade(upgrade, require_pending):
-    if require_pending and upgrade != "pending":
-        raise RuntimeError("upgrade was not pending at first health response")
-    if upgrade not in (None, "pending"):
-        raise RuntimeError(f"unexpected upgrade state: {upgrade}")
-
-
 def validate_seed(seed):
     with sqlite3.connect(f"file:{seed / 'msgvault.db'}?mode=ro", uri=True) as db:
         version = db.execute("SELECT value FROM archive_metadata WHERE key='schema_version'").fetchone()
@@ -157,7 +150,7 @@ def validate_seed(seed):
         raise RuntimeError("seed is not the expected v0.22.0 million-message archive")
 
 
-def run(binary, seed, scratch, name, require_pending=False):
+def run(binary, seed, scratch, name):
     home = scratch / "active"
     if home.exists():
         raise RuntimeError(f"scratch path already exists: {home}")
@@ -186,8 +179,9 @@ def run(binary, seed, scratch, name, require_pending=False):
             if health is None:
                 raise RuntimeError(f"health timed out: {name}")
             result = {"health_seconds": time.monotonic() - started, "health_pending": health_response["upgrade"] == "pending"}
-            expect_pending = require_pending and name.startswith("branch-")
-            check_health_upgrade(health_response["upgrade"], expect_pending)
+            expect_pending = name.startswith("branch-")
+            if health_response["upgrade"] != ("pending" if expect_pending else None):
+                raise RuntimeError(f"unexpected upgrade state at health: {name}")
             completion = [None if result["health_pending"] else result["health_seconds"]]
             monitor_stop = threading.Event()
 
@@ -208,10 +202,7 @@ def run(binary, seed, scratch, name, require_pending=False):
                     result["first_reads"] = reads(binary, home, url, scratch / f"{name}-mcp.log", started, 500)
                     if pending_write:
                         result["pending_write_status"] = pending_write.result()
-                if expect_pending:
-                    check_freshness(result["first_reads"], True)
-                elif not result["health_pending"]:
-                    check_freshness(result["first_reads"], False)
+                check_freshness(result["first_reads"], expect_pending)
                 result["first_read_seconds"] = result["first_reads"]["first_read_seconds"]
                 while completion[0] is None:
                     if time.monotonic() >= deadline or daemon.poll() is not None:
@@ -239,7 +230,6 @@ def main():
     parser.add_argument("--branch", required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--pairs", type=int, default=3)
-    parser.add_argument("--require-pending", action="store_true", help="require branch upgrades to be pending at the first health response")
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
     if not args.seed.exists():
@@ -249,7 +239,7 @@ def main():
     validate_seed(args.seed)
     for number in range(1, args.pairs + 1):
         for name, binary in (("base", args.base), ("branch", args.branch)):
-            result = run(binary, args.seed, args.scratch, f"{name}-{number}", args.require_pending)
+            result = run(binary, args.seed, args.scratch, f"{name}-{number}")
             print(json.dumps({"run": number, "variant": name, **result}), flush=True)
 
 

@@ -23,13 +23,6 @@ class UpgradeHandler(BaseHTTPRequestHandler):
 
 
 class UpgradeHeaderTest(unittest.TestCase):
-    def test_health_allows_completed_upgrade_unless_pending_is_required(self):
-        benchmark.check_health_upgrade(None, False)
-        benchmark.check_health_upgrade("pending", False)
-        benchmark.check_health_upgrade("pending", True)
-        with self.assertRaises(RuntimeError):
-            benchmark.check_health_upgrade(None, True)
-
     def test_freshness_requires_the_expected_header(self):
         server = HTTPServer(("127.0.0.1", 0), UpgradeHandler)
         thread = threading.Thread(target=server.serve_forever)

@@ -160,6 +160,25 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, omitted)
 			require.Len(t, want, 2)
+			for i, att := range want {
+				assert.NotEmpty(t, att.Content, "attachment %d (%q) has empty content", i, att.Filename)
+			}
+			limited, omitted, err := ReadAttachments(msg, 1)
+			require.NoError(t, err)
+			assert.Empty(t, limited)
+			require.Len(t, omitted, len(want))
+			for i, att := range want {
+				assert.Equal(t, att.Filename, omitted[i].Filename)
+				assert.Equal(t, att.Size, omitted[i].Size)
+				assert.Equal(t, i+1, omitted[i].Index)
+			}
+			limited, omitted, err = ReadAttachments(msg, want[1].Size)
+			require.NoError(t, err)
+			require.Empty(t, limited)
+			require.Len(t, omitted, 2)
+			assert.Equal(t, 1, omitted[0].Index)
+			assert.Equal(t, 2, omitted[1].Index)
+			assert.NoError(t, omitted[0].Error)
 			second, err := msg.GetAttachment(1)
 			require.NoError(t, err)
 			reader.offsets = nil

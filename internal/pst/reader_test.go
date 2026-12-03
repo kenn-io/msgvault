@@ -125,59 +125,6 @@ func TestExtractMessages_NonEmailsSkipped(t *testing.T) {
 	assert.Equal(t, total, emails, "%d non-email items unexpectedly extracted", total-emails)
 }
 
-// TestReadAttachments_SupportPST verifies that the message with known attachments
-// returns non-empty attachment content.
-func TestReadAttachments_SupportPST(t *testing.T) {
-	f, err := pstreader.Open(supportPST(t))
-	require.NoError(t, err, "Open")
-	defer func() { _ = f.Close() }()
-
-	found := false
-	_ = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
-		iter, err := folder.GetMessageIterator()
-		if err != nil {
-			return nil //nolint:nilerr // empty folder / no message iterator is expected; skip it
-		}
-		for iter.Next() {
-			msg := iter.Value()
-			e := pstreader.ExtractMessage(msg, entry.Path)
-			if e == nil || e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
-				continue
-			}
-			found = true
-			atts, omitted, err := pstreader.ReadAttachments(msg, 0)
-			require.NoError(t, err, "ReadAttachments")
-			assert.Empty(t, omitted)
-			if !assert.Len(t, atts, 2) {
-				return nil
-			}
-			for i, att := range atts {
-				assert.NotEmpty(t, att.Content, "attachment %d (%q) has empty content", i, att.Filename)
-			}
-			limited, omitted, err := pstreader.ReadAttachments(msg, 1)
-			require.NoError(t, err)
-			assert.Empty(t, limited)
-			require.Len(t, omitted, len(atts))
-			for i, att := range atts {
-				assert.Equal(t, att.Filename, omitted[i].Filename)
-				assert.Equal(t, att.Size, omitted[i].Size)
-				assert.Equal(t, i+1, omitted[i].Index)
-			}
-			// Once the budget is exceeded, later attachments are omitted too.
-			limited, skipped, err := pstreader.ReadAttachments(msg, atts[1].Size)
-			require.NoError(t, err)
-			require.Empty(t, limited)
-			require.Len(t, skipped, 2)
-			assert.Equal(t, 1, skipped[0].Index)
-			assert.Equal(t, 2, skipped[1].Index)
-			assert.NoError(t, skipped[0].Error)
-		}
-		return nil
-	}, nil)
-
-	assert.True(t, found, "could not find the message with 2 attachments")
-}
-
 // TestBuildRFC5322_RoundTrip verifies that MIME built from a real PST message
 // can be successfully re-parsed by the msgvault MIME parser.
 func TestBuildRFC5322_RoundTrip(t *testing.T) {

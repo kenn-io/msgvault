@@ -393,14 +393,19 @@ func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {
 	}
 }
 
-func TestBuildRFC5322_OutlookHeadersAndUnicodeAttachment(t *testing.T) {
+func TestBuildRFC5322_OutlookHeaders(t *testing.T) {
 	msg := &MessageEntry{TransportHeaders: "Microsoft Mail Internet Headers Version 2.0\r\nSubject: Example\r\n", BodyText: "Body"}
-	attachments := []AttachmentEntry{{Filename: "Screenshot 10.00\u202fAM.png", Content: []byte("image")}}
-	raw, err := BuildRFC5322(msg, attachments)
+	raw, err := BuildRFC5322(msg, nil)
 	require.NoError(t, err)
 	parsed, err := mail.ReadMessage(bytes.NewReader(raw))
 	require.NoError(t, err)
 	assert.Equal(t, "Example", parsed.Header.Get("Subject"))
 	assert.NotContains(t, string(raw), "Microsoft Mail Internet Headers Version 2.0")
+}
+
+func TestBuildRFC5322_UnicodeAttachment(t *testing.T) {
+	attachments := []AttachmentEntry{{Filename: "Screenshot 10.00\u202fAM.png", Content: []byte("image")}}
+	raw, err := BuildRFC5322(&MessageEntry{BodyText: "Body"}, attachments)
+	require.NoError(t, err)
 	assert.Contains(t, string(raw), mime.FormatMediaType("attachment", map[string]string{"filename": attachments[0].Filename}))
 }
