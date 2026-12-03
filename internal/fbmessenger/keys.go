@@ -174,7 +174,13 @@ func matchAttachmentNames(old archivedMessage, paths []string) bool {
 
 // JSON paths are export-relative; HTML paths are relative to the thread.
 func normalizeAttachmentPath(path, threadDir string) string {
-	return strings.TrimPrefix(filepath.ToSlash(path), threadDir+"/")
+	path = filepath.ToSlash(path)
+	for _, root := range messagesRootCandidates("") {
+		if relative, ok := strings.CutPrefix(path, filepath.ToSlash(filepath.Join(root, threadDir))+"/"); ok {
+			return relative
+		}
+	}
+	return path
 }
 
 func normalizeAttachmentPaths(messages []Message, old []archivedMessage, threadDir string) []Message {
