@@ -308,7 +308,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 		searchVisualAttachmentsDefinition(),
 		embeddingStatusDefinition(),
 		semanticSearchMessagesDefinition(nil, capabilities.semanticSearch),
-		stageDeletionDefinitionForCapability(capabilities.stageSelection),
+		stageDeletionDefinitionForCapability(capabilities.deletionSelection),
 		promotePersonDefinition(nil),
 		createPersonDefinition(capabilities.personCreateIfExists),
 		acceptIdentityMatchDefinition(),
