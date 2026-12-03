@@ -225,7 +225,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 			if !o.bodyFound || m.SenderName != "" && o.sender != m.SenderName || o.body != m.Body {
 				return false
 			}
-		} else if !strings.HasPrefix(o.key, prefix+contentKeyVersion+hashes[i]+"-") && (m.SenderName != "" || o.body != m.Body) {
+		} else if !strings.HasPrefix(o.key, prefix+contentKeyVersion+hashes[i]+"-") && (o.body != m.Body || m.SenderName != "" && (mode != 0 || o.sender != m.SenderName)) {
 			return false
 		}
 		switch mode {
@@ -264,9 +264,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 				candidates := append([]int(nil), oldByIdentity[identity{stamp, hashes[i]}]...)
 				bodyHash := contentKey(stamp, messages[i].SenderName, messages[i].Body)
 				candidates = append(candidates, legacyByIdentity[identity{stamp, bodyHash}]...)
-				if senderless == 1 {
-					candidates = append(candidates, oldByBody[identity{stamp, messages[i].Body}]...)
-				}
+				candidates = append(candidates, oldByBody[identity{stamp, messages[i].Body}]...)
 				slices.Sort(candidates)
 				candidates = slices.Compact(candidates)
 				for _, j := range candidates {

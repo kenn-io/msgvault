@@ -281,6 +281,26 @@ func TestImportDYI_ChangedText(t *testing.T) {
 	}
 }
 
+func TestImportDYI_EditedMessageAndOriginalText(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	message := func(body string) string {
+		return `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"` + body + `"}`
+	}
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("before")))
+	importMessengerFixture(t, st, root, "json")
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("after")))
+	importMessengerFixture(t, st, root, "json")
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("before")+","+message("after")))
+	importMessengerFixture(t, st, root, "json")
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "after", body)
+}
+
 func TestImportDYI_PositionalRowRetry(t *testing.T) {
 	named := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`
 	unnamed := `{"timestamp_ms":1600000000000,"content":"hello"}`
