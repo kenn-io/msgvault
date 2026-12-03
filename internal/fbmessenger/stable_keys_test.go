@@ -223,15 +223,34 @@ func TestImportDYI_NarrowedTwinsKeepDetails(t *testing.T) {
 	second := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
 	writeMessengerFile(t, dir, messengerJSON(first+","+second))
 	importFixture(t, st, root)
-	before := attachmentRows(t, st)
-	writeMessengerFile(t, dir, messengerJSON(second))
+	type details struct {
+		id                             int64
+		sender, photo, reaction, actor string
+	}
+	snapshot := func() []details {
+		t.Helper()
+		rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, mr.display_name, a.source_attachment_id, r.reaction_value, p.email_address
+			FROM messages m JOIN message_recipients mr ON mr.message_id=m.id AND mr.recipient_type='from'
+			JOIN attachments a ON a.message_id=m.id JOIN reactions r ON r.message_id=m.id
+			JOIN participants p ON p.id=r.participant_id ORDER BY m.id`)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var result []details
+		for rows.Next() {
+			var d details
+			require.NoError(t, rows.Scan(&d.id, &d.sender, &d.photo, &d.reaction, &d.actor))
+			result = append(result, d)
+		}
+		require.NoError(t, rows.Err())
+		return result
+	}
+	before := snapshot()
+	require.Len(t, before, 2)
+	assert.Equal(t, details{id: before[0].id, sender: "Alice", photo: "a.jpg", reaction: "x", actor: Address("Alice").Email}, before[0])
+	assert.Equal(t, details{id: before[1].id, sender: "Bob", photo: "b.jpg", reaction: "y", actor: Address("Bob").Email}, before[1])
+	survivor := `{"timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
+	writeMessengerFile(t, dir, messengerJSON(survivor))
 	importFixture(t, st, root)
 	assert.Equal(t, 2, countMessages(t, st, ""))
-	assert.Equal(t, before, attachmentRows(t, st))
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-	assert.Equal(t, 2, count)
-	var sender string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM message_recipients WHERE recipient_type='from' ORDER BY message_id LIMIT 1`).Scan(&sender))
-	assert.Equal(t, "Alice", sender)
+	assert.Equal(t, before, snapshot())
 }
