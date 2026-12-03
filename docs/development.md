@@ -204,10 +204,32 @@ set `MSGVAULT_E2E_BINARY` to its absolute path.
 
 ### Build tags and assertions
 
-All Go test runs need `-tags "fts5 sqlite_vec"`; the Make targets supply these
-automatically. Use `assert` and `require` from testify, with expected values
-first. See [AGENTS.md](https://github.com/kenn-io/msgvault/blob/main/AGENTS.md)
-for repository testing rules.
+All `go test` invocations need `-tags "fts5 sqlite_vec"`; the Make targets
+supply these automatically (`make test-pg-nocgo` is the PostgreSQL-only
+exception without CGO or native-driver tags).
+
+- **Assertions**: All new or modified Go assertions must use testify directly:
+  `require.X` for setup or fatal preconditions, `assert.X` for independent
+  checks, with `(want, got)` argument order. Never add `t.Errorf`, `t.Fatalf`,
+  `t.Fatal`, or `t.Error`. Keep `internal/testutil` for non-assertion helpers
+  such as `MakeSet`, `NewTestStore`, and fixture builders.
+- **Test data isolation**: Tests that construct configuration directly must set
+  `Data.DataDir` to a temporary directory before writing or purging attachments.
+  Changing `HomeDir` after `config.NewDefaultConfig()` does not change
+  `Data.DataDir`.
+- **Real behavior over stubs**: Exercise production behavior, a real
+  parser/validator, or a built artifact. Do not copy scripts into synthetic
+  trees, stub their primary commands, and assert the stub arguments. A fake
+  command is justified only to prove a stable external contract or regression
+  the real path cannot cover; explain why in the commit message. Do not write
+  shell tests that grep scripts, workflows, config, or docs for expected
+  implementation text; use real execution or tool-native validation.
+- **Trimmed builds and time zones**: Never locate files from a path returned by
+  `runtime.Caller` or a stack trace; builds use `-trimpath`, so those paths are
+  module-relative (use package-relative paths instead). A test package that
+  loads a named time zone must import `time/tzdata` in a `_test.go` file
+  because trimmed builds cannot fall back to `GOROOT`'s zone database and
+  Windows has no system database.
 
 ### Property tests (rapid)
 
@@ -241,7 +263,9 @@ goroutines, channels, timers, tickers, and fakes. Advance virtual time with
 `synctest.Sleep` and wait for durable state with `synctest.Wait`.
 
 Keep real waits for PostgreSQL and SQLite locks, database clocks, network
-requests, subprocesses, DuckDB, and operating-system events.
+requests, subprocesses, DuckDB, and operating-system events. A timeout may
+bound a wait for an observable transition; do not make runner throughput a
+correctness requirement (such as ten polls within one second).
 Call Kit's `stacktest.Dump(t)` before failing a timeout while waiting on goroutines.
 
 `make lint` and `make lint-ci` build a pinned golangci-lint with Kit's
@@ -388,6 +412,14 @@ PostgreSQL CLI and API shards, the follow-up checks for the PostgreSQL library
 without CGO, and the store concurrency repetitions skip them too. The skipped
 jobs still run on every push to `main`. Only `CI gate` is a required check, so
 this split needs no branch protection change.
+
+CI jobs use GitHub-hosted runners. The `CI gate`, `changes`, and
+`Sibling pins on main` jobs take seconds and run on the Namespace profile
+`namespace-profile-linux-1cpu`, so they do not wait in the GitHub-hosted queue.
+That profile uses Namespace's
+[Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
+which disables workload access to Namespace features and APIs. GitHub fork
+approvals, token permissions, and secrets are separate controls.
 
 ## Lint & Format
 
@@ -697,10 +729,27 @@ already enforces that credential's limits:
 Unlisted operations are owner-only. Keep operations that mix actions, targets
 or senders owner-only until their handlers check each of those.
 
+### Cron schedule parsing
+
+Parse every cron schedule with `cronexpr.Parser` (`go-cron` with five fields
+and `DowOrDom`). Use `go-cron`'s grammar and run times as they are; do not add
+parser rules, pre-checks, or daylight-saving workarounds. The only exception is
+the comma-only field check in `ValidateCronExpr`; delete it if `go-cron` starts
+rejecting those fields.
+
+`web/src/lib/settings/cron.ts` mirrors `go-cron` and nothing else, and
+`web/src/lib/settings/cron-corpus.json` holds both parsers to the same answers.
+When `go-cron` changes, record its behaviour in the corpus first, then update
+the browser parser to match. Never change the corpus to fit the browser parser.
+
 ## SQL Guidelines
 
-- **Never use `SELECT DISTINCT` with JOINs**: use `EXISTS` subqueries instead (semi-joins)
-- `EXISTS` is faster (stops at first match) and avoids duplicates at the source
+- **Never use `SELECT DISTINCT` with JOINs**: use `EXISTS` subqueries instead (semi-joins).
+  `EXISTS` is faster (stops at first match) and avoids duplicates at the source.
+- **Never JOIN or scan `message_bodies`** in list, aggregate, or search queries:
+  access it by direct primary-key lookup (`WHERE message_id = ?`) for one
+  message's details. Use FTS5 (`messages_fts`) for text search; if unavailable,
+  search `subject` and `snippet` only.
 
 Instead of:
 
