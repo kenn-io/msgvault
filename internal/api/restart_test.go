@@ -14,19 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
-func TestDaemonRestartCancelledDuringValidation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	stopped := make(chan struct{}, 1)
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{}, Logger: testLogger(),
-		RestartFunc:  func(ctx context.Context) error { cancel(); return ctx.Err() },
-		ShutdownFunc: func() { stopped <- struct{}{} },
-	})
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	srv.handleDaemonRestart(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/daemon/restart", nil))
-	assert.Never(t, func() bool { return len(stopped) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
-}
-
 func TestDaemonRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -36,12 +23,14 @@ func TestDaemonRestart(t *testing.T) {
 		status          int
 		shutdown        bool
 		missingShutdown bool
+		cancelled       bool
 	}{
-		{"unavailable", nil, testSessionAPIKey, http.StatusServiceUnavailable, false, false},
-		{"missing shutdown", func(context.Context) error { return nil }, testSessionAPIKey, http.StatusServiceUnavailable, false, true},
-		{"invalid config", func(context.Context) error { return errors.New("invalid configuration") }, testSessionAPIKey, http.StatusBadRequest, false, false},
-		{"accepted", func(context.Context) error { return nil }, testSessionAPIKey, http.StatusAccepted, true, false},
-		{"unauthorized", func(context.Context) error { return nil }, "", http.StatusUnauthorized, false, false},
+		{"unavailable", nil, testSessionAPIKey, http.StatusServiceUnavailable, false, false, false},
+		{"missing shutdown", func(context.Context) error { return nil }, testSessionAPIKey, http.StatusServiceUnavailable, false, true, false},
+		{"cancelled", nil, testSessionAPIKey, http.StatusBadRequest, false, false, true},
+		{"invalid config", func(context.Context) error { return errors.New("invalid configuration") }, testSessionAPIKey, http.StatusBadRequest, false, false, false},
+		{"accepted", func(context.Context) error { return nil }, testSessionAPIKey, http.StatusAccepted, true, false, false},
+		{"unauthorized", func(context.Context) error { return nil }, "", http.StatusUnauthorized, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,16 +39,32 @@ func TestDaemonRestart(t *testing.T) {
 			if tc.missingShutdown {
 				shutdown = nil
 			}
+			restart := tc.restart
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				restart = func(got context.Context) error {
+					assert.Equal(t, ctx, got)
+					cancel()
+					return got.Err()
+				}
+			}
 			srv := NewServerWithOptions(ServerOptions{
 				Config: &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}}, Logger: testLogger(),
-				RestartFunc: tc.restart, ShutdownFunc: shutdown,
+				RestartFunc: restart, ShutdownFunc: shutdown,
 			})
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 			headers := http.Header{}
 			if tc.key != "" {
 				headers.Set("X-Api-Key", tc.key)
 			}
-			response := performSessionRequest(t, srv, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
+			var response *httptest.ResponseRecorder
+			if tc.cancelled {
+				response = httptest.NewRecorder()
+				srv.handleDaemonRestart(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/daemon/restart", nil))
+			} else {
+				response = performSessionRequest(t, srv, http.MethodPost, "/api/v1/daemon/restart", nil, headers, false)
+			}
 			assert.Equal(t, tc.status, response.Code, response.Body.String())
 			if tc.shutdown {
 				assert.Empty(t, response.Body.String())

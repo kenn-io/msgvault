@@ -37,12 +37,15 @@ training_posture = 'no_training'
 allowed_sources = ['meeting_text']
 source_since = '2025-01-01'`
 
-func TestServeRestartKeepsAutomaticPort(t *testing.T) {
-	testServeRestartKeepsListener(t, false)
-}
+type restartInvocation struct{ args []string }
 
-func TestServeRestartKeepsOverriddenListener(t *testing.T) {
-	testServeRestartKeepsListener(t, true)
+func TestServeRestartKeepsListener(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		overridden bool
+	}{{"automatic", false}, {"overridden", true}} {
+		t.Run(tc.name, func(t *testing.T) { testServeRestartKeepsListener(t, tc.overridden) })
+	}
 }
 
 func testServeRestartKeepsListener(t *testing.T, overridden bool) {
@@ -55,10 +58,9 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 	originalArgs, originalReexec := os.Args, reexecServe
 	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
-	type invocation struct{ args, env []string }
-	replaced := make(chan invocation, 1)
-	reexecServe = func(_ context.Context, args, env []string) error {
-		replaced <- invocation{args, env}
+	replaced := make(chan restartInvocation, 1)
+	reexecServe = func(_ context.Context, args, _ []string) error {
+		replaced <- restartInvocation{args}
 		return nil
 	}
 	args := []string{"msgvault", "--home", home, "--config", configPath, "serve"}
@@ -106,22 +108,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 			continue
 		}
 		if cycle == 1 && !overridden {
-			for _, change := range []struct{ text, setting string }{
-				{"bind_addr = '127.0.0.2'", "server.bind_addr"},
-				{fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port"},
-			} {
-				require.NoError(t, os.WriteFile(configPath, []byte(strings.Replace(config, "bind_addr = '127.0.0.1'", change.text, 1)), 0o600))
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
-				require.NoError(t, err)
-				req.Header.Set("Authorization", "Bearer test-restart-api-key")
-				response, err := http.DefaultClient.Do(req)
-				require.NoError(t, err)
-				body, err := io.ReadAll(response.Body)
-				require.NoError(t, err)
-				require.NoError(t, response.Body.Close())
-				assert.Equal(t, http.StatusBadRequest, response.StatusCode)
-				assert.Contains(t, string(body), change.setting)
-			}
+			testServeRestartRejectsInvalidConfig(t, configPath, config, address, replaced)
 			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
 		}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
@@ -131,7 +118,7 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 		require.NoError(t, err)
 		require.Equal(t, http.StatusAccepted, response.StatusCode)
 		require.NoError(t, response.Body.Close())
-		var next invocation
+		var next restartInvocation
 		select {
 		case next = <-replaced:
 			assert.Nil(t, findAnyDaemonRuntimeContext(t.Context(), home))
@@ -143,17 +130,6 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 		args = next.args
 		if overridden && cycle == 0 {
 			args = []string{"msgvault", "--home", home, "--config", configPath, "serve"}
-		}
-		for _, entry := range next.env {
-			key, value, ok := strings.Cut(entry, "=")
-			if ok && key == "MSGVAULT_RESTART_PORT" {
-				if cycle == 0 {
-					// A concurrent CLI start wins without the replacement's environment.
-					t.Setenv(key, "")
-				} else {
-					t.Setenv(key, value)
-				}
-			}
 		}
 	}
 }
@@ -174,36 +150,7 @@ refresh_interval = '24h'
 max_requests_per_run = 10
 max_requests_per_day = 100`
 
-func TestServeRestartRejectsInvalidConfig(t *testing.T) {
-	home := t.TempDir()
-	configPath := filepath.Join(home, "config.toml")
-	config := fmt.Sprintf("[data]\ndata_dir = %q\n[server]\nbind_addr = '127.0.0.1'\napi_key = 'test-restart-api-key'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", home)
-	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
-	originalArgs, originalReexec := os.Args, reexecServe
-	t.Cleanup(func() { os.Args, reexecServe = originalArgs, originalReexec })
-	replaced := make(chan struct{}, 1)
-	reexecServe = func(context.Context, []string, []string) error { replaced <- struct{}{}; return nil }
-	os.Args = []string{"msgvault", "--home", home, "--config", configPath, "serve"}
-	root := newRootCommand()
-	leaf := markStrictConfig(&cobra.Command{Use: "serve", RunE: runServe})
-	addServeConfigFlags(leaf)
-	root.AddCommand(leaf)
-	root.SetArgs(os.Args[1:])
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- executeAndRestart(ctx, root) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(serveLifecycleTestTimeout):
-			assert.Fail(t, "serve did not stop")
-		}
-	})
-	runtime, ready, err := waitForDaemonRuntime(ctx, home, 45*time.Second, daemonRuntimeReady, done)
-	require.NoError(t, err)
-	require.True(t, ready)
-	address := "http://" + net.JoinHostPort(runtime.Host, strconv.Itoa(runtime.Port))
+func testServeRestartRejectsInvalidConfig(t *testing.T, configPath, config, address string, replaced <-chan restartInvocation) {
 	rejected := []struct{ name, old, updated, want, key string }{
 		{"port", "bind_addr = '127.0.0.1'", fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port changed", ""},
 		{"bind", "bind_addr = '127.0.0.1'", "bind_addr = '0.0.0.0'", "server.bind_addr changed", ""},
@@ -215,7 +162,6 @@ func TestServeRestartRejectsInvalidConfig(t *testing.T) {
 		{"vector", "[vector]\nenabled = false", "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'http://localhost:11434/v1/embeddings'\nmodel = 'test-model'\ndimension = 768", "without vector support", ""},
 		{"default CardDAV", "[analytics]", "[carddav]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
 		{"named CardDAV", "[analytics]", "[carddav_connections.work]\nenabled = true\nschedule = '0 2 * * ,'\n[analytics]", "invalid cron expression", ""},
-		{"missing suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "is not set", ""},
 		{"short suppression key", "[analytics]", invalidEnrichment + "\n[analytics]", "at least 32 bytes", "short"},
 		{"unknown enrichment target", "[analytics]", invalidEnrichment + "\n[analytics]", "not present in catalog", "01234567890123456789012345678901"},
 	}

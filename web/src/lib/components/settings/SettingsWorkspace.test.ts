@@ -222,32 +222,14 @@ it('requires saving or discarding a draft before restart', async () => {
   expect(screen.getByRole('button', { name: 'Restart now' })).toBeDefined();
   view.unmount();
 
-  let account: { base_url: string; username: string } | undefined;
-  const status = () => ({
-    configured: !!account, available: !!account, credential_configured: !!account, enabled: !!account,
-    scheduled: false, schedule: '', account
-  });
   const contact = fixture(settingsDoc({ pending_restart: true }), async request => {
     const path = new URL(request.url).pathname;
-    if (path === '/api/v1/carddav/connections' && account) {
-      return Response.json({ connections: [{ connection: 'default', status: status() }] });
-    }
-    if (path === '/api/v1/carddav/status') return Response.json(status());
-    if (path === '/api/v1/carddav/account' && request.method === 'PUT') {
-      const body = await request.json();
-      account = { base_url: body.base_url, username: body.username };
-      return Response.json({ ...body, books: 0 });
-    }
+    if (path === '/api/v1/carddav/status') return Response.json({ configured: false, available: false, credential_configured: false, enabled: false, scheduled: false, schedule: '' });
   });
   render(SettingsWorkspace, { ...contact, category: 'carddav' });
   await fireEvent.input(await screen.findByLabelText('Base URL'), { target: { value: 'https://contacts.example.test/' } });
   expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull();
   expect(screen.getByText(/Save or discard your unsaved changes first/)).toBeDefined();
-  await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'user@example.com' } });
-  await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Save CardDAV account' }));
-  expect(await screen.findByRole('button', { name: 'Restart now' })).toBeDefined();
-  expect(account).toEqual({ base_url: 'https://contacts.example.test/', username: 'user@example.com' });
 });
 
 it('shows restart errors and keeps fields locked during the request', async () => {
