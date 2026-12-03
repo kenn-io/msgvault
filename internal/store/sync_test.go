@@ -208,6 +208,31 @@ func TestStore_GetLatestSync(t *testing.T) {
 	assert.Equal(store.SyncStatusCompleted, previous.Status, "Status")
 }
 
+func TestLastSuccessfulSyncIgnoresCompletionClock(t *testing.T) {
+	f := storetest.New(t)
+	first, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), first, "old"))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sync_runs SET completed_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), first)
+	require.NoError(t, err)
+	second, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), second, "new"))
+
+	for _, lookup := range []func() (*store.SyncRun, error){
+		func() (*store.SyncRun, error) { return f.Store.GetLastSuccessfulSyncContext(t.Context(), f.Source.ID) },
+		func() (*store.SyncRun, error) {
+			return f.Store.GetLastSuccessfulSyncByType(t.Context(), f.Source.ID, "incremental")
+		},
+	} {
+		run, err := lookup()
+		require.NoError(t, err)
+		require.NotNil(t, run)
+		assert.Equal(t, second, run.ID)
+		assert.Equal(t, "new", run.CursorAfter.String)
+	}
+}
+
 func TestLastSuccessfulSyncLookupUsesCompletedIndex(t *testing.T) {
 	req := require.New(t)
 	f := storetest.New(t)
@@ -250,7 +275,7 @@ func TestLastSuccessfulSyncLookupUsesCompletedIndex(t *testing.T) {
 			}
 			require.NoError(rows.Err())
 			joined := strings.Join(plan, "\n")
-			assert.Contains(joined, "idx_sync_runs_completed")
+			assert.Contains(joined, "idx_sync_runs_completed_order")
 			assert.NotContains(joined, "TEMP B-TREE")
 		})
 	}

@@ -728,8 +728,8 @@ continue. See
 
 `ListUnresolvedSyncItemErrors` picks the work to retry, in this order:
 
-1. Find the source's latest completed incremental run, ordered by
-    `completed_at` and then run ID. Ignore every run with a lower ID.
+1. Find the source's completed incremental run with the greatest run ID.
+    Ignore every run with a lower ID.
 2. In the runs that remain, take each source message's newest row in the
     `fetch` or `ingest` phase. Newest means the greatest item ID.
 3. Keep that row only if its status is `error`.

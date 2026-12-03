@@ -2602,9 +2602,13 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		_, err := tx.ExecContext(ctx,
 			`DROP INDEX IF EXISTS idx_messages_embed_gen`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_sync_runs_completed`)
 		return err
 	}); err != nil {
-		return fmt.Errorf("drop idx_messages_embed_gen: %w", err)
+		return fmt.Errorf("drop obsolete indexes: %w", err)
 	}
 
 	// Load the optional FTS schema, if the dialect keeps one separate.

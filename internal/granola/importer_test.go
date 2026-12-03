@@ -647,9 +647,7 @@ func TestImport_CursorAdvancesOnlyOnCleanRuns(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues(0, sum.Errors)
 
-	// Reads the newest completed run by id: GetLastSuccessfulSync orders by
-	// completed_at, which has second precision and ties across the
-	// back-to-back runs this test performs.
+	// Reads the newest completed run by ID.
 	cursorOf := func() string {
 		var blob string
 		require.NoError(st.DB().QueryRow(st.Rebind(`
