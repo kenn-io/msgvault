@@ -1030,3 +1030,169 @@ func TestRefreshConversationPolicyActivityCombinedPathsAndPrecedence(t *testing.
 	assertions.Equal(conversationpolicy.Full, got[roomReplyToRecip].EffectiveTier)
 	assertions.True(replyAt.Equal(got[roomReplyToRecip].LastActivity))
 }
+
+// Clean explicit refreshes must skip both the archive-wide exclusive policy
+// lock and full-history message scans, while still recomputing when a room is
+// dirty or the clock moves behind its saved last_activity_at.
+func TestRefreshConversationPolicySkipsCleanHistoryAndExclusiveFence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("slack", "T0CLEAN:UOWNER")
+	requirements.NoError(err)
+	roomClean, err := s.EnsureConversationWithType(src.ID, "clean", "channel", "Clean")
+	requirements.NoError(err)
+	roomDirty, err := s.EnsureConversationWithType(src.ID, "dirty", "channel", "Dirty")
+	requirements.NoError(err)
+
+	ownAt := activityNow.Add(-time.Hour)
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomClean, SourceMessageID: "clean-own",
+		MessageType: "slack", SentAt: sql.NullTime{Time: ownAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	initial, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean, roomDirty}, activityNow)
+	requirements.NoError(err)
+
+	// Hold the shared policy fence: a clean refresh must return on its read-only
+	// fast path without blocking on the exclusive fence.
+	var release func()
+	if s.IsPostgreSQL() {
+		tx, err := s.DB().BeginTx(t.Context(), nil)
+		requirements.NoError(err)
+		defer func() { _ = tx.Rollback() }()
+		requirements.NoError(s.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+		release = func() { _ = tx.Rollback() }
+	} else {
+		release, err = s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(err)
+	}
+	boundedCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	cleanRes, err := s.RefreshConversationPolicy(boundedCtx, []int64{roomClean, roomDirty}, activityNow)
+	cancel()
+	release()
+	requirements.NoError(err, "clean refresh must not wait on the exclusive policy fence")
+	assertions.Equal(initial.Revision, cleanRes.Revision)
+	assertions.Empty(cleanRes.ChangedConversationIDs)
+
+	// Hide messages: a clean refresh must never scan message history.
+	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
+	requirements.NoError(err)
+	cleanHiddenRes, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean, roomDirty}, activityNow)
+	requirements.NoError(err, "clean refresh must not scan messages")
+	assertions.Equal(initial.Revision, cleanHiddenRes.Revision)
+	assertions.Empty(cleanHiddenRes.ChangedConversationIDs)
+	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE activity_hidden_messages RENAME TO messages`)
+	requirements.NoError(err)
+
+	// Dirtying only roomDirty must promote it while leaving roomClean intact.
+	dirtyAt := activityNow.Add(-30 * time.Minute)
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomDirty, SourceMessageID: "dirty-own",
+		MessageType: "slack", SentAt: sql.NullTime{Time: dirtyAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	dirtyRes, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean, roomDirty}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal([]int64{roomDirty}, dirtyRes.ChangedConversationIDs)
+
+	// Moving now behind a saved last_activity_at must still recompute activity
+	// even without a dirty key so now-future activity cannot keep a room Full.
+	backwardRes, err := s.RefreshConversationPolicy(t.Context(), []int64{roomClean}, ownAt.Add(-time.Minute))
+	requirements.NoError(err)
+	assertions.Equal([]int64{roomClean}, backwardRes.ChangedConversationIDs)
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Cold, got[roomClean].EffectiveTier)
+	assertions.True(got[roomClean].LastActivity.IsZero())
+	assertions.Equal(conversationpolicy.Full, got[roomDirty].EffectiveTier)
+	assertions.True(dirtyAt.Equal(got[roomDirty].LastActivity))
+}
+
+// Retrying SetReplyTo for an orphaned reply whose parent is still absent must
+// not dirty the room or force a full-history activity rescan on the next refresh.
+func TestRefreshConversationPolicyUnresolvedReplyDoesNotDirtyRoom(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("discord", "guild-orphan-reply")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "chan", "channel", "Chan")
+	requirements.NoError(err)
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: room, SourceMessageID: "orphan-child",
+		MessageType: "discord", SentAt: sql.NullTime{Time: activityNow.Add(-time.Hour), Valid: true},
+	})
+	requirements.NoError(err)
+	initial, err := s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	requirements.NoError(s.SetReplyToContext(t.Context(), src.ID, "orphan-child", "missing-parent"))
+
+	_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
+	requirements.NoError(err)
+	after, err := s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err, "unchanged unresolved reply must not dirty activity history")
+	assertions.Equal(initial.Revision, after.Revision)
+	assertions.Empty(after.ChangedConversationIDs)
+}
+
+// Rooms that lack a conversation_policy row must have their initial activity
+// computed accurately in batch without cross-room leakage.
+func TestRefreshConversationPolicyBatchesMissingPolicyRows(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("discord", "guild-missing-rows")
+	requirements.NoError(err)
+	roomActive, err := s.EnsureConversationWithType(src.ID, "active", "channel", "Active")
+	requirements.NoError(err)
+	roomQuiet, err := s.EnsureConversationWithType(src.ID, "quiet", "channel", "Quiet")
+	requirements.NoError(err)
+
+	ownAt := activityNow.Add(-2 * time.Hour)
+	ownMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomActive, SourceMessageID: "own-1",
+		MessageType: "discord", SentAt: sql.NullTime{Time: ownAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	crossReply, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomQuiet, SourceMessageID: "cross-1",
+		MessageType: "discord", SentAt: sql.NullTime{Time: activityNow.Add(-time.Hour), Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), crossReply, ownMsg))
+
+	// Remove policy rows and dirty hints to exercise missing-row batching.
+	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM conversation_policy`)
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`)
+	requirements.NoError(err)
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{roomActive, roomQuiet}, activityNow)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Full, got[roomActive].EffectiveTier)
+	assertions.True(ownAt.Equal(got[roomActive].LastActivity))
+	assertions.Equal(conversationpolicy.Cold, got[roomQuiet].EffectiveTier)
+	assertions.True(got[roomQuiet].LastActivity.IsZero())
+}

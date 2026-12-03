@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -333,13 +334,181 @@ func (s *Store) drainConversationPolicyActivityDirtyTx(ctx context.Context, tx *
 	slices.Sort(ids)
 	return ids, rows.Err()
 }
-func (s *Store) clearConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx, ids []int64) error {
+func (s *Store) hasConversationPolicyActivityDirtyWith(ctx context.Context, q accountIdentityQuerier, ids []int64) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		chunk := ids[start:min(start+chunkSize, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
+		}
+		var exists bool
+		err := q.QueryRowContext(
+			ctx,
+			`SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key IN (`+sqlPlaceholders(len(chunk))+`))`,
+			args...,
+		).Scan(&exists)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Claim keys before scanning, never after it. On PostgreSQL, a writer that
+// re-dirties a claimed key waits until commit and its new key survives. SQLite
+// already serializes these writes. Cancellation rolls claims and scans back.
+func (s *Store) claimConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	keys := make([]string, len(ids))
 	for i, id := range ids {
 		keys[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
 	}
-	return execInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s)`)
+	var claimed []int64
+	err := queryInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s) RETURNING key`, func(rows *loggedRows) error {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return err
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid activity dirty key: %w", err)
+		}
+		claimed = append(claimed, id)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(claimed)
+	return slices.Compact(claimed), nil
 }
+
+func (s *Store) conversationPolicyClockBackwardIDsTx(ctx context.Context, tx *loggedTx, ids []int64, now time.Time) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var backward []int64
+	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT conversation_id,last_activity_at FROM conversation_policy WHERE conversation_id IN (%s) AND last_activity_at IS NOT NULL`, func(rows *loggedRows) error {
+		var id int64
+		var activity nullableTimestamp
+		if err := rows.Scan(&id, &activity); err != nil {
+			return err
+		}
+		if activity.Valid && activity.Time.After(now) {
+			backward = append(backward, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(backward)
+	return slices.Compact(backward), nil
+}
+
+func (s *Store) computeConversationActivitiesTx(
+	ctx context.Context,
+	tx *loggedTx,
+	rooms []conversationPolicyActivityRoom,
+	now time.Time,
+) (map[int64]time.Time, error) {
+	latest := make(map[int64]time.Time, len(rooms))
+	if len(rooms) == 0 {
+		return latest, nil
+	}
+
+	sourceSelfCache := make(map[int64]conversationPolicySourceSelf)
+	type activityGroup struct {
+		sourceID     int64
+		hasConfirmed bool
+		selfIDs      []int64
+		rooms        []conversationPolicyActivityRoom
+	}
+	groupIndex := make(map[string]int)
+	var groups []activityGroup
+	for _, room := range rooms {
+		sourceSelf, ok := sourceSelfCache[room.sourceID]
+		if !ok {
+			var err error
+			sourceSelf, err = resolveConversationPolicySourceSelfWith(ctx, tx, room.sourceID, room.sourceType, room.identifier)
+			if err != nil {
+				return nil, err
+			}
+			sourceSelfCache[room.sourceID] = sourceSelf
+		}
+		selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
+		key := activityGroupKey(room.sourceID, sourceSelf.hasConfirmed, selfIDs)
+		idx, exists := groupIndex[key]
+		if !exists {
+			idx = len(groups)
+			groupIndex[key] = idx
+			groups = append(groups, activityGroup{
+				sourceID:     room.sourceID,
+				hasConfirmed: sourceSelf.hasConfirmed,
+				selfIDs:      selfIDs,
+			})
+		}
+		groups[idx].rooms = append(groups[idx].rooms, room)
+	}
+
+	for _, group := range groups {
+		roomIDs := make([]int64, len(group.rooms))
+		for i, room := range group.rooms {
+			roomIDs[i] = room.id
+		}
+		groupLatest, err := s.conversationsLastActivityWith(ctx, tx, group.sourceID, roomIDs, group.hasConfirmed, group.selfIDs, now)
+		if err != nil {
+			return nil, fmt.Errorf("attribute source %d conversation activity: %w", group.sourceID, err)
+		}
+		maps.Copy(latest, groupLatest)
+	}
+	return latest, nil
+}
+
+func (s *Store) computeMissingConversationActivitiesTx(
+	ctx context.Context,
+	tx *loggedTx,
+	ids []int64,
+	now time.Time,
+) (map[int64]time.Time, error) {
+	if now.IsZero() {
+		return nil, errors.New("policy time must be set")
+	}
+	if len(ids) == 0 {
+		return map[int64]time.Time{}, nil
+	}
+	roomIDs := slices.Clone(ids)
+	slices.Sort(roomIDs)
+	roomIDs = slices.Compact(roomIDs)
+	const roomColumns = `SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(srf.failure,'')` +
+		` FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id`
+	var rooms []conversationPolicyActivityRoom
+	err := queryInChunksContext(ctx, tx, roomIDs, nil, roomColumns+` WHERE c.id IN (%s) AND src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id`, func(rows *loggedRows) error {
+		var room conversationPolicyActivityRoom
+		if err := rows.Scan(&room.id, &room.sourceID, &room.sourceType, &room.identifier, &room.providerID, &room.conversationType, &room.metadata, &room.failure); err != nil {
+			return err
+		}
+		rooms = append(rooms, room)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.computeConversationActivitiesTx(ctx, tx, rooms, now)
+}
+
 func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx, ids []int64, now time.Time) error {
 	if now.IsZero() {
 		return errors.New("policy time must be set")
@@ -387,61 +556,21 @@ func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx,
 		return nil
 	}
 
-	sourceSelfCache := make(map[int64]conversationPolicySourceSelf)
-	type activityGroup struct {
-		sourceID     int64
-		hasConfirmed bool
-		selfIDs      []int64
-		rooms        []conversationPolicyActivityRoom
+	latest, err := s.computeConversationActivitiesTx(ctx, tx, rooms, now)
+	if err != nil {
+		return err
 	}
-	groupIndex := make(map[string]int)
-	var groups []activityGroup
 	for _, room := range rooms {
-		sourceSelf, ok := sourceSelfCache[room.sourceID]
-		if !ok {
-			var err error
-			sourceSelf, err = resolveConversationPolicySourceSelfWith(ctx, tx, room.sourceID, room.sourceType, room.identifier)
-			if err != nil {
-				return err
-			}
-			sourceSelfCache[room.sourceID] = sourceSelf
+		activity := latest[room.id]
+		if conversationActivityUnchanged(room.lastActivity, activity) {
+			continue
 		}
-		selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
-		key := activityGroupKey(room.sourceID, sourceSelf.hasConfirmed, selfIDs)
-		idx, exists := groupIndex[key]
-		if !exists {
-			idx = len(groups)
-			groupIndex[key] = idx
-			groups = append(groups, activityGroup{
-				sourceID:     room.sourceID,
-				hasConfirmed: sourceSelf.hasConfirmed,
-				selfIDs:      selfIDs,
-			})
+		var value any
+		if !activity.IsZero() {
+			value = activity
 		}
-		groups[idx].rooms = append(groups[idx].rooms, room)
-	}
-
-	for _, group := range groups {
-		roomIDs := make([]int64, len(group.rooms))
-		for i, room := range group.rooms {
-			roomIDs[i] = room.id
-		}
-		latest, err := s.conversationsLastActivityWith(ctx, tx, group.sourceID, roomIDs, group.hasConfirmed, group.selfIDs, now)
-		if err != nil {
-			return fmt.Errorf("attribute source %d conversation activity: %w", group.sourceID, err)
-		}
-		for _, room := range group.rooms {
-			activity := latest[room.id]
-			if conversationActivityUnchanged(room.lastActivity, activity) {
-				continue
-			}
-			var value any
-			if !activity.IsZero() {
-				value = activity
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE conversation_policy SET last_activity_at=? WHERE conversation_id=?`, value, room.id); err != nil {
-				return err
-			}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_policy SET last_activity_at=? WHERE conversation_id=?`, value, room.id); err != nil {
+			return err
 		}
 	}
 	return nil

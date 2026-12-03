@@ -2344,6 +2344,11 @@ func (s *Store) updateSourceIdentifierTx(ctx context.Context, tx *loggedTx, sour
 	`, s.dialect.Now()), identifier, sourceID); err != nil {
 		return err
 	}
+	if oldIdentifier != identifier {
+		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
+			return err
+		}
+	}
 	oldSink, newSink := accountSink(sourceType, oldIdentifier), accountSink(sourceType, identifier)
 	if oldSink == newSink {
 		return nil

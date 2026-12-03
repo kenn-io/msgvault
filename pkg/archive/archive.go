@@ -181,6 +181,13 @@ func initArchive(ctx context.Context, st *store.Store) error {
 		return fmt.Errorf("read conversation policy settings: %w", err)
 	}
 	now := time.Now()
+	due, err := st.ConversationPolicyRefreshDue(ctx, settings, now)
+	if err != nil {
+		return fmt.Errorf("check conversation policy refresh: %w", err)
+	}
+	if !due {
+		return nil
+	}
 	if _, err := st.ConfigureConversationPolicy(ctx, settings, now); err != nil {
 		return fmt.Errorf("initialize conversation policy: %w", err)
 	}

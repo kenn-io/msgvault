@@ -66,5 +66,11 @@ func exercisePolicySetup(t *testing.T, st *store.Store, setup func() error, open
 	searchIDs(t, runtime, "telescope", 1)
 	// Without a participant cap, even an unknown-size chat remains searchable.
 	require.NoError(t, setup(), "repeated setup remains valid")
+	var expiryBefore string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key = 'conversation_policy_activity_expiry_checked_at'`).Scan(&expiryBefore))
+	require.NoError(t, setup(), "steady-state setup skips redundant policy writes")
+	var expiryAfter string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key = 'conversation_policy_activity_expiry_checked_at'`).Scan(&expiryAfter))
+	assert.Equal(t, expiryBefore, expiryAfter, "steady-state setup must not rewrite expiry checkpoint")
 	searchIDs(t, runtime, "telescope", 1)
 }

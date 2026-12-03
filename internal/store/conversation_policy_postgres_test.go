@@ -178,14 +178,16 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 	}
 
 	// Warm up both rooms once so conversation_policy rows exist, then run 8
-	// refreshes on the small room to cover both custom and cached generic plans.
+	// direct activity queries on the small room to cover both custom and cached
+	// generic plans even though clean RefreshConversationPolicy skips rescans.
 	_, err = s.RefreshConversationPolicy(t.Context(), []int64{targetRoom, quietRoom}, now)
 	requirements.NoError(err)
 
 	beforeScans := readPKScans()
 	for range 8 {
-		_, err = s.RefreshConversationPolicy(t.Context(), []int64{targetRoom}, now)
-		requirements.NoError(err)
+		gotActivity, actErr := s.ConversationLastActivityContext(t.Context(), targetRoom, now)
+		requirements.NoError(actErr)
+		assertions.True(mentionAt.Equal(gotActivity))
 	}
 	afterScans := readPKScans()
 

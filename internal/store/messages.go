@@ -2999,7 +2999,10 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if _, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{}); err != nil {
 			return err
 		}
-		return markMessageConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, messageID)
+		if recipientType == recipientTypeFrom || recipientType == "mention" {
+			return markMessageConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, messageID)
+		}
+		return nil
 	})
 }
 
@@ -3788,19 +3791,34 @@ func (s *Store) SetReplyTo(sourceID int64, childSourceMessageID, parentSourceMes
 func (s *Store) SetReplyToContext(ctx context.Context, sourceID int64, childSourceMessageID, parentSourceMessageID string) error {
 	return s.withConversationPolicyReplyTx(ctx, sourceID, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
-		_, err := q.Exec(`UPDATE messages SET reply_to_message_id=(SELECT parent.id FROM messages parent WHERE parent.source_id=messages.source_id AND parent.source_message_id=?) WHERE source_id=? AND source_message_id=?`, parentSourceMessageID, sourceID, childSourceMessageID)
-		if err != nil {
-			return err
-		}
 		var child int64
-		err = q.QueryRow(`SELECT id FROM messages WHERE source_id=? AND source_message_id=?`, sourceID, childSourceMessageID).Scan(&child)
+		var convID sql.NullInt64
+		var currentParent sql.NullInt64
+		err := q.QueryRow(
+			`SELECT id, conversation_id, reply_to_message_id FROM messages WHERE source_id=? AND source_message_id=?`,
+			sourceID, childSourceMessageID,
+		).Scan(&child, &convID, &currentParent)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return markMessageConversationPolicyActivityDirtyWith(q, child)
+		var parentID sql.NullInt64
+		err = q.QueryRow(
+			`SELECT id FROM messages WHERE source_id=? AND source_message_id=?`,
+			sourceID, parentSourceMessageID,
+		).Scan(&parentID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if currentParent == parentID {
+			return nil
+		}
+		if _, err := q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, parentID, child); err != nil {
+			return err
+		}
+		return markConversationPolicyActivityDirtyWith(q, convID.Int64)
 	})
 }
 

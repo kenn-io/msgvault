@@ -311,6 +311,21 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	if selfChanged {
 		return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 	}
+	// Never advance the expiry checkpoint on a settings-only change (which
+	// would skip future-dated signals that just entered the present), but
+	// rewind it if it is ahead of the policy time just evaluated so a later
+	// due-check still sees activity that ages out between now and that time.
+	var expiryRaw string
+	err = tx.QueryRowContext(ctx, s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`), conversationPolicyActivityExpiryKey).Scan(&expiryRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		checkpoint, parseErr := parseConversationPolicyActivityExpiryCheckpoint(expiryRaw)
+		if parseErr == nil && checkpoint.After(now) {
+			return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
+		}
+	}
 	return nil
 }
 
@@ -319,7 +334,24 @@ func (s *Store) RefreshConversationPolicy(ctx context.Context, ids []int64, now 
 		revision, err := s.ConversationPolicyRevision(ctx)
 		return ConversationPolicyRefresh{Revision: revision}, err
 	}
-	return s.refreshConversationPolicy(ctx, ids, now)
+	if now.IsZero() {
+		return ConversationPolicyRefresh{}, errors.New("policy time must be set")
+	}
+	roomIDs := slices.Clone(ids)
+	slices.Sort(roomIDs)
+	roomIDs = slices.Compact(roomIDs)
+	// Check outside any transaction so dirty refreshes pay no extra transaction
+	// and clean refreshes avoid the archive-wide exclusive policy lock.
+	if writableSnapshot(ctx, s.db.DB) == nil {
+		due, revision, err := s.refreshConversationPolicyDueWith(ctx, s.db, roomIDs, now)
+		if err != nil {
+			return ConversationPolicyRefresh{}, err
+		}
+		if !due {
+			return ConversationPolicyRefresh{Revision: revision}, nil
+		}
+	}
+	return s.refreshConversationPolicy(ctx, roomIDs, now)
 }
 func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
 	return s.refreshConversationPolicy(ctx, nil, now)
@@ -356,11 +388,21 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 				}
 			}
 		} else {
-			if err = s.clearConversationPolicyActivityDirtyTx(ctx, tx, ids); err != nil {
-				return err
+			claimed, claimErr := s.claimConversationPolicyActivityDirtyTx(ctx, tx, ids)
+			if claimErr != nil {
+				return claimErr
 			}
-			if err = s.refreshConversationActivityTx(ctx, tx, ids, now); err != nil {
-				return err
+			backward, backwardErr := s.conversationPolicyClockBackwardIDsTx(ctx, tx, ids, now)
+			if backwardErr != nil {
+				return backwardErr
+			}
+			claimed = append(claimed, backward...)
+			slices.Sort(claimed)
+			claimed = slices.Compact(claimed)
+			if len(claimed) > 0 {
+				if err = s.refreshConversationActivityTx(ctx, tx, claimed, now); err != nil {
+					return err
+				}
 			}
 		}
 		result, err = s.refreshConversationPolicyTx(ctx, tx, settings, ids, now, false, dirtyActivityIDs...)
@@ -375,28 +417,50 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 	return result, err
 }
 
-// refreshConversationPolicyTx always queries the unscoped archive; ids narrows
-// explicit refresh work only. Nil is private whole-archive maintenance.
-func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, ids []int64, now time.Time, settingsChanged bool, dirtyActivityIDs ...int64) (ConversationPolicyRefresh, error) {
-	result := ConversationPolicyRefresh{}
-	if now.IsZero() {
-		return result, errors.New("policy time must be set")
+type conversationPolicyCandidate struct {
+	row ConversationPolicy
+	old string
+}
+
+func evaluateConversationPolicyCandidate(c conversationPolicyCandidate, settings conversationpolicy.Settings, now time.Time) (conversationpolicy.Tier, conversationpolicy.Tier, error) {
+	tier := conversationpolicy.Full
+	override := c.row.Override
+	if override == "" {
+		for _, o := range settings.Overrides {
+			if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.row.ProviderID {
+				override = o.Tier
+				break
+			}
+		}
 	}
-	type candidate struct {
-		row ConversationPolicy
-		old string
+	if conversationpolicy.Supported(c.row.SourceType) {
+		var err error
+		tier, err = conversationpolicy.Evaluate(conversationpolicy.Input{
+			Participants:    c.row.Participants,
+			KnownSize:       c.row.KnownSize,
+			LastActivity:    c.row.LastActivity,
+			MaxParticipants: settings.MaxParticipants[c.row.SourceType],
+			ActivityWindow:  time.Duration(settings.ActivityWindowDays) * 24 * time.Hour,
+			Now:             now,
+			Override:        override,
+		})
+		if err != nil {
+			return "", override, err
+		}
+	} else if override != "" {
+		tier = override
 	}
-	var candidates []candidate
-	var err error
-	selected := map[int64]bool{}
-	for _, id := range ids {
-		selected[id] = true
-	}
-	// Expiry may initialize an interrupted Persist's dirty room, while quiet
-	// missing rows still initialize cold without a historical scan.
-	for _, id := range dirtyActivityIDs {
-		selected[id] = true
-	}
+	return tier, override, nil
+}
+
+func (s *Store) loadConversationPolicyCandidatesWith(
+	ctx context.Context,
+	q accountIdentityQuerier,
+	settings conversationpolicy.Settings,
+	ids []int64,
+	selected map[int64]bool,
+) ([]conversationPolicyCandidate, error) {
+	var candidates []conversationPolicyCandidate
 	queryCandidates := func(roomIDs []int64) error {
 		var filter string
 		var args []any
@@ -425,12 +489,12 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 			filterBuilder.WriteByte(')')
 			filter = filterBuilder.String()
 		}
-		rows, err := tx.QueryContext(ctx, s.Rebind(`SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),COALESCE(c.participant_count,0),(SELECT COUNT(DISTINCT cp.participant_id) FROM conversation_participants cp WHERE cp.conversation_id=c.id),COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(p.effective_tier,''),COALESCE(p.override_tier,''),p.last_activity_at FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN conversation_policy p ON p.conversation_id=c.id`+filter+` ORDER BY c.id`), args...)
+		rows, err := q.QueryContext(ctx, s.Rebind(`SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),COALESCE(c.participant_count,0),(SELECT COUNT(DISTINCT cp.participant_id) FROM conversation_participants cp WHERE cp.conversation_id=c.id),COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(p.effective_tier,''),COALESCE(p.override_tier,''),p.last_activity_at FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN conversation_policy p ON p.conversation_id=c.id`+filter+` ORDER BY c.id`), args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
-			var c candidate
+			var c conversationPolicyCandidate
 			var observed int
 			var metadata string
 			var activity nullableTimestamp
@@ -457,43 +521,101 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 	}
 	if ids == nil {
 		if err := queryCandidates(nil); err != nil {
-			return result, err
+			return nil, err
 		}
-	} else {
-		roomIDs := slices.Clone(ids)
-		slices.Sort(roomIDs)
-		roomIDs = slices.Compact(roomIDs)
-		for start := 0; start < len(roomIDs); start += conversationPolicyRoomBatchSize {
-			end := min(start+conversationPolicyRoomBatchSize, len(roomIDs))
-			if err := queryCandidates(roomIDs[start:end]); err != nil {
-				return result, err
-			}
+		return candidates, nil
+	}
+	roomIDs := slices.Clone(ids)
+	slices.Sort(roomIDs)
+	roomIDs = slices.Compact(roomIDs)
+	for start := 0; start < len(roomIDs); start += conversationPolicyRoomBatchSize {
+		end := min(start+conversationPolicyRoomBatchSize, len(roomIDs))
+		if err := queryCandidates(roomIDs[start:end]); err != nil {
+			return nil, err
+		}
+	}
+	return candidates, nil
+}
+
+func (s *Store) refreshConversationPolicyDueWith(ctx context.Context, q accountIdentityQuerier, ids []int64, now time.Time) (bool, int64, error) {
+	dirty, err := s.hasConversationPolicyActivityDirtyWith(ctx, q, ids)
+	if err != nil || dirty {
+		return true, 0, err
+	}
+	settings, _, err := s.conversationPolicySettingsWith(ctx, q)
+	if err != nil {
+		return true, 0, err
+	}
+	selected := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, ids, selected)
+	if err != nil {
+		return true, 0, err
+	}
+	for _, c := range candidates {
+		if c.old == "" && conversationpolicy.Supported(c.row.SourceType) {
+			return true, 0, nil
+		}
+		if c.old != "" && !c.row.LastActivity.IsZero() && c.row.LastActivity.After(now) {
+			return true, 0, nil
+		}
+		tier, override, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
+		if evalErr != nil {
+			return true, 0, evalErr
+		}
+		if c.old != string(tier) && (c.old != "" || conversationpolicy.Supported(c.row.SourceType) || override != "") {
+			return true, 0, nil
+		}
+	}
+	var revision int64
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision); err != nil {
+		return true, 0, err
+	}
+	return false, revision, nil
+}
+
+// refreshConversationPolicyTx always queries the unscoped archive; ids narrows
+// explicit refresh work only. Nil is private whole-archive maintenance.
+func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, ids []int64, now time.Time, settingsChanged bool, dirtyActivityIDs ...int64) (ConversationPolicyRefresh, error) {
+	result := ConversationPolicyRefresh{}
+	if now.IsZero() {
+		return result, errors.New("policy time must be set")
+	}
+	selected := map[int64]bool{}
+	for _, id := range ids {
+		selected[id] = true
+	}
+	// Expiry may initialize an interrupted Persist's dirty room, while quiet
+	// missing rows still initialize cold without a historical scan.
+	for _, id := range dirtyActivityIDs {
+		selected[id] = true
+	}
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids, selected)
+	if err != nil {
+		return result, err
+	}
+	var missingActivityIDs []int64
+	for _, c := range candidates {
+		if c.old == "" && conversationpolicy.Supported(c.row.SourceType) && (settingsChanged || selected[c.row.ConversationID]) {
+			missingActivityIDs = append(missingActivityIDs, c.row.ConversationID)
+		}
+	}
+	var missingActivities map[int64]time.Time
+	if len(missingActivityIDs) > 0 {
+		missingActivities, err = s.computeMissingConversationActivitiesTx(ctx, tx, missingActivityIDs, now)
+		if err != nil {
+			return result, err
 		}
 	}
 	for _, c := range candidates {
 		if c.old == "" && conversationpolicy.Supported(c.row.SourceType) && (settingsChanged || selected[c.row.ConversationID]) {
-			c.row.LastActivity, err = s.conversationLastActivityWith(ctx, tx, c.row.ConversationID, now)
-			if err != nil {
-				return result, err
-			}
+			c.row.LastActivity = missingActivities[c.row.ConversationID]
 		}
-		tier := conversationpolicy.Full
-		override := c.row.Override
-		if override == "" {
-			for _, o := range settings.Overrides {
-				if o.SourceType == c.row.SourceType && o.SourceIdentifier == c.row.SourceIdentifier && o.ConversationID == c.row.ProviderID {
-					override = o.Tier
-					break
-				}
-			}
-		}
-		if conversationpolicy.Supported(c.row.SourceType) {
-			tier, err = conversationpolicy.Evaluate(conversationpolicy.Input{Participants: c.row.Participants, KnownSize: c.row.KnownSize, LastActivity: c.row.LastActivity, MaxParticipants: settings.MaxParticipants[c.row.SourceType], ActivityWindow: time.Duration(settings.ActivityWindowDays) * 24 * time.Hour, Now: now, Override: override})
-			if err != nil {
-				return result, err
-			}
-		} else if override != "" {
-			tier = override
+		tier, override, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
+		if evalErr != nil {
+			return result, evalErr
 		}
 		if c.old == string(tier) || (c.old == "" && !conversationpolicy.Supported(c.row.SourceType) && override == "") {
 			continue
