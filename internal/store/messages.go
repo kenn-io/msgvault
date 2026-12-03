@@ -7454,13 +7454,7 @@ func (s *Store) ScanArchivedEmailContext(ctx context.Context, sourceID, afterID,
 	var raw []byte
 	var compression sql.NullString
 	dest := append([]any{&item.MessageID, &item.ConversationID, &raw, &compression}, item.stored.scanDest()...)
-	err := s.db.QueryRowContext(ctx, `SELECT m.id, m.conversation_id, r.raw_data, r.compression, `+s.derivedEmailTextColumns()+`
-		FROM messages m
-		JOIN message_raw r ON r.message_id = m.id
-		LEFT JOIN message_bodies b ON b.message_id = m.id
-		WHERE m.source_id = ? AND r.raw_format = 'mime' AND m.id > ? AND m.id <= ?
-		ORDER BY m.id
-		LIMIT 1`, sourceID, afterID, throughID).Scan(dest...)
+	err := s.db.QueryRowContext(ctx, s.archivedEmailScanSQL(), sourceID, afterID, throughID, "mime").Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil //nolint:nilnil // An exhausted archive scan has no row and no error.
 	}
@@ -7473,6 +7467,48 @@ func (s *Store) ScanArchivedEmailContext(ctx context.Context, sourceID, afterID,
 	item.decodeArchivedEmail(raw, compression)
 	return item, nil
 }
+
+// archivedRawColumns and archivedRawFormatIs read message_raw through
+// correlated primary-key lookups rather than a join, so messages stays the
+// outer loop and the m.id order is the walk order. With a join, SQLite may
+// drive from message_raw and sort the remaining range, or build a Bloom filter
+// by reading every raw payload, on each call of a paged walk.
+const (
+	archivedRawColumns  = `(SELECT r.raw_data FROM message_raw r WHERE r.message_id = m.id), (SELECT r.compression FROM message_raw r WHERE r.message_id = m.id)`
+	archivedRawFormatIs = `(SELECT r.raw_format FROM message_raw r WHERE r.message_id = m.id) = ?`
+)
+
+// archivedEmailScanSQL selects ScanArchivedEmailContext's next row. Its
+// parameters are the source, afterID, throughID, and raw format.
+func (s *Store) archivedEmailScanSQL() string {
+	return `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `, ` + s.derivedEmailTextColumns() + `
+		FROM messages m
+		LEFT JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_id = ? AND m.id > ? AND m.id <= ? AND ` + archivedRawFormatIs + `
+		ORDER BY m.id
+		LIMIT 1`
+}
+
+// archivedRawScanSQL pages ScanArchivedRawMessagesContext. Its parameters are
+// the source, afterID, raw format, and limit.
+const archivedRawScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `, COALESCE(b.body_text, ''), COALESCE(m.snippet, '')
+		FROM messages m
+		LEFT JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_id = ? AND m.id > ? AND ` + archivedRawFormatIs + `
+		ORDER BY m.id
+		LIMIT ?`
+
+// archivedRawConversationScanSQL pages
+// ScanArchivedRawMessagesForConversation. Its parameters are the source, the
+// conversation's source and source_conversation_id, afterID, raw format, and
+// limit.
+const archivedRawConversationScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `
+		FROM messages m
+		JOIN conversations c ON c.id = m.conversation_id
+		WHERE m.source_id = ? AND c.source_id = ?
+		  AND c.source_conversation_id = ? AND m.id > ? AND ` + archivedRawFormatIs + `
+		ORDER BY m.id
+		LIMIT ?`
 
 func (item *ArchivedRawMessage) decodeArchivedEmail(raw []byte, compression sql.NullString) {
 	fingerprint := rawMIMEFingerprint(raw, compression)
@@ -7490,15 +7526,7 @@ func (s *Store) ScanArchivedRawMessages(sourceID int64, format string, afterID i
 
 // ScanArchivedRawMessagesContext honors cancellation during ScanArchivedRawMessages.
 func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int64, format string, afterID int64, limit int) ([]ArchivedRawMessage, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT m.id, m.conversation_id, r.raw_data, r.compression, COALESCE(b.body_text, ''), COALESCE(m.snippet, '')
-		FROM messages m
-		JOIN message_raw r ON r.message_id = m.id
-		LEFT JOIN message_bodies b ON b.message_id = m.id
-		WHERE m.source_id = ? AND r.raw_format = ? AND m.id > ?
-		ORDER BY m.id
-		LIMIT ?
-	`), sourceID, format, afterID, limit)
+	rows, err := s.db.QueryContext(ctx, s.Rebind(archivedRawScanSQL), sourceID, afterID, format, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scan archived raw messages: %w", err)
 	}
@@ -7527,16 +7555,7 @@ func (s *Store) ScanArchivedRawMessagesForConversation(
 	ctx context.Context,
 	sourceID int64, sourceConversationID, format string, afterID int64, limit int,
 ) ([]ArchivedRawMessage, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT m.id, m.conversation_id, r.raw_data, r.compression
-		FROM messages m
-		JOIN conversations c ON c.id = m.conversation_id
-		JOIN message_raw r ON r.message_id = m.id
-		WHERE m.source_id = ? AND c.source_id = ?
-		  AND c.source_conversation_id = ? AND r.raw_format = ? AND m.id > ?
-		ORDER BY m.id
-		LIMIT ?
-	`), sourceID, sourceID, sourceConversationID, format, afterID, limit)
+	rows, err := s.db.QueryContext(ctx, s.Rebind(archivedRawConversationScanSQL), sourceID, sourceID, sourceConversationID, afterID, format, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scan archived raw messages for conversation: %w", err)
 	}
