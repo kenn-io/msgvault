@@ -1299,26 +1299,6 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 		"ThreadsProcessed (full re-scan)")
 }
 
-// TestImportDYI_ReimportPicksUpNewMessages verifies that re-importing a root
-// cpDir recursively copies src into dst.
-func cpDir(t *testing.T, src, dst string) {
-	t.Helper()
-	entries, err := os.ReadDir(src)
-	require.NoError(t, err)
-	for _, e := range entries {
-		sp := filepath.Join(src, e.Name())
-		dp := filepath.Join(dst, e.Name())
-		if e.IsDir() {
-			require.NoError(t, os.MkdirAll(dp, 0o755))
-			cpDir(t, sp, dp)
-		} else {
-			data, err := os.ReadFile(sp)
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(dp, data, 0o644))
-		}
-	}
-}
-
 // TestImportDYI_SynthesizedSenderLinkedToConversation verifies that when a
 // message's sender_name is not in the thread's participants array (a
 // system/orphan sender), the synthesized participant is still linked to the

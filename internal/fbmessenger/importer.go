@@ -507,7 +507,11 @@ func writeThreadToStore(
 	rawFormat := "fbmessenger_" + thread.Format
 
 	keyPrefix := threadKey + "__" + prefix
-	assigned, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, thread.Messages)
+	threadDir := ""
+	if td.Format != "e2ee_json" {
+		threadDir = threadKey
+	}
+	assigned, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, threadDir, thread.Messages)
 	if err != nil {
 		return err
 	}
@@ -516,6 +520,9 @@ func writeThreadToStore(
 	for mi, m := range thread.Messages {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if assigned[mi] == "" {
+			continue
 		}
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
 			return errLimitReached
