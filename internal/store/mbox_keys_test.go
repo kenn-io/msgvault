@@ -50,6 +50,7 @@ func TestMboxKeyByHash(t *testing.T) {
 	// PostgreSQL requires dependent triggers to be dropped before changing the column's collation.
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT format('DROP TRIGGER %I ON messages', tgname), pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'messages'::regclass AND NOT tgisinternal`)
 	require.NoError(t, err)
+	defer rows.Close() //nolint:errcheck // read-only cursor
 	var drops, definitions []string
 	for rows.Next() {
 		var drop, definition string
