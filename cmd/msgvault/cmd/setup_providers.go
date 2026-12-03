@@ -64,6 +64,7 @@ type setupProvidersOptions struct {
 	trainingPosture        string
 	personRetentionPosture string
 	personTrainingPosture  string
+	missingPeoplePostures  bool
 	providerID             string
 	model                  string
 	credentialEnv          string
@@ -281,7 +282,11 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 	// Voyage environment key may belong only to the text lane.
 	multimodal := loaded.Vector.Multimodal
 	if err := multimodal.Validate(); err != nil {
-		detection.visualUnavailable = err.Error() + "; configure [vector.multimodal] before enabling visual search"
+		reason := err.Error()
+		if strings.HasPrefix(reason, "vector.multimodal.endpoint:") {
+			reason = "vector.multimodal.endpoint: invalid endpoint"
+		}
+		detection.visualUnavailable = reason + "; configure [vector.multimodal] before enabling visual search"
 	} else if multimodal.Provider == "vertex" {
 		if err := env.googleCredentialError(); err != nil {
 			detection.visualUnavailable = "Google Application Default Credentials are unavailable"
@@ -337,17 +342,20 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 // setupLanePlan is one lane's decision. The edits and next steps are
 // attached so the plan can be printed before anything is written.
 type setupLanePlan struct {
-	Lane     string `json:"lane"`
-	Label    string `json:"label"`
-	Action   string `json:"action"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Reason   string `json:"reason"`
-	Gate     string `json:"consent_gate,omitempty"`
-	local    bool
-	edits    []config.TableEdit
-	next     []string
+	Lane          string   `json:"lane"`
+	Label         string   `json:"label"`
+	Action        string   `json:"action"`
+	Provider      string   `json:"provider,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	Reason        string   `json:"reason"`
+	Gate          string   `json:"consent_gate,omitempty"`
+	RequiredFlags []string `json:"required_flags,omitempty"`
+	local         bool
+	edits         []config.TableEdit
+	next          []string
 }
+
+var requiredPostureFlags = []string{"--retention-posture", "--training-posture"}
 
 // setupInferencePlan onboards one people-sweep provider profile through the
 // same add, check, consent, and use path the CLI exposes.
@@ -636,7 +644,13 @@ func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options s
 	switch {
 	case loaded.Vector.Enabled && loaded.Vector.People.Enabled && textLaneGate(plan) == gateServer:
 		lane.Action, lane.Gate = planActionEnable, gateServer
-		lane.Reason = "people search sends one attribute document per person; retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
+		lane.Reason = "people search sends one attribute document per person; "
+		if options.missingPeoplePostures {
+			lane.RequiredFlags = requiredPostureFlags
+			lane.Reason += "to apply, pass " + strings.Join(requiredPostureFlags, " and ") + " for the embedding server"
+		} else {
+			lane.Reason += "retention=" + options.personRetentionPosture + ", training=" + options.personTrainingPosture
+		}
 		lane.edits = []config.TableEdit{{Path: []string{tomlTableVector, "people"}, Values: map[string]any{"retention_posture": options.personRetentionPosture, "training_posture": options.personTrainingPosture}}}
 	case loaded.Vector.Enabled && loaded.Vector.People.Enabled:
 		lane.Action = planActionKeep
@@ -1005,7 +1019,8 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	if options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture")) {
+	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	if options.missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
 	if options.providerID != "" && loaded.People.Sweep.Enabled {
