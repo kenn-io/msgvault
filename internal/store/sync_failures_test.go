@@ -39,6 +39,7 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.RecoverSyncRunsContext(ctx, time.Now())
 	require.NoError(t, err)
+	run(failing.ID, "", "gmail sync failed: context canceled") // a stop request
 	run(failing.ID, "", "unauthorized (401): mint a new token")
 
 	flaky, err := st.GetOrCreateSourceContext(ctx, "gmail", "flaky@example.com")

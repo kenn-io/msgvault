@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"go.kenn.io/msgvault/internal/jobctx"
 )
 
 // SourceFailureRun is a source's failed sync attempts since its last
@@ -18,18 +20,22 @@ type SourceFailureRun struct {
 }
 
 // pollingRun limits a sync_runs alias to attempts to sync the source itself.
-// Webhook runs apply pushed changes between syncs and media runs backfill
-// attachments; neither shows whether the source still syncs.
+// Webhook runs and Muesli pushes apply changes sent to msgvault, and media
+// runs backfill attachments; none shows whether the source still syncs.
 func pollingRun(alias string) string {
-	return alias + ".sync_type <> '" + SyncTypeWebhook + "' AND " + alias + ".sync_type NOT LIKE '%_media'"
+	return alias + ".sync_type NOT IN ('" + SyncTypeWebhook + "', 'muesli_push') AND " +
+		alias + ".sync_type NOT LIKE '%_media'"
 }
 
-// failedAttempt limits failed runs to real failures. A run that the daemon
-// marked failed because it restarted or lost the worker was interrupted, so
-// it neither counts as a failure nor ends a failure run.
+// failedAttempt limits failed runs to real failures. A run that was stopped,
+// gave way to other work, or was cut short by a daemon restart was
+// interrupted, so it neither counts as a failure nor ends a failure run.
 func failedAttempt(alias string) string {
+	msg := "COALESCE(" + alias + ".error_message, '')"
 	return alias + ".status = 'failed' AND " + pollingRun(alias) +
-		" AND COALESCE(" + alias + ".error_message, '') NOT IN ('" + syncRunRestartedError + "', '" + syncWorkerExitedMessage + "')"
+		" AND " + msg + " NOT IN ('" + syncRunRestartedError + "', '" + syncWorkerExitedMessage + "')" +
+		" AND " + msg + " NOT LIKE '%context canceled%'" +
+		" AND " + msg + " NOT LIKE '%" + jobctx.ErrYieldedToWaiter.Error() + "%'"
 }
 
 // ListSourceFailureRuns returns sources with at least minFailures failed
@@ -87,4 +93,14 @@ func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]S
 		return nil, fmt.Errorf("list source failure runs: %w", err)
 	}
 	return out, nil
+}
+
+// LatestSyncRunID returns the newest sync run ID in the archive, or 0 when
+// there is none. A run with a higher ID was started after the call.
+func (s *Store) LatestSyncRunID(ctx context.Context) (int64, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM sync_runs`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("latest sync run id: %w", err)
+	}
+	return id, nil
 }

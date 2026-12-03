@@ -1063,7 +1063,7 @@ The command runs without a shell and receives the details in its environment:
 | `MSGVAULT_SYNC_ALERT_CONSECUTIVE_FAILURES` | Failed attempts in a row |
 | `MSGVAULT_SYNC_ALERT_LAST_ERROR` | The last sync error, which usually says how to fix it |
 | `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
-| `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync; empty if none |
+| `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
 
 For a webhook, call `curl` from the command. The daemon stops the command after
 30 seconds and logs a failure, which never affects syncing. It checks the sync

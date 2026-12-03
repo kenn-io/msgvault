@@ -515,8 +515,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
-	state.syncAlerts = newSyncAlertMonitor(ctx, s, cfg.Sync.AlertCommand, logger)
+	state.syncAttempts = newSyncAttempts(ctx, s, cfg.Sync.AlertCommand, logger)
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
+	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
 	})
@@ -1240,7 +1241,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
 		MessageRecordings:             messageRecordings,
 		DocbankAttachments:            docbankAttachments,
-		FailingSources:                state.syncAlerts.Failing,
+		FailingSources:                state.syncAttempts.monitor.Failing,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(
@@ -1361,7 +1362,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		syncAlertsDone := make(chan struct{})
 		go func() {
 			defer close(syncAlertsDone)
-			state.syncAlerts.Run(ctx, syncAlertInterval)
+			state.syncAttempts.monitor.Run(ctx, syncAlertInterval)
 		}()
 		// Stop the monitor before the store closes.
 		defer func() {
@@ -4621,7 +4622,6 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 	var errs []error
 	for _, src := range srcs {
 		startTime := time.Now()
-		previousRunID := latestSyncRunID(ctx, s, src)
 		sourceType := src.SourceType
 		if sourceType == "" {
 			sourceType = sourceTypeGmail
@@ -4654,11 +4654,6 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 				errs = append(errs, fmt.Errorf("%s (%s): %w", identifier, sourceType, err))
 			}
 			return scheduledSyncYieldResult(ctx, errs...)
-		}
-		if err != nil {
-			// An expired credential fails before the sync records a run.
-			// Record one so Sources and failing-source alerts see it.
-			recordNotStartedAttempt(ctx, s, src, previousRunID, err, logger)
 		}
 		state.recordSyncOutcome(ctx, sourceType, src.Identifier, err)
 		if err != nil {
