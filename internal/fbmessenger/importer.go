@@ -319,32 +319,6 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	return summary, nil
 }
 
-// containsArchivedMessages keeps a narrower export from replacing a fuller raw copy.
-func containsArchivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, keyPrefix, prefix string, keys []string) (bool, error) {
-	incoming := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		incoming[key] = true
-	}
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
-	if err != nil {
-		return false, fmt.Errorf("read archived message keys: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return false, fmt.Errorf("read archived message key: %w", err)
-		}
-		if !strings.HasPrefix(key, keyPrefix) || (prefix == "" && strings.HasPrefix(strings.TrimPrefix(key, keyPrefix), "html_")) {
-			continue
-		}
-		if !incoming[key] {
-			return false, nil
-		}
-	}
-	return true, rows.Err()
-}
-
 // sectionLabelNames returns the section label name mapping.
 type sectionLabel struct {
 	section, id, name string
@@ -493,10 +467,6 @@ func writeThreadToStore(
 	// the same basename in different sections (e.g. inbox vs archived)
 	// don't collide.
 	threadKey := td.Section + "/" + td.Name
-	keys, err := messageKeys(ctx, st, sourceID, threadKey, prefix, thread)
-	if err != nil {
-		return err
-	}
 	convID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, threadKey, thread.ConvType, thread.Title)
 	if err != nil {
 		return fmt.Errorf("ensure conversation: %w", err)
@@ -535,6 +505,38 @@ func writeThreadToStore(
 
 	// Raw bytes format tag.
 	rawFormat := "fbmessenger_" + thread.Format
+
+	keyPrefix := threadKey + "__" + prefix
+	needUnnamed := false
+	for _, m := range thread.Messages {
+		needUnnamed = needUnnamed || m.SenderName == ""
+	}
+	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix, thread.Format, needUnnamed)
+	if err != nil {
+		return err
+	}
+	oldKeys := make(map[string][]string)
+	existingKeys := make(map[string]bool)
+	for _, m := range archived {
+		existingKeys[m.key] = true
+		if m.legacy {
+			key := contentKey(m.stamp, m.sender, m.body)
+			oldKeys[key] = append(oldKeys[key], m.key)
+		}
+	}
+	ordinals := make(map[string]int)
+	legacyOrdinals := make(map[string]int)
+	claimed := make(map[string]bool)
+	knownOrdinals := make(map[string]int)
+	for _, m := range thread.Messages {
+		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.Body)
+		id := fmt.Sprintf("%s%s-%d", keyPrefix, key, knownOrdinals[key])
+		knownOrdinals[key]++
+		if existingKeys[id] {
+			claimed[id] = true
+		}
+	}
+	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
@@ -576,9 +578,26 @@ func writeThreadToStore(
 			}
 		}
 
-		// Build the source_message_id. Section-qualified to avoid
-		// collisions across sections with the same thread basename.
-		srcMsgID := keys[mi]
+		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.Body)
+		ordinal := ordinals[key]
+		ordinals[key]++
+		srcMsgID := fmt.Sprintf("%s%s-%d", keyPrefix, key, ordinal)
+		if m.SenderName == "" && !existingKeys[srcMsgID] {
+			for _, candidate := range archived {
+				suffix := strings.TrimPrefix(candidate.key, keyPrefix)
+				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt, thread.Format) && stripReactionSuffix(candidate.body) == stripReactionSuffix(m.Body) {
+					srcMsgID = candidate.key
+					break
+				}
+			}
+		}
+		claimed[srcMsgID] = true
+		if keys := oldKeys[key]; !existingKeys[srcMsgID] && legacyOrdinals[key] < len(keys) {
+			if err := st.MigrateSourceMessageID(ctx, sourceID, convID, keys[legacyOrdinals[key]], srcMsgID); err != nil {
+				return fmt.Errorf("migrate message key: %w", err)
+			}
+			legacyOrdinals[key]++
+		}
 
 		// If we couldn't resolve a sender this run but a previous import
 		// of the same message already recorded one, preserve it — the
@@ -663,36 +682,12 @@ func writeThreadToStore(
 			logger.Warn("fbmessenger: upsert body", "err", err)
 		}
 
-		// Keep one copy per thread and format, updating it with the latest export.
+		// Keep one raw export per thread and format.
 		if mi == 0 && len(thread.RawBytes) > 0 {
-			rawMessageID := messageID
-			err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT r.message_id FROM message_raw r JOIN messages m ON m.id = r.message_id
-				WHERE m.source_id = ? AND m.conversation_id = ? AND r.raw_format = ? LIMIT 1`), sourceID, convID, rawFormat).Scan(&rawMessageID)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("find stored raw export: %w", err)
-			}
-			if errors.Is(err, sql.ErrNoRows) {
-				var occupied bool
-				if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT EXISTS (SELECT 1 FROM message_raw WHERE message_id = ?)`), messageID).Scan(&occupied); err != nil {
-					return fmt.Errorf("check stored raw export: %w", err)
-				}
-				if occupied {
-					rawMessageID = 0
-				}
-			}
-			if rawMessageID != 0 && err == nil {
-				complete, err := containsArchivedMessages(ctx, st, sourceID, convID, threadKey+"__"+prefix, prefix, keys)
-				if err != nil {
-					return err
-				}
-				if !complete {
-					rawMessageID = 0
-				}
-			}
-			if rawMessageID != 0 {
-				if err := st.UpsertMessageRawWithFormatContext(ctx, rawMessageID, thread.RawBytes, rawFormat); err != nil {
-					logger.Warn("fbmessenger: upsert raw", "err", err)
-				}
+			if err := st.UpsertMessageRawWithFormatContext(ctx, messageID, thread.RawBytes, rawFormat); err != nil {
+				logger.Warn("fbmessenger: upsert raw", "err", err)
+			} else if _, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_raw WHERE raw_format = ? AND message_id <> ? AND message_id IN (SELECT id FROM messages WHERE source_id = ? AND conversation_id = ?)`), rawFormat, messageID, sourceID, convID); err != nil {
+				logger.Warn("fbmessenger: delete old raw", "err", err)
 			}
 		}
 
