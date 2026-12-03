@@ -223,7 +223,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	state.liveMailClients = true
 	// Resolve the interface before reserving a listener. Credential creation
 	// waits until this process owns the daemon lock.
-	cfg, overrides, err := restartServeConfig(cmd, state)
+	configured := state.cfg
+	cfg, _, err := restartServeConfig(cmd, state)
 	if err != nil {
 		return err
 	}
@@ -1162,8 +1163,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
 		ShutdownToken:          ownership.shutdownToken,
 		ShutdownFunc:           cancel,
-		RestartFunc: func() error {
-			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, overrides)
+		RestartFunc: func(ctx context.Context) error {
+			fresh, err := config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, serveRuntimeOverrides(cmd))
 			if err != nil {
 				return err
 			}
@@ -1205,7 +1206,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 					return err
 				}
 				hasher.Clear()
-				catalog, err := s.BuildPersonFactCatalogContext(cmd.Context(), true)
+				catalog, err := s.BuildPersonFactCatalogContext(ctx, true)
 				if err != nil {
 					return fmt.Errorf("build person enrichment target catalog: %w", err)
 				}
@@ -1217,17 +1218,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 					}
 				}
 			}
-			if cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr) != bindAddr {
-				return restartListenerChangedError("server.bind_addr")
-			}
-			if fresh.Server.APIPort != 0 && fresh.Server.APIPort != boundPort {
-				return restartListenerChangedError("server.api_port")
+			if err := validateRestartListener(fresh, configured, bindAddr, boundPort); err != nil {
+				return err
 			}
 			if err := precheckVectorFeatures(fresh.DatabaseDSN(), fresh); err != nil {
 				return err
 			}
-			state.restart.Store(&restartError{port: boundPort})
-			return nil
+			return recordRestart(ctx, state, boundPort)
 		},
 		Scheduler:                     schedAdapter,
 		CardDAV:                       cardDAVController,

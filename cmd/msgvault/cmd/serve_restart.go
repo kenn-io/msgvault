@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +17,29 @@ import (
 const restartPortEnv = "MSGVAULT_RESTART_PORT"
 
 func restartPortPath(dataDir string) string { return filepath.Join(dataDir, "serve.restart-port") }
+
+func validateRestartListener(fresh, configured *config.Config, bind string, port int) error {
+	originalBind, err := config.ResolveBindAddress(configured.Server.BindAddr)
+	if err != nil {
+		return err
+	}
+	freshBind := cmp.Or(fresh.Server.BindAddr, defaultDaemonBindAddr)
+	if freshBind != cmp.Or(originalBind, defaultDaemonBindAddr) && freshBind != bind {
+		return restartListenerChangedError("server.bind_addr")
+	}
+	if fresh.Server.APIPort != configured.Server.APIPort && fresh.Server.APIPort != 0 && fresh.Server.APIPort != port {
+		return restartListenerChangedError("server.api_port")
+	}
+	return nil
+}
+
+func recordRestart(ctx context.Context, state *invocation, port int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state.restart.Store(&restartError{port: port})
+	return nil
+}
 
 func restartServeConfig(cmd *cobra.Command, state *invocation) (*config.Config, config.RuntimeOverrides, error) {
 	cfg := state.cfg

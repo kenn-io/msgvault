@@ -278,7 +278,7 @@ type Server struct {
 	backupQuiesce          BackupQuiesceFunc
 	shutdownToken          string
 	shutdownFunc           func()
-	restartFunc            func() error
+	restartFunc            func(context.Context) error
 	scheduler              SyncScheduler
 	cardDAV                *CardDAVController
 	logger                 *slog.Logger
@@ -566,7 +566,7 @@ type ServerOptions struct {
 	BackupQuiesce BackupQuiesceFunc
 	ShutdownToken string
 	ShutdownFunc  func()
-	RestartFunc   func() error
+	RestartFunc   func(context.Context) error
 	HybridEngine  *hybrid.Engine
 	VectorCfg     vector.Config
 	Backend       vector.Backend
@@ -1592,7 +1592,7 @@ func (s *Server) handleDaemonRestart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "restart_unavailable", "Restart is not available")
 		return
 	}
-	if err := s.restartFunc(); err != nil {
+	if err := s.restartFunc(r.Context()); err != nil {
 		writeError(w, http.StatusBadRequest, "restart_invalid_config", err.Error())
 		return
 	}

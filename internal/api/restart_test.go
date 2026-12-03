@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,21 +14,34 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
+func TestDaemonRestartCancelledDuringValidation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{}, 1)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{}, Logger: testLogger(),
+		RestartFunc:  func(ctx context.Context) error { cancel(); return ctx.Err() },
+		ShutdownFunc: func() { stopped <- struct{}{} },
+	})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	srv.handleDaemonRestart(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/daemon/restart", nil))
+	assert.Never(t, func() bool { return len(stopped) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
+}
+
 func TestDaemonRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
-		restart         func() error
+		restart         func(context.Context) error
 		key             string
 		status          int
 		shutdown        bool
 		missingShutdown bool
 	}{
 		{"unavailable", nil, testSessionAPIKey, http.StatusServiceUnavailable, false, false},
-		{"missing shutdown", func() error { return nil }, testSessionAPIKey, http.StatusServiceUnavailable, false, true},
-		{"invalid config", func() error { return errors.New("invalid configuration") }, testSessionAPIKey, http.StatusBadRequest, false, false},
-		{"accepted", func() error { return nil }, testSessionAPIKey, http.StatusAccepted, true, false},
-		{"unauthorized", func() error { return nil }, "", http.StatusUnauthorized, false, false},
+		{"missing shutdown", func(context.Context) error { return nil }, testSessionAPIKey, http.StatusServiceUnavailable, false, true},
+		{"invalid config", func(context.Context) error { return errors.New("invalid configuration") }, testSessionAPIKey, http.StatusBadRequest, false, false},
+		{"accepted", func(context.Context) error { return nil }, testSessionAPIKey, http.StatusAccepted, true, false},
+		{"unauthorized", func(context.Context) error { return nil }, "", http.StatusUnauthorized, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

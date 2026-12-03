@@ -105,6 +105,25 @@ func testServeRestartKeepsListener(t *testing.T, overridden bool) {
 			require.NoError(t, <-done)
 			continue
 		}
+		if cycle == 1 && !overridden {
+			for _, change := range []struct{ text, setting string }{
+				{"bind_addr = '127.0.0.2'", "server.bind_addr"},
+				{fmt.Sprintf("bind_addr = '127.0.0.1'\napi_port = %d", freeTCPPort(t)), "server.api_port"},
+			} {
+				require.NoError(t, os.WriteFile(configPath, []byte(strings.Replace(config, "bind_addr = '127.0.0.1'", change.text, 1)), 0o600))
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "Bearer test-restart-api-key")
+				response, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+				assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+				assert.Contains(t, string(body), change.setting)
+			}
+			require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+		}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/api/v1/daemon/restart", nil)
 		require.NoError(t, err)
 		req.Header.Set("Authorization", "Bearer test-restart-api-key")
