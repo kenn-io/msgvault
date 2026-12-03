@@ -577,13 +577,8 @@ func writeThreadToStore(
 			srcMsgID = assigned[mi]
 		}
 		if m.SenderName == "" && assigned[mi] == "" && !existingKeys[srcMsgID] {
-			for _, candidate := range archived {
-				suffix := strings.TrimPrefix(candidate.key, keyPrefix)
-				candidateKey := contentKey(candidate.stamp, candidate.sender, identity)
-				if !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt) && strings.HasPrefix(suffix, candidateKey+"-") {
-					srcMsgID = candidate.key
-					break
-				}
+			if id := senderlessMessageKey(archived, claimed, keyPrefix, m, identity); id != "" {
+				srcMsgID = id
 			}
 		}
 		claimed[srcMsgID] = true
