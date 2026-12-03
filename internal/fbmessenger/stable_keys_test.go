@@ -346,6 +346,7 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 		{"unchanged senderless message", unnamed, "", unnamed, false},
 		{"missing sender retains saved sender", named, "", unnamed, false},
 		{"missing body stays incomplete", named, `DELETE FROM message_bodies`, named, true},
+		{"missing body and incoming sender stay incomplete", named, `DELETE FROM message_bodies`, unnamed, true},
 		{"sender metadata without name stays incomplete", unnamed, `UPDATE messages SET sender_id = (SELECT id FROM participants WHERE display_name = '' LIMIT 1)`, unnamed, true},
 		{"unknown key stops import", named, `UPDATE messages SET source_message_id = REPLACE(source_message_id, '__', '__v2:')`, named, true},
 	} {
@@ -368,6 +369,19 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 			assert.Equal(t, tc.first == named, alice == 1, "saved sender")
 		})
 	}
+}
+
+func TestMessageKeyPartialAttachmentsDoNotMatchShorterMessage(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true, attachmentCount: 2, paths: []string{"a.jpg"}}}
+	messages := []Message{
+		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "a.jpg"}}},
+		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "a.jpg"}, {URI: "b.jpg"}}},
+	}
+	keys, err := assignMessageKeys(messages, old, "thread__")
+	require.NoError(t, err)
+	assert.NotEqual(t, old[0].key, keys[0])
+	assert.Equal(t, old[0].key, keys[1])
 }
 
 func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
