@@ -515,21 +515,15 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	identityMessages := thread.Messages
 	attachmentSources := make(map[string]map[string]string)
-	threadDir := ""
-	if td.Format != "e2ee_json" {
-		threadDir = threadKey
-		for _, message := range archived {
-			paths := make(map[string]string)
-			for _, path := range message.paths {
-				paths[normalizeAttachmentPath(path, threadDir)] = path
-			}
-			attachmentSources[message.key] = paths
+	for _, message := range archived {
+		paths := make(map[string]string)
+		for _, path := range message.paths {
+			paths[normalizeAttachmentPath(path, threadKey)] = path
 		}
-		identityMessages = normalizeAttachmentPaths(thread.Messages, archived, threadDir)
+		attachmentSources[message.key] = paths
 	}
-	assigned, err := assignMessageKeys(identityMessages, archived, keyPrefix)
+	assigned, err := assignMessageKeys(normalizeAttachmentPaths(thread.Messages, archived, threadKey), archived, keyPrefix)
 	if err != nil {
 		return err
 	}
@@ -723,7 +717,7 @@ func writeThreadToStore(
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
-			if source := attachmentSources[assigned[mi]][normalizeAttachmentPath(att.URI, threadDir)]; source != "" {
+			if source := attachmentSources[assigned[mi]][normalizeAttachmentPath(att.URI, threadKey)]; source != "" {
 				att.URI = source
 			}
 			summary.AttachmentsFound++
