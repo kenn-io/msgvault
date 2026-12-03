@@ -65,7 +65,7 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 	}
 
 	var thread Thread
-	thread.Format = formatHTML
+	thread.Format = "html"
 	thread.DirName = filepath.Base(threadDir)
 
 	for _, name := range files {

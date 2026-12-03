@@ -132,27 +132,16 @@ func readArchivedDetails(ctx context.Context, st *store.Store, message *archived
 }
 
 func legacyIdentityBody(ctx context.Context, st *store.Store, messageID int64, body string) (string, error) {
-	if !strings.Contains(body, "\n\n[reacted: ") || !strings.HasSuffix(body, "]") {
+	index := strings.LastIndex(body, "\n\n[reacted: ")
+	if index < 0 || !strings.HasSuffix(body, "]") {
 		return body, nil
 	}
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT r.reaction_value, COALESCE(p.display_name, '') FROM reactions r JOIN participants p ON p.id = r.participant_id WHERE r.message_id = ? ORDER BY r.id`), messageID)
-	if err != nil {
-		return "", fmt.Errorf("read legacy reactions: %w", err)
+	var reactions int
+	if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), messageID).Scan(&reactions); err != nil {
+		return "", fmt.Errorf("count legacy reactions: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var reactions []Reaction
-	for rows.Next() {
-		var reaction Reaction
-		if err := rows.Scan(&reaction.Reaction, &reaction.Actor); err != nil {
-			return "", fmt.Errorf("read legacy reaction: %w", err)
-		}
-		reactions = append(reactions, reaction)
-	}
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("read legacy reactions: %w", err)
-	}
-	if len(reactions) > 0 {
-		body = strings.TrimSuffix(body, appendReactionSummary("", reactions))
+	if reactions > 0 {
+		body = body[:index]
 	}
 	return body, nil
 }
@@ -162,11 +151,11 @@ func contentKeySuffix(s string) bool {
 }
 
 // duplicateMessageKeys assigns existing rows only when their stored details match.
-func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, archived []archivedMessage, messages []Message, existing map[string]bool) (map[int]string, map[string]bool, error) {
+func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, archived []archivedMessage, messages []Message, existing map[string]bool) (map[int]string, error) {
 	oldGroups := make(map[string][]archivedMessage)
 	for _, message := range archived {
 		suffix, ok := strings.CutPrefix(message.key, prefix)
-		if !message.legacy && ok && contentKeySuffix(suffix) {
+		if ok && contentKeySuffix(suffix) {
 			oldGroups[suffix[:32]] = append(oldGroups[suffix[:32]], message)
 		}
 	}
@@ -176,7 +165,6 @@ func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, a
 		newGroups[key] = append(newGroups[key], i)
 	}
 	assigned := make(map[int]string)
-	reserved := make(map[string]bool)
 	for key, indexes := range newGroups {
 		old := oldGroups[key]
 		if len(old) == 0 || (len(old) == 1 && len(indexes) == 1) {
@@ -188,10 +176,9 @@ func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, a
 		}
 		var candidates []candidate
 		for _, message := range old {
-			reserved[message.key] = true
 			details, err := storedDuplicateDetails(ctx, st, message.id)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			candidates = append(candidates, candidate{key: message.key, details: details})
 		}
@@ -205,23 +192,6 @@ func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, a
 					assigned[i], allocated[candidate.key], used[j] = candidate.key, true, true
 					break
 				}
-			}
-		}
-		// Reaction rows also identify a match when the export changes their order.
-		for _, i := range indexes {
-			if assigned[i] != "" {
-				continue
-			}
-			details := incomingDuplicateDetails(messages[i])
-			for j, candidate := range candidates {
-				if used[j] || !slices.Equal(candidate.details.names, details.names) || !slices.Equal(candidate.details.reactions, details.reactions) {
-					continue
-				}
-				if len(candidate.details.reactions) == 0 && contentKey(old[j].stamp, messages[i].SenderName, identityText(Message{Body: candidate.details.body, Attachments: candidate.details.attachments})) != key {
-					continue
-				}
-				assigned[i], allocated[candidate.key], used[j] = candidate.key, true, true
-				break
 			}
 		}
 		next := 0
@@ -239,14 +209,12 @@ func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, a
 			}
 		}
 	}
-	return assigned, reserved, nil
+	return assigned, nil
 }
 
 type duplicateDetails struct {
-	body        string
-	names       []string
-	attachments []Attachment
-	reactions   []string
+	body  string
+	names []string
 }
 
 func storedDuplicateDetails(ctx context.Context, st *store.Store, messageID int64) (duplicateDetails, error) {
@@ -268,7 +236,6 @@ func storedDuplicateDetails(ctx context.Context, st *store.Store, messageID int6
 			return details, fmt.Errorf("read message attachment: %w", err)
 		}
 		details.names = append(details.names, name)
-		details.attachments = append(details.attachments, Attachment{Filename: name})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -277,33 +244,9 @@ func storedDuplicateDetails(ctx context.Context, st *store.Store, messageID int6
 	if err := rows.Close(); err != nil {
 		return details, fmt.Errorf("close message attachments: %w", err)
 	}
-	details.reactions, err = storedDuplicateReactions(ctx, st, messageID)
-	if err != nil {
-		return details, err
-	}
 	sort.Strings(details.names)
+	details.names = slices.Compact(details.names)
 	return details, nil
-}
-
-func storedDuplicateReactions(ctx context.Context, st *store.Store, messageID int64) ([]string, error) {
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT r.reaction_value, COALESCE(p.email_address, '') FROM reactions r JOIN participants p ON p.id = r.participant_id WHERE r.message_id = ?`), messageID)
-	if err != nil {
-		return nil, fmt.Errorf("read message reactions: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var reactions []string
-	for rows.Next() {
-		var value, actor string
-		if err := rows.Scan(&value, &actor); err != nil {
-			return nil, fmt.Errorf("read message reaction: %w", err)
-		}
-		reactions = append(reactions, fmt.Sprintf("%q %q", value, actor))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read message reactions: %w", err)
-	}
-	sort.Strings(reactions)
-	return slices.Compact(reactions), nil
 }
 
 func incomingDuplicateDetails(message Message) duplicateDetails {
@@ -311,12 +254,8 @@ func incomingDuplicateDetails(message Message) duplicateDetails {
 	for _, attachment := range message.Attachments {
 		details.names = append(details.names, attachment.Filename)
 	}
-	for _, reaction := range message.Reactions {
-		details.reactions = append(details.reactions, fmt.Sprintf("%q %q", reaction.Reaction, Address(reaction.Actor).Email))
-	}
 	sort.Strings(details.names)
-	sort.Strings(details.reactions)
-	details.reactions = slices.Compact(details.reactions)
+	details.names = slices.Compact(details.names)
 	return details
 }
 
@@ -370,8 +309,8 @@ func (matches *legacyKeyMatches) migrate(ctx context.Context, st *store.Store, s
 	return nil
 }
 
-func preclaimMessageKeys(messages []Message, prefix string, existing, reserved map[string]bool, assigned map[int]string) map[string]bool {
-	claimed := reserved
+func preclaimMessageKeys(messages []Message, prefix string, existing map[string]bool, assigned map[int]string) map[string]bool {
+	claimed := make(map[string]bool)
 	ordinals := make(map[string]int)
 	for i, message := range messages {
 		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityText(message))
