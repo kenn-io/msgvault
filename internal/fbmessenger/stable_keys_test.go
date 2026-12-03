@@ -407,6 +407,12 @@ func TestMessageKeyKnownAttachmentPathDoesNotMatchDifferentDirectory(t *testing.
 	keys, err = assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, old[0].key, keys[0])
+
+	old[0].names = []string{"photo.jpg"}
+	messages[0].Attachments[1].URI = "b/photo.jpg"
+	keys, err = assignMessageKeys(messages, old, "thread__")
+	require.NoError(t, err)
+	assert.NotEqual(t, old[0].key, keys[0])
 }
 
 func TestImportDYI_HTMLSecondsStayOnOriginalRow(t *testing.T) {
