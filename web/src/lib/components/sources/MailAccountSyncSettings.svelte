@@ -22,7 +22,7 @@
   let conflict = $state(false);
   let controller: AbortController | undefined;
   const uid = $props.id();
-  const gmail = $derived(sourceType === '' || sourceType === 'gmail');
+  const gmail = $derived(sourceType === 'gmail');
   const imap = $derived(sourceType === 'imap');
   const dirty = $derived(original !== undefined && (enabled !== original.enabled || schedule !== original.schedule || (gmail && skipSpamTrash !== original.skip_spam_trash) || (imap && folders !== (original.skip_folders ?? []).join('\n'))));
   onMount(() => { void load(); });

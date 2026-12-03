@@ -35,7 +35,7 @@ type MailSyncUpdate struct {
 
 func isMailSyncSource(sourceType string) bool {
 	switch sourceType {
-	case "", sourceTypeGmail, "imap", "msmail":
+	case sourceTypeGmail, "imap", "msmail":
 		return true
 	default:
 		return false
@@ -101,7 +101,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		if !decodeStrictSettingsJSON(w, r, &request) {
 			return
 		}
-		if (source.SourceType != "imap" && request.SkipFolders != nil) || (source.SourceType != "" && source.SourceType != "gmail" && request.SkipSpamTrash != nil) {
+		if (source.SourceType != "imap" && request.SkipFolders != nil) || (source.SourceType != "gmail" && request.SkipSpamTrash != nil) {
 			writeError(w, 400, "invalid_field", "Field does not apply to this account")
 			return
 		}
@@ -133,11 +133,9 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	sharedNames := func(matches []*store.Source) {
 		shared = nil
 		for _, match := range matches {
-			if match.ID != source.ID && match.SourceType != source.SourceType && match.MergedIntoSourceID == 0 && (match.SourceType == "gmail" || match.SourceType == "imap" || match.SourceType == "msmail" || match.SourceType == "teams" || match.SourceType == "discord") {
+			if match.SourceType != source.SourceType {
 				name := map[string]string{"gmail": "Gmail", "imap": "IMAP", "msmail": "Microsoft mail", "teams": "Teams", "discord": "Discord"}[match.SourceType]
-				if !slices.Contains(shared, name) {
-					shared = append(shared, name)
-				}
+				shared = append(shared, name)
 			}
 		}
 	}
@@ -212,7 +210,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 	response := MailSyncSettings{Schedule: account.Schedule, Enabled: account.Enabled, PendingRestart: s.settingsPendingRestart.Load(), SharedSchedule: shared}
-	if source.SourceType == "" || source.SourceType == "gmail" {
+	if source.SourceType == "gmail" {
 		response.SkipSpamTrash = &account.GmailSkipSpamTrash
 	}
 	if source.SourceType == "imap" {

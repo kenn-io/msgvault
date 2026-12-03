@@ -33,7 +33,7 @@
   let error = $state('');
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
-  const mail = $derived(['', 'gmail', 'imap', 'msmail'].includes(source.source_type));
+  const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
