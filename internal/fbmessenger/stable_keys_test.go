@@ -183,7 +183,7 @@ func TestMessageKeySenderMatching(t *testing.T) {
 
 func namedMatchPrecedesSenderless(t *testing.T) {
 	stamp := time.UnixMilli(1000)
-	key := "thread__" + contentKeyVersion + contentKey(1000, "Alice", "ok") + "-0"
+	key := "thread__" + contentKeyVersion + messageContentKey(1000, "Alice", "ok", nil) + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, sender: "Alice", body: "ok\n\n[reacted: x]", bodyFound: true}}
 	messages := []Message{
 		{SentAt: stamp, Body: old[0].body, IdentityBody: "ok", Reactions: []Reaction{{Actor: "Alice", Reaction: "x"}}},
@@ -197,7 +197,7 @@ func namedMatchPrecedesSenderless(t *testing.T) {
 
 func senderlessCandidateAppearsOnce(t *testing.T) {
 	stamp := time.UnixMilli(1000)
-	key := "thread__" + contentKeyVersion + contentKey(1000, "", "ok") + "-0"
+	key := "thread__" + contentKeyVersion + messageContentKey(1000, "", "ok", nil) + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, body: "ok", bodyFound: true}}
 	messages := []Message{{SentAt: stamp, Body: "ok", IdentityBody: "ok"}}
 	keys, err := assignMessageKeys(messages, old, "thread__")
