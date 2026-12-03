@@ -81,6 +81,7 @@ export class ExploreLoader {
   loadingMore = $state(false);
   error = $state('');
   errorKind = $state<'other' | undefined>();
+  errorCode = $state<string | undefined>();
   /** Cursor-page failure. Kept apart from `error` so a failed later page
    * never hides the rows already loaded; while `nextCursor` survived (a
    * transient failure) a retry re-attempts the same page. */
@@ -183,6 +184,7 @@ export class ExploreLoader {
     this.loading = true;
     this.error = '';
     this.errorKind = undefined;
+    this.errorCode = undefined;
     this.pageError = '';
     this.unavailable = undefined;
     // A fresh predicate load must not leave the previous result visible and
@@ -257,6 +259,7 @@ export class ExploreLoader {
         this.groupRows = [];
         this.result = undefined;
         this.error = cause instanceof Error ? cause.message : 'Could not load Messages.';
+        this.errorCode = cause instanceof ExploreAPIError ? cause.code : undefined;
       })
       .finally(() => {
         if (generation === this.requestGeneration) {
@@ -270,7 +273,8 @@ export class ExploreLoader {
    * retry must restart from page one, so failures while restoring keep the
    * established global-error "Retry restoration" contract. Interactive
    * pagination failures go to `pageError` so loaded rows stay visible. */
-  private failPage(message: string): void {
+  private failPage(message: string, code?: string): void {
+    this.errorCode = code;
     if (this.restoring) this.error = message;
     else this.pageError = message;
   }
@@ -297,6 +301,7 @@ export class ExploreLoader {
     const previousCount = this.pageKind === 'groups' ? this.groupRows.length : this.rows.length;
     this.loadingMore = true;
     this.pageError = '';
+    this.errorCode = undefined;
     try {
       const predicate = { ...this.pagePredicate, cursor };
       const loaded = this.pageKind === 'groups' && this.pageGrouping
@@ -353,7 +358,7 @@ export class ExploreLoader {
       if (cause instanceof ExploreAPIError && cause.status === 409 && cause.code === 'archive_revision_changed') {
         return this.failPaging(REVISION_CHANGED_NOTICE);
       }
-      this.failPage(cause instanceof Error ? cause.message : 'Could not load more Messages results.');
+      this.failPage(cause instanceof Error ? cause.message : 'Could not load more Messages results.', cause instanceof ExploreAPIError ? cause.code : undefined);
       return { status: 'failed' };
     } finally {
       if (generation === this.requestGeneration) this.loadingMore = false;

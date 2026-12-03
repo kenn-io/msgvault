@@ -24,6 +24,7 @@
     totalCount = undefined,
     generation = 0,
     error = '',
+    errorAction = undefined,
     pageError = '',
     unavailable = undefined,
     drillable = true,
@@ -49,6 +50,7 @@
     totalCount?: number;
     generation?: number;
     error?: string;
+    errorAction?: { label: string; onclick: () => void };
     pageError?: string;
     unavailable?: ExploreCacheUnavailable;
     drillable?: boolean;
@@ -326,6 +328,9 @@
       {:else if error}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-request-error" role="alert">
         <span>{error}</span>
+        {#if errorAction}
+        <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
+        {/if}
         <Button
           label={restoring ? 'Retry restoration' : 'Retry request'}
           tone="info"
@@ -396,6 +401,9 @@
              cursor, so the only recovery is reloading the view. -->
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-page-error" role="alert">
           <span>{pageError}</span>
+          {#if errorAction}
+            <Button size="sm" surface="outline" label={errorAction.label} onclick={errorAction.onclick} />
+          {/if}
           {#if hasMore}
             <Button size="sm" surface="outline" label="Retry loading more" onclick={() => void onLoadMore?.()} />
           {:else}
