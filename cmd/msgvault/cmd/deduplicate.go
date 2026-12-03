@@ -156,12 +156,6 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		printStillRunningWarning(allStillRunning)
 		return errors.Join(undoErrs...)
 	}
-	if dedupDeleteFromSourceSrvr && !dedupDryRun {
-		if err := checkDeletionsDir(deletionsDir); err != nil {
-			return err
-		}
-	}
-
 	var preferenceWarnings io.Writer = os.Stderr
 	if dedupPlanConfirmed {
 		preferenceWarnings = nil
@@ -187,7 +181,14 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		DeletionsDir:               deletionsDir,
 	}
 
+	deletionsDirChecked := false
 	config.BeforeMerge = func(batchID string) error {
+		if config.DeleteDupsFromSourceServer && !deletionsDirChecked {
+			if err := checkDeletionsDir(deletionsDir); err != nil {
+				return err
+			}
+			deletionsDirChecked = true
+		}
 		if config.DeleteDupsFromSourceServer && os.Getenv(dedupAckEnv) == "1" {
 			if _, err := fmt.Fprintf(os.Stdout, "\n%sTo undo: msgvault deduplicate --undo %s\n", dedupAckPrefix, batchID); err != nil {
 				return fmt.Errorf("write dedup undo instructions: %w", err)
@@ -522,11 +523,6 @@ func planCLIDeduplicate(
 	logger := state.logger
 	preference := deduplicateSourcePreference(req.Prefer, nil)
 	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
-	if req.DeleteDupsFromSourceServer {
-		if err := checkDeletionsDir(deletionsDir); err != nil {
-			return api.CLIDeduplicatePlanResponse{}, err
-		}
-	}
 	scope, err := resolveDeduplicateScope(ctx, st, deduplicateScopeRequest{
 		Account:    req.Account,
 		Collection: req.Collection,

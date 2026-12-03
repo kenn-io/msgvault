@@ -79,6 +79,28 @@ func TestPlanCLIDeduplicateMalformedOnlyBackfillDoesNotRequireConfirmation(t *te
 	assert.Contains(item.Stdout, "1 message could not provide a usable Message-ID and will be skipped.")
 }
 
+func TestDeduplicateEmptyPlanDoesNotCreateDeletionsFolder(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	dedupYes, dedupNoBackup, dedupDeleteFromSourceSrvr = true, true, true
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cfg := lifecycleTestConfig(t.TempDir())
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	src, err := st.GetOrCreateSource("gmail", "empty@example.test")
+	require.NoError(t, err)
+	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+	_, err = planCLIDeduplicate(ctx, st, api.CLIDeduplicatePlanRequest{Account: src.Identifier, DeleteDupsFromSourceServer: true})
+	require.NoError(t, err)
+	dir := filepath.Join(cfg.Data.DataDir, "deletions")
+	_, err = os.Stat(dir)
+	assert.True(t, os.IsNotExist(err))
+	require.NoError(t, st.Close())
+	cmd := &cobra.Command{}
+	cmd.SetContext(withStoreResolverConfig(t, cfg))
+	require.NoError(t, runDeduplicate(cmd, nil))
+	_, err = os.Stat(dir)
+	assert.True(t, os.IsNotExist(err))
+}
+
 func TestDeduplicatePlanFingerprintBindsExactBackfillPlan(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -377,13 +399,17 @@ func TestDeduplicateUnusableDeletionsFolderHidesNothing(t *testing.T) {
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
 	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
-	_, err = planCLIDeduplicate(ctx, st, api.CLIDeduplicatePlanRequest{Account: "missing@example.test", DeleteDupsFromSourceServer: true})
-	require.ErrorContains(t, err, dir)
+	_, err = planCLIDeduplicate(ctx, st, api.CLIDeduplicatePlanRequest{Account: "a@example.test", DeleteDupsFromSourceServer: true})
+	require.NoError(t, err)
 	require.NoError(t, st.Close())
 	cmd := &cobra.Command{}
 	cmd.SetContext(withStoreResolverConfig(t, cfg))
+	done := captureStdout(t)
 	err = runDeduplicate(cmd, nil)
+	out := done()
 	require.ErrorContains(t, err, dir)
+	assert.NotContains(t, out, "To undo:")
+	assert.NotContains(t, out, "Merging duplicates...")
 	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
 	for _, id := range sourceIDs {
@@ -393,9 +419,9 @@ func TestDeduplicateUnusableDeletionsFolderHidesNothing(t *testing.T) {
 	}
 	require.NoError(t, st.Close())
 	require.NoError(t, os.Remove(dir))
-	done := captureStdout(t)
+	done = captureStdout(t)
 	err = runDeduplicate(cmd, nil)
-	out := done()
+	out = done()
 	require.NoError(t, err)
 	before, after, found := strings.Cut(out, "Merging duplicates...")
 	require.True(t, found)
