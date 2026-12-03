@@ -338,7 +338,7 @@
           <CopyButton text={microsoftCode.code} ariaLabel="Copy code" />
         </div>
       {/if}
-      <p>Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>
+      <p class="field__hint">Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>
     {:else}
       <div class="field">
         <label class="field__label" for={`${uid}-password`}>Password</label>

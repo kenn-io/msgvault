@@ -48,7 +48,7 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	cfg.Microsoft.ClientID = ""
 	rec := request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"person@example.com"}`)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "Set a Microsoft app client ID in your configuration. See Microsoft Contacts setup.")
+	assert.Contains(t, rec.Body.String(), "Set [microsoft].client_id in your configuration.")
 	cfg.Microsoft.ClientID = "synthetic-client"
 	start := func(email string) (CardDAVMicrosoftAuthorizeResponse, context.Context) {
 		rec := request(http.MethodPost, "/api/v1/carddav/microsoft/authorize", `{"email":"`+email+`"}`)

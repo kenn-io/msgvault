@@ -51,7 +51,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		return
 	}
 	if c.cfg.Microsoft.ClientID == "" {
-		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Set a Microsoft app client ID in your configuration. See Microsoft Contacts setup.")
+		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Set [microsoft].client_id in your configuration.")
 		return
 	}
 	state := rand.Text()
