@@ -244,9 +244,6 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: oldDelete, SourceMessageID: "old-delete", Phase: "delete", Status: "error", ErrorKind: "delete_error"}))
 	require.NoError(t, f.Store.FailSyncContext(t.Context(), oldDelete, "delete failed"))
-	clean, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), clean, ""))
 	run, err = f.Store.StartSyncContext(t.Context(), f.Source.ID, "full")
 	require.NoError(t, err)
 	for i := range 25 {

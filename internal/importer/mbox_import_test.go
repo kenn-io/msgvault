@@ -654,11 +654,11 @@ func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {
 
 func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	for _, tc := range []struct {
-		name                           string
-		failAt, cancelAt, initialCount int
+		name                                        string
+		failAt, cancelAt, initialCount, wantSkipped int
 	}{
-		{name: "after failed ingest", failAt: 2, cancelAt: 3, initialCount: 2},
-		{name: "after last ingest", cancelAt: 4, initialCount: 4},
+		{name: "after failed ingest", failAt: 2, cancelAt: 3, initialCount: 2, wantSkipped: 2},
+		{name: "after last ingest", cancelAt: 4, initialCount: 4, wantSkipped: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -747,9 +747,7 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 			})
 			require.NoError(err, "ImportMbox (resume)")
 			require.True(summary.WasResumed)
-			if tc.cancelAt == 4 {
-				assert.EqualValues(t, 4, summary.MessagesSkipped)
-			}
+			assert.EqualValues(t, tc.wantSkipped, summary.MessagesSkipped)
 
 			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages (resume)")
 			require.Equal(4, messageCount, "messageCount (resume)")

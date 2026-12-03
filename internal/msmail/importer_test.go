@@ -756,8 +756,9 @@ func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
 	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
-	_, err = f.sync(t, st)
+	sum, err = f.sync(t, st)
 	require.NoError(err)
+	assert.Equal(1, sum.Errors)
 	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
@@ -1055,38 +1056,32 @@ func TestImportRetryDeletionErrorKeepsMarker(t *testing.T) {
 }
 
 func TestImportGoneMessageClearsUnresolvedRetry(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("deleted", "inbox")
-	f.badValue["deleted"] = true
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	f.remove("deleted")
-	_, err = f.sync(t, st)
-	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-}
-
-func TestImportGoneDuringRetryDownloadClearsUnresolved(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("deleted", "inbox")
-	f.badValue["deleted"] = true
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	f.badValue["deleted"] = false
-	f.goneOnValue["deleted"] = true
-	_, err = f.sync(t, st)
-	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
-	require.NoError(t, err)
-	assert.Zero(t, total)
+	for _, tc := range []struct {
+		name   string
+		remove func(*fakeGraph)
+	}{
+		{name: "during lookup", remove: func(f *fakeGraph) { f.remove("deleted") }},
+		{name: "during download", remove: func(f *fakeGraph) {
+			f.badValue["deleted"] = false
+			f.goneOnValue["deleted"] = true
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.put("deleted", "inbox")
+			f.badValue["deleted"] = true
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), total)
+			tc.remove(f)
+			_, err = f.sync(t, st)
+			require.NoError(t, err)
+			total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+			require.NoError(t, err)
+			assert.Zero(t, total)
+		})
+	}
 }
