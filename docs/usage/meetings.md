@@ -1234,8 +1234,11 @@ This integration is available on `main`. In remote mode, the recorder sends
 selected JSON evidence over the authenticated daemon connection. Source paths
 stay on the recorder. Same-host mode reads the folders on the daemon's host.
 Use Hex's authoritative meeting store, rather than its Documents Markdown exports.
-Hex's optional separate notes file is an exported copy; notes and chapters
-continue to sync from the manifest, without following either export path.
+Notes and chapters sync from the manifest. When Hex's **Separate notes file**
+setting (Meetings › Settings › Export) is on, msgvault also archives the text of
+each meeting's `.notes.md` file, including your edits, as the meeting's notes.
+Only the file Hex tracks in the manifest is read, its path stays on the
+recorder, and a notes file you delete or empty later keeps the archived copy.
 The default paths and `meetings_dir` override are in the configuration reference.
 
 Hex defaults to keeping new meetings for **24 hours**. Schedule sync well

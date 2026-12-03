@@ -26,6 +26,11 @@ func (imp *Importer) prepareArchive(ctx context.Context, m Meeting, sourceID int
 		if m.TitleSourceInferred && m.Manifest.Title == stored.Meeting.Manifest.Title && m.Manifest.App == stored.Meeting.Manifest.App && m.Manifest.CreatedAtMS == stored.Meeting.Manifest.CreatedAtMS && stored.Meeting.Manifest.TitleSource != "" && (!stored.Meeting.TitleSourceInferred || stored.Meeting.Manifest.TitleSource == "default") {
 			m.Manifest.TitleSource, m.TitleSourceInferred = stored.Meeting.Manifest.TitleSource, stored.Meeting.TitleSourceInferred
 		}
+		// A notes file that is gone, unreadable, or emptied keeps the copy
+		// already archived, as a lost transcript does.
+		if m.NotesFile == "" {
+			m.NotesFile = stored.Meeting.NotesFile
+		}
 		if (stored.Meeting.HasTranscript() && (m.TranscriptState == "missing" || m.TranscriptPartial)) || (stored.Meeting.TranscriptState == "final" && m.TranscriptState == "rolling") {
 			return meetingarchive.Snapshot{}, previous.ID, nil
 		}

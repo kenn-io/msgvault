@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/msgvault/internal/hex/evidence"
@@ -111,6 +112,11 @@ func (r *Reader) ListMeetings(ctx context.Context) (Scan, error) {
 		inferred := manifest.TitleSource == ""
 		manifest.ResolveTitleSource(time.Local)
 		m := Meeting{Manifest: manifest, TranscriptState: "missing", TitleSourceInferred: inferred}
+		var notesErr error
+		m.NotesFile, notesErr = readNotesFile(data)
+		if notesErr != nil {
+			out.Warnings++
+		}
 		data, err = r.read(filepath.Join(id, "transcript.ndjson"))
 		if errors.Is(err, os.ErrNotExist) {
 			data, err = r.read(filepath.Join(id, "transcript.rolling.ndjson"))
@@ -193,4 +199,52 @@ func decodeTranscript(data []byte, rolling bool) (entries []Entry, partial bool,
 		entries = append(entries, entry)
 	}
 	return entries, warnings > 0, warnings
+}
+
+// readNotesFile returns the text of the Separate notes file the manifest
+// tracks, or nothing when there is none. A file deleted outside Hex is not a
+// warning; anything else that stops the read is. The path comes from Hex's
+// manifest, so only a regular `.notes.md` file it names is read.
+func readNotesFile(manifest []byte) (string, error) {
+	var tracked struct {
+		Path    string `json:"notes_export_path"`
+		Removed bool   `json:"notes_export_removed"`
+	}
+	if json.Unmarshal(manifest, &tracked) != nil || tracked.Removed || tracked.Path == "" {
+		return "", nil
+	}
+	path := tracked.Path
+	if !filepath.IsAbs(path) || !strings.HasSuffix(filepath.Base(path), ".notes.md") {
+		return "", errors.New("hex notes file is not an absolute .notes.md path")
+	}
+	before, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !before.Mode().IsRegular() {
+		return "", errors.New("hex notes file is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	// The file opened must be the one checked, not a link swapped in since.
+	if after, err := f.Stat(); err != nil || !os.SameFile(before, after) {
+		return "", errors.New("hex notes file changed while being read")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, evidence.MaxNotesFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > evidence.MaxNotesFileBytes {
+		return "", errors.New("hex notes file exceeds 1 MiB")
+	}
+	if !utf8.Valid(b) {
+		return "", errors.New("hex notes file is not UTF-8")
+	}
+	return strings.TrimSpace(string(b)), nil
 }

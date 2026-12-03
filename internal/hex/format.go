@@ -55,6 +55,9 @@ func (m Meeting) ArchiveSnapshot(sourceID int64, identifier, email string) (meet
 	for _, chapter := range v.Chapters {
 		lines = append(lines, fmt.Sprintf("Chapter [%s]: %s\n%s", (time.Duration(chapter.StartMS)*time.Millisecond).String(), chapter.Title, chapter.Summary))
 	}
+	if m.NotesFile != "" {
+		lines = append(lines, "", "Notes file:", m.NotesFile)
+	}
 	if m.TranscriptPartial {
 		lines = append(lines, "", "Transcript ("+m.TranscriptState+", partial):", "Some transcript lines could not be read from Hex.")
 	} else {

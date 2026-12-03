@@ -46,8 +46,14 @@ func decodeHex(raw []byte) Content {
 		}
 		content.SourceParticipants = participantsFromPeople(nil, people)
 	}
-	for _, chapter := range m.Manifest.Chapters {
-		notes = append(notes, FormatTranscriptLine(time.Duration(chapter.StartMS)*time.Millisecond, chapter.Title, chapter.Summary))
+	// Hex writes the chapters into its notes file, which the person may have
+	// edited since; the file then stands in for the chapter list.
+	if m.NotesFile != "" {
+		notes = append(notes, m.NotesFile)
+	} else {
+		for _, chapter := range m.Manifest.Chapters {
+			notes = append(notes, FormatTranscriptLine(time.Duration(chapter.StartMS)*time.Millisecond, chapter.Title, chapter.Summary))
+		}
 	}
 	if len(notes) > 0 {
 		content.Notes = Section{State: StateAvailable, Text: strings.Join(notes, "\n")}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const Version = 2
@@ -83,7 +84,13 @@ type Meeting struct {
 	TranscriptState     string   `json:"transcript_state"`
 	TranscriptPartial   bool     `json:"transcript_partial,omitempty"`
 	TitleSourceInferred bool     `json:"title_source_inferred,omitempty"`
+	// NotesFile is the text of Hex's Separate notes file (`<stem>.notes.md`),
+	// including the person's edits. Its path stays on the recorder.
+	NotesFile string `json:"notes_file,omitempty"`
 }
+
+// MaxNotesFileBytes bounds the notes file a recorder reads and a daemon accepts.
+const MaxNotesFileBytes = 1 << 20
 
 // UnmarshalJSONFrom requires both timestamps, as Hex's serde does, at every
 // input boundary. Explicit zeros are legitimate; omitted or null are not.
@@ -205,6 +212,9 @@ func (m Meeting) Validate() error {
 	switch v.TitleSource {
 	case "", "default", "user", "calendar", "call":
 	default:
+		return invalid
+	}
+	if len(m.NotesFile) > MaxNotesFileBytes || !utf8.ValidString(m.NotesFile) {
 		return invalid
 	}
 	switch m.TranscriptState {
