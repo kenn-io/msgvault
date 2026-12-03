@@ -625,13 +625,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		if errors.Is(r.err, msgraph.ErrNotFound) {
-			if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
-				if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "message_gone"}); err != nil {
-					storeErr = fmt.Errorf("record deleted message: %w", err)
-					cancel()
-					continue
-				}
-			}
 			delete(s.cursors, retryPrefix+r.msg.ID)
 			if r.msg.archiveID != 0 {
 				vanished[r.msg.ID] = r.msg.archiveID

@@ -1060,31 +1060,3 @@ func TestImportGoneMessageClearsUnresolvedRetry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, total)
 }
-
-func TestImportRetryMessageGoneDuringDownload(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	f := newFakeGraph(t)
-	f.put("deleted", "inbox")
-	f.badValue["deleted"] = true
-	sum, err := f.sync(t, st)
-	require.NoError(t, err)
-	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-
-	f.badValue["deleted"] = false
-	f.goneOnValue["deleted"] = true
-	sum, err = f.sync(t, st)
-	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-	run, err := st.GetLatestSyncContext(t.Context(), sum.SourceID, 0)
-	require.NoError(t, err)
-	require.NotNil(t, run)
-	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusSkipped, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "deleted", items[0].SourceMessageID)
-	assert.Equal(t, "message_gone", items[0].ErrorKind)
-}
