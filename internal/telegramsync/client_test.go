@@ -77,6 +77,24 @@ func TestClientReturnsPauseForLongFloodWait(t *testing.T) {
 }
 
 func TestIsSessionRevoked(t *testing.T) {
-	assert.True(t, IsSessionRevoked(tgerr.New(401, "AUTH_KEY_UNREGISTERED")))
-	assert.False(t, IsSessionRevoked(tgerr.New(400, "PEER_ID_INVALID")))
+	tests := []struct {
+		code int
+		typ  string
+		want bool
+	}{
+		{401, "AUTH_KEY_UNREGISTERED", true},
+		{401, "AUTH_KEY_INVALID", true},
+		{406, "AUTH_KEY_DUPLICATED", true},
+		{401, "SESSION_REVOKED", true},
+		{401, "SESSION_EXPIRED", true},
+		{401, "USER_DEACTIVATED", true},
+		{401, "SESSION_PASSWORD_NEEDED", false},
+		{401, "AUTH_KEY_PERM_EMPTY", false},
+		{400, "PEER_ID_INVALID", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.typ, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsSessionRevoked(tgerr.New(tt.code, tt.typ)))
+		})
+	}
 }
