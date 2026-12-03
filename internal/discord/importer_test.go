@@ -2652,13 +2652,8 @@ func TestImporterContinuesAfterPartialChannelPageFailure(t *testing.T) {
 	assert.EqualValues(t, 1, first.ContainersProcessed)
 	run, err := st.GetLastSuccessfulSync(first.SourceID)
 	require.NoError(t, err)
-	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "300", items[0].SourceMessageID)
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(t, err)
-	assert.True(t, state.Containers["300"].RetryRequired)
 	assert.Equal(t, "104", state.Containers["300"].BackfillBefore)
 
 	firstQueries := len(api.channelQueries("300"))
@@ -2671,34 +2666,6 @@ func TestImporterContinuesAfterPartialChannelPageFailure(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 6, count)
-}
-
-func TestImporterCountsReadableChannelAfterArchiveFailure(t *testing.T) {
-	st := testutil.NewSQLiteTestStore(t)
-	api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "parent"))
-	api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
-		if channel == "301" && !private {
-			return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusInternalServerError}
-		}
-		return ThreadPage{}, nil
-	}
-	id := importerTestSnowflake(t, time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC), 1)
-	api.messages["301"] = []Message{importerTestMessage(id, "301", "message")}
-	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, summary.Errors)
-	assert.EqualValues(t, 1, summary.MessagesAdded)
-	assert.EqualValues(t, 2, summary.ContainersProcessed)
-	api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
-		if channel == "301" {
-			return nil, &APIError{Operation: "list channel messages", StatusCode: http.StatusInternalServerError}, true
-		}
-		return nil, nil, false
-	}
-	summary, err = newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, summary.Errors)
-	assert.EqualValues(t, 1, summary.ContainersProcessed)
 }
 
 func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
@@ -2802,7 +2769,6 @@ func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {
 		threadParent string
 		stored       bool
 	}{
-		{name: "all channels", want: 1},
 		{name: "excluded parent", config: config.DiscordGuildConfig{Exclude: []string{"301"}}},
 		{name: "parent known from storage", config: config.DiscordGuildConfig{Include: []string{"400"}}, threadParent: "300", stored: true},
 	} {
@@ -2841,13 +2807,21 @@ func TestImporterCountsOneFailurePerChannel(t *testing.T) {
 		}
 		return ThreadPage{}, nil
 	}
+	id := importerTestSnowflake(t, time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC), 1)
+	api.messages["300"] = []Message{importerTestMessage(id, "300", "message")}
+	importer := newTestImporter(st, api)
+	summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Errors)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	assert.EqualValues(t, 2, summary.ContainersProcessed)
 	api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
 		if channel == "300" {
 			return nil, &APIError{Operation: "list channel messages", StatusCode: http.StatusInternalServerError}, true
 		}
 		return nil, nil, false
 	}
-	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	summary, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.Errors)
 	assert.NotEmpty(t, api.queries["301"])

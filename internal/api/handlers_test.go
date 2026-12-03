@@ -3902,45 +3902,34 @@ func TestHandleSourceStatus(t *testing.T) {
 }
 
 func TestHandleSourceStatusUsesLastErrorFreeRun(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
-	source, err := st.GetOrCreateSource("discord", "200")
-	require.NoError(t, err)
-	good, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, st.CompleteSync(good, "good"))
-	partial, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSyncCheckpointContext(t.Context(), partial, &store.Checkpoint{ErrorsCount: 1}))
-	require.NoError(t, st.CompleteSync(partial, "partial"))
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=discord", nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var resp SourceStatusResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-	require.Len(t, resp.Sources, 1)
-	require.NotNil(t, resp.Sources[0].LastSuccessfulSync)
-	assert.Equal(t, good, resp.Sources[0].LastSuccessfulSync.ID)
-	assert.Equal(t, partial, resp.Sources[0].LatestSync.ID)
-}
-
-func TestHandleSourceStatusKeepsCompletedPartialRunForSlack(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
-	source, err := st.GetOrCreateSource("slack", "workspace")
-	require.NoError(t, err)
-	partial, err := st.StartSync(source.ID, "incremental")
-	require.NoError(t, err)
-	require.NoError(t, st.UpdateSyncCheckpointContext(t.Context(), partial, &store.Checkpoint{ErrorsCount: 1}))
-	require.NoError(t, st.CompleteSync(partial, "partial"))
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type=slack", nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var resp SourceStatusResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-	require.Len(t, resp.Sources, 1)
-	require.NotNil(t, resp.Sources[0].LastSuccessfulSync)
-	assert.Equal(t, partial, resp.Sources[0].LastSuccessfulSync.ID)
+	for _, sourceType := range []string{"discord", "slack"} {
+		t.Run(sourceType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+			source, err := st.GetOrCreateSource(sourceType, "workspace")
+			require.NoError(t, err)
+			good, err := st.StartSync(source.ID, "incremental")
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteSync(good, "good"))
+			partial, err := st.StartSync(source.ID, "incremental")
+			require.NoError(t, err)
+			require.NoError(t, st.UpdateSyncCheckpointContext(t.Context(), partial, &store.Checkpoint{ErrorsCount: 1}))
+			require.NoError(t, st.CompleteSync(partial, "partial"))
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status?source_type="+sourceType, nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var resp SourceStatusResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			require.Len(t, resp.Sources, 1)
+			require.NotNil(t, resp.Sources[0].LastSuccessfulSync)
+			want := good
+			if sourceType == "slack" {
+				want = partial
+			}
+			assert.Equal(t, want, resp.Sources[0].LastSuccessfulSync.ID)
+			assert.Equal(t, partial, resp.Sources[0].LatestSync.ID)
+		})
+	}
 }
 
 func TestHandleSourceStatusDoesNotRecoverUnownedRun(t *testing.T) {
