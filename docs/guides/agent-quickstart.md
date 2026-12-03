@@ -288,6 +288,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_carddav_publication` | read | — | owner-only |
 | `get_carddav_sync_status` | read | — | owner-only |
 | `get_deletion` | read | — | owner-only |
+| `get_docbank_attachment_status` | read | — | owner-only |
 | `get_email_family` | read | — | owner-only |
 | `get_embeddings_status` | read | — | owner-only |
 | `get_identity_match` | read | — | owner-only |
