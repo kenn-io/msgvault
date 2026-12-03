@@ -401,7 +401,7 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to store Google Groups labels", "error", labelErr)
-				if runErr = recordItem(p.SourceMsg, store.SyncRunItemStatusError, labelErr.Error()); runErr != nil {
+				if runErr = recordItem("mbox-"+p.RawHash, store.SyncRunItemStatusError, labelErr.Error()); runErr != nil {
 					return true
 				}
 				checkpointBlocked, hardErrors = true, true
@@ -453,7 +453,7 @@ func ImportMbox(
 					}
 				}
 
-				for _, id := range []string{p.SourceMsg, p.ReadID} {
+				for _, id := range []string{"mbox-" + p.RawHash, p.ReadID} {
 					if openErrors[id] {
 						if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
 							return true
@@ -496,14 +496,14 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
-				if runErr = recordItem(p.SourceMsg, store.SyncRunItemStatusError, err.Error()); runErr != nil {
+				if runErr = recordItem("mbox-"+p.RawHash, store.SyncRunItemStatusError, err.Error()); runErr != nil {
 					return true
 				}
 				checkpointBlocked = true
 				hardErrors = true
 				continue
 			}
-			for _, id := range []string{p.SourceMsg, p.ReadID} {
+			for _, id := range []string{"mbox-" + p.RawHash, p.ReadID} {
 				if openErrors[id] {
 					if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
 						return true
@@ -539,13 +539,15 @@ func ImportMbox(
 
 	// A ZIP member's extraction directory changes when the export changes.
 	fileHash := sha256.Sum256([]byte(ident + "\x00" + filepath.Base(cpFile)))
+	var readSeq int64
 	for {
 		if err := ctx.Err(); err != nil {
 			stopCancelled()
 			return summary, runErr
 		}
 
-		readID := fmt.Sprintf("mbox-read-%x-%d", fileHash, r.NextFromOffset())
+		readSeq++
+		readID := fmt.Sprintf("mbox-read-%x-%d", fileHash, readSeq)
 		msg, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {

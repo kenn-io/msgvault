@@ -753,12 +753,23 @@ func TestImportNewMessageAttachmentWriteFails(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, sum.Errors)
 	assert.Equal([2]int{0, 0}, attachments(t, st))
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(err)
+	assert.Equal(int64(1), total)
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(err)
+	assert.Equal(int64(1), total)
 
 	f.attachDir = ""
 	f.expired["inbox"] = true // the next sync walks, and a walk skips known messages
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal([2]int{1, 1}, attachments(t, st))
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(err)
+	assert.Zero(total)
 	var hasDate bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT internal_date IS NOT NULL FROM messages WHERE source_message_id = 'm1'`).Scan(&hasDate))
 	assert.True(hasDate, "the retry keeps the receipt time")
@@ -1054,6 +1065,25 @@ func TestImportGoneMessageClearsUnresolvedRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	f.remove("deleted")
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
+
+func TestImportGoneDuringRetryDownloadClearsUnresolved(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("deleted", "inbox")
+	f.badValue["deleted"] = true
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	f.badValue["deleted"] = false
+	f.goneOnValue["deleted"] = true
 	_, err = f.sync(t, st)
 	require.NoError(t, err)
 	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)

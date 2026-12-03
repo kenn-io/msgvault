@@ -924,6 +924,8 @@ func TestImportMboxUnresolvedItemsClearAfterRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Len(t, items, 1)
+	other := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Other\n\nOther body\n"
+	require.NoError(t, os.WriteFile(path, []byte(other+raw), 0600))
 	opts.IngestFunc = nil
 	_, err = ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
@@ -937,13 +939,13 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 	dir := t.TempDir()
 	firstPath := filepath.Join(dir, "cache-one", "mail.mbox")
 	secondPath := filepath.Join(dir, "cache-two", "mail.mbox")
-	first := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: First\n\nFirst body\n"
+	first := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: First\n\n"
 	second := "From user@example.com Mon Jan 1 12:00:01 2024\nFrom: user@example.com\nSubject: Second\n\n"
-	for path, body := range map[string]string{firstPath: strings.Repeat("x", 200), secondPath: "Repaired body"} {
+	for path, body := range map[string]string{firstPath: strings.Repeat("x", 20), secondPath: "Short"} {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-		require.NoError(t, os.WriteFile(path, []byte(first+second+body+"\n"), 0600))
+		require.NoError(t, os.WriteFile(path, []byte(first+body+"\n"+second+strings.Repeat("y", 200)+"\n"), 0600))
 	}
-	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true, MaxMessageBytes: 100, Export: filepath.Join(dir, "export.zip")}
+	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true, MaxMessageBytes: 120, Export: filepath.Join(dir, "export.zip")}
 	require.NoError(t, os.WriteFile(opts.Export, nil, 0600))
 	summary, err := ImportMbox(t.Context(), st, firstPath, opts)
 	require.NoError(t, err)
@@ -954,8 +956,14 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 	require.NoError(t, err)
 	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NoError(t, os.WriteFile(secondPath, []byte(first+"Short\n"+second+"Repaired body\n"), 0600))
+	_, err = ImportMbox(t.Context(), st, secondPath, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
 	assert.Empty(t, items)
 	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ? AND subject = ?`, summary.SourceID, "Second").Scan(&count))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND subject = ?`), summary.SourceID, "Second").Scan(&count))
 	assert.Equal(t, 1, count)
 }

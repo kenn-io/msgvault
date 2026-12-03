@@ -625,6 +625,13 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		if errors.Is(r.err, msgraph.ErrNotFound) {
+			if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
+				if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "message_gone"}); err != nil {
+					storeErr = fmt.Errorf("record deleted message: %w", err)
+					cancel()
+					continue
+				}
+			}
 			delete(s.cursors, retryPrefix+r.msg.ID)
 			if r.msg.archiveID != 0 {
 				vanished[r.msg.ID] = r.msg.archiveID
@@ -659,6 +666,22 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			cancel()
 			continue
 		}
+		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {
+			// A later walk skips stored messages, so incomplete processing needs a retry.
+			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)
+			s.sum.Errors++
+			s.cursors[retryPrefix+r.msg.ID] = folderID
+			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_attachment", ErrorMessage: err.Error()}); err != nil {
+				storeErr = fmt.Errorf("record attachment failure: %w", err)
+				cancel()
+			}
+			if r.msg.archiveID == 0 {
+				s.sum.Added++
+			} else {
+				s.sum.Updated++
+			}
+			continue
+		}
 		if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
 			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "msmail_download"}); err != nil {
 				storeErr = fmt.Errorf("record download recovery: %w", err)
@@ -667,12 +690,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			}
 		}
 		delete(s.cursors, retryPrefix+r.msg.ID)
-		if err := s.afterStore(ctx, r.msg, r.raw); err != nil {
-			// A later walk skips stored messages, so incomplete processing needs a retry.
-			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)
-			s.sum.Errors++
-			s.cursors[retryPrefix+r.msg.ID] = folderID
-		}
 		if r.msg.archiveID == 0 {
 			s.sum.Added++
 			continue
