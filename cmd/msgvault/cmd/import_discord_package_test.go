@@ -86,7 +86,7 @@ func TestImportDiscordPackagePartialFailureReport(t *testing.T) {
 	cleanup()
 	err = runImportDiscordPackage(command, root, false)
 	require.ErrorContains(err, "synthetic write failure")
-	assert.ErrorContains(err, "failed channels: 2")
+	require.ErrorContains(err, "failed channels: 2")
 	db, err := sql.Open("duckdb", "")
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(db.Close()) })
