@@ -511,7 +511,7 @@ func writeThreadToStore(
 	if td.Format != "e2ee_json" {
 		threadDir = threadKey
 	}
-	assigned, attachmentSources, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, threadDir, thread.Messages)
+	assigned, attachmentSources, retainedTimes, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, threadDir, thread.Messages)
 	if err != nil {
 		return err
 	}
@@ -530,6 +530,10 @@ func writeThreadToStore(
 			summary.Errors++
 			logger.Warn("fbmessenger: ambiguous message skipped", "thread", td.Name)
 			continue
+		}
+
+		if !retainedTimes[mi].IsZero() {
+			m.SentAt = retainedTimes[mi]
 		}
 
 		// Resolve sender.
@@ -639,13 +643,6 @@ func writeThreadToStore(
 			continue
 		}
 		summary.MessagesAdded++
-
-		// Body.
-		bodyText := sql.NullString{String: m.Body, Valid: m.Body != ""}
-		if err := st.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{}); err != nil {
-			summary.Errors++
-			logger.Warn("fbmessenger: upsert body", "err", err)
-		}
 
 		// Raw bytes — store once per thread (first message only) to avoid bloat.
 		if mi == 0 && len(thread.RawBytes) > 0 {
@@ -768,6 +765,14 @@ func writeThreadToStore(
 			} else if err := deleteFailedStoredAttachmentByMetadata(ctx, st, messageID, att.Filename, att.MimeType); err != nil {
 				logger.Warn("fbmessenger: delete failed stored attachment", "err", err)
 			}
+		}
+
+		// Write attachments first so an interrupted import retains their identity.
+		// Body.
+		bodyText := sql.NullString{String: m.Body, Valid: m.Body != ""}
+		if err := st.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{}); err != nil {
+			summary.Errors++
+			logger.Warn("fbmessenger: upsert body", "err", err)
 		}
 
 		// Reactions: first-class rows and body-append already done.

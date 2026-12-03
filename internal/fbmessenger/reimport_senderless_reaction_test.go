@@ -87,13 +87,19 @@ func TestImportDYI_ReactionChangesKeepExactMatches(t *testing.T) {
 			}
 			writeMessengerFile(t, dir, messengerJSON(incoming))
 			importFixture(t, st, root)
-			assert.Equal(t, 2, countMessages(t, st, ""))
+			if tc.wantZ {
+				assert.Equal(t, 3, countMessages(t, st, ""))
+			} else {
+				assert.Equal(t, 2, countMessages(t, st, ""))
+			}
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE reaction_value='z' AND message_id=?`), idY).Scan(&count))
+			assert.Zero(t, count)
 			if tc.wantZ {
-				assert.Equal(t, 1, count)
-			} else {
-				assert.Zero(t, count)
+				var idZ int64
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM reactions WHERE reaction_value='z'`).Scan(&idZ))
+				assert.NotEqual(t, idX, idZ)
+				assert.NotEqual(t, idY, idZ)
 			}
 			body, err := st.GetMessageBodyText(t.Context(), idX)
 			require.NoError(t, err)
