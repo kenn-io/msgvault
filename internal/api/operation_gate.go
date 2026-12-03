@@ -553,7 +553,7 @@ func operationGateRequest(r *http.Request, auth requestAuthentication) (bool, st
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false, "", nil
 	}
-	if operationGateExemptPaths[r.URL.Path] || strings.HasPrefix(r.URL.Path, agentTokensPath+"/") {
+	if operationGateExemptPaths[r.URL.Path] || strings.HasPrefix(r.URL.Path, agentTokensPath+"/") || strings.HasPrefix(r.URL.Path, "/api/v1/carddav/microsoft/authorize") {
 		return false, "", nil
 	}
 	if readOnlyPostRouteRequest(r) {

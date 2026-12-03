@@ -699,16 +699,18 @@ func TestOperationGateMiddlewareSkipsSelfGatedCLIRunCommands(t *testing.T) {
 
 func TestOperationGateMiddlewareSkipsReadOnlyPaths(t *testing.T) {
 	t.Parallel()
-	paths := []string{
-		"/api/v1/query",
-		"/api/v1/query/archive",
-		"/api/v1/cli/add-calendar/plan",
-		"/api/v1/cli/delete-staged/plan",
-		"/api/v1/cli/embeddings/plan",
-		"/api/v1/cli/deduplicate/plan",
+	paths := []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/query"},
+		{http.MethodPost, "/api/v1/query/archive"},
+		{http.MethodPost, "/api/v1/cli/add-calendar/plan"},
+		{http.MethodPost, "/api/v1/cli/delete-staged/plan"},
+		{http.MethodPost, "/api/v1/cli/embeddings/plan"},
+		{http.MethodPost, "/api/v1/cli/deduplicate/plan"},
+		{http.MethodPost, "/api/v1/carddav/microsoft/authorize"},
+		{http.MethodDelete, "/api/v1/carddav/microsoft/authorize/state"},
 	}
-	for _, path := range paths {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range paths {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
 			assert := assert.New(t)
 			gate := &recordingOperationGate{allow: false}
 			called := false
@@ -717,7 +719,7 @@ func TestOperationGateMiddlewareSkipsReadOnlyPaths(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil)
 			resp := httptest.NewRecorder()
 			handler.ServeHTTP(resp, req)
 

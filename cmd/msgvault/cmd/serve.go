@@ -1519,7 +1519,7 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 		case "google":
 			hint = "connect Google in CardDAV account settings, then test and save the account"
 		case "microsoft":
-			hint = "run msgvault carddav authorize-microsoft with the account email, then test and save the account"
+			hint = "connect Microsoft in CardDAV account settings, then test and save the account"
 		}
 		logger.Warn("carddav credentials are unavailable or do not match saved discovery; skipping scheduled sync",
 			"connection", name, "hint", hint)

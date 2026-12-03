@@ -1960,6 +1960,43 @@ func (c CardDAVGoogleCallbackRequest) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type CardDAVMicrosoftAuthorizationStatus struct {
+	Message *string                                   `json:"message,omitzero"`
+	Status  CardDAVMicrosoftAuthorizationStatusStatus `json:"status" validate:"required"`
+}
+
+func (c CardDAVMicrosoftAuthorizationStatus) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.Status).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Status", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type CardDAVMicrosoftAuthorizeRequest struct {
+	Email string `json:"email" validate:"required"`
+}
+
+func (c CardDAVMicrosoftAuthorizeRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CardDAVMicrosoftAuthorizeResponse struct {
+	ExpiresAt       time.Time `json:"expires_at" validate:"required"`
+	State           string    `json:"state" validate:"required"`
+	UserCode        string    `json:"user_code" validate:"required"`
+	VerificationURI string    `json:"verification_uri" validate:"required"`
+}
+
+func (c CardDAVMicrosoftAuthorizeResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CardDAVParticipantBindingConflict struct {
 	ParticipantID int64                                   `json:"participant_id"`
 	PersonIds     []int64                                 `json:"person_ids" validate:"required"`

@@ -86,6 +86,22 @@ func (r ResolveCardDAVConflictPath) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
+type CancelMicrosoftCardDAVAuthorizationPath struct {
+	State string `json:"state" validate:"required"`
+}
+
+func (c CancelMicrosoftCardDAVAuthorizationPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type GetMicrosoftCardDAVAuthorizationPath struct {
+	State string `json:"state" validate:"required"`
+}
+
+func (g GetMicrosoftCardDAVAuthorizationPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+}
+
 type UnpublishCardDAVPersonPath struct {
 	PersonID int64 `json:"person_id" validate:"gte=1"`
 }

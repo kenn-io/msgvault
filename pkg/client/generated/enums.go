@@ -365,6 +365,24 @@ func (c CardDAVContactSummaryResponseState) Validate() error {
 	}
 }
 
+type CardDAVMicrosoftAuthorizationStatusStatus string
+
+const (
+	CardDAVMicrosoftAuthorizationStatusStatusAuthorized CardDAVMicrosoftAuthorizationStatusStatus = "authorized"
+	CardDAVMicrosoftAuthorizationStatusStatusFailed     CardDAVMicrosoftAuthorizationStatusStatus = "failed"
+	CardDAVMicrosoftAuthorizationStatusStatusPending    CardDAVMicrosoftAuthorizationStatusStatus = "pending"
+)
+
+// Validate checks if the CardDAVMicrosoftAuthorizationStatusStatus value is valid
+func (c CardDAVMicrosoftAuthorizationStatusStatus) Validate() error {
+	switch c {
+	case CardDAVMicrosoftAuthorizationStatusStatusAuthorized, CardDAVMicrosoftAuthorizationStatusStatusFailed, CardDAVMicrosoftAuthorizationStatusStatusPending:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVMicrosoftAuthorizationStatusStatus value, got: %v", c))
+	}
+}
+
 type CardDAVParticipantBindingConflictReason string
 
 const (

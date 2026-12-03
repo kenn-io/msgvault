@@ -40,6 +40,7 @@ import type {
   CacheStats,
   CancelDeletionPathParameters,
   CancelDeletionResponse,
+  CancelMicrosoftCardDAVAuthorizationPathParameters,
   CancelSettingsPeopleCodexLoginPathParameters,
   CardDAVAccountRequest,
   CardDAVAccountResponse,
@@ -53,6 +54,9 @@ import type {
   CardDAVGoogleAuthorizeRequest,
   CardDAVGoogleAuthorizeResponse,
   CardDAVGoogleCallbackRequest,
+  CardDAVMicrosoftAuthorizationStatus,
+  CardDAVMicrosoftAuthorizeRequest,
+  CardDAVMicrosoftAuthorizeResponse,
   CardDAVParticipantBindingOptions,
   CardDAVParticipantBindingResult,
   CardDAVPublicationApprovalRequest,
@@ -175,6 +179,7 @@ import type {
   GetMessagePathParameters,
   GetMessageTagsParams,
   GetMessageTagsPathParameters,
+  GetMicrosoftCardDAVAuthorizationPathParameters,
   GetOperationRunPathParameters,
   GetOrganizationHistoryPathParameters,
   GetOrganizationPathParameters,
@@ -928,6 +933,57 @@ export const completeGoogleCardDAVAuthorization = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: cardDAVGoogleCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Start Microsoft Contacts authorization
+ */
+export const beginMicrosoftCardDAVAuthorization = (
+  cardDAVMicrosoftAuthorizeRequest: CardDAVMicrosoftAuthorizeRequest,
+  options?: SecondParameter<
+    typeof orvalFetch<CardDAVMicrosoftAuthorizeResponse>
+  >,
+) => {
+  return orvalFetch<CardDAVMicrosoftAuthorizeResponse>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVMicrosoftAuthorizeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Cancel Microsoft Contacts authorization
+ */
+export const cancelMicrosoftCardDAVAuthorization = (
+  { state }: CancelMicrosoftCardDAVAuthorizationPathParameters,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize/${encodeURIComponent(String(state))}`,
+      method: "DELETE",
+    },
+    options,
+  );
+};
+/**
+ * @summary Get Microsoft Contacts authorization
+ */
+export const getMicrosoftCardDAVAuthorization = (
+  { state }: GetMicrosoftCardDAVAuthorizationPathParameters,
+  options?: SecondParameter<
+    typeof orvalFetch<CardDAVMicrosoftAuthorizationStatus>
+  >,
+) => {
+  return orvalFetch<CardDAVMicrosoftAuthorizationStatus>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize/${encodeURIComponent(String(state))}`,
+      method: "GET",
     },
     options,
   );

@@ -62,10 +62,13 @@ var operationPolicies = map[string]OperationPolicy{
 
 	"approveCardDAVPublication":           {},
 	"beginGoogleCardDAVAuthorization":     {},
+	"beginMicrosoftCardDAVAuthorization":  {},
+	"cancelMicrosoftCardDAVAuthorization": {},
 	"completeGoogleCardDAVAuthorization":  {},
 	"getCardDAVConflict":                  {},
 	"getCardDAVPublication":               {},
 	"getCardDAVStatus":                    {},
+	"getMicrosoftCardDAVAuthorization":    {},
 	"listCardDAVBooks":                    {},
 	"listCardDAVConflicts":                {},
 	"listCardDAVConnections":              {},

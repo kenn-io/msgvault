@@ -30,7 +30,7 @@
   }
 </script>
 
-<CardDAVAccountSettings {client} {values} {connection} onSaved={accountSaved} />
+<CardDAVAccountSettings {client} {values} {connection} onSaved={accountSaved} onAuthorized={() => orphaned ? undefined : controller.load()} />
 {#if !orphaned}
   <CardDAVOperations {controller} syncConnection={connection} {onStatusChange} />
 {/if}
