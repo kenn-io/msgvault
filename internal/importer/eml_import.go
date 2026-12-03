@@ -206,8 +206,8 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	pending := make(map[string]struct{})
 	unresolvedFailures := make(map[string]string)
 	for _, item := range unresolved {
-		pending[item.SourceMessageID] = struct{}{}
 		if rel, err := filepath.Rel(absRoot, item.SourceMessageID); err == nil && filepath.IsLocal(rel) {
+			pending[item.SourceMessageID] = struct{}{}
 			unresolvedFailures[item.SourceMessageID] = item.ErrorMessage
 		}
 	}

@@ -195,6 +195,10 @@ func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 				require.NoError(t, err)
 				if scenario == "other root" {
 					assert.Zero(t, result.Errors)
+					latest, err := st.GetLatestSync(first.SourceID)
+					require.NoError(t, err)
+					assert.Zero(t, latest.ErrorsCount)
+					assert.Equal(t, "completed", latest.Status)
 				} else {
 					assert.True(t, result.HardErrors)
 					assert.Equal(t, []string{message + ": message exceeds 1-byte limit"}, result.Failures)
