@@ -199,7 +199,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.WasResumed = true
 		}
 	}
-	unresolved, err := st.ListUnresolvedDirectoryItemErrors(ownershipCtx, source.ID)
+	unresolved, err := st.ListUnresolvedDirectoryItemErrors(ownershipCtx, source.ID, "import-"+layout.sourceType)
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
 	}

@@ -257,7 +257,51 @@ func TestImportEmptyRootClearsItsFailuresAfterOtherImport(t *testing.T) {
 	result, err := ImportEMLDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.False(t, result.HardErrors)
-	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), first.SourceID)
+	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), first.SourceID, "import-eml")
 	require.NoError(t, err)
 	assert.Empty(t, items)
+}
+
+func TestImportSummaryExcludesOtherDirectoryFormat(t *testing.T) {
+	for _, failedFormat := range []string{"eml", "maildir"} {
+		t.Run(failedFormat, func(t *testing.T) {
+			st, root := openTestStore(t)
+			emlPath := filepath.Join(root, "Inbox.mailbox", "failed.eml")
+			maildir := filepath.Join(root, "maildir")
+			email.Maildir(t, maildir)
+			maildirPath := filepath.Join(maildir, "new", "message")
+			require.NoError(t, os.MkdirAll(filepath.Dir(emlPath), 0700))
+			large := make([]byte, 201)
+			good := []byte("Subject: test\r\n\r\nbody")
+			if failedFormat == "eml" {
+				require.NoError(t, os.WriteFile(emlPath, large, 0600))
+				require.NoError(t, os.WriteFile(maildirPath, good, 0600))
+			} else {
+				require.NoError(t, os.WriteFile(emlPath, good, 0600))
+				require.NoError(t, os.WriteFile(maildirPath, large, 0600))
+			}
+			opts := EMLImportOptions{Identifier: "user@example.com", SourceType: "apple-mail", MaxMessageBytes: 200}
+			failedImport, successfulImport := ImportEMLDir, ImportMaildir
+			if failedFormat == "maildir" {
+				failedImport, successfulImport = ImportMaildir, ImportEMLDir
+			}
+			first, err := failedImport(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			require.True(t, first.HardErrors)
+			second, err := successfulImport(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			assert.False(t, second.HardErrors)
+			assert.Zero(t, second.Errors)
+			assert.Empty(t, second.Failures)
+			total, items, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100, true)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), total)
+			require.Len(t, items, 1)
+			if failedFormat == "eml" {
+				assert.Equal(t, emlPath, items[0].SourceMessageID)
+			} else {
+				assert.Equal(t, maildirPath, items[0].SourceMessageID)
+			}
+		})
+	}
 }

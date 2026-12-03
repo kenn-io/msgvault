@@ -1207,12 +1207,12 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
-// ListUnresolvedDirectoryItemErrors returns unresolved directory imports across all runs.
-func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
+// ListUnresolvedDirectoryItemErrors returns unresolved items for a directory import type.
+func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID int64, syncType string) ([]SyncRunItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
-		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, false, " AND r.sync_type IN ('import-eml', 'import-maildir')")+`) AND status = ? ORDER BY id
-	`, sourceID, 0, SyncRunItemStatusError)
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, false, " AND r.sync_type = ?")+`) AND status = ? ORDER BY id
+	`, sourceID, syncType, 0, SyncRunItemStatusError)
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved directory item errors: %w", err)
 	}
