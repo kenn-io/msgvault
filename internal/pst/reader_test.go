@@ -200,3 +200,15 @@ func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
 		return nil
 	}, nil)
 }
+
+func TestRecordKey(t *testing.T) {
+	keys := map[string]string{"support.pst": "4207c2fa04ed104f963c71d91da319d8", "32-bit.pst": "8eccf9b491d9fb4a9a9c3eeac1e30748"}
+	for name, want := range keys {
+		f, err := pstreader.Open(filepath.Join(testdataDir, name))
+		require.NoError(t, err)
+		got, err := f.RecordKey()
+		require.NoError(t, err)
+		assert.Equal(t, want, got, name)
+		require.NoError(t, f.Close())
+	}
+}

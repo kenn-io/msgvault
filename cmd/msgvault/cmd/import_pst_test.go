@@ -3,11 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -232,15 +229,10 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			require.NoError(t, err)
 			syncID, err := st.StartSync(source.ID, "import-pst")
 			require.NoError(t, err)
-			resolvedPath, err := filepath.EvalSymlinks(path)
-			require.NoError(t, err)
-			pathHash := sha256.Sum256([]byte(resolvedPath))
-			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: fmt.Sprintf("pst-folder-%x-ROOT_FOLDER", pathHash[:6]), Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
+			const recordKey = "4207c2fa04ed104f963c71d91da319d8" // support.pst's message store
+			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + recordKey + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
 			if !tc.ledgerFailure {
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				archiveHash := sha256.Sum256(data[:4096])
-				item.SourceMessageID = fmt.Sprintf("pst-%x-missing#1", archiveHash[:6])
+				item.SourceMessageID = "pst-" + recordKey + "-missing#1"
 				item.ErrorKind = "pst_attachment_omitted"
 				item.ErrorMessage = "Attachment report.pdf was left out"
 				importPstSkipFolders = []string{"Drafts"}
