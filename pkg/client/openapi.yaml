@@ -4940,10 +4940,6 @@ components:
             - outside
             - unknown
           type: string
-          x-enum-names:
-            - EntryRowInboxStateInbox
-            - EntryRowInboxStateOutside
-            - EntryRowInboxStateUnknown
         key:
           type: string
         kind:
@@ -4984,10 +4980,6 @@ components:
             - read
             - unknown
           type: string
-          x-enum-names:
-            - EntryRowReadStateUnread
-            - EntryRowReadStateRead
-            - EntryRowReadStateUnknown
         sender_label:
           type: string
         source_id:
@@ -5251,8 +5243,6 @@ components:
             - ExploreFilterDimensionDeletion
             - ExploreFilterDimensionIdentity
             - ExploreFilterDimensionAccount
-            - ExploreFilterDimensionInboxState
-            - ExploreFilterDimensionReadState
         values:
           items:
             type: string
@@ -15868,6 +15858,7 @@ components:
             - sources
             - attachments
             - enrichment
+            - deletion
             - integrations
             - sync
             - logging
@@ -21745,6 +21736,11 @@ paths:
         - description: Ignore checkpoints and start fresh
           in: query
           name: noresume
+          schema:
+            type: boolean
+        - description: Refresh archived labels for one unrestricted Gmail source
+          in: query
+          name: refresh_labels
           schema:
             type: boolean
         - description: IMAP folder names to include (repeatable)

@@ -16106,6 +16106,7 @@ components:
             - sources
             - attachments
             - enrichment
+            - deletion
             - integrations
             - sync
             - logging
@@ -22020,6 +22021,11 @@ paths:
         - description: Ignore checkpoints and start fresh
           in: query
           name: noresume
+          schema:
+            type: boolean
+        - description: Refresh archived labels for one unrestricted Gmail source
+          in: query
+          name: refresh_labels
           schema:
             type: boolean
         - description: IMAP folder names to include (repeatable)

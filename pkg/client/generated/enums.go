@@ -728,15 +728,15 @@ func (e EmploymentBodySource) Validate() error {
 type EntryRowInboxState string
 
 const (
-	EntryRowInboxStateInbox   EntryRowInboxState = "inbox"
-	EntryRowInboxStateOutside EntryRowInboxState = "outside"
-	EntryRowInboxStateUnknown EntryRowInboxState = "unknown"
+	Inbox   EntryRowInboxState = "inbox"
+	Outside EntryRowInboxState = "outside"
+	Unknown EntryRowInboxState = "unknown"
 )
 
 // Validate checks if the EntryRowInboxState value is valid
 func (e EntryRowInboxState) Validate() error {
 	switch e {
-	case EntryRowInboxStateInbox, EntryRowInboxStateOutside, EntryRowInboxStateUnknown:
+	case Inbox, Outside, Unknown:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid EntryRowInboxState value, got: %v", e))
@@ -747,15 +747,15 @@ func (e EntryRowInboxState) Validate() error {
 type EntryRowReadState string
 
 const (
-	EntryRowReadStateRead    EntryRowReadState = "read"
 	EntryRowReadStateUnknown EntryRowReadState = "unknown"
-	EntryRowReadStateUnread  EntryRowReadState = "unread"
+	Read                     EntryRowReadState = "read"
+	Unread                   EntryRowReadState = "unread"
 )
 
 // Validate checks if the EntryRowReadState value is valid
 func (e EntryRowReadState) Validate() error {
 	switch e {
-	case EntryRowReadStateRead, EntryRowReadStateUnknown, EntryRowReadStateUnread:
+	case EntryRowReadStateUnknown, Read, Unread:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid EntryRowReadState value, got: %v", e))
@@ -791,19 +791,19 @@ const (
 	ExploreFilterDimensionDeletion    ExploreFilterDimension = "deletion"
 	ExploreFilterDimensionDomain      ExploreFilterDimension = "domain"
 	ExploreFilterDimensionIdentity    ExploreFilterDimension = "identity"
-	ExploreFilterDimensionInboxState  ExploreFilterDimension = "inbox_state"
 	ExploreFilterDimensionKind        ExploreFilterDimension = "kind"
 	ExploreFilterDimensionMailingList ExploreFilterDimension = "mailing_list"
 	ExploreFilterDimensionMessageType ExploreFilterDimension = "message_type"
 	ExploreFilterDimensionParticipant ExploreFilterDimension = "participant"
-	ExploreFilterDimensionReadState   ExploreFilterDimension = "read_state"
 	ExploreFilterDimensionSource      ExploreFilterDimension = "source"
+	InboxState                        ExploreFilterDimension = "inbox_state"
+	ReadState                         ExploreFilterDimension = "read_state"
 )
 
 // Validate checks if the ExploreFilterDimension value is valid
 func (e ExploreFilterDimension) Validate() error {
 	switch e {
-	case ExploreFilterDimensionAccount, ExploreFilterDimensionAfter, ExploreFilterDimensionBefore, ExploreFilterDimensionDeletion, ExploreFilterDimensionDomain, ExploreFilterDimensionIdentity, ExploreFilterDimensionInboxState, ExploreFilterDimensionKind, ExploreFilterDimensionMailingList, ExploreFilterDimensionMessageType, ExploreFilterDimensionParticipant, ExploreFilterDimensionReadState, ExploreFilterDimensionSource:
+	case ExploreFilterDimensionAccount, ExploreFilterDimensionAfter, ExploreFilterDimensionBefore, ExploreFilterDimensionDeletion, ExploreFilterDimensionDomain, ExploreFilterDimensionIdentity, ExploreFilterDimensionKind, ExploreFilterDimensionMailingList, ExploreFilterDimensionMessageType, ExploreFilterDimensionParticipant, ExploreFilterDimensionSource, InboxState, ReadState:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreFilterDimension value, got: %v", e))
