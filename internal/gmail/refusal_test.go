@@ -34,16 +34,9 @@ func TestIsRefusal(t *testing.T) {
 }
 
 func TestSameStatusErrorMessage(t *testing.T) {
-	for _, tc := range []struct {
-		name, left, right string
-		want              bool
-	}{
-		{"reordered fields", `{"error":{"message":"denied","errors":[{"reason":"forbidden"}]}}`, `{"error":{"errors":[{"reason":"forbidden"}],"message":"denied"}}`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			left := NewStatusError(403, []byte(tc.left)).Error()
-			right := NewStatusError(403, []byte(tc.right)).Error()
-			assert.Equal(t, tc.want, SameStatusErrorMessage(left, right))
-		})
-	}
+	left := NewStatusError(403, []byte(`{"error":{"message":"denied","errors":[{"reason":"forbidden"}]}}`)).Error()
+	reordered := NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}],"message":"denied"}}`)).Error()
+	different := NewStatusError(403, []byte(`{"error":{"message":"other","errors":[{"reason":"forbidden"}]}}`)).Error()
+	assert.True(t, SameStatusErrorMessage(left, reordered))
+	assert.False(t, SameStatusErrorMessage(left, different))
 }

@@ -106,21 +106,24 @@ func TestInitSchemaUnlessCurrentPostgreSQLFallsThroughToFullInitializer(t *testi
 }
 
 func TestSchemaVersionIndexUpgrade(t *testing.T) {
-	require := require.New(t)
 	f := storetest.New(t)
 	index := "idx_calendar_events_series_id"
-	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_calendar_events_series_id'`
+	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`
 	if f.Store.IsPostgreSQL() {
 		index = "idx_identity_match_candidates_right"
-		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_identity_match_candidates_right'`
+		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`
 	}
-	_, err := f.Store.DB().ExecContext(t.Context(), "DROP INDEX "+index)
-	require.NoError(err)
-	require.NoError(f.Store.InitSchemaContext(t.Context()))
-	require.NoError(f.Store.ValidateSchemaContext(t.Context()))
-	var count int
-	require.NoError(f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
-	assert.Equal(t, 1, count)
+	for _, index := range []string{index, "idx_sync_items_message", "idx_sync_items_set_aside"} {
+		t.Run(index, func(t *testing.T) {
+			_, err := f.Store.DB().ExecContext(t.Context(), "DROP INDEX "+index)
+			require.NoError(t, err)
+			require.NoError(t, f.Store.InitSchemaContext(t.Context()))
+			require.NoError(t, f.Store.ValidateSchemaContext(t.Context()))
+			var count int
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query, index).Scan(&count))
+			assert.Equal(t, 1, count)
+		})
+	}
 }
 
 func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
@@ -137,25 +140,6 @@ func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
 		var count int
 		require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(query), name).Scan(&count))
 		assert.Equal(t, want, count, name)
-	}
-}
-
-func TestSchemaVersionGmailRetryIndexesUpgrade(t *testing.T) {
-	f := storetest.New(t)
-	for _, index := range []string{"idx_sync_items_message", "idx_sync_items_set_aside"} {
-		_, err := f.Store.DB().ExecContext(t.Context(), "DROP INDEX IF EXISTS "+index)
-		require.NoError(t, err)
-	}
-	require.NoError(t, f.Store.InitSchemaContext(t.Context()))
-	for _, index := range []string{"idx_sync_items_message", "idx_sync_items_set_aside"} {
-		query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`
-		if f.Store.IsPostgreSQL() {
-			query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`
-		}
-		var count int
-		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query, index).Scan(&count))
-		assert.Equal(t, 1, count, index)
-
 	}
 }
 

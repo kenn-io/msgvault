@@ -6221,7 +6221,7 @@ func TestIncrementalSyncRetriesRestoreAfterLabelFailure(t *testing.T) {
 				env.Mock.Messages[id].LabelIDs = append(env.Mock.Messages[id].LabelIDs, "TRASH")
 			}
 			env.SetHistory(1000)
-			api := &labelMetadataSnapshotAPI{MockAPI: env.Mock, complete: true, labelErrors: map[string]error{id: gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))}}
+			api := &labelMetadataSnapshotAPI{MockAPI: env.Mock, complete: true, labelErrors: map[string]error{id: errors.New("temporary label failure")}}
 			env.Syncer = New(api, env.Store, nil)
 			source, err = env.Store.GetSourceByID(source.ID)
 			require.NoError(t, err)
@@ -6235,7 +6235,7 @@ func TestIncrementalSyncRetriesRestoreAfterLabelFailure(t *testing.T) {
 			source, err = env.Store.GetSourceByID(source.ID)
 			require.NoError(t, err)
 			_, err = env.Syncer.Incremental(t.Context(), source)
-			require.ErrorContains(t, err, "forbidden")
+			require.ErrorContains(t, err, "temporary label failure")
 			assertDeletedFromSource(t, env.Store, id, true)
 			ids, err := env.Store.MessageExistsWithRawBatchContext(t.Context(), source.ID, []string{id})
 			require.NoError(t, err)

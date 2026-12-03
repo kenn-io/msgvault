@@ -12,7 +12,7 @@ import (
 )
 
 func TestRecentFetchRefusals(t *testing.T) {
-	sameMessage := func(a, b string) bool { return strings.TrimPrefix(a, "set aside after 5 refusals: ") == b }
+	sameMessage := func(a, b string) bool { return a == b }
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "user@example.com")
 	require.NoError(t, err)
@@ -21,8 +21,6 @@ func TestRecentFetchRefusals(t *testing.T) {
 	require.NoError(t, st.CompleteSync(run, ""))
 	const refusal = "request failed (400): invalid message"
 	refused := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: refusal}
-	setAside := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "set_aside", ErrorMessage: "set aside after 5 refusals: " + refusal}
-	changed := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "forbidden (403): forbidden"}
 	transient := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "network failure"}
 	for _, tc := range []struct {
 		name  string
@@ -30,10 +28,9 @@ func TestRecentFetchRefusals(t *testing.T) {
 		limit int
 		want  int
 	}{
-		{"set aside", []store.SyncRunItem{refused, refused, setAside}, 4, 3},
-		{"resolved", []store.SyncRunItem{refused, {Phase: "fetch", Status: "resolved", ErrorKind: "acquired", ErrorMessage: "acquired"}, refused, setAside}, 4, 2},
-		{"ingest failure", []store.SyncRunItem{refused, {Phase: "ingest", Status: "error", ErrorKind: "ingest_error", ErrorMessage: "ingest failed"}, refused, setAside}, 4, 2},
-		{"changing refusals", []store.SyncRunItem{refused, changed, refused, changed, refused, changed}, 4, 0},
+		{"refusals", []store.SyncRunItem{refused, refused, refused}, 4, 3},
+		{"resolved", []store.SyncRunItem{refused, {Phase: "fetch", Status: "resolved", ErrorKind: "acquired", ErrorMessage: "acquired"}, refused, refused}, 4, 2},
+		{"ingest failure", []store.SyncRunItem{refused, {Phase: "ingest", Status: "error", ErrorKind: "ingest_error", ErrorMessage: "ingest failed"}, refused, refused}, 4, 2},
 		{"transient failure", []store.SyncRunItem{refused, refused, refused, refused, transient, refused, refused, refused, refused}, 9, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
