@@ -78,6 +78,7 @@ Add and sync sources:
   add-slack                Add a Slack workspace as an archive source
   add-synctech-sms-drive   Configure a Google Drive SMS Backup & Restore source
   add-teams                Authorize Microsoft Teams (delegated Graph) for an account
+  add-telegram             Add a Telegram account for read-only sync
   add-twenty               Register and validate a Twenty Call Recorder source
   add-twilio               Register and validate a Twilio call source
   archive-remote-images    Download remote images in archived email (needs consent)
@@ -89,6 +90,7 @@ Add and sync sources:
   diagnose-acquisition     List Gmail acquisition failures
   diagnose-gmail-inventory Compare Gmail message IDs with one archived source
   list-folders             List IMAP folders (mailboxes) available for an account
+  list-telegram-chats      List the chats of Telegram accounts added with add-telegram
   merge-account            Merge archived accounts
   muesli-hook              Sync the meeting named by a Muesli completion event
   remove-account           Remove an account and all its data
@@ -113,6 +115,7 @@ Add and sync sources:
   sync-slack               Sync Slack conversations (channels, group DMs, DMs)
   sync-synctech-sms        Run one configured synctech-sms source now
   sync-teams               Sync Microsoft Teams chats and channels
+  sync-telegram            Sync text messages from Telegram accounts added with add-telegram
   sync-twenty              Sync Twenty Call Recorder meetings
   sync-twilio              Sync Twilio calls and recordings
   update-account           Update account settings

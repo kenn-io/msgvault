@@ -453,7 +453,8 @@ import (
 // 5.38.0 adds daemon restart and a Settings instance ID.
 // 5.39.0 adds Microsoft contacts device authorization.
 // 5.40.0 adds mail account sync settings.
-const APISchemaVersion = "5.40.0"
+// 5.41.0 admits Telegram account, chat listing, and sync commands through the generic CLI runner.
+const APISchemaVersion = "5.41.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

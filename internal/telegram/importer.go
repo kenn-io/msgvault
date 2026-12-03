@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -134,28 +133,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 			retErr = errors.Join(retErr, st.CompleteSyncContext(cleanup, syncID, ""))
 		}
 	}()
-	participants := map[string]int64{}
-	named := map[string]bool{}
-	resolve := func(id, name string) (int64, error) {
-		if id == "" {
-			return 0, nil
-		}
-		if pid, ok := participants[id]; ok && (name == "" || named[id]) {
-			return pid, nil
-		}
-		pid, err := st.EnsureParticipantByIdentifierContext(ctx, SourceType, id, name)
-		if err != nil {
-			return 0, err
-		}
-		if _, seen := participants[id]; !seen && strings.HasPrefix(id, "user") {
-			if err := beeper.LinkTelegramUser(ctx, st, source.ID, pid, strings.TrimPrefix(id, "user")); err != nil {
-				return 0, err
-			}
-		}
-		participants[id] = pid
-		named[id] = name != ""
-		return pid, nil
-	}
+	resolve, participants := newParticipantResolver(ctx, st, source.ID)
 	defer func() { summary.ParticipantsResolved = len(participants) }()
 	ownerName := ""
 	if ownerID == reader.OwnerID() {
