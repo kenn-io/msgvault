@@ -627,7 +627,7 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 
 	sum, err := f.sync(t, st)
 	require.Error(err)
-	total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100, false)
 	require.NoError(err)
 	assert.EqualValues(1, total)
 	require.Len(items, 1)
@@ -638,7 +638,7 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{"m1": "Inbox", "m2": "Inbox"}, state(t, st))
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100, false)
 	require.NoError(err)
 	assert.Zero(total)
 }
