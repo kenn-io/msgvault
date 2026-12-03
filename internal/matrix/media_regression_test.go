@@ -2051,3 +2051,61 @@ func TestImportMediaRedirectedUnauthorizedFailsItemWithoutStoppingSync(t *testin
 	req.NoError(err)
 	check.Equal(attachmentpolicy.StateFailed, refs["matrix:mxc://example.org/file"].State)
 }
+
+func TestImportLegacyMediaDiscoveryRestoresScopeAfterRecoveryFailure(t *testing.T) {
+	req, check := require.New(t), assert.New(t)
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{f.message(t, "$pending", "pending", 20)}
+	old := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$old-media","sender":"@member:example.org","content":{"msgtype":"m.file","body":"old","url":"mxc://example.org/old"}}`)
+	old.RoomID = "!old:example.org"
+	f.extraRooms = map[string][]*event.Event{"!old:example.org": {old}}
+	runtime := backupRuntime(t, f.server.URL, f.backup)
+	runtime.key = nil
+	opts := ImportOptions{UserID: "@archive:example.org", NoMedia: true, AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll}}
+	_, err := NewImporter(f.store, runtime).Import(t.Context(), opts)
+	req.NoError(err)
+	ids, err := f.store.MessageExistsBatch(f.sourceID, []string{"$old-media"})
+	req.NoError(err)
+	req.NotZero(ids["$old-media"])
+	req.NoError(f.store.ReplaceMessageMatrixAttachments(t.Context(), ids["$old-media"], nil))
+	req.NoError(f.store.SetMessageMetadata(ids["$old-media"], sql.NullString{String: `{"matrix_edit_event_id":"$old-edit","matrix_edit_ts":30}`, Valid: true}))
+	mux, ok := f.server.Config.Handler.(*http.ServeMux)
+	req.True(ok)
+	lookups := 0
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/!old:example.org/event/$old-edit", func(w http.ResponseWriter, _ *http.Request) {
+		lookups++
+		writeMatrixJSON(t, w, matrixTestEvent(t, `{"type":"m.room.message","event_id":"$old-edit","sender":"@member:example.org","origin_server_ts":30,"content":{"m.new_content":{"msgtype":"m.file","body":"edited","url":"mxc://example.org/edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$old-media"}}}`))
+	})
+	previous, err := f.store.GetLastSuccessfulSyncByType(t.Context(), f.sourceID, SourceType)
+	req.NoError(err)
+	state, err := loadSyncState(previous.CursorAfter.String)
+	req.NoError(err)
+	state.MediaDiscoveryVersion = 0
+	state.MediaDiscoveryAfter = 0
+	state.MediaDiscoveryIncomplete = false
+	blob, err := state.marshal()
+	req.NoError(err)
+	syncID, err := f.store.StartSync(f.sourceID, SourceType)
+	req.NoError(err)
+	req.NoError(f.store.CompleteSyncAndUpdateSourceCursor(syncID, f.sourceID, blob))
+
+	f.quiet = true
+	f.backup.roomStatuses = map[string]int{"!room:example.org": http.StatusServiceUnavailable}
+	runtime = backupRuntime(t, f.server.URL, f.backup)
+	opts.Rooms = []string{"!room:example.org"}
+	_, err = NewImporter(f.store, runtime).Import(t.Context(), opts)
+	req.ErrorContains(err, "recover Matrix room !room:example.org")
+	refs, err := f.store.MessageMatrixAttachments(t.Context(), ids["$old-media"])
+	req.NoError(err)
+	check.Empty(refs)
+	check.Zero(lookups)
+
+	f.backup.roomStatuses = nil
+	opts.Rooms = nil
+	_, err = NewImporter(f.store, runtime).Import(t.Context(), opts)
+	req.NoError(err)
+	refs, err = f.store.MessageMatrixAttachments(t.Context(), ids["$old-media"])
+	req.NoError(err)
+	check.Equal(1, lookups)
+	check.Equal(attachmentpolicy.StatePending, refs["matrix:mxc://example.org/edited"].State)
+}
