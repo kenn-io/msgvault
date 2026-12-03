@@ -4237,3 +4237,27 @@ func TestRefusalRecoveryResumesHistoryBeforeNewWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusedHistoryGoneBeforeRecovery(t *testing.T) {
+	f := testWorkspace(t)
+	f.convs = []*fakeConv{{ID: "C01", Name: "design", Kind: "public", Members: []string{"UME"}}}
+	f.notInChannel["C01"] = true
+	imp, opts := testImporter(t, f)
+	opts.NoThreads = true
+	_, err := imp.Import(t.Context(), opts)
+	require.Error(t, err)
+	f.mu.Lock()
+	delete(f.notInChannel, "C01")
+	f.handleGhost(f.convs[0])
+	f.historyCalls = 0
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	f.mu.Lock()
+	calls := f.historyCalls
+	f.mu.Unlock()
+	assert.Equal(t, 1, calls)
+	var count int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs) AND phase = 'fetch' AND status = 'skipped' AND error_kind = 'slack_channel_gone'`).Scan(&count))
+	assert.Equal(t, 1, count)
+}

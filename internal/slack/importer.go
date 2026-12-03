@@ -48,7 +48,7 @@ type convScope struct {
 	filesHandledExternally bool
 	mediaQueue             *[]pageMedia
 	budgetUsed             int
-	// channelUnreadable is set when a reply fetch finds the conversation
+	// channelUnreadable is set when a fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
 	channelUnreadable bool
@@ -580,7 +580,7 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 		if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 			return nil, err
 		}
-		if resuming && cs.BackfillLatest == "" && (len(cs.PendingThreads) == 0 || opts.NoThreads) && !cc.limitReached() {
+		if resuming && !cc.channelUnreadable && cs.BackfillLatest == "" && (len(cs.PendingThreads) == 0 || opts.NoThreads) && !cc.limitReached() {
 			if err := imp.walkWindow(ctx, cc, state, sum); err != nil {
 				return nil, err
 			}
@@ -748,7 +748,7 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 				imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusSkipped, "slack_channel_gone", err)
 				cs.Done = true
 				cs.BackfillCursor, cs.BackfillLatest = "", ""
-				cs.HistoryRefused = false
+				cs.HistoryRefused, cc.channelUnreadable = false, true
 				cs.LastSkippedAt = tsFormat(imp.now())
 				if cs.SweptThrough == "" {
 					cs.SweptThrough = tsFormat(imp.now())
