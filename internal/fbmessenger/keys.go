@@ -252,7 +252,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		incomingByIdentity[id] = append(incomingByIdentity[id], i)
 	}
 	for _, o := range old {
-		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
+		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || !o.bodyFound && len(incomingBySender[identity{o.stamp, ""}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
 			return nil, errors.New("incomplete positional message")
 		}
 	}
