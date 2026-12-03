@@ -2230,10 +2230,13 @@ max_media_mb = 250
 | `media_max_participants` | `20` | Skip media from chats with more participants than this, counting you; `0` = no cap |
 | `max_media_mb` | `250` | Per-attachment size cap in MiB |
 
-Grant **Full Disk Access** to the process running the daemon. Each run re-reads
-all of `chat.db` and writes only what changed, including late arrivals and
-edits. Choose a schedule interval that allows for the time it takes to read
-your database.
+Grant **Full Disk Access** to the process running the daemon. The first
+scheduled run each day reads all of `chat.db`, including edits and updated
+attachments. Later runs read new messages, including late arrivals. Failed
+messages and attachments are retried on the next scheduled run; attachments
+recorded as unavailable are checked again during the next daily full read.
+Manual imports read all messages unless filtered. Choose an interval that
+allows time for a full read.
 
 ### Omi sources
 

@@ -151,9 +151,12 @@ need any positional arguments.
 
 To keep Messages current with the daemon, enable a schedule under
 [`[imessage]`](/docs/configuration/#imessage), grant Full Disk Access to the
-process running the daemon, and run `msgvault serve`. Every run re-reads all of
-`chat.db` and writes only what changed, including late arrivals and edits. Pick
-an interval that leaves enough time to read your database. **Sources** shows
+process running the daemon, and run `msgvault serve`. The first scheduled run
+each day reads all of `chat.db`; later runs read new messages. Manual imports
+always read all messages unless you set a filter. Failed messages and
+attachments are retried on the next scheduled run; attachments recorded as
+unavailable are checked again during the next daily full read. Pick an interval
+that leaves enough time for a full read. **Sources** shows
 the run history and offers **Sync now**.
 
 !!! warning
@@ -163,7 +166,7 @@ This import is read-only and does not modify your iMessage database.
 
 msgvault copies eligible attachments referenced by `chat.db` into the archive
 from the `Attachments` and `StickerCache` folders under `~/Library/Messages`.
-Every run reads those files again, so changed files are archived again, and
+Full reads revisit those files, so changed files are archived again, and
 bytes already archived stay in place if a file can no longer be read. If you
 are importing a copied `chat.db`, pass `--messages-root` to point at the copied
 Messages folder and rebase paths from a Mac home folder onto it. msgvault keeps
@@ -196,10 +199,10 @@ updates existing messages without creating duplicates. When it clears a
 previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
 
-Each run reads all of `chat.db` again and updates archived messages to match.
+Each full read updates archived messages to match `chat.db`.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
-later), the next import clears its archived text and snippet, and keyword
+later), the next full read clears its archived text and snippet, and keyword
 search no longer matches that text. The message itself stays in the archive
 with its date and participants. Messages deleted from `chat.db` also stay in
 the archive.
