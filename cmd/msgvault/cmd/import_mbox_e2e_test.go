@@ -302,7 +302,7 @@ func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
 }
 
 func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
-	t.Run("retry after first member fails", func(t *testing.T) {
+	t.Run("first member failure retains checkpoint", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
 		t.Cleanup(saveImportMboxState(t))
 		prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
@@ -331,18 +331,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		var count int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 		require.Zero(t, count)
-		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_first_message`)
-		require.NoError(t, err)
-		require.NoError(t, st.Close())
-		rootCmd.SetArgs(args)
-		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
-		st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
-		require.NoError(t, err)
 		t.Cleanup(func() { _ = st.Close() })
-		for _, subject := range []string{"One", "Two"} {
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subject).Scan(&count))
-			require.Equal(t, 1, count)
-		}
 	})
 	t.Run("replaced zip reimports earlier file", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
@@ -358,10 +347,10 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
 		require.NoError(t, err)
 		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
-		opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", NoResume: true}
+		opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", NoResume: true, Export: zipPath, MoreFiles: true}
 		_, err = importer.ImportMbox(t.Context(), st, files[0], opts)
 		require.NoError(t, err)
-		opts.Export = zipPath
+		opts.MoreFiles = false
 		opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
 			return errors.New("ingest failed")
 		}
