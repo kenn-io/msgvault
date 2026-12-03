@@ -571,10 +571,6 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 				for i := range roots {
 					addMsg(roots[i])
-					if opts.Limit > 0 && remainingLimit() == 0 {
-						channelTruncated = true
-						break
-					}
 					if err := readReplies(roots[i]); err != nil {
 						return err
 					}
