@@ -1073,44 +1073,33 @@ func TestImportMbox_CheckpointAdvancesPastReaderErrors(t *testing.T) {
 }
 
 func TestImportMboxUnresolvedItemsClearAfterRetry(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "groups.mbox")
-	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
-	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
-	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
-	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-		return errors.New("ingest failed")
+	for _, failure := range []string{"ingest", "read"} {
+		t.Run(failure, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			path := filepath.Join(t.TempDir(), "groups.mbox")
+			raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
+			require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+			opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
+			if failure == "ingest" {
+				opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+					return errors.New("ingest failed")
+				}
+			} else {
+				opts.MaxMessageBytes = 20
+			}
+			summary, err := ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), total)
+			require.Len(t, items, 1)
+			opts.IngestFunc = nil
+			opts.MaxMessageBytes = 1024
+			_, err = ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+			require.NoError(t, err)
+			assert.Zero(t, total)
+		})
 	}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	require.Len(t, items, 1)
-	opts.IngestFunc = nil
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-}
-
-func TestImportMboxReadFailureUnresolvedUntilRetry(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "groups.mbox")
-	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
-	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
-	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true, MaxMessageBytes: 20}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	require.Len(t, items, 1)
-	opts.MaxMessageBytes = 1024
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-	require.NoError(t, err)
-	assert.Zero(t, total)
 }

@@ -105,11 +105,14 @@ describe('SourcesWorkspace', () => {
     expect(requested).toEqual(requestsBeforePoll);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     expect((await screen.findAllByText('third')).length).toBe(50);
+    requested.length = 0;
     await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await screen.findAllByText('second');
+    expect(requested).toEqual(['151']);
     requested.length = 0;
     await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await screen.findAllByText('first');
+    expect(requested).toEqual(['first']);
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
