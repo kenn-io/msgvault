@@ -1403,7 +1403,7 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 		selection := lastSuccessfulSyncSelection("=")
 		args := []any{sourceID, syncID, syncType, sourceID, syncType, sourceID}
 		if syncType == "slack" || syncType == "slack_media" {
-			typeFilter = "sync_type IN ('slack', 'slack_media')"
+			typeFilter = "sync_type IN ('', 'slack', 'slack_media')"
 			selection = lastSuccessfulSyncSelection("")
 			args = []any{sourceID, syncID, sourceID, sourceID}
 		}
