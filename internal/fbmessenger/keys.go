@@ -283,9 +283,11 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 					o := old[matches[0]]
 					var reverse []int
 					if o.legacy {
-						reverse = incomingByBody[identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}]
+						reverse = append([]int(nil), incomingByBody[identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}]...)
 						if senderless == 1 {
-							reverse = unnamedByBody[identity{o.stamp, o.body}]
+							reverse = append(reverse, unnamedByBody[identity{o.stamp, o.body}]...)
+							slices.Sort(reverse)
+							reverse = slices.Compact(reverse)
 						}
 					} else {
 						suffix := strings.TrimPrefix(o.key, prefix)
@@ -312,7 +314,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 	}
 	if precise {
 		for i, m := range messages {
-			if keys[i] != "" || ambiguous[i] || m.SenderName == "" {
+			if keys[i] != "" || ambiguous[i] || m.SenderName == "" || m.SentAt.IsZero() {
 				continue
 			}
 			id := identity{messageStamp(m.SentAt), m.SenderName}
