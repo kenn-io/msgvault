@@ -9857,7 +9857,7 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, err)
 	pstRun, err := st.StartSync(pst.ID, "full")
 	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: pstRun, SourceMessageID: "omission", Phase: "ingest", Status: "error", ErrorKind: "attachment_error"}))
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: pstRun, SourceMessageID: "omission", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted"}))
 	require.NoError(t, st.CompleteSync(pstRun, ""))
 	pstPath := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", pst.ID)
 	w = get(pstPath)
