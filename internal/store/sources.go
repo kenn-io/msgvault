@@ -249,6 +249,10 @@ func (s *Store) RemoveSource(sourceID int64) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
+		// Same order as BeginExclusive: policy, identity row, then sync_runs.
+		if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
+			return err
+		}
 		state, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
 		if err != nil {
 			return err

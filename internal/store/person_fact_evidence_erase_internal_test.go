@@ -126,6 +126,10 @@ func TestMessageDeleteWaitsForSweepCommit(t *testing.T) {
 	}{
 		{name: "remove source", remove: func(t *testing.T, st *Store, sourceID int64) error {
 			t.Helper()
+			return st.RemoveSource(sourceID)
+		}},
+		{name: "remove source serialized", remove: func(t *testing.T, st *Store, sourceID int64) error {
+			t.Helper()
 			_, _, err := st.RemoveSourceSerialized(t.Context(), sourceID)
 			return err
 		}},

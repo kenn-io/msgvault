@@ -156,7 +156,7 @@ func int64sToAny(values []int64) []any {
 // fenceMessageDeleteTx makes a PostgreSQL transaction that is about to delete
 // messages wait for sweep commits, which hold the sync maintenance gate, and
 // keeps new ones out until it commits. Call it before the transaction touches
-// messages. Source removal and channel purge get the same fence from
+// messages. RemoveSourceSerialized and channel purge get the same fence from
 // BeginExclusive. SHARE ROW EXCLUSIVE conflicts with the gate and with itself,
 // so two deletes queue instead of sharing the lock.
 func (s *Store) fenceMessageDeleteTx(ctx context.Context, q contextStatementQuerier) error {
