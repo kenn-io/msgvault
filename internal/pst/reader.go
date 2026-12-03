@@ -2,6 +2,7 @@ package pst
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,28 @@ func Open(path string) (*File, error) {
 func (f *File) Close() error {
 	f.pstFile.Cleanup()
 	return f.closer.Close()
+}
+
+// RecordKey returns the message store's PidTagRecordKey as hex. Outlook
+// assigns it when the PST is created, so it identifies the archive across
+// moves and header rewrites.
+func (f *File) RecordKey() (string, error) {
+	store, err := f.pstFile.GetMessageStore()
+	if err != nil {
+		return "", fmt.Errorf("get message store: %w", err)
+	}
+	reader, err := store.GetPropertyReader(0x0FF9, nil)
+	if err != nil {
+		return "", fmt.Errorf("get record key: %w", err)
+	}
+	key := make([]byte, reader.Size())
+	if _, err := reader.ReadAt(key, 0); err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read record key: %w", err)
+	}
+	if len(key) == 0 {
+		return "", errors.New("empty record key")
+	}
+	return hex.EncodeToString(key), nil
 }
 
 // FolderEntry holds metadata about a PST folder.

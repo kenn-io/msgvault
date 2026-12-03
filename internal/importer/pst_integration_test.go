@@ -640,7 +640,7 @@ func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
 	for _, item := range before {
 		if item.ErrorKind == "pst_message_oversized" {
 			assert.Contains(t, item.ErrorMessage, "exceeds")
-			assert.Contains(t, item.ErrorMessage, item.SourceMessageID)
+			assert.Contains(t, item.ErrorMessage, item.SourceMessageID[strings.LastIndex(item.SourceMessageID, "-"):])
 			assert.Contains(t, item.ErrorMessage, humanize.IBytes(3000))
 		}
 	}
@@ -664,19 +664,46 @@ func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
 	assert.Equal(t, oversizedBeforeFailure, oversizedAfter)
 }
 
-func TestImportPst_RecoveredFolderBeforeCheckpoint(t *testing.T) {
+func TestImportPst_ClearsSameArchiveWarningsAfterMove(t *testing.T) {
 	st := openIntegrationStore(t)
-	path, err := filepath.Abs(filepath.Join(pstTestdataDir, "support.pst"))
+	// Move the archive and rewrite unused header bytes: its header fingerprint
+	// changes, but its message-store record key does not.
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
 	require.NoError(t, err)
-	src, err := st.GetOrCreateSource("pst", "recovered@example.test")
+	data[4000] ^= 0xff
+	path := filepath.Join(t.TempDir(), "moved", "renamed.pst")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	moved, err := pstArchiveFingerprint(path)
 	require.NoError(t, err)
-	resolvedPath, err := filepath.EvalSymlinks(path)
+	original, err := pstArchiveFingerprint(filepath.Join(pstTestdataDir, "support.pst"))
 	require.NoError(t, err)
-	key := "pst-folder-" + pstFolderArchiveID(resolvedPath) + "-ROOT_FOLDER"
-	failedPstRun(t, st, src.ID, key, "pst_subfolders_unreadable", nil)
-	_, err = ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "recovered@example.test", NoResume: true})
+	require.NotEqual(t, original, moved)
+
+	opts := PstImportOptions{Identifier: "moved@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
-	assert.Empty(t, unresolvedPstItems(t, st, src.ID))
+	var sourceMsgID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`, first.SourceID).Scan(&sourceMsgID))
+	entryID := strings.TrimPrefix(sourceMsgID, "pst-"+moved+"-")
+
+	const support, other = "4207c2fa04ed104f963c71d91da319d8", "8eccf9b491d9fb4a9a9c3eeac1e30748"
+	for _, key := range []string{
+		"pst-folder-" + support + "-ROOT_FOLDER", // child list now readable
+		"pst-folder-" + support + "-Gone",        // folder no longer in the archive
+		"pst-" + support + "-gone#1",             // message no longer in the archive
+		"pst-" + other + "-" + entryID + "#1",    // another archive's colliding EntryID
+		"pst-folder-" + other + "-ROOT_FOLDER",   // another archive's folder
+	} {
+		failedPstRun(t, st, first.SourceID, key, "pst_attachment_unreadable", nil)
+	}
+	_, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	var left []string
+	for _, item := range unresolvedPstItems(t, st, first.SourceID) {
+		left = append(left, item.SourceMessageID)
+	}
+	assert.ElementsMatch(t, []string{"pst-" + other + "-" + entryID + "#1", "pst-folder-" + other + "-ROOT_FOLDER"}, left)
 }
 
 func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
@@ -732,8 +759,8 @@ func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
 	opts.MaxMessageBytes = 3000
 	summary, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
-	items := unresolvedPstItems(t, st, summary.SourceID)
-	for _, item := range items {
-		assert.NotEqual(t, "pst_message_oversized", item.ErrorKind)
-	}
+	// Archived copies already hold their attachments; a lower limit omits
+	// nothing from the archive.
+	assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
+	assert.Empty(t, summary.FailedItems)
 }
