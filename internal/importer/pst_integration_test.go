@@ -574,6 +574,48 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	assert.Len(t, unresolvedPstItems(t, st, summary.SourceID), 2)
 }
 
+func TestImportPst_RetryArchivesOmittedAttachment(t *testing.T) {
+	// Report the attachment as 6000 bytes so a 4600-byte budget leaves it out
+	// while a larger one reads its real 3287 bytes.
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	data = bytes.ReplaceAll(data, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...), pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...))
+	pstPath := filepath.Join(t.TempDir(), "archive.pst")
+	require.NoError(t, os.WriteFile(pstPath, data, 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 4600, AttachmentsDir: t.TempDir()}
+	attachmentCount := func() (n int) {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
+		return n
+	}
+
+	first, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	omitted := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, omitted, 2)
+	before := attachmentCount()
+
+	// A repeat at the same limit keeps each warning once.
+	again, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	assert.Len(t, again.FailedItems, 2)
+	still := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, still, 2)
+	for i := range omitted {
+		assert.Equal(t, omitted[i].SourceMessageID, still[i].SourceMessageID)
+		assert.Equal(t, "pst_attachment_omitted", still[i].ErrorKind)
+	}
+
+	// A higher limit archives both attachments and clears their warnings.
+	opts.MaxMessageBytes = 20000
+	retry, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(t, err)
+	assert.Empty(t, retry.FailedItems)
+	assert.Equal(t, int64(1), retry.MessagesUpdated)
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+	assert.Equal(t, before+2, attachmentCount())
+}
+
 func TestImportPst_ReportsIngestFailures(t *testing.T) {
 	st := openIntegrationStore(t)
 	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{
