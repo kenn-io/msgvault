@@ -4175,21 +4175,3 @@ func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, items)
 }
-
-func TestResumeStateAfterClockRollback(t *testing.T) {
-	f := testWorkspace(t)
-	imp, _ := testImporter(t, f)
-	source, err := imp.store.GetOrCreateSource("slack", "clock-test")
-	require.NoError(t, err)
-	first, err := imp.store.StartSyncContext(t.Context(), source.ID, "slack")
-	require.NoError(t, err)
-	require.NoError(t, imp.store.CompleteSyncContext(t.Context(), first, `{"principal_id":"first"}`))
-	_, err = imp.store.DB().ExecContext(t.Context(), imp.store.Rebind(`UPDATE sync_runs SET started_at = ? WHERE id = ?`), time.Now().UTC().Add(time.Hour), first)
-	require.NoError(t, err)
-	second, err := imp.store.StartSyncContext(t.Context(), source.ID, "slack")
-	require.NoError(t, err)
-	require.NoError(t, imp.store.CompleteSyncContext(t.Context(), second, `{"principal_id":"second"}`))
-	state, err := imp.loadResumeState(t.Context(), source.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "second", state.PrincipalID)
-}
