@@ -22,6 +22,13 @@ type history struct {
 	mu      sync.Mutex
 	sources []syncalert.Source
 	err     error
+	reads   int
+}
+
+func (h *history) readCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads
 }
 
 func (h *history) set(sources ...syncalert.Source) {
@@ -33,6 +40,7 @@ func (h *history) set(sources ...syncalert.Source) {
 func (h *history) list(context.Context) ([]syncalert.Source, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reads++
 	return append([]syncalert.Source(nil), h.sources...), h.err
 }
 
@@ -104,11 +112,11 @@ func TestMonitorRunRefreshesWhenPoked(t *testing.T) {
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 
+	// Wait for the startup read so only the poke can see the new failure.
+	require.Eventually(t, func() bool { return h.readCount() == 1 }, 10*time.Second, 10*time.Millisecond)
 	h.set(beeper)
-	require.Eventually(t, func() bool {
-		m.Poke()
-		return len(m.Failing()) == 1
-	}, 10*time.Second, 10*time.Millisecond)
+	m.Poke()
+	require.Eventually(t, func() bool { return len(m.Failing()) == 1 }, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
