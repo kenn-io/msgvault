@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,17 @@ func Run(ctx context.Context) {
 	case "wait":
 		_ = os.WriteFile(filepath.Join(root, "started"), nil, 0600) //nolint:gosec // root is the fixture's private temp directory.
 		time.Sleep(2 * time.Minute)
+	case "wait-tcp":
+		if len(args) < 3 {
+			os.Exit(2)
+		}
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, "tcp", args[2])
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = io.Copy(conn, conn)
+		_ = conn.Close()
 	case "hold-pipe":
 		child := exec.CommandContext(ctx, os.Args[0], "wait") //nolint:gosec // Launch only this fixture executable.
 		child.Stdout = os.Stdout
