@@ -965,3 +965,61 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND subject = ?`), summary.SourceID, "Second").Scan(&count))
 	assert.Equal(t, 1, count)
 }
+
+func TestImportMboxReconcilesReadErrorsAfterMessagesRemoved(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	first := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: First\n\n"
+	second := "From user@example.com Mon Jan 1 12:00:01 2024\nFrom: user@example.com\nSubject: Second\n\n"
+	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 120}
+	require.NoError(t, os.WriteFile(path, []byte(first+strings.Repeat("x", 200)+"\n"+second+strings.Repeat("y", 200)+"\n"), 0600))
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	require.NoError(t, os.WriteFile(path, []byte(second+"Repaired\n"), 0600))
+	ctx, cancel := context.WithCancel(t.Context())
+	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		cancel()
+		return context.Canceled
+	}
+	_, err = ImportMbox(ctx, st, path, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Len(t, items, 3)
+	opts.IngestFunc = nil
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
+func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
+	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+		return errors.New("unfinished processing")
+	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	var retried bool
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		retried = true
+		return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+	}
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.True(t, retried)
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}

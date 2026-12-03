@@ -295,7 +295,6 @@ func ImportMbox(
 		Msg        *mbox.Message
 		RawHash    string
 		SourceMsg  string
-		ReadID     string
 		NextOffset int64
 	}
 
@@ -427,7 +426,7 @@ func ImportMbox(
 				}
 			}
 
-			if exists {
+			if exists && !openErrors["mbox-"+p.RawHash] {
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -449,14 +448,6 @@ func ImportMbox(
 							} else {
 								summary.LabelsUpdated++
 							}
-						}
-					}
-				}
-
-				for _, id := range []string{"mbox-" + p.RawHash, p.ReadID} {
-					if openErrors[id] {
-						if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
-							return true
 						}
 					}
 				}
@@ -503,11 +494,9 @@ func ImportMbox(
 				hardErrors = true
 				continue
 			}
-			for _, id := range []string{"mbox-" + p.RawHash, p.ReadID} {
-				if openErrors[id] {
-					if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
-						return true
-					}
+			if id := "mbox-" + p.RawHash; openErrors[id] {
+				if runErr = recordItem(id, store.SyncRunItemStatusResolved, ""); runErr != nil {
+					return true
 				}
 			}
 			if alreadyExists {
@@ -539,6 +528,13 @@ func ImportMbox(
 
 	// A ZIP member's extraction directory changes when the export changes.
 	fileHash := sha256.Sum256([]byte(ident + "\x00" + filepath.Base(cpFile)))
+	readPrefix := fmt.Sprintf("mbox-read-%x-", fileHash)
+	priorReadErrors := make(map[string]bool)
+	for id := range openErrors {
+		if strings.HasPrefix(id, readPrefix) {
+			priorReadErrors[id] = true
+		}
+	}
 	var readSeq int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -547,7 +543,7 @@ func ImportMbox(
 		}
 
 		readSeq++
-		readID := fmt.Sprintf("mbox-read-%x-%d", fileHash, readSeq)
+		readID := fmt.Sprintf("%s%d", readPrefix, readSeq)
 		msg, err := r.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -563,6 +559,7 @@ func ImportMbox(
 			if err := recordItem(readID, store.SyncRunItemStatusError, err.Error()); err != nil {
 				return summary, err
 			}
+			delete(priorReadErrors, readID)
 			continue
 		}
 
@@ -598,7 +595,6 @@ func ImportMbox(
 			Msg:        msg,
 			RawHash:    rawHash,
 			SourceMsg:  sourceMsgID,
-			ReadID:     readID,
 			NextOffset: nextOffset,
 		})
 		pendingBytes += int64(len(msg.Raw))
@@ -616,6 +612,12 @@ func ImportMbox(
 	if ctx.Err() != nil {
 		stopCancelled()
 		return summary, runErr
+	}
+	// Only a complete reread can retire errors whose old positions disappeared.
+	for id := range priorReadErrors {
+		if err := recordItem(id, store.SyncRunItemStatusResolved, ""); err != nil {
+			return summary, err
+		}
 	}
 
 	finalOffset := r.Offset()
