@@ -297,6 +297,22 @@ describe('SourcesWorkspace', () => {
     expect(within(previousRow).queryByText('1 item failed')).toBeNull();
   });
 
+  it('names failed Discord channels separately from their error details', async () => {
+    const latest = run('completed', 2, {
+      errors_count: 1,
+      item_errors: [{
+        source_message_id: '301', phase: 'fetch', error_kind: 'discord_fetch_error',
+        error_message: 'Discord channel announcements (301): HTTP 400', created_at: '2026-07-19T10:01:00Z'
+      }]
+    });
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'discord', latest_sync: latest })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('2 processed · 2 added · 1 channel failed')).toBeDefined();
+    await fireEvent.click(screen.getByText('1 channel failed'));
+    expect(screen.getByText('announcements (301)').tagName).toBe('STRONG');
+    expect(screen.getByText('HTTP 400', { exact: false })).toBeDefined();
+  });
+
   it('shows the last successful sync with a readable full date in its tooltip', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({
       last_successful_sync: run('completed', 4, { completed_at: '2026-07-18T08:15:00Z' })
