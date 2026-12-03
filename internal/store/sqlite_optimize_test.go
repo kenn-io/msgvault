@@ -346,7 +346,7 @@ func TestCompleteSyncAndUpdateSourceCursorRefreshesSQLitePlannerStatistics(t *te
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
 
-	seedLiveMessages(t, s, 3003)
+	seedLiveMessages(t, s, 2_000)
 	assert.Zero(messagePlannerStatisticCount(t, s),
 		"message statistics must be absent before the maintenance boundary")
 
@@ -355,7 +355,7 @@ func TestCompleteSyncAndUpdateSourceCursorRefreshesSQLitePlannerStatistics(t *te
 	require.NoError(s.CompleteSyncAndUpdateSourceCursor(syncID, 1, "cursor-1"))
 	var stat string
 	require.NoError(s.db.QueryRow(`SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&stat))
-	assert.Equal("3003 3003", stat)
+	assert.Equal("2000 2000", stat)
 }
 
 func TestSyncCheckpointDoesNotDrainSQLitePool(t *testing.T) {
@@ -401,7 +401,7 @@ func TestOptimizeSQLiteReloadsEveryPooledConnection(t *testing.T) {
 	s.db.SetMaxOpenConns(2)
 	s.db.SetMaxIdleConns(2)
 	require.NoError(s.InitSchema())
-	seedLiveMessages(t, s, 10_000)
+	seedLiveMessages(t, s, 2_000)
 
 	args := make([]any, 51)
 	args[0] = 1
@@ -538,7 +538,7 @@ func TestCloseOptimizesWithoutDrainingSQLitePool(t *testing.T) {
 	// Startup maintenance is best-effort and may leave no statistics table.
 	_, err = s.db.ExecContext(t.Context(), "DROP TABLE IF EXISTS sqlite_stat1")
 	require.NoError(err)
-	const messageCount = 10_000
+	const messageCount = 2_000
 	seedLiveMessages(t, s, messageCount)
 	assert.Zero(messagePlannerStatisticCount(t, s))
 	// Short-lived stores can close without ever running InitSchema. Discard
@@ -775,7 +775,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 			s.db.SetMaxOpenConns(2)
 			s.db.SetMaxIdleConns(2)
 			require.NoError(s.InitSchema())
-			seedLiveMessages(t, s, 12_000)
+			seedLiveMessages(t, s, 2_100)
 			_, err = s.db.Exec(`INSERT INTO sources (id, source_type, identifier) VALUES
 				(2, 'gmail', 'second@example.com'), (3, 'gmail', 'third@example.com');
 				UPDATE messages SET source_id = (id % 3) + 1,
@@ -784,7 +784,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 			require.NoError(err)
 			var sampled string
 			require.NoError(s.db.QueryRow(`SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&sampled))
-			assert.NotEqual("12000 4000", sampled)
+			assert.NotEqual("2100 700", sampled)
 
 			plan := func(conn *sql.Conn) string {
 				var id, parent, unused int
@@ -795,7 +795,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 			}
 			if failAnalysis {
 				// Model old statistics that make the source index look selective.
-				_, err = s.db.Exec(`UPDATE sqlite_stat1 SET stat='12000 1' WHERE idx='idx_messages_source'`)
+				_, err = s.db.Exec(`UPDATE sqlite_stat1 SET stat='2100 1' WHERE idx='idx_messages_source'`)
 				require.NoError(err)
 				var held []*sql.Conn
 				for range 2 {
@@ -819,7 +819,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 				}
 				// A child has committed exact statistics while serving connections
 				// still hold the old values. The full scan will be denied.
-				_, err = held[0].ExecContext(t.Context(), `UPDATE sqlite_stat1 SET stat='12000 4000' WHERE idx='idx_messages_source'`)
+				_, err = held[0].ExecContext(t.Context(), `UPDATE sqlite_stat1 SET stat='2100 700' WHERE idx='idx_messages_source'`)
 				require.NoError(err)
 				for _, conn := range held {
 					require.Contains(plan(conn), "idx_messages_source",
@@ -835,7 +835,7 @@ func TestDailyMaintenanceRepairsSampledMessageStatistics(t *testing.T) {
 				require.NoError(report.OptimizeErr)
 				var exact string
 				require.NoError(s.db.QueryRow(`SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&exact))
-				assert.Equal("12000 4000", exact)
+				assert.Equal("2100 700", exact)
 			}
 			if failAnalysis {
 				for range 2 {

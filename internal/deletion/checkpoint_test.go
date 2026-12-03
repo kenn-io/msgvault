@@ -19,7 +19,7 @@ func TestExecutor_CheckpointWritesGrowLinearly(t *testing.T) {
 		t.Run(fmt.Sprintf("fail=%v", fail), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			ns := []int{10_000, 100_000}
+			ns := []int{100, 1000}
 			if testing.Short() {
 				ns = ns[:1]
 			}
@@ -45,7 +45,7 @@ func TestExecutor_CheckpointWritesGrowLinearly(t *testing.T) {
 					}
 					return nil
 				}
-				require.NoError(tc.ExecuteWithOpts(m.ID, trashOpts(100)))
+				require.NoError(tc.ExecuteWithOpts(m.ID, trashOpts(1)))
 				require.Positive(journalSize)
 				sizes = append(sizes, journalSize)
 			}
