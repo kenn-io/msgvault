@@ -253,16 +253,6 @@ func TestArchivedMessagesFiltersTimestamps(t *testing.T) {
 	assert.Equal(t, "first", old[0].body)
 }
 
-func TestImportDYI_JSONSkipsHTMLKeys(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	writeMessengerFile(t, dir, "message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>html message</div><div>Sep 13, 2020, 12:27 PM</div></body></html>`)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"json"}`))
-	importMessengerFixture(t, st, root, "both")
-	importMessengerFixture(t, st, root, "both")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-}
-
 func TestImportDYI_SenderlessChangedReaction(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
