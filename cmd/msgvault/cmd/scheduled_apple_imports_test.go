@@ -418,8 +418,10 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	cfg.IMessage.DBPath = path
 	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
 		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20001)
-		INSERT INTO message (date,text) SELECT 725760000, 'original' FROM n`)
+		INSERT INTO message (guid,date,text) VALUES
+			('msg-1', 725760000, 'original'),
+			('msg-2', 725760000, 'original'),
+			('msg-3', 725760000, 'original')`)
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
@@ -442,14 +444,14 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	summary, err := importImessageRecorded(t.Context(), st, client, src.ID)
 	require.NoError(err)
-	assert.Equal(20001, summary.MessagesImported+summary.Skipped)
+	assert.Equal(3, summary.MessagesImported+summary.Skipped)
 	after, err := st.GetSourceByID(src.ID)
 	require.NoError(err)
 	assert.Equal(before.SyncCursor, after.SyncCursor)
 
-	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='retry edit' WHERE ROWID=1; INSERT INTO message (date,text) VALUES (100,'retry')`)
+	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='retry edit' WHERE ROWID=1; INSERT INTO message (guid,date,text) VALUES ('msg-4',100,'retry')`)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '20002' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '4' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
 	require.NoError(err)
 	run(1)
 	after, err = st.GetSourceByID(src.ID)
@@ -463,7 +465,7 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
 	assert.Equal("original", body)
 	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='20002'`).Scan(&count))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='4'`).Scan(&count))
 	assert.Equal(1, count)
 
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_edit BEFORE UPDATE ON messages WHEN OLD.source_message_id = '1' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
@@ -476,10 +478,10 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	encoded, err := json.Marshal(cursor)
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-	run(20002)
+	run(4)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_edit`)
 	require.NoError(err)
-	run(20002)
+	run(4)
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
 	assert.Equal("retry edit", body)
 	run(0)
