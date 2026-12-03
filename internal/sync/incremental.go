@@ -84,9 +84,6 @@ func (s *Syncer) incrementalWithRecovery(
 		}
 		acquisition = cp.Acquisition
 		recoveryGroupID = cp.RecoveryID
-		if recoveryGroupID == 0 {
-			recoveryGroupID = prior.ID
-		}
 	}
 
 	// Start sync
@@ -100,7 +97,6 @@ func (s *Syncer) incrementalWithRecovery(
 	}
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, syncID)
-	scoped.recoveryPredecessor = predecessorID
 	scoped.recoveryID = recoveryGroupID
 	s = &scoped
 	summary.SyncRunID = syncID

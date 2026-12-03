@@ -1183,8 +1183,8 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 
 // RecentFetchRefusals counts consecutive refusal outcomes for a message.
 // Runs sharing a nonzero recovery ID form one attempt, even across retries.
-func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID, currentRecoveryID int64, messageID, message string, limit int, sameMessage func(string, string) bool, recoveryID func(string) int64) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.sync_run_id, i.status, i.error_kind, i.error_message, COALESCE(r.cursor_before, '') FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id WHERE i.id IN (
+func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, currentRecoveryID int64, messageID, message string, limit int, sameMessage func(string, string) bool, recoveryID func(string) int64) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.status, i.error_kind, i.error_message, COALESCE(r.cursor_before, '') FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id WHERE i.id IN (
  SELECT MAX(i2.id) FROM sync_run_items i2 JOIN sync_runs r ON r.id = i2.sync_run_id
  WHERE r.source_id = (SELECT source_id FROM sync_runs WHERE id = ?) AND i2.sync_run_id != ? AND i2.source_message_id = ? AND i2.phase IN ('fetch', 'ingest') GROUP BY i2.sync_run_id
  ) ORDER BY i.id DESC`, syncID, syncID, messageID)
@@ -1195,16 +1195,12 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, predecessorID, 
 	count := 0
 	recoveries := map[int64]bool{currentRecoveryID: true}
 	for rows.Next() {
-		var previousSyncID int64
 		var status, kind, previous, checkpoint string
-		if err := rows.Scan(&previousSyncID, &status, &kind, &previous, &checkpoint); err != nil {
+		if err := rows.Scan(&status, &kind, &previous, &checkpoint); err != nil {
 			return 0, fmt.Errorf("scan fetch refusal: %w", err)
 		}
 		if status != "error" || (kind != "fetch_error" && kind != "set_aside") || !sameMessage(previous, message) {
 			break
-		}
-		if previousSyncID == predecessorID {
-			continue
 		}
 		if recoveryID != nil {
 			id := recoveryID(checkpoint)

@@ -44,53 +44,11 @@ func TestRecentFetchRefusals(t *testing.T) {
 				require.NoError(t, st.RecordSyncRunItem(item))
 				require.NoError(t, st.CompleteSync(item.SyncRunID, ""))
 			}
-			count, err := st.RecentFetchRefusals(t.Context(), run, 0, 0, tc.name, refusal, tc.limit, sameMessage, nil)
+			count, err := st.RecentFetchRefusals(t.Context(), run, 0, tc.name, refusal, tc.limit, sameMessage, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, count)
 		})
 	}
-	t.Run("recovery predecessor resets streak", func(t *testing.T) {
-		earlier, err := st.StartSync(source.ID, "incremental")
-		require.NoError(t, err)
-		refused.SyncRunID, refused.SourceMessageID = earlier, "recovery"
-		require.NoError(t, st.RecordSyncRunItem(refused))
-		require.NoError(t, st.CompleteSync(earlier, ""))
-		prior, err := st.StartSync(source.ID, "full")
-		require.NoError(t, err)
-		refused.SyncRunID, refused.SourceMessageID = prior, "recovery"
-		require.NoError(t, st.RecordSyncRunItem(refused))
-		require.NoError(t, st.CompleteSync(prior, ""))
-		current, err := st.StartSync(source.ID, "incremental")
-		require.NoError(t, err)
-		count, err := st.RecentFetchRefusals(t.Context(), current, prior, 0, "recovery", refusal, 4, func(a, b string) bool { return a == b }, nil)
-		require.NoError(t, err)
-		assert.Equal(t, 1, count)
-		require.NoError(t, st.CompleteSync(current, ""))
-	})
-	t.Run("changed refusal in recovery resets streak", func(t *testing.T) {
-		prior, err := st.StartSync(source.ID, "full")
-		require.NoError(t, err)
-		item := changed
-		item.SyncRunID, item.SourceMessageID = prior, "changed-recovery"
-		require.NoError(t, st.RecordSyncRunItem(item))
-		require.NoError(t, st.CompleteSync(prior, ""))
-		replay, err := st.StartSync(source.ID, "incremental")
-		require.NoError(t, err)
-		require.NoError(t, st.UpdateSyncCheckpoint(replay, &store.Checkpoint{PageToken: strconv.FormatInt(prior, 10)}))
-		item = refused
-		item.SyncRunID, item.SourceMessageID = replay, "changed-recovery"
-		require.NoError(t, st.RecordSyncRunItem(item))
-		require.NoError(t, st.CompleteSync(replay, ""))
-		current, err := st.StartSync(source.ID, "incremental")
-		require.NoError(t, err)
-		count, err := st.RecentFetchRefusals(t.Context(), current, 0, 0, item.SourceMessageID, refusal, 4, sameMessage, func(checkpoint string) int64 {
-			id, _ := strconv.ParseInt(checkpoint, 10, 64)
-			return id
-		})
-		require.NoError(t, err)
-		assert.Equal(t, 1, count)
-		require.NoError(t, st.CompleteSync(current, ""))
-	})
 	t.Run("recovery with an empty intermediate run", func(t *testing.T) {
 		for i := range 3 {
 			id, err := st.StartSync(source.ID, "full")
@@ -105,7 +63,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		}
 		current, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
-		count, err := st.RecentFetchRefusals(t.Context(), current, 0, 0, "interrupted-recovery", refusal, 4, sameMessage, func(checkpoint string) int64 {
+		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "interrupted-recovery", refusal, 4, sameMessage, func(checkpoint string) int64 {
 			id, _ := strconv.ParseInt(checkpoint, 10, 64)
 			return id
 		})
@@ -136,7 +94,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		require.NoError(t, err)
 		item.SyncRunID = current
 		require.NoError(t, st.RecordSyncRunItem(item))
-		count, err := st.RecentFetchRefusals(t.Context(), current, 0, 0, "shared", refusal, 4, func(a, b string) bool { return a == b }, nil)
+		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "shared", refusal, 4, func(a, b string) bool { return a == b }, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 1, count)
 	})
