@@ -376,7 +376,7 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	ch.LastActivity = ch.Msgs[2].Timestamp
 	f.addChat(ch)
 
-	imp, _, done := newTestImporter(t, f)
+	imp, st, done := newTestImporter(t, f)
 	defer done()
 
 	// The first page holds every message and the empty second page ends the
@@ -400,6 +400,32 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	require.NotNil(cs)
 	require.True(cs.Done, "the backfill must finish before cancellation lands")
 	require.Equal([][2]string{{"f2", "f0"}}, cs.PendingReplies)
+
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	var linked sql.NullString
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages m LEFT JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`), "f2").Scan(&linked))
+	require.Equal(sql.NullString{String: "f0", Valid: true}, linked)
+}
+
+func TestFailedReplyPairsKeepTheirOrder(t *testing.T) {
+	f := newFakeBeeper(t)
+	chat := budgetTestChat("!retry:example.test", 4, time.Now().Add(-90*24*time.Hour))
+	for i := range chat.Msgs {
+		chat.Msgs[i].ID = fmt.Sprintf("f%d", i)
+	}
+	chat.Msgs[2].LinkedMessageID = "f0"
+	chat.Msgs[3].LinkedMessageID = "f1"
+	f.addChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
+	for range 2 {
+		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, sum.Errors)
+		assert.Equal(t, [][2]string{{"f3", "f1"}, {"f2", "f0"}}, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
+	}
 }
 
 // A stop that cancels the tombstone write of a backfill page's last item must

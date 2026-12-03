@@ -2070,6 +2070,7 @@ func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *Impor
 			failed = append(failed, pr)
 		}
 	}
+	slices.Reverse(failed)
 	cc.cs.PendingReplies = failed
 }
 
