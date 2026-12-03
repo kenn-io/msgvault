@@ -149,7 +149,7 @@ func TestImportAdvancesPastAFullPageOfFailures(t *testing.T) {
 func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
 	require := require.New(t)
 	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, ?)`, strings.Repeat("padding ", 20)+"savedmarker")
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, ?)`, "savedmarker")
 	require.NoError(err)
 	client, err := NewClient(t.Context(), path)
 	require.NoError(err)
