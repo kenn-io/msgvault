@@ -42,11 +42,12 @@ type archivedMessage struct {
 	paths           []string
 	names           []string
 	bodyFound       bool
+	senderFound     bool
 	attachmentCount int
 }
 
 func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix string) ([]archivedMessage, error) {
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at, COALESCE(attachment_count, 0) FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at, COALESCE(attachment_count, 0), sender_id FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
 	if err != nil {
 		return nil, fmt.Errorf("find message keys: %w", err)
 	}
@@ -55,9 +56,11 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 	for rows.Next() {
 		var r archivedMessage
 		var sent sql.NullTime
-		if err := rows.Scan(&r.id, &r.key, &sent, &r.attachmentCount); err != nil {
+		var senderID sql.NullInt64
+		if err := rows.Scan(&r.id, &r.key, &sent, &r.attachmentCount, &senderID); err != nil {
 			return nil, fmt.Errorf("scan message key: %w", err)
 		}
+		r.senderFound = senderID.Valid
 		suffix, ok := strings.CutPrefix(r.key, prefix)
 		if !ok || suffix == "" {
 			continue
@@ -137,7 +140,7 @@ func contentKeySuffix(s string) bool {
 }
 
 // assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
-func assignMessageKeys(messages []Message, old []archivedMessage, prefix string) ([]string, error) {
+func assignMessageKeys(messages []Message, old []archivedMessage, prefix string, precise bool) ([]string, error) {
 	keys := make([]string, len(messages))
 	used := make([]bool, len(old))
 	type identity struct {
@@ -152,6 +155,8 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 	for j, o := range old {
 		occupied[o.key] = true
 		oldBySender[identity{o.stamp, o.sender}] = append(oldBySender[identity{o.stamp, o.sender}], j)
+		bodyID := identity{o.stamp, o.body}
+		oldByBody[bodyID] = append(oldByBody[bodyID], j)
 		if o.legacy {
 			id := identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}
 			legacyByIdentity[id] = append(legacyByIdentity[id], j)
@@ -159,8 +164,6 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			suffix := strings.TrimPrefix(o.key, prefix)
 			id := identity{o.stamp, strings.TrimPrefix(suffix, contentKeyVersion)[:32]}
 			oldByIdentity[id] = append(oldByIdentity[id], j)
-			bodyID := identity{o.stamp, o.body}
-			oldByBody[bodyID] = append(oldByBody[bodyID], j)
 		}
 	}
 	paths := make([][]string, len(messages))
@@ -190,7 +193,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		paths[i] = slices.Compact(paths[i])
 	}
 	for _, o := range old {
-		if o.legacy && (!o.bodyFound || o.sender == "") && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
+		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
 			return nil, errors.New("incomplete positional message")
 		}
 	}
@@ -200,7 +203,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			return false
 		}
 		if o.legacy {
-			if !o.bodyFound || o.sender != m.SenderName || o.body != m.Body {
+			if !o.bodyFound || m.SenderName != "" && o.sender != m.SenderName || o.body != m.Body {
 				return false
 			}
 		} else if !strings.HasPrefix(o.key, prefix+contentKeyVersion+hashes[i]+"-") && (m.SenderName != "" || o.body != m.Body) {
@@ -281,6 +284,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 					var reverse []int
 					if o.legacy {
 						reverse = incomingByBody[identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}]
+						if senderless == 1 {
+							reverse = unnamedByBody[identity{o.stamp, o.body}]
+						}
 					} else {
 						suffix := strings.TrimPrefix(o.key, prefix)
 						reverse = append([]int(nil), incomingByIdentity[identity{o.stamp, strings.TrimPrefix(suffix, contentKeyVersion)[:32]}]...)
@@ -304,19 +310,21 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			}
 		}
 	}
-	for i, m := range messages {
-		if keys[i] != "" || ambiguous[i] || m.SenderName == "" {
-			continue
-		}
-		id := identity{messageStamp(m.SentAt), m.SenderName}
-		matches := oldBySender[id]
-		if len(matches) != 1 || len(incomingBySender[id]) != 1 {
-			continue
-		}
-		j := matches[0]
-		if !used[j] && old[j].bodyFound && len(old[j].names) == 0 && slices.Equal(old[j].paths, paths[i]) {
-			used[j] = true
-			keys[i] = old[j].key
+	if precise {
+		for i, m := range messages {
+			if keys[i] != "" || ambiguous[i] || m.SenderName == "" {
+				continue
+			}
+			id := identity{messageStamp(m.SentAt), m.SenderName}
+			matches := oldBySender[id]
+			if len(matches) != 1 || len(incomingBySender[id]) != 1 {
+				continue
+			}
+			j := matches[0]
+			if !used[j] && old[j].bodyFound && len(old[j].names) == 0 && slices.Equal(old[j].paths, paths[i]) {
+				used[j] = true
+				keys[i] = old[j].key
+			}
 		}
 	}
 	nextOrdinal := make(map[string]int)

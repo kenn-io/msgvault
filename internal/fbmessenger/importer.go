@@ -511,7 +511,7 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix)
+	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix, thread.Format != "html")
 	if err != nil {
 		return err
 	}
