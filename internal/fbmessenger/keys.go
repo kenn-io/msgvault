@@ -145,18 +145,29 @@ func contentKeySuffix(s string) bool {
 }
 
 // assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
-func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format string) ([]string, []string) {
+func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMessage, prefix, format string) ([]string, []string, error) {
 	keys := make([]string, len(messages))
 	legacy := make([]string, len(messages))
 	used := make([]bool, len(old))
 	occupied := make(map[string]bool)
 	byStamp := make(map[int64][]int)
 	for j, o := range old {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		occupied[o.key] = true
 		byStamp[o.stamp] = append(byStamp[o.stamp], j)
 	}
 	paths := make([][]string, len(messages))
+	hashes := make([]string, len(messages))
+	incomingByStamp := make(map[int64][]int)
 	for i, m := range messages {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		stamp := messageStamp(m.SentAt, format)
+		hashes[i] = contentKey(stamp, m.SenderName, m.IdentityBody)
+		incomingByStamp[stamp] = append(incomingByStamp[stamp], i)
 		for _, a := range m.Attachments {
 			paths[i] = append(paths[i], a.URI)
 		}
@@ -171,12 +182,11 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 		if format == "html" && o.exactStamp%60000 != 0 && m.SentAt.UnixMilli()%60000 != 0 && o.exactStamp != m.SentAt.UnixMilli() {
 			return false
 		}
-		hash := contentKey(messageStamp(m.SentAt, format), m.SenderName, m.IdentityBody)
 		if o.legacy {
 			if !o.bodyFound || o.sender != m.SenderName || o.body != m.Body {
 				return false
 			}
-		} else if !strings.HasPrefix(o.key, prefix+hash+"-") && (m.SenderName != "" || o.body != m.Body) {
+		} else if !strings.HasPrefix(o.key, prefix+hashes[i]+"-") && (m.SenderName != "" || o.body != m.Body) {
 			return false
 		}
 		switch mode {
@@ -216,6 +226,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 	for mode := range 5 {
 		for senderless := range 2 {
 			for i := range messages {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
 				if (messages[i].SenderName == "") != (senderless == 1) {
 					continue
 				}
@@ -224,6 +237,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 				}
 				matches := []int{}
 				for _, j := range byStamp[messageStamp(messages[i].SentAt, format)] {
+					if err := ctx.Err(); err != nil {
+						return nil, nil, err
+					}
 					if candidate(i, j, mode) {
 						matches = append(matches, j)
 					}
@@ -236,7 +252,10 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 						continue
 					}
 					count := 0
-					for k := range messages {
+					for _, k := range incomingByStamp[old[matches[0]].stamp] {
+						if err := ctx.Err(); err != nil {
+							return nil, nil, err
+						}
 						if keys[k] == "" && legacy[k] == "" && candidate(k, matches[0], mode) {
 							count++
 						}
@@ -255,13 +274,12 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 			}
 		}
 	}
-	for i, m := range messages {
+	for i := range messages {
 		if keys[i] != "" {
 			continue
 		}
-		hash := contentKey(messageStamp(m.SentAt, format), m.SenderName, m.IdentityBody)
 		for n := 0; ; n++ {
-			key := fmt.Sprintf("%s%s-%d", prefix, hash, n)
+			key := fmt.Sprintf("%s%s-%d", prefix, hashes[i], n)
 			if !occupied[key] {
 				keys[i] = key
 				occupied[key] = true
@@ -269,5 +287,5 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format
 			}
 		}
 	}
-	return keys, legacy
+	return keys, legacy, nil
 }

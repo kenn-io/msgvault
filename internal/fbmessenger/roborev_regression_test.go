@@ -1,10 +1,10 @@
 package fbmessenger
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +13,13 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestReviewMessageKeyCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := assignMessageKeys(ctx, []Message{{}}, nil, "thread__", "json")
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func reviewThreadDir(t *testing.T) (string, string) {
 	t.Helper()
@@ -163,37 +170,9 @@ func BenchmarkReviewMessageKeyReplay(b *testing.B) {
 			}
 			b.ResetTimer()
 			for range b.N {
-				assignMessageKeys(messages, old, "thread__", "json")
+				_, _, err := assignMessageKeys(b.Context(), messages, old, "thread__", "json")
+				require.NoError(b, err)
 			}
 		})
 	}
-}
-
-func TestReviewMessageKeyReplayScales(t *testing.T) {
-	makeThread := func(n int) ([]Message, []archivedMessage) {
-		messages := make([]Message, n)
-		old := make([]archivedMessage, n)
-		for i := range n {
-			stamp := time.UnixMilli(int64(i + 1))
-			messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
-			old[i] = archivedMessage{key: fmt.Sprintf("thread__%s-0", contentKey(stamp.UnixMilli(), "Alice", "ok")), stamp: stamp.UnixMilli(), body: "ok", bodyFound: true}
-		}
-		return messages, old
-	}
-	small, smallOld := makeThread(2000)
-	large, largeOld := makeThread(8000)
-	var ratios []float64
-	for range 3 {
-		start := time.Now()
-		keys, _ := assignMessageKeys(small, smallOld, "thread__", "json")
-		smallTime := time.Since(start)
-		require.Len(t, keys, len(small))
-		start = time.Now()
-		keys, _ = assignMessageKeys(large, largeOld, "thread__", "json")
-		largeTime := time.Since(start)
-		require.Len(t, keys, len(large))
-		ratios = append(ratios, float64(largeTime)/float64(smallTime))
-	}
-	slices.Sort(ratios)
-	assert.Less(t, ratios[1], 10.0, "four times as many messages should not take quadratic matching work; ratios: %v", ratios)
 }

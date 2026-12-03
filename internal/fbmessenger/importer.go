@@ -515,7 +515,10 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	assigned, legacy := assignMessageKeys(thread.Messages, archived, keyPrefix, thread.Format)
+	assigned, legacy, err := assignMessageKeys(ctx, thread.Messages, archived, keyPrefix, thread.Format)
+	if err != nil {
+		return err
+	}
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
