@@ -42,40 +42,36 @@ func TestMboxKeyByHash(t *testing.T) {
 		require.Error(t, err)
 	}
 	assert.Equal(t, "mbox-"+a+"-12", store.MboxMessageKey(a, 12))
-}
-
-func TestMboxKeyByHashPostgresCollation(t *testing.T) {
-	st := testutil.NewTestStore(t)
 	if !st.IsPostgreSQL() {
-		t.Skip("requires PostgreSQL")
+		return
 	}
-	_, err := st.DB().ExecContext(t.Context(), `CREATE COLLATION mbox_test_collation (provider = icu, locale = 'und', rules = '& b < a')`)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE COLLATION mbox_test_collation (provider = icu, locale = 'und', rules = '& b < a')`)
 	require.NoError(t, err)
 	// PostgreSQL requires dependent triggers to be dropped before changing the column's collation.
-	var triggers []string
-	for _, name := range []string{"trg_messages_content_changed_at", "trg_person_sweep_changes_message_update"} {
-		var definition string
-		err = st.DB().QueryRowContext(t.Context(), `SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'messages'::regclass AND tgname = $1`, name).Scan(&definition)
-		require.NoError(t, err)
-		triggers = append(triggers, definition)
-		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name+` ON messages`)
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT format('DROP TRIGGER %I ON messages', tgname), pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'messages'::regclass AND NOT tgisinternal`)
+	require.NoError(t, err)
+	var drops, definitions []string
+	for rows.Next() {
+		var drop, definition string
+		require.NoError(t, rows.Scan(&drop, &definition))
+		drops = append(drops, drop)
+		definitions = append(definitions, definition)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	for _, drop := range drops {
+		_, err = st.DB().ExecContext(t.Context(), drop)
 		require.NoError(t, err)
 	}
 	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages ALTER COLUMN source_message_id TYPE text COLLATE mbox_test_collation`)
 	require.NoError(t, err)
-	for _, definition := range triggers {
+	for _, definition := range definitions {
 		_, err = st.DB().ExecContext(t.Context(), definition)
 		require.NoError(t, err)
 	}
-	src, err := st.GetOrCreateSource("mbox", "collation@example.com")
+	// Discard prepared statements compiled against the old column collation.
+	st.DB().SetMaxIdleConns(0)
+	got, err := st.MboxKeyByHash(t.Context(), src.ID, a)
 	require.NoError(t, err)
-	hash := strings.Repeat("a", 64)
-	key := "mbox-" + hash + "-1"
-	conv, err := st.EnsureConversation(t.Context(), src.ID, key, key)
-	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{ConversationID: conv, SourceID: src.ID, SourceMessageID: key, MessageType: "email"})
-	require.NoError(t, err)
-	got, err := st.MboxKeyByHash(t.Context(), src.ID, hash)
-	require.NoError(t, err)
-	assert.Equal(t, key, got)
+	assert.Equal(t, "mbox-"+a+"-12", got)
 }
