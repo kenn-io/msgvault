@@ -32,7 +32,9 @@ func currentConversationPolicySettingsSource(state *invocation) func() (conversa
 	}
 }
 
-// Configuration/expiry failures block consumers.
+// Direct callers block on configuration/expiry failures; the daemon runs the
+// initial pass in runConversationPolicyBackground after HTTP starts and gates
+// background derived consumers on policyReady.
 func initializeConversationPolicy(ctx context.Context, st *store.Store, cfg *config.Config, now time.Time) error {
 	if cfg == nil {
 		return errors.New("conversation policy configuration is unavailable")
@@ -184,16 +186,29 @@ func runConversationPolicyBackground(
 			if !ok {
 				return
 			}
+			settings, reloadErr := source()
+			if reloadErr == nil {
+				err := initializeConversationPolicySettings(ctx, st, settings, now)
+				afterRefresh(err)
+				if err == nil {
+					close(policyReady)
+					runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
+					return
+				}
+				continue
+			}
+			// If config.toml is missing or unreadable on retry, apply the
+			// validated startup settings so policyReady can still open once
+			// archive writes succeed.
 			err := initializeServeConversationPolicy(ctx, st, cfg, now)
-			if err == nil {
-				err = refreshConversationPolicyFromSource(ctx, st, source, now)
+			if err != nil {
+				afterRefresh(errors.Join(fmt.Errorf("reload conversation policy: %w", reloadErr), err))
+				continue
 			}
-			afterRefresh(err)
-			if err == nil {
-				close(policyReady)
-				runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
-				return
-			}
+			afterRefresh(fmt.Errorf("reload conversation policy: %w", reloadErr))
+			close(policyReady)
+			runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
+			return
 		}
 	}
 }

@@ -1712,6 +1712,16 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}
 
 	// Load and execute schema files provided by the dialect.
+	// In deferred mode, non-unique CREATE INDEX statements are collected and
+	// scheduled after structural unique-index migrations so a failed later pass
+	// still leaves every ON CONFLICT target installed, and each index builds in
+	// its own maintenance transaction so PostgreSQL does not accumulate SHARE
+	// locks across tables.
+	type deferredSchemaFileIndexes struct {
+		filename string
+		stmts    []string
+	}
+	var deferredSchemaIndexes []deferredSchemaFileIndexes
 	for _, filename := range s.dialect.SchemaFiles() {
 		schema, err := schemaFS.ReadFile(filename)
 		if err != nil {
@@ -1728,26 +1738,24 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			continue
 		}
 		immediate, deferredIndexes := splitSchemaDDL(string(schema))
-		for _, stmt := range immediate {
-			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
-				return fmt.Errorf("execute %s: %w", filename, err)
+		// Keep immediate DDL atomic in one transaction so PostgreSQL
+		// DROP TRIGGER / CREATE TRIGGER pairs never leave a window without
+		// guard triggers or drop triggers on cancellation.
+		if err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			for _, stmt := range immediate {
+				if _, err := tx.ExecContext(ctx, stmt); err != nil {
+					return fmt.Errorf("execute %s: %w", filename, err)
+				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		if len(deferredIndexes) > 0 {
-			name := filename
-			indexes := deferredIndexes
-			if err := runOrDefer(func(ctx context.Context) error {
-				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-					for _, stmt := range indexes {
-						if _, err := tx.ExecContext(ctx, stmt); err != nil {
-							return fmt.Errorf("execute deferred index from %s: %w", name, err)
-						}
-					}
-					return nil
-				})
-			}); err != nil {
-				return err
-			}
+			deferredSchemaIndexes = append(deferredSchemaIndexes, deferredSchemaFileIndexes{
+				filename: filename,
+				stmts:    deferredIndexes,
+			})
 		}
 	}
 	if !s.IsPostgreSQL() {
@@ -2120,6 +2128,32 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+	// Schedule non-unique schema-file indexes after the ON CONFLICT unique
+	// index migrations above, with one maintenance transaction per statement
+	// so PostgreSQL releases each table's SHARE lock immediately.
+	if len(deferredSchemaIndexes) > 0 {
+		files := deferredSchemaIndexes
+		if err := runOrDefer(func(ctx context.Context) error {
+			for _, file := range files {
+				for _, stmt := range file.stmts {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+						if _, err := tx.ExecContext(ctx, stmt); err != nil {
+							return fmt.Errorf("execute deferred index from %s: %w", file.filename, err)
+						}
+						return nil
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Create the message watermark, contextual embedding journal, and attachment
@@ -2909,9 +2943,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return err
 	}
 
-	// Search requires policy rows for existing chats. Complete the bootstrap
-	// before publishing readiness, including for callers that initialize the
-	// store directly rather than through pkg/archive.
+	// Search requires policy rows for existing chats. Direct callers run this
+	// synchronously before publishing readiness; daemon upgrades defer it into
+	// the background upgrade pass before schema_version is stamped.
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationConversationPolicyBootstrap, 1, false, s.bootstrapConversationPolicy); err != nil {
 			return fmt.Errorf("initialize conversation policy: %w", err)

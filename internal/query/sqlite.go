@@ -2294,6 +2294,13 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	// Exclude cutoff ties to keep the prefix within the window bound.
 	// The policy condition binds no arguments, so the cutoff argument still
 	// precedes the FTS match argument.
+	var sentAtIndexExists bool
+	if err := e.queryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_sent_at')`).Scan(&sentAtIndexExists); err != nil {
+		return nil, false, fmt.Errorf("check sent_at index for newest-first search: %w", err)
+	}
+	if !sentAtIndexExists {
+		return nil, false, nil
+	}
 	conditions = []string{
 		conditions[0],
 		conditions[1],

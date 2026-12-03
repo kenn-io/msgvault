@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
@@ -1318,7 +1319,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 			defer close(policyCh)
 			policyTicks := time.NewTicker(time.Minute)
 			defer policyTicks.Stop()
-			lastPolicyRevision, _ := s.ConversationPolicyRevision(ctx)
+			lastPolicyRevision, revErr := s.ConversationPolicyRevision(ctx)
+			havePolicyRevision := revErr == nil
+			if revErr != nil && ctx.Err() == nil {
+				logger.Warn("read initial conversation policy revision failed", "error", revErr)
+			}
 			runConversationPolicyBackground(ctx, s, cfg, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), policyTicks.C, func(err error) {
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("conversation policy refresh incomplete; the next tick retries", "error", err)
@@ -1326,11 +1331,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 				// Existing cache admission rejects stale revisions while this rebuild runs.
 				if ctx.Err() == nil {
 					revision, readErr := s.ConversationPolicyRevision(ctx)
-					if readErr == nil && revision != lastPolicyRevision {
-						lastPolicyRevision = revision
-						if cfg.Analytics.AutoBuildCache && !s.IsPostgreSQL() {
+					if readErr == nil {
+						if havePolicyRevision && revision != lastPolicyRevision && cfg.Analytics.AutoBuildCache && !s.IsPostgreSQL() {
 							cacheRefresher.Request("conversation-policy")
 						}
+						lastPolicyRevision = revision
+						havePolicyRevision = true
 					}
 				}
 			})
@@ -1339,9 +1345,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		cardDAVReconcileDone = cardDAVCh
 		go func() {
 			defer close(cardDAVCh)
-			if err := cardDAVController.ReconcileSchedule(ctx); err != nil && ctx.Err() == nil {
-				logger.Warn("CardDAV schedule reconciliation failed", "error", err)
-			}
+			runCardDAVScheduleReconcile(ctx, cardDAVController.ReconcileSchedule, logger)
 		}()
 		if analyticsAsync {
 			analyticsInit = startDaemonAnalyticsInitializer(
@@ -1540,6 +1544,22 @@ func snapshotBeeperDraftPolicy(cfg *config.Config) []config.GmailDraftSource {
 		return nil
 	}
 	return append([]config.GmailDraftSource(nil), cfg.Beeper.Drafts...)
+}
+
+func runCardDAVScheduleReconcile(ctx context.Context, reconcile func(context.Context) error, logger *slog.Logger) {
+	retry := backoff.NewExponentialBackOff()
+	retry.InitialInterval = 5 * time.Second
+	retry.MaxInterval = time.Minute
+	_, _ = backoff.Retry(ctx, func() (struct{}, error) {
+		if ctx.Err() != nil {
+			return struct{}{}, backoff.Permanent(ctx.Err())
+		}
+		return struct{}{}, reconcile(ctx)
+	}, backoff.WithBackOff(retry), backoff.WithMaxTries(0), backoff.WithMaxElapsedTime(0), backoff.WithNotify(func(err error, wait time.Duration) {
+		if ctx.Err() == nil && logger != nil {
+			logger.Warn("CardDAV schedule reconciliation failed; retrying", "retry_in", wait, "error", err)
+		}
+	}))
 }
 
 func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations, logger *slog.Logger, name string, state *invocation) error {

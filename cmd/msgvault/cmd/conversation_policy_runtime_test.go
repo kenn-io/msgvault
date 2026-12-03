@@ -378,13 +378,183 @@ func observePolicyConsumers(t *testing.T) <-chan string {
 			}
 			defer release()
 			rows, err := st.ListConversationPolicies(ctx)
-			if err == nil && len(rows) == 1 && rows[0].EffectiveTier == conversationpolicy.Cold {
-				starts <- "vector"
+			if err != nil {
+				assert.NoError(t, err)
+				return
 			}
+			if len(rows) != 1 || rows[0].EffectiveTier != conversationpolicy.Cold {
+				assert.Failf(t, "consumer observed stale conversation policy", "rows=%+v", rows)
+				return
+			}
+			starts <- "vector"
 		}()
 		return h
 	}
 	return starts
+}
+
+func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
+	t.Run("missing config file falls back to validated startup config", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		st, cfg, baseCtx, room := policyRuntimeFixture(t)
+		_, err := st.DB().ExecContext(t.Context(), `UPDATE conversation_policy SET effective_tier='full'`)
+		requirements.NoError(err)
+		if st.IsPostgreSQL() {
+			_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_retry_policy() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION 'transient failure'; END IF; RETURN NEW; END $$`)
+			requirements.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_policy BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_retry_policy()`)
+			requirements.NoError(err)
+		} else {
+			for _, event := range []string{"INSERT", "UPDATE"} {
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_policy_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
+					WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, 'transient failure'); END`)
+				requirements.NoError(err)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+		upgradeReady := make(chan struct{})
+		close(upgradeReady)
+		policyReady := make(chan struct{})
+		ticks := make(chan time.Time)
+		observed := make(chan error, 4)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runConversationPolicyBackground(ctx, st, cfg, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
+				observed <- err
+			})
+		}()
+
+		select {
+		case err := <-observed:
+			requirements.Error(err, "initial pass must report the transient failure")
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("initial policy pass did not run")
+		}
+		select {
+		case <-policyReady:
+			requirements.FailNow("policyReady must stay closed until a pass succeeds")
+		default:
+		}
+
+		// Remove the failure trigger and delete config.toml to simulate a
+		// config-less daemon retrying after a transient DB error.
+		if st.IsPostgreSQL() {
+			_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_policy ON archive_metadata`)
+			requirements.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION fail_retry_policy()`)
+			requirements.NoError(err)
+		} else {
+			for _, event := range []string{"INSERT", "UPDATE"} {
+				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_policy_`+strings.ToLower(event))
+				requirements.NoError(err)
+			}
+		}
+		requirements.NoError(os.Remove(cfg.ConfigFilePath()))
+
+		ticks <- time.Now().UTC()
+		select {
+		case err := <-observed:
+			requirements.ErrorContains(err, "configuration file is missing")
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("retry pass did not run")
+		}
+		select {
+		case <-policyReady:
+		case <-time.After(5 * time.Second):
+			requirements.FailNow("policyReady must open once startup settings succeed on retry")
+		}
+		rows, err := st.ListConversationPolicies(ctx)
+		requirements.NoError(err)
+		requirements.Len(rows, 1)
+		assertions.Equal(room, rows[0].ConversationID)
+		assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+
+		cancel()
+		<-done
+	})
+
+	t.Run("edited config file applies live settings on retry", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+
+		st, cfg, baseCtx, room := policyRuntimeFixture(t)
+		if st.IsPostgreSQL() {
+			_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_retry_live() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION 'transient failure'; END IF; RETURN NEW; END $$`)
+			requirements.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_live BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_retry_live()`)
+			requirements.NoError(err)
+		} else {
+			for _, event := range []string{"INSERT", "UPDATE"} {
+				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_live_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
+					WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, 'transient failure'); END`)
+				requirements.NoError(err)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+		upgradeReady := make(chan struct{})
+		close(upgradeReady)
+		policyReady := make(chan struct{})
+		ticks := make(chan time.Time)
+		observed := make(chan error, 4)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runConversationPolicyBackground(ctx, st, cfg, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
+				observed <- err
+			})
+		}()
+
+		select {
+		case err := <-observed:
+			requirements.Error(err)
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("initial policy pass did not run")
+		}
+
+		if st.IsPostgreSQL() {
+			_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_live ON archive_metadata`)
+			requirements.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION fail_retry_live()`)
+			requirements.NoError(err)
+		} else {
+			for _, event := range []string{"INSERT", "UPDATE"} {
+				_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_live_`+strings.ToLower(event))
+				requirements.NoError(err)
+			}
+		}
+		updated := "[conversation_policy]\nactivity_window_days = 1\n[beeper]\nmax_participants = 7\n[[conversation_policy.overrides]]\nsource_type = 'beeper'\nsource_identifier = 'quiet-account'\nconversation_id = 'quiet-room'\ntier = 'full'\n"
+		requirements.NoError(os.WriteFile(cfg.ConfigFilePath(), []byte(updated), 0600))
+
+		ticks <- time.Now().UTC()
+		select {
+		case err := <-observed:
+			requirements.NoError(err)
+		case <-time.After(10 * time.Second):
+			requirements.FailNow("retry pass did not run")
+		}
+		select {
+		case <-policyReady:
+		case <-time.After(5 * time.Second):
+			requirements.FailNow("policyReady must open after live retry succeeds")
+		}
+		rows, err := st.ListConversationPolicies(ctx)
+		requirements.NoError(err)
+		requirements.Len(rows, 1)
+		assertions.Equal(room, rows[0].ConversationID)
+		assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier, "retry must apply live edited config directly")
+
+		cancel()
+		<-done
+	})
 }
 
 // A broken config reload must not freeze self attribution. Removing the self
