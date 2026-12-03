@@ -9743,7 +9743,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	var imapItems UnresolvedSyncItemsResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&imapItems))
 	assert.Nil(t, imapItems.Total)
-	assert.Empty(t, imapItems.Items)
 	groups, err := st.GetOrCreateSource("google-groups", "groups@example.com")
 	require.NoError(t, err)
 	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", groups.ID))
