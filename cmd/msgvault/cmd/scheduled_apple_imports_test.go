@@ -475,29 +475,7 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(want, latest.MessagesProcessed)
 	}
-	run(2)
-	run(0)
-	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='edited' WHERE ROWID=1;
-		INSERT INTO message (date,text) VALUES (100,'late')`)
-	require.NoError(err)
-	run(1)
-	var body string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
-	assert.Equal("original", body)
-	src, err = st.GetSourceByID(src.ID)
-	require.NoError(err)
-	var cursor imessageCursor
-	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
-	cursor.FullReadDay = "2000-01-01"
-	encoded, err := json.Marshal(cursor)
-	require.NoError(err)
-	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-	run(3)
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
-	assert.Equal("edited", body)
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(3, count)
+	require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
 
 	before, err := st.GetSourceByID(src.ID)
 	require.NoError(err)
@@ -506,14 +484,14 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	summary, err := importImessageRecorded(t.Context(), st, client, src.ID)
 	require.NoError(err)
-	assert.Equal(3, summary.MessagesImported+summary.Skipped)
+	assert.Equal(2, summary.MessagesImported+summary.Skipped)
 	after, err := st.GetSourceByID(src.ID)
 	require.NoError(err)
 	assert.Equal(before.SyncCursor, after.SyncCursor)
 
 	_, err = chat.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'retry')`)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '4' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '3' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
 	require.NoError(err)
 	run(1)
 	after, err = st.GetSourceByID(src.ID)
@@ -523,7 +501,8 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	require.NoError(err)
 	run(1)
 	run(0)
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='4'`).Scan(&count))
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='3'`).Scan(&count))
 	assert.Equal(1, count)
 
 	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='retry edit' WHERE ROWID=1`)
@@ -532,15 +511,17 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	require.NoError(err)
 	src, err = st.GetSourceByID(src.ID)
 	require.NoError(err)
+	var cursor imessageCursor
 	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
 	cursor.FullReadDay = "2000-01-01"
-	encoded, err = json.Marshal(cursor)
+	encoded, err := json.Marshal(cursor)
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
-	run(4)
+	run(3)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_edit`)
 	require.NoError(err)
-	run(4)
+	run(3)
+	var body string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
 	assert.Equal("retry edit", body)
 	run(0)
@@ -581,17 +562,17 @@ func TestScheduledIMessageCursorIdentity(t *testing.T) {
 	cfg.IMessage.DBPath = otherPath
 	run(1)
 	run(0)
-	require.NoError(t, st.UpdateSourceSyncCursor(src.ID, `{"version":2,"rowid":"new format"}`))
-	run(1)
-	before, err := st.GetSourceByID(src.ID)
-	require.NoError(t, err)
-	_, err = other.ExecContext(t.Context(), `ALTER TABLE message RENAME COLUMN guid TO old_guid`)
-	require.NoError(t, err)
-	require.Error(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-	after, err := st.GetSourceByID(src.ID)
-	require.NoError(t, err)
-	assert.Equal(t, before.SyncCursor, after.SyncCursor)
-	lastRun, err := st.GetLatestSync(src.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", lastRun.Status)
+	for _, cursor := range []string{
+		`{"version":2,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"replacement"}`,
+		`{"version":2,"rowid":"new format"}`,
+	} {
+		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, cursor))
+		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 2")
+		after, err := st.GetSourceByID(src.ID)
+		require.NoError(t, err)
+		assert.Equal(t, cursor, after.SyncCursor.String)
+		lastRun, err := st.GetLatestSync(src.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", lastRun.Status)
+	}
 }
