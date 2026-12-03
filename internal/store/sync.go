@@ -1205,7 +1205,7 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, currentRecovery
 			continue
 		}
 		runs[runID] = true
-		if status != "error" || (kind != "fetch_error" && kind != "set_aside") || !sameMessage(previous, message) {
+		if status != "error" || kind != "fetch_error" || !sameMessage(previous, message) {
 			break
 		}
 		if recoveryID != nil {

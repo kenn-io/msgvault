@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -276,7 +275,7 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 		return nil
 	}
 	if phase == syncItemPhaseFetch && kind == syncItemKindFetchError && gmail.IsRefusal(acquisitionErr) {
-		count, err := s.store.RecentFetchRefusals(ctx, syncID, s.recoveryID, sourceMessageID, acquisitionErr.Error(), gmailFetchAttemptLimit-1, sameRefusal, recoveryID)
+		count, err := s.store.RecentFetchRefusals(ctx, syncID, s.recoveryID, sourceMessageID, acquisitionErr.Error(), gmailFetchAttemptLimit-1, gmail.SameStatusErrorMessage, recoveryID)
 		if err != nil {
 			return fmt.Errorf("%w: count fetch refusals: %w", errAcquisitionFailureRecord, err)
 		}
@@ -293,11 +292,6 @@ func (s *Syncer) recordAcquisitionFailure(ctx context.Context, syncID int64, sou
 		s.setAsideSummary[sourceMessageID] = acquisitionErr.Error()
 	}
 	return nil
-}
-
-func sameRefusal(previous, current string) bool {
-	previous = strings.TrimPrefix(previous, fmt.Sprintf("set aside after %d refusals: ", gmailFetchAttemptLimit))
-	return gmail.SameStatusErrorMessage(previous, current)
 }
 
 func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kind string, err error) error {
