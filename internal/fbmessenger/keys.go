@@ -2,15 +2,12 @@ package fbmessenger
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,11 +21,6 @@ func messageStamp(sentAt time.Time) int64 {
 	return sentAt.UnixMilli()
 }
 
-func contentKey(stamp int64, sender, body string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s", stamp, sender, body)))
-	return hex.EncodeToString(sum[:16])
-}
-
 func identityBody(m Message) string {
 	if len(m.Reactions) == 0 {
 		return m.Body
@@ -36,331 +28,162 @@ func identityBody(m Message) string {
 	return strings.TrimSuffix(m.Body, appendReactionSummary("", m.Reactions))
 }
 
-func identityText(m Message) string {
-	body := identityBody(m)
-	if body == "[photo]" && len(m.Attachments) > 0 {
-		names := make([]string, 0, len(m.Attachments))
-		for _, attachment := range m.Attachments {
-			names = append(names, attachment.Filename)
-		}
-		sort.Strings(names)
-		return fmt.Sprintf("%s\x00%q", body, names)
+type messageEvidence struct {
+	id                          int64
+	key, sender, body, identity string
+	stamp                       int64
+	paths, missing              []string
+}
+
+func incomingEvidence(m Message) messageEvidence {
+	e := messageEvidence{sender: m.SenderName, body: m.Body, identity: identityBody(m), stamp: messageStamp(m.SentAt)}
+	for _, a := range m.Attachments {
+		e.paths = append(e.paths, a.URI)
 	}
-	return body
+	sort.Strings(e.paths)
+	e.paths = slices.Compact(e.paths)
+	return e
 }
 
-type archivedMessage struct {
-	id                int64
-	key               string
-	index             uint64
-	stamp             int64
-	sender            string
-	body              string
-	rawBody           string
-	attachments       []Attachment
-	attachmentDetails duplicateDetails
-	missingPath       bool
-	legacy            bool
-}
-
-func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix string, needUnnamed bool) ([]archivedMessage, error) {
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
+// archivedEvidence loads only this format family and closes its cursor before reading details.
+func archivedEvidence(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, formatPrefix string, messages []Message, participants []Participant) ([]messageEvidence, map[string]bool, error) {
+	stamps := make(map[int64]bool)
+	for _, m := range messages {
+		stamps[messageStamp(m.SentAt)] = true
+	}
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at FROM messages WHERE source_id = ? AND conversation_id = ? ORDER BY id`), sourceID, convID)
 	if err != nil {
-		return nil, fmt.Errorf("find message keys: %w", err)
+		return nil, nil, fmt.Errorf("find message keys: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var old []archivedMessage
+	var old []messageEvidence
+	reserved := make(map[string]bool)
 	for rows.Next() {
-		var r archivedMessage
+		var e messageEvidence
 		var sent sql.NullTime
-		if err := rows.Scan(&r.id, &r.key, &sent); err != nil {
+		if err := rows.Scan(&e.id, &e.key, &sent); err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("scan message key: %w", err)
+			return nil, nil, fmt.Errorf("scan message key: %w", err)
 		}
-		suffix, ok := strings.CutPrefix(r.key, prefix)
-		if !ok || suffix == "" {
+		suffix, ok := strings.CutPrefix(e.key, prefix)
+		if !ok || suffix == "" || (formatPrefix == "" && strings.HasPrefix(suffix, "html_")) {
 			continue
 		}
-		if strings.Trim(suffix, "0123456789") == "" {
-			r.legacy = true
-			r.index, err = strconv.ParseUint(suffix, 10, 64)
-			if err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("parse positional message key: %w", err)
-			}
-		}
+		reserved[e.key] = true
 		if sent.Valid {
-			r.stamp = messageStamp(sent.Time)
+			e.stamp = messageStamp(sent.Time)
 		}
-		old = append(old, r)
+		if stamps[e.stamp] {
+			old = append(old, e)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, fmt.Errorf("read message keys: %w", err)
+		return nil, nil, fmt.Errorf("read message keys: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close message keys: %w", err)
+		return nil, nil, fmt.Errorf("close message keys: %w", err)
 	}
-	sort.Slice(old, func(i, j int) bool { return old[i].index < old[j].index })
+	actors := make(map[string]string)
+	for _, p := range participants {
+		actors[Address(p.Name).Email] = p.Name
+	}
+	for _, m := range messages {
+		for _, r := range m.Reactions {
+			actors[Address(r.Actor).Email] = r.Actor
+		}
+	}
 	for i := range old {
-		if !old[i].legacy && (!needUnnamed || !contentKeySuffix(strings.TrimPrefix(old[i].key, prefix))) {
-			continue
-		}
-		if err := readArchivedDetails(ctx, st, &old[i]); err != nil {
-			return nil, err
+		if err := loadEvidence(ctx, st, &old[i], actors); err != nil {
+			return nil, nil, err
 		}
 	}
-	return old, nil
+	return old, reserved, nil
 }
 
-func readArchivedDetails(ctx context.Context, st *store.Store, message *archivedMessage) error {
-	var body, sender sql.NullString
-	if message.legacy {
-		err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), message.id).Scan(&body)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("read message body: %w", err)
-		}
+func loadEvidence(ctx context.Context, st *store.Store, e *messageEvidence, actors map[string]string) error {
+	body, err := st.GetMessageBodyText(ctx, e.id)
+	if err != nil {
+		return fmt.Errorf("read message body: %w", err)
 	}
-	err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), message.id).Scan(&sender)
+	e.body, e.identity = body, body
+	var sender sql.NullString
+	err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), e.id).Scan(&sender)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read message sender: %w", err)
 	}
-	message.body, message.rawBody, message.sender = body.String, body.String, sender.String
-	if message.legacy {
-		return readLegacyIdentity(ctx, st, message)
+	e.sender = sender.String
+	if err := loadEvidenceAttachments(ctx, st, e); err != nil {
+		return err
+	}
+	return loadEvidenceReactions(ctx, st, e, actors)
+}
+
+func loadEvidenceAttachments(ctx context.Context, st *store.Store, e *messageEvidence) error {
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(source_attachment_id, ''), COALESCE(filename, '') FROM attachments WHERE message_id = ?`), e.id)
+	if err != nil {
+		return fmt.Errorf("read message attachments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var path, name string
+		if err := rows.Scan(&path, &name); err != nil {
+			return fmt.Errorf("read message attachment: %w", err)
+		}
+		if path == "" {
+			e.missing = append(e.missing, name)
+		} else {
+			e.paths = append(e.paths, path)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read message attachments: %w", err)
+	}
+	sort.Strings(e.paths)
+	sort.Strings(e.missing)
+	e.paths, e.missing = slices.Compact(e.paths), slices.Compact(e.missing)
+	return nil
+}
+
+func loadEvidenceReactions(ctx context.Context, st *store.Store, e *messageEvidence, actors map[string]string) error {
+	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT r.reaction_value, COALESCE(p.display_name, ''), COALESCE(p.email_address, '') FROM reactions r JOIN participants p ON p.id = r.participant_id WHERE r.message_id = ? ORDER BY r.id`), e.id)
+	if err != nil {
+		return fmt.Errorf("read message reactions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var reactions []Reaction
+	for rows.Next() {
+		var r Reaction
+		var email string
+		if err := rows.Scan(&r.Reaction, &r.Actor, &email); err != nil {
+			return fmt.Errorf("read message reaction: %w", err)
+		}
+		if r.Actor == "" {
+			r.Actor = actors[email]
+		}
+		if r.Actor == "" {
+			return nil
+		}
+		reactions = append(reactions, r)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read message reactions: %w", err)
+	}
+	if len(reactions) > 0 {
+		e.identity = strings.TrimSuffix(e.body, appendReactionSummary("", reactions))
 	}
 	return nil
 }
 
-func readLegacyIdentity(ctx context.Context, st *store.Store, message *archivedMessage) error {
-	var err error
-	message.body, err = legacyIdentityBody(ctx, st, message.id, message.body)
-	if err != nil {
-		return err
-	}
-	details, err := storedDuplicateDetails(ctx, st, message.id)
-	message.attachmentDetails, message.missingPath = details, details.missingPath
-	for _, path := range details.paths {
-		message.attachments = append(message.attachments, Attachment{Filename: path})
-	}
-	return err
-}
-
-func legacyMatchKey(stamp int64, sender, body string, attachments []Attachment) string {
-	text := identityText(Message{Body: "[photo]", Attachments: attachments})
-	return contentKey(stamp, sender, body+strings.TrimPrefix(text, "[photo]"))
-}
-
-func legacyIdentityBody(ctx context.Context, st *store.Store, messageID int64, body string) (string, error) {
-	index := strings.LastIndex(body, "\n\n[reacted: ")
-	if index < 0 || !strings.HasSuffix(body, "]") {
-		return body, nil
-	}
-	var reactions int
-	if err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), messageID).Scan(&reactions); err != nil {
-		return "", fmt.Errorf("count legacy reactions: %w", err)
-	}
-	if reactions > 0 {
-		body = body[:index]
-	}
-	return body, nil
-}
-
-func contentKeySuffix(s string) bool {
-	return len(s) > 33 && s[32] == '-' && strings.Trim(s[:32], "0123456789abcdef") == "" && strings.Trim(s[33:], "0123456789") == "" && s[33:] != ""
-}
-
-func senderlessMessageKey(ctx context.Context, st *store.Store, archived []archivedMessage, claimed map[string]bool, prefix string, message Message, identity, fallback string) (string, error) {
-	return matchSenderlessDetails(ctx, st, archived, claimed, prefix, message, identity, fallback)
-}
-
-func matchSenderlessDetails(ctx context.Context, st *store.Store, archived []archivedMessage, claimed map[string]bool, prefix string, message Message, identity, fallback string) (string, error) {
-	var match string
-	incoming := incomingDuplicateDetails(message)
-	for _, candidate := range archived {
-		suffix := strings.TrimPrefix(candidate.key, prefix)
-		key := contentKey(candidate.stamp, candidate.sender, identity)
-		if claimed[candidate.key] || candidate.stamp != messageStamp(message.SentAt) || !strings.HasPrefix(suffix, key+"-") {
-			continue
-		}
-		details, err := storedDuplicateDetails(ctx, st, candidate.id)
-		if err != nil {
-			return "", err
-		}
-		if !attachmentSubset(details, incoming.paths) {
-			continue
-		}
-		if match != "" {
-			return fallback, nil
-		}
-		match = candidate.key
-	}
-	if match == "" {
-		match = fallback
-	}
-	return match, nil
-}
-
-// duplicateMessageKeys assigns existing rows only when their stored details match.
-func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, archived []archivedMessage, messages []Message, existing map[string]bool) (map[int]string, error) {
-	oldGroups := groupArchivedKeys(archived, prefix)
-	newGroups := groupIncomingKeys(messages)
-	assigned := make(map[int]string)
-	for key, indexes := range newGroups {
-		old := oldGroups[key]
-		if len(old) == 0 {
-			continue
-		}
-		if len(old) == 1 && len(indexes) == 1 {
-			id, err := singleMessageKey(ctx, st, old[0], messages[indexes[0]], prefix, key, existing)
-			if err != nil {
-				return nil, err
-			}
-			assigned[indexes[0]] = id
-			continue
-		}
-		type candidate struct {
-			key     string
-			details duplicateDetails
-		}
-		var candidates []candidate
-		for _, message := range old {
-			details, err := storedDuplicateDetails(ctx, st, message.id)
-			if err != nil {
-				return nil, err
-			}
-			candidates = append(candidates, candidate{key: message.key, details: details})
-		}
-		used := make(map[int]bool)
-		allocated := make(map[string]bool)
-		// Prefer the exact stored body, including any reaction summary.
-		for _, i := range indexes {
-			details := incomingDuplicateDetails(messages[i])
-			for j, candidate := range candidates {
-				if !used[j] && candidate.details.body == details.body && slices.Equal(candidate.details.paths, details.paths) {
-					assigned[i], allocated[candidate.key], used[j] = candidate.key, true, true
-					break
-				}
-			}
-		}
-		next := 0
-		for _, i := range indexes {
-			if assigned[i] != "" {
-				continue
-			}
-			for {
-				id := fmt.Sprintf("%s%s-%d", prefix, key, next)
-				next++
-				if !existing[id] && !allocated[id] {
-					assigned[i], allocated[id] = id, true
-					break
-				}
-			}
-		}
-	}
-	return assignCrossPhotoKeys(ctx, st, prefix, archived, messages, existing, assigned)
-}
-
-func assignCrossPhotoKeys(ctx context.Context, st *store.Store, prefix string, archived []archivedMessage, messages []Message, existing map[string]bool, assigned map[int]string) (map[int]string, error) {
-	claimed := preclaimMessageKeys(messages, prefix, existing, assigned)
-	byStamp := make(map[int64][]archivedMessage)
-	for _, candidate := range archived {
-		if !candidate.legacy && !claimed[candidate.key] && contentKeySuffix(strings.TrimPrefix(candidate.key, prefix)) {
-			byStamp[candidate.stamp] = append(byStamp[candidate.stamp], candidate)
-		}
-	}
-	pairs := make(map[int][]string)
-	uses := make(map[string]int)
-	for i, message := range messages {
-		if identityBody(message) != "[photo]" || existing[assigned[i]] {
-			continue
-		}
-		for _, candidate := range byStamp[messageStamp(message.SentAt)] {
-			if message.SenderName != "" && candidate.sender != message.SenderName {
-				continue
-			}
-			details, err := storedDuplicateDetails(ctx, st, candidate.id)
-			if err != nil {
-				return nil, err
-			}
-			body, err := legacyIdentityBody(ctx, st, candidate.id, details.body)
-			if err != nil {
-				return nil, err
-			}
-			if body == "[photo]" && len(details.paths) > 0 && attachmentSubset(details, incomingDuplicateDetails(message).paths) {
-				pairs[i] = append(pairs[i], candidate.key)
-				uses[candidate.key]++
-			}
-		}
-	}
-	for i, candidates := range pairs {
-		if len(candidates) == 1 && uses[candidates[0]] == 1 {
-			assigned[i] = candidates[0]
-		}
-	}
-	return assigned, nil
-}
-
-type duplicateDetails struct {
-	body         string
-	paths        []string
-	knownPaths   []string
-	missingNames []string
-	missingPath  bool
-}
-
-func storedDuplicateDetails(ctx context.Context, st *store.Store, messageID int64) (duplicateDetails, error) {
-	var details duplicateDetails
-	body, err := st.GetMessageBodyText(ctx, messageID)
-	if err != nil {
-		return details, fmt.Errorf("read message body: %w", err)
-	}
-	details.body = body
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(filename, ''), COALESCE(source_attachment_id, '') FROM attachments WHERE message_id = ?`), messageID)
-	if err != nil {
-		return details, fmt.Errorf("read message attachments: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var name, path string
-		if err := rows.Scan(&name, &path); err != nil {
-			return details, fmt.Errorf("read message attachment: %w", err)
-		}
-		details.paths = append(details.paths, details.sourcePath(name, path))
-	}
-	if err := rows.Err(); err != nil {
-		return details, fmt.Errorf("read message attachments: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return details, fmt.Errorf("close message attachments: %w", err)
-	}
-	sort.Strings(details.paths)
-	return details, nil
-}
-
-func (details *duplicateDetails) sourcePath(name, path string) string {
-	return details.recordPath(name, path)
-}
-
-func (details *duplicateDetails) recordPath(name, path string) string {
-	if path == "" {
-		details.missingPath = true
-		details.missingNames = append(details.missingNames, name)
-		return name
-	}
-	details.knownPaths = append(details.knownPaths, path)
-	return path
-}
-
-func attachmentSubset(stored duplicateDetails, incoming []string) bool {
-	for _, path := range stored.knownPaths {
-		if !slices.Contains(incoming, path) {
+func attachmentSubset(old, incoming messageEvidence) bool {
+	for _, path := range old.paths {
+		if !slices.Contains(incoming.paths, path) {
 			return false
 		}
 	}
-	for _, name := range stored.missingNames {
+	for _, name := range old.missing {
 		found := false
-		for _, path := range incoming {
+		for _, path := range incoming.paths {
 			if filepath.Base(path) == name {
 				found = true
 				break
@@ -373,175 +196,135 @@ func attachmentSubset(stored duplicateDetails, incoming []string) bool {
 	return true
 }
 
-func groupArchivedKeys(archived []archivedMessage, prefix string) map[string][]archivedMessage {
-	groups := make(map[string][]archivedMessage)
-	for _, message := range archived {
-		suffix, ok := strings.CutPrefix(message.key, prefix)
-		if ok && contentKeySuffix(suffix) {
-			groups[suffix[:32]] = append(groups[suffix[:32]], message)
-		}
-	}
-	return groups
+func samePaths(old, incoming messageEvidence) bool {
+	return len(old.paths)+len(old.missing) == len(incoming.paths) && attachmentSubset(old, incoming)
 }
 
-func groupIncomingKeys(messages []Message) map[string][]int {
-	groups := make(map[string][]int)
+func sameClass(old, incoming messageEvidence) bool {
+	return old.stamp == incoming.stamp && old.sender == incoming.sender && old.identity == incoming.identity && samePaths(old, incoming)
+}
+
+// matchMessages keeps exact evidence first, then accepts only mutually unique changes.
+func matchMessages(old []messageEvidence, messages []Message, prefix string, reserved map[string]bool) []string {
+	incoming := make([]messageEvidence, len(messages))
+	keys := make([]string, len(messages))
+	oldGroups := make(map[int64][]messageEvidence)
+	incomingGroups := make(map[int64][]int)
+	senders := make(map[string]bool)
+	for _, message := range old {
+		oldGroups[message.stamp] = append(oldGroups[message.stamp], message)
+	}
 	for i, message := range messages {
-		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityText(message))
-		groups[key] = append(groups[key], i)
+		incoming[i] = incomingEvidence(message)
+		incomingGroups[incoming[i].stamp] = append(incomingGroups[incoming[i].stamp], i)
+		senders[message.SenderName] = true
 	}
-	return groups
-}
-
-func singleMessageKey(ctx context.Context, st *store.Store, old archivedMessage, message Message, prefix, key string, existing map[string]bool) (string, error) {
-	details, err := storedDuplicateDetails(ctx, st, old.id)
-	if err != nil {
-		return "", err
-	}
-	if attachmentSubset(details, incomingDuplicateDetails(message).paths) {
-		return old.key, nil
-	}
-	for ordinal := 1; ; ordinal++ {
-		id := fmt.Sprintf("%s%s-%d", prefix, key, ordinal)
-		if !existing[id] {
-			return id, nil
+	for stamp, indexes := range incomingGroups {
+		group := make([]messageEvidence, len(indexes))
+		for i, index := range indexes {
+			group[i] = incoming[index]
+		}
+		matched := matchTimestamp(oldGroups[stamp], group, senders)
+		for i, index := range indexes {
+			keys[index] = matched[i]
 		}
 	}
-}
-
-func incomingDuplicateDetails(message Message) duplicateDetails {
-	details := duplicateDetails{body: message.Body}
-	for _, attachment := range message.Attachments {
-		details.paths = append(details.paths, attachment.URI)
-	}
-	sort.Strings(details.paths)
-	details.paths = slices.Compact(details.paths)
-	return details
-}
-
-type legacyKeyMatches struct {
-	keys, exactKeys         map[string][]string
-	fallback, fallbackExact map[string][]string
-	ordinals, exactOrdinals map[string]int
-	claimed                 map[string]bool
-	subsetGroups            map[string][]archivedMessage
-	incomingCounts          map[string]int
-}
-
-func newLegacyKeyMatches(archived []archivedMessage, incoming []Message) *legacyKeyMatches {
-	return buildLegacyKeyMatches(archived, incoming)
-}
-
-func buildLegacyKeyMatches(archived []archivedMessage, incoming []Message) *legacyKeyMatches {
-	matches := &legacyKeyMatches{
-		keys: make(map[string][]string), exactKeys: make(map[string][]string),
-		fallback: make(map[string][]string), fallbackExact: make(map[string][]string),
-		ordinals: make(map[string]int), exactOrdinals: make(map[string]int), claimed: make(map[string]bool),
-		subsetGroups: make(map[string][]archivedMessage), incomingCounts: make(map[string]int),
-	}
-	for _, message := range archived {
-		if message.legacy {
-			matches.add(message)
-			key := contentKey(message.stamp, message.sender, message.body)
-			matches.subsetGroups[key] = append(matches.subsetGroups[key], message)
-		}
-	}
-	for _, message := range incoming {
-		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityBody(message))
-		matches.incomingCounts[key]++
-	}
-	return matches
-}
-
-func (matches *legacyKeyMatches) add(message archivedMessage) {
-	keys, exactKeys := matches.keys, matches.exactKeys
-	if message.missingPath {
-		keys, exactKeys = matches.fallback, matches.fallbackExact
-	}
-	key := legacyMatchKey(message.stamp, message.sender, message.body, message.attachments)
-	keys[key] = append(keys[key], message.key)
-	key = legacyMatchKey(message.stamp, message.sender, message.rawBody, message.attachments)
-	exactKeys[key] = append(exactKeys[key], message.key)
-}
-
-type legacyMatchGroup struct {
-	key      string
-	keys     map[string][]string
-	ordinals map[string]int
-	unique   bool
-}
-
-func (matches *legacyKeyMatches) candidate(message Message) string {
-	identity := identityBody(message)
-	var paths []Attachment
-	for _, attachment := range message.Attachments {
-		if attachment.URI != "" {
-			attachment.Filename = attachment.URI
-		}
-		paths = append(paths, attachment)
-	}
-	stamp := messageStamp(message.SentAt)
-	groups := []legacyMatchGroup{
-		{legacyMatchKey(stamp, message.SenderName, message.Body, paths), matches.exactKeys, matches.exactOrdinals, false},
-		{legacyMatchKey(stamp, message.SenderName, message.Body, message.Attachments), matches.fallbackExact, matches.exactOrdinals, true},
-		{legacyMatchKey(stamp, message.SenderName, identity, paths), matches.keys, matches.ordinals, false},
-		{legacyMatchKey(stamp, message.SenderName, identity, message.Attachments), matches.fallback, matches.ordinals, true},
-	}
-	for _, group := range groups {
-		keys := group.keys[group.key]
-		if group.unique && len(keys) != 1 {
+	for i, m := range incoming {
+		if keys[i] != "" {
 			continue
 		}
-		for group.ordinals[group.key] < len(keys) && matches.claimed[keys[group.ordinals[group.key]]] {
-			group.ordinals[group.key]++
+		for ordinal := 0; ; ordinal++ {
+			key := fmt.Sprintf("%sv1:%d-%d", prefix, m.stamp, ordinal)
+			if !reserved[key] {
+				keys[i], reserved[key] = key, true
+				break
+			}
 		}
-		if group.ordinals[group.key] == len(keys) {
+	}
+	return keys
+}
+
+func matchTimestamp(old, incoming []messageEvidence, senders map[string]bool) []string {
+	keys := make([]string, len(incoming))
+	used := make([]bool, len(old))
+	for i, m := range incoming {
+		for j, o := range old {
+			if !used[j] && m.stamp == o.stamp && m.sender == o.sender && m.body == o.body && samePaths(o, m) {
+				keys[i], used[j] = o.key, true
+				break
+			}
+		}
+	}
+	for i, m := range incoming {
+		if keys[i] != "" {
 			continue
 		}
-		oldKey := keys[group.ordinals[group.key]]
-		group.ordinals[group.key]++
-		return oldKey
-	}
-	return matches.subsetCandidate(message)
-}
-
-func (matches *legacyKeyMatches) subsetCandidate(message Message) string {
-	key := contentKey(messageStamp(message.SentAt), message.SenderName, identityBody(message))
-	group := matches.subsetGroups[key]
-	if len(group) != 1 || matches.incomingCounts[key] != 1 || matches.claimed[group[0].key] {
-		return ""
-	}
-	if !attachmentSubset(group[0].attachmentDetails, incomingDuplicateDetails(message).paths) {
-		return ""
-	}
-	return group[0].key
-}
-
-func (matches *legacyKeyMatches) migrate(ctx context.Context, st *store.Store, sourceID, convID int64, srcMsgID string, message Message) error {
-	oldKey := matches.candidate(message)
-	if oldKey == "" {
-		return nil
-	}
-	if err := st.MigrateSourceMessageID(ctx, sourceID, convID, oldKey, srcMsgID); err != nil {
-		return fmt.Errorf("migrate message key: %w", err)
-	}
-	matches.claimed[oldKey] = true
-	return nil
-}
-
-func preclaimMessageKeys(messages []Message, prefix string, existing map[string]bool, assigned map[int]string) map[string]bool {
-	claimed := make(map[string]bool)
-	ordinals := make(map[string]int)
-	for i, message := range messages {
-		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityText(message))
-		id := fmt.Sprintf("%s%s-%d", prefix, key, ordinals[key])
-		ordinals[key]++
-		if assigned[i] != "" {
-			id = assigned[i]
+		var matches []int
+		for j, o := range old {
+			if sameClass(o, m) {
+				matches = append(matches, j)
+			}
 		}
-		if existing[id] {
-			claimed[id] = true
+		if len(matches) != 1 || used[matches[0]] {
+			continue
+		}
+		count := 0
+		for _, other := range incoming {
+			if sameClass(old[matches[0]], other) {
+				count++
+			}
+		}
+		if count == 1 {
+			keys[i], used[matches[0]] = old[matches[0]].key, true
 		}
 	}
-	return claimed
+	matchUniqueChanges(old, incoming, keys, used, senders)
+	return keys
+}
+
+func matchUniqueChanges(old, incoming []messageEvidence, keys []string, used []bool, senders map[string]bool) {
+	candidates := make([][]int, len(incoming))
+	uses := make([]int, len(old))
+	for i, m := range incoming {
+		if keys[i] != "" {
+			continue
+		}
+		for j, o := range old {
+			if used[j] || o.stamp != m.stamp || !attachmentSubset(o, m) {
+				continue
+			}
+			if o.sender != m.sender && m.sender != "" && senders[o.sender] {
+				continue
+			}
+			if o.sender != m.sender && o.identity != m.identity {
+				continue
+			}
+			if ambiguousClass(old, incoming, o, m) {
+				continue
+			}
+			candidates[i] = append(candidates[i], j)
+			uses[j]++
+		}
+	}
+	for i, choices := range candidates {
+		if len(choices) == 1 && uses[choices[0]] == 1 {
+			j := choices[0]
+			keys[i], used[j] = old[j].key, true
+		}
+	}
+}
+
+func ambiguousClass(old, incoming []messageEvidence, o, m messageEvidence) bool {
+	oldCount, incomingCount := 0, 0
+	for _, item := range old {
+		if item.stamp == o.stamp && item.sender == o.sender && item.identity == o.identity && slices.Equal(item.paths, o.paths) && slices.Equal(item.missing, o.missing) {
+			oldCount++
+		}
+	}
+	for _, item := range incoming {
+		if item.stamp == m.stamp && item.sender == m.sender && item.identity == m.identity && slices.Equal(item.paths, m.paths) {
+			incomingCount++
+		}
+	}
+	return oldCount > 1 || incomingCount > 1
 }

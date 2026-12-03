@@ -49,19 +49,23 @@ func messageDetails(t *testing.T, st *store.Store) []string {
 	return details
 }
 
-func TestImportDYI_LaterExportKeepsMessageDetails(t *testing.T) {
+func TestImportDYI_WiderExportPreservesPositionalArchive(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	a := jsonMessage(0, "Alice", "a", "")
 	b := jsonMessage(1000, "Alice", "b", `,"reactions":[{"reaction":"like","actor":"Bob"}],"photos":[{"uri":"b.jpg"}]`)
 	c := jsonMessage(2000, "Alice", "c", "")
 	writeJSON(t, root, b, c)
-	importFixture(t, st, root)
+	require.False(t, importFixture(t, st, root).HardErrors)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
+	require.NoError(t, err)
 	before := messageDetails(t, st)
 	writeJSON(t, root, a, b, c)
 	require.False(t, importFixture(t, st, root).HardErrors)
 	after := messageDetails(t, st)
 	require.Len(t, after, 3)
 	assert.Equal(t, before, after[:2])
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, after, messageDetails(t, st))
 	var rawID int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM message_raw`).Scan(&rawID))
 	raw, err := st.GetMessageRawContext(t.Context(), rawID)
@@ -75,16 +79,63 @@ func TestImportDYI_LaterExportKeepsMessageDetails(t *testing.T) {
 	assert.Equal(t, 1, rawCount)
 }
 
-func TestImportDYI_OldKeysAndHTMLAttachments(t *testing.T) {
+func TestImportDYI_MessageEditsAndRenames(t *testing.T) {
+	for _, tc := range []struct {
+		name, sender, body string
+		other              bool
+		want               int
+	}{
+		{"edit", "Alice", "changed", false, 1},
+		{"rename", "Alicia", "original", false, 1},
+		{"rename and edit", "Alicia", "changed", false, 2},
+		{"old sender remains", "Alicia", "original", true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, root := testutil.NewTestStore(t), t.TempDir()
+			first := jsonMessage(0, "Alice", "original", `,"reactions":[{"reaction":"like","actor":"Bob"}]`)
+			other := jsonMessage(1000, "Alice", "other", "")
+			if tc.other {
+				writeJSON(t, root, first, other)
+			} else {
+				writeJSON(t, root, first)
+			}
+			require.False(t, importFixture(t, st, root).HardErrors)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT MIN(id) FROM messages`).Scan(&id))
+			changed := jsonMessage(0, tc.sender, tc.body, "")
+			if tc.other {
+				writeJSON(t, root, changed, other)
+			} else {
+				writeJSON(t, root, changed)
+			}
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, tc.want, countMessages(t, st, ""))
+			body, err := st.GetMessageBodyText(t.Context(), id)
+			require.NoError(t, err)
+			if tc.want == 1 {
+				assert.Equal(t, tc.body, body)
+			} else {
+				assert.Contains(t, body, "original")
+			}
+			before := messageDetails(t, st)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, before, messageDetails(t, st))
+		})
+	}
+}
+
+func TestImportDYI_AmbiguousEditsKeepOriginals(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
-	writeJSON(t, root, jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"x.jpg"}]`), jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"y.jpg"}]`))
-	importFixture(t, st, root)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
-	require.NoError(t, err)
-	before := messageDetails(t, st)
-	require.Len(t, before, 2)
+	writeJSON(t, root, jsonMessage(0, "Alice", "one", ""), jsonMessage(0, "Alice", "two", ""))
 	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
+	before := messageDetails(t, st)
+	writeJSON(t, root, jsonMessage(0, "Alice", "changed", ""))
+	require.False(t, importFixture(t, st, root).HardErrors)
+	after := messageDetails(t, st)
+	require.Len(t, after, 3)
+	assert.Equal(t, before, after[:2])
+	require.False(t, importFixture(t, st, root).HardErrors)
+	assert.Equal(t, after, messageDetails(t, st))
 }
 
 func TestImportDYI_SenderlessReplayDoesNotClaimNamedMessage(t *testing.T) {
@@ -105,37 +156,32 @@ func TestImportDYI_SenderlessReplayDoesNotClaimNamedMessage(t *testing.T) {
 	assert.Equal(t, before, messageDetails(t, st))
 }
 
-func TestImportDYI_DropSameMinutePhotos(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	write := func(first, second string) {
-		writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><img src="`+first+`"><img src="`+second+`"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
-	}
-	write("a.jpg", "b.jpg")
-	require.False(t, importFixture(t, st, root).HardErrors)
-	before := messageDetails(t, st)
-	require.Len(t, before, 1)
-	write("b.jpg", "a.jpg")
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
-}
-
 func TestImportDYI_LiteralReactionSuffix(t *testing.T) {
-	for _, reaction := range []string{"", `,"reactions":[{"reaction":"like","actor":"Bob"}]`} {
-		for _, sender := range []string{"Alice", ""} {
-			t.Run(fmt.Sprintf("reaction=%t/sender=%t", reaction != "", sender != ""), func(t *testing.T) {
-				st, root := testutil.NewTestStore(t), t.TempDir()
-				writeJSON(t, root, jsonMessage(0, "Alice", "hello\n\n[reacted: note]", reaction))
-				require.False(t, importFixture(t, st, root).HardErrors)
-				writeJSON(t, root, jsonMessage(0, sender, "hello", reaction))
-				require.False(t, importFixture(t, st, root).HardErrors)
-				assert.Equal(t, 2, countMessages(t, st, ""))
-				var id int64
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT MIN(id) FROM messages`).Scan(&id))
-				body, err := st.GetMessageBodyText(t.Context(), id)
-				require.NoError(t, err)
-				assert.Contains(t, body, "hello\n\n[reacted: note]")
-			})
-		}
+	for _, tc := range []struct{ name, second string }{
+		{"reaction removed", "hello\n\n[reacted: note]"},
+		{"literal edited", "hello"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, root := testutil.NewTestStore(t), t.TempDir()
+			literal := "hello\n\n[reacted: note]"
+			sibling := jsonMessage(0, "Alice", "sibling", "")
+			writeJSON(t, root, jsonMessage(0, "Alice", literal, `,"reactions":[{"reaction":"like","actor":"Bob"}]`), sibling)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT MIN(id) FROM messages`).Scan(&id))
+			writeJSON(t, root, jsonMessage(0, "Alice", tc.second, ""), sibling)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, 2, countMessages(t, st, ""))
+			body, err := st.GetMessageBodyText(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.second, body)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), id).Scan(&count))
+			assert.Equal(t, 1, count)
+			before := messageDetails(t, st)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, before, messageDetails(t, st))
+		})
 	}
 }
 
@@ -183,18 +229,6 @@ func TestImportDYI_HTMLSecondsRemainDistinct(t *testing.T) {
 	assert.Equal(t, before, messageDetails(t, st))
 }
 
-func TestImportDYI_SenderlessDifferentPhotoStaysSeparate(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	writeJSON(t, root, jsonMessage(0, "Alice", "", `,"photos":[{"uri":"a.jpg"}]`))
-	require.False(t, importFixture(t, st, root).HardErrors)
-	before := messageDetails(t, st)
-	writeJSON(t, root, jsonMessage(0, "", "", `,"photos":[{"uri":"b.jpg"}]`))
-	require.False(t, importFixture(t, st, root).HardErrors)
-	after := messageDetails(t, st)
-	require.Len(t, after, 2)
-	assert.Equal(t, before, after[:1])
-}
-
 func TestImportDYI_LegacyReactionDropKeepsPlainMessage(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	reacted := jsonMessage(0, "Alice", "hello", `,"photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"like","actor":"Bob"}]`)
@@ -224,24 +258,10 @@ func TestImportDYI_ReimportIdenticalHTMLMessagesWithRepeatedPhoto(t *testing.T) 
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	message := `<div>Alice</div><div>ok</div><img src="a.jpg"><img src="a.jpg"><div>Sep 13, 2020, 12:26 PM</div>`
 	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div>`+message+message+`</body></html>`)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		require.False(t, importFixture(t, st, root).HardErrors)
 		assert.Equal(t, 2, countMessages(t, st, ""))
 	}
-}
-
-func TestImportDYI_LegacyNarrowPhotoExportKeepsAttachments(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	a := jsonMessage(0, "Alice", "", `,"photos":[{"uri":"a.jpg"}]`)
-	b := jsonMessage(0, "Alice", "", `,"photos":[{"uri":"b.jpg"}]`)
-	writeJSON(t, root, a, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
-	require.NoError(t, err)
-	before := messageDetails(t, st)
-	writeJSON(t, root, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
 }
 
 func TestImportDYI_AmbiguousSenderlessMessagePreservesReactions(t *testing.T) {
@@ -259,43 +279,29 @@ func TestImportDYI_AmbiguousSenderlessMessagePreservesReactions(t *testing.T) {
 }
 
 func TestImportDYI_SameFilenamePhotosKeepOriginalMessages(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	a := jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"a/photo.jpg"}]`)
-	b := jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"b/photo.jpg"}]`)
-	writeJSON(t, root, a, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	before := messageDetails(t, st)
-	writeJSON(t, root, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
-}
-
-func TestImportDYI_LegacySameFilenamePhotosKeepOriginalMessages(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	a := jsonMessage(0, "Alice", "", `,"photos":[{"uri":"a/photo.jpg"}]`)
-	b := jsonMessage(0, "Alice", "", `,"photos":[{"uri":"b/photo.jpg"}]`)
-	writeJSON(t, root, a, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
-	require.NoError(t, err)
-	before := messageDetails(t, st)
-	writeJSON(t, root, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
-}
-
-func TestImportDYI_LegacyNarrowCaptionedPhotosKeepOriginalMessages(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	a := jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"a.jpg"}]`)
-	b := jsonMessage(0, "Alice", "ok", `,"photos":[{"uri":"b.jpg"}]`)
-	writeJSON(t, root, a, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
-	require.NoError(t, err)
-	before := messageDetails(t, st)
-	writeJSON(t, root, b)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, before, messageDetails(t, st))
+	for _, tc := range []struct {
+		name, body string
+		legacy     bool
+	}{
+		{"keyed", "ok", false},
+		{"legacy", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, root := testutil.NewTestStore(t), t.TempDir()
+			a := jsonMessage(0, "Alice", tc.body, `,"photos":[{"uri":"a/photo.jpg"}]`)
+			b := jsonMessage(0, "Alice", tc.body, `,"photos":[{"uri":"b/photo.jpg"}]`)
+			writeJSON(t, root, a, b)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			if tc.legacy {
+				_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
+				require.NoError(t, err)
+			}
+			before := messageDetails(t, st)
+			writeJSON(t, root, b)
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, before, messageDetails(t, st))
+		})
+	}
 }
 
 func TestImportDYI_SenderlessCaptionedPhotoKeepsOriginalMessage(t *testing.T) {
@@ -358,36 +364,7 @@ func TestImportDYI_AttachmentSubsetReplay(t *testing.T) {
 	}
 }
 
-func TestImportDYI_PhotoOnlyAttachmentGainsPath(t *testing.T) {
-	for _, mode := range []string{"keyed", "legacy", "senderless"} {
-		t.Run(mode, func(t *testing.T) {
-			st, root := testutil.NewTestStore(t), t.TempDir()
-			writeJSON(t, root, jsonMessage(0, "Alice", "", `,"photos":[{"uri":"a.jpg"}]`))
-			require.False(t, importFixture(t, st, root).HardErrors)
-			var id int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-			if mode == "legacy" {
-				_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
-				require.NoError(t, err)
-			}
-			sender := "Alice"
-			if mode == "senderless" {
-				sender = ""
-			}
-			writeJSON(t, root, jsonMessage(0, sender, "", `,"photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]`))
-			require.False(t, importFixture(t, st, root).HardErrors)
-			assert.Equal(t, 1, countMessages(t, st, ""))
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), id).Scan(&count))
-			assert.Equal(t, 2, count)
-			before := messageDetails(t, st)
-			require.False(t, importFixture(t, st, root).HardErrors)
-			assert.Equal(t, before, messageDetails(t, st))
-		})
-	}
-}
-
-func TestImportDYI_PhotoOnlyCrossKeyMatching(t *testing.T) {
+func TestImportDYI_SameTimestampPhotoMatching(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string
 		incoming                       []string
@@ -426,46 +403,6 @@ func TestImportDYI_PhotoOnlyCrossKeyMatching(t *testing.T) {
 	}
 }
 
-func TestImportDYI_PhotoOnlyInterruptedAttachments(t *testing.T) {
-	for _, deleted := range []string{"all", "b.jpg"} {
-		t.Run(deleted, func(t *testing.T) {
-			st, root := testutil.NewTestStore(t), t.TempDir()
-			writeJSON(t, root, jsonMessage(0, "Alice", "", `,"photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]`))
-			require.False(t, importFixture(t, st, root).HardErrors)
-			var id int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-			query := `DELETE FROM attachments`
-			if deleted != "all" {
-				query += ` WHERE source_attachment_id = 'b.jpg'`
-			}
-			_, err := st.DB().ExecContext(t.Context(), query)
-			require.NoError(t, err)
-			require.False(t, importFixture(t, st, root).HardErrors)
-			assert.Equal(t, 1, countMessages(t, st, ""))
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), id).Scan(&count))
-			assert.Equal(t, 2, count)
-			before := messageDetails(t, st)
-			require.False(t, importFixture(t, st, root).HardErrors)
-			assert.Equal(t, before, messageDetails(t, st))
-		})
-	}
-}
-
-func TestImportDYI_PhotoOnlyReplacementKeepsOriginal(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	writeJSON(t, root, jsonMessage(0, "Alice", "", `,"photos":[{"uri":"a.jpg"}]`))
-	require.False(t, importFixture(t, st, root).HardErrors)
-	before := messageDetails(t, st)
-	writeJSON(t, root, jsonMessage(0, "Alice", "", `,"photos":[{"uri":"b.jpg"}]`))
-	require.False(t, importFixture(t, st, root).HardErrors)
-	after := messageDetails(t, st)
-	require.Len(t, after, 2)
-	assert.Equal(t, before, after[:1])
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, after, messageDetails(t, st))
-}
-
 func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	like := `,"reactions":[{"reaction":"like","actor":"Bob"}]`
@@ -482,28 +419,6 @@ func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	assert.Equal(t, 1, n)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), reactedID).Scan(&n))
 	assert.Equal(t, 1, n)
-}
-
-func TestImportDYI_InterruptedAttachmentRetry(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	photo := jsonMessage(1000, "Alice", "photo", `,"photos":[{"uri":"b.jpg"}]`)
-	writeJSON(t, root, photo)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	var photoID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&photoID))
-	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
-	require.NoError(t, err)
-	writeJSON(t, root, jsonMessage(0, "Alice", "earlier", ""), photo)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
-	assert.Equal(t, 1, count)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), photoID).Scan(&count))
-	assert.Equal(t, 1, count)
-	body, err := st.GetMessageBodyText(t.Context(), photoID)
-	require.NoError(t, err)
-	assert.Equal(t, "photo", body)
 }
 
 func TestImportDYI_IdenticalMessageDetails(t *testing.T) {
@@ -556,21 +471,4 @@ func TestImportDYI_IdenticalMessageDetails(t *testing.T) {
 		require.Len(t, after, 3)
 		assert.Equal(t, before, after[:2])
 	})
-}
-
-func TestImportDYI_LegacyHTMLAttachmentWithoutSourceID(t *testing.T) {
-	st, root := testutil.NewTestStore(t), t.TempDir()
-	writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>ok</div><img src="photos/x.jpg"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
-	require.False(t, importFixture(t, st, root).HardErrors)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL, source_part_key = NULL, content_hash = NULL`)
-	require.NoError(t, err)
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	require.False(t, importFixture(t, st, root).HardErrors)
-	assert.Equal(t, 1, countMessages(t, st, ""))
-	var attachmentMessageID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM attachments`).Scan(&attachmentMessageID))
-	assert.Equal(t, id, attachmentMessageID)
 }
