@@ -45,6 +45,30 @@ func TestReviewMessageKeyCancellationDuringMatch(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestReviewNamedMatchPrecedesSenderless(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	key := "thread__" + contentKey(1000, "Alice", "ok") + "-0"
+	old := []archivedMessage{{stamp: 1000, key: key, body: "ok\n\n[reacted: x]", bodyFound: true}}
+	messages := []Message{
+		{SentAt: stamp, Body: old[0].body, IdentityBody: old[0].body},
+		{SentAt: stamp, SenderName: "Alice", Body: "ok\n\n[reacted: y]", IdentityBody: "ok"},
+	}
+	keys, _, err := assignMessageKeys(t.Context(), messages, old, "thread__", "json")
+	require.NoError(t, err)
+	assert.Equal(t, key, keys[1])
+	assert.NotEqual(t, key, keys[0])
+}
+
+func TestReviewSenderlessCandidateAppearsOnce(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	key := "thread__" + contentKey(1000, "", "ok") + "-0"
+	old := []archivedMessage{{stamp: 1000, key: key, body: "ok", bodyFound: true}}
+	messages := []Message{{SentAt: stamp, Body: "ok", IdentityBody: "ok"}}
+	keys, _, err := assignMessageKeys(t.Context(), messages, old, "thread__", "json")
+	require.NoError(t, err)
+	assert.Equal(t, key, keys[0])
+}
+
 func reviewThreadDir(t *testing.T) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -70,6 +94,16 @@ func reviewImport(t *testing.T, st *store.Store, root, format string) {
 }
 
 func TestReviewAttachmentRecovery(t *testing.T) {
+	t.Run("nullable saved attachment count", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		root, dir := reviewThreadDir(t)
+		reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
+		reviewImport(t, st, root, "json")
+		_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET attachment_count = NULL`)
+		require.NoError(t, err)
+		reviewImport(t, st, root, "json")
+		assert.Equal(t, 1, countMessages(t, st, ""))
+	})
 	t.Run("missing text body does not claim a photo", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		root, dir := reviewThreadDir(t)
