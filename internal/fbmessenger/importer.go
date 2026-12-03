@@ -519,15 +519,7 @@ func writeThreadToStore(
 	attachmentSources := make(map[string]map[string]string)
 	threadDir := ""
 	if td.Format != "e2ee_json" {
-		threadPath, pathErr := filepath.Abs(td.Path)
-		if pathErr != nil {
-			return fmt.Errorf("resolve thread path: %w", pathErr)
-		}
-		rel, relErr := filepath.Rel(absRoot, threadPath)
-		if relErr != nil {
-			return fmt.Errorf("resolve thread path: %w", relErr)
-		}
-		threadDir = filepath.ToSlash(rel)
+		threadDir = threadKey
 		for _, message := range archived {
 			paths := make(map[string]string)
 			for _, path := range message.paths {

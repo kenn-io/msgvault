@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -174,6 +176,9 @@ func TestImportDYI_RetryPartialAttachments(t *testing.T) {
 func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "photos"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/a.jpg"), []byte("photo a"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/b.jpg"), []byte("photo b"), 0644))
 	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`)
 	opts := ImportOptions{Me: "user-a@facebook.messenger", RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
