@@ -5519,14 +5519,13 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 	})
 }
 
-// Repair only counts known to match the archived roster. A larger count may
-// include members whose identities have not been archived.
+// Recount affected Teams rosters, accounting for a duplicate removed by the merge.
 func repairMergedParticipantCounts(ctx context.Context, tx *loggedTx, oldID, newID int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE conversations SET participant_count = participant_count - 1
-		WHERE id IN (SELECT old.conversation_id FROM conversation_participants old
-			WHERE old.participant_id = ? AND EXISTS (SELECT 1 FROM conversation_participants current
-				WHERE current.conversation_id = old.conversation_id AND current.participant_id = ?))
-		AND participant_count = (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id)`, oldID, newID)
+	_, err := tx.ExecContext(ctx, `UPDATE conversations SET participant_count =
+		(SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id) -
+		CASE WHEN EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id = conversations.id AND participant_id = ?) THEN 1 ELSE 0 END
+		WHERE source_id IN (SELECT id FROM sources WHERE source_type = 'teams')
+		AND id IN (SELECT conversation_id FROM conversation_participants WHERE participant_id = ?)`, newID, oldID)
 	if err != nil {
 		return fmt.Errorf("repair merged participant counts: %w", err)
 	}
