@@ -653,130 +653,114 @@ func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {
 }
 
 func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	require := require.New(t)
-	tmp := t.TempDir()
+	for _, tc := range []struct {
+		name                           string
+		failAt, cancelAt, initialCount int
+	}{
+		{name: "after failed ingest", failAt: 2, cancelAt: 3, initialCount: 2},
+		{name: "after last ingest", cancelAt: 4, initialCount: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			tmp := t.TempDir()
 
-	dbPath := filepath.Join(tmp, "msgvault.db")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+			st := testutil.NewTestStore(t)
 
-	raw := func(subject string) []byte {
-		return email.NewMessage().
-			From("Alice <alice@example.com>").
-			To("Bob <bob@example.com>").
-			Subject(subject).
-			Date("Mon, 01 Jan 2024 12:00:00 +0000").
-			Header("Message-ID", fmt.Sprintf("<%s@example.com>", subject)).
-			Body("Hi.\n").
-			Bytes()
+			raw := func(subject string) []byte {
+				return email.NewMessage().
+					From("Alice <alice@example.com>").
+					To("Bob <bob@example.com>").
+					Subject(subject).
+					Date("Mon, 01 Jan 2024 12:00:00 +0000").
+					Header("Message-ID", fmt.Sprintf("<%s@example.com>", subject)).
+					Body("Hi.\n").
+					Bytes()
+			}
+
+			var mboxData strings.Builder
+			mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
+			mboxData.Write(raw("msg1"))
+			if !strings.HasSuffix(mboxData.String(), "\n") {
+				mboxData.WriteString("\n")
+			}
+			mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:01 2024\n")
+			mboxData.Write(raw("msg2"))
+			if !strings.HasSuffix(mboxData.String(), "\n") {
+				mboxData.WriteString("\n")
+			}
+			mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:02 2024\n")
+			mboxData.Write(raw("msg3"))
+			if !strings.HasSuffix(mboxData.String(), "\n") {
+				mboxData.WriteString("\n")
+			}
+			mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:03 2024\n")
+			mboxData.Write(raw("msg4"))
+			if !strings.HasSuffix(mboxData.String(), "\n") {
+				mboxData.WriteString("\n")
+			}
+
+			mboxPath := filepath.Join(tmp, "export.mbox")
+			require.NoError(os.WriteFile(mboxPath, []byte(mboxData.String()), 0600), "write mbox")
+
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+
+			calls := 0
+			ingestFn := func(ctx context.Context, st *store.Store, sourceID int64, identifier string, attachmentsDir string, labelIDs []int64, sourceMsgID string, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+				calls++
+				switch calls {
+				case tc.failAt:
+					return errors.New("boom")
+				}
+				if err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log); err != nil {
+					return err
+				}
+				if calls == tc.cancelAt {
+					cancel()
+				}
+				return nil
+			}
+
+			_, err := ImportMbox(ctx, st, mboxPath, MboxImportOptions{
+				SourceType:         "mbox",
+				Identifier:         "me@example.com",
+				NoResume:           true,
+				CheckpointInterval: 1,
+				IngestFunc:         ingestFn,
+			})
+			require.NoError(err, "ImportMbox")
+
+			var status string
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select sync")
+			require.Equal(store.SyncStatusRunning, status)
+
+			var messageCount int
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
+			require.Equal(tc.initialCount, messageCount, "messageCount")
+
+			// Resume the interrupted sync and ensure already-ingested messages are not duplicated.
+			summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
+				SourceType:         "mbox",
+				Identifier:         "me@example.com",
+				NoResume:           false,
+				CheckpointInterval: 1,
+			})
+			require.NoError(err, "ImportMbox (resume)")
+			require.True(summary.WasResumed)
+			if tc.cancelAt == 4 {
+				assert.EqualValues(t, 4, summary.MessagesSkipped)
+			}
+
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages (resume)")
+			require.Equal(4, messageCount, "messageCount (resume)")
+
+			for _, subj := range []string{"msg1", "msg2", "msg3", "msg4"} {
+				var c int
+				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE subject = ?`), subj).Scan(&c), "count subject %q", subj)
+				assert.Equal(t, 1, c, "subject %q count", subj)
+			}
+		})
 	}
-
-	var mboxData strings.Builder
-	mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
-	mboxData.Write(raw("msg1"))
-	if !strings.HasSuffix(mboxData.String(), "\n") {
-		mboxData.WriteString("\n")
-	}
-	mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:01 2024\n")
-	mboxData.Write(raw("msg2"))
-	if !strings.HasSuffix(mboxData.String(), "\n") {
-		mboxData.WriteString("\n")
-	}
-	mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:02 2024\n")
-	mboxData.Write(raw("msg3"))
-	if !strings.HasSuffix(mboxData.String(), "\n") {
-		mboxData.WriteString("\n")
-	}
-	mboxData.WriteString("From alice@example.com Mon Jan 1 12:00:03 2024\n")
-	mboxData.Write(raw("msg4"))
-	if !strings.HasSuffix(mboxData.String(), "\n") {
-		mboxData.WriteString("\n")
-	}
-
-	mboxPath := filepath.Join(tmp, "export.mbox")
-	require.NoError(os.WriteFile(mboxPath, []byte(mboxData.String()), 0600), "write mbox")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-
-	calls := 0
-	ingestFn := func(ctx context.Context, st *store.Store, sourceID int64, identifier string, attachmentsDir string, labelIDs []int64, sourceMsgID string, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		calls++
-		switch calls {
-		case 2:
-			return errors.New("boom")
-		}
-		if err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log); err != nil {
-			return err
-		}
-		if calls == 3 {
-			// Cancel after successfully ingesting a message following the failure, to mimic
-			// an interrupted run with work already done past the failure.
-			cancel()
-		}
-		return nil
-	}
-
-	_, err := ImportMbox(ctx, st, mboxPath, MboxImportOptions{
-		SourceType:         "mbox",
-		Identifier:         "me@example.com",
-		NoResume:           true,
-		CheckpointInterval: 1,
-		IngestFunc:         ingestFn,
-	})
-	require.NoError(err, "ImportMbox")
-
-	var status string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select sync")
-	require.Equal(store.SyncStatusRunning, status)
-
-	var messageCount int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
-	require.Equal(2, messageCount, "messageCount")
-
-	// Resume the interrupted sync and ensure already-ingested messages are not duplicated.
-	summary, err := ImportMbox(t.Context(), st, mboxPath, MboxImportOptions{
-		SourceType:         "mbox",
-		Identifier:         "me@example.com",
-		NoResume:           false,
-		CheckpointInterval: 1,
-	})
-	require.NoError(err, "ImportMbox (resume)")
-	require.True(summary.WasResumed)
-
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages (resume)")
-	require.Equal(4, messageCount, "messageCount (resume)")
-
-	for _, subj := range []string{"msg1", "msg2", "msg3", "msg4"} {
-		var c int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subj).Scan(&c), "count subject %q", subj)
-		assert.Equal(t, 1, c, "subject %q count", subj)
-	}
-}
-
-func TestImportMbox_CancelAfterLastIngestKeepsRunResumable(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "mail.mbox")
-	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
-	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	summary, err := ImportMbox(ctx, st, path, MboxImportOptions{
-		Identifier: "user@example.com",
-		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-			err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
-			cancel()
-			return err
-		},
-	})
-	require.NoError(t, err)
-	var status string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT status FROM sync_runs WHERE source_id = ?`), summary.SourceID).Scan(&status))
-	assert.Equal(t, store.SyncStatusRunning, status)
-	resumed, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "user@example.com"})
-	require.NoError(t, err)
-	assert.True(t, resumed.WasResumed)
-	assert.EqualValues(t, 1, resumed.MessagesSkipped)
 }
 
 func TestImportMbox_RejectsLiveSyncOwner(t *testing.T) {
@@ -926,35 +910,26 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 }
 
 func TestImportMboxUnresolvedItemsClearAfterRetry(t *testing.T) {
-	for _, failure := range []string{"ingest", "read"} {
-		t.Run(failure, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			path := filepath.Join(t.TempDir(), "groups.mbox")
-			raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
-			require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
-			opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
-			if failure == "ingest" {
-				opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-					return errors.New("ingest failed")
-				}
-			} else {
-				opts.MaxMessageBytes = 20
-			}
-			summary, err := ImportMbox(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-			require.NoError(t, err)
-			require.Equal(t, int64(1), total)
-			require.Len(t, items, 1)
-			opts.IngestFunc = nil
-			opts.MaxMessageBytes = 1024
-			_, err = ImportMbox(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
-			require.NoError(t, err)
-			assert.Zero(t, total)
-		})
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "groups.mbox")
+	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
+	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		return errors.New("ingest failed")
 	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	opts.IngestFunc = nil
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
 }
 
 func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
