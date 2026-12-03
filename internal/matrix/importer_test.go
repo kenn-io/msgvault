@@ -21,6 +21,48 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
+func TestSyncStateCheckpointVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name, blob string
+		scan       int
+		incomplete bool
+	}{
+		{"legacy absent", `{"rooms":{}}`, 0, false},
+		{"legacy complete", `{"media_discovery_version":1,"media_discovery_scope":"scope","media_discovery_after":42,"rooms":{}}`, 1, false},
+		{"legacy interrupted", `{"media_discovery_scope":"scope","media_discovery_after":42,"media_discovery_incomplete":true,"rooms":{}}`, 0, true},
+		{"current", `{"media_discovery_version":2,"media_scan_version":1,"media_discovery_scope":"scope","media_discovery_after":42,"media_discovery_incomplete":true,"rooms":{}}`, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := loadSyncState(tc.blob)
+			require.NoError(t, err)
+			assert.Equal(t, tc.scan, state.MediaDiscoveryVersion)
+			if tc.name != "legacy absent" {
+				assert.Equal(t, "scope", state.MediaDiscoveryScope)
+				assert.Equal(t, int64(42), state.MediaDiscoveryAfter)
+				assert.Equal(t, tc.incomplete, state.MediaDiscoveryIncomplete)
+			}
+			blob, err := state.marshal()
+			require.NoError(t, err)
+			reloaded, err := loadSyncState(blob)
+			require.NoError(t, err)
+			assert.Equal(t, state, reloaded)
+			state.adoptMediaScope("new scope")
+			blob, err = state.marshal()
+			require.NoError(t, err)
+			var wire struct {
+				Version int `json:"media_discovery_version"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(blob), &wire))
+			assert.Equal(t, matrixCheckpointVersion, wire.Version)
+			assert.Zero(t, state.MediaDiscoveryVersion)
+		})
+	}
+	for _, blob := range []string{`{"media_discovery_version":3}`, `{"media_discovery_version":2,"media_scan_version":2}`} {
+		_, err := loadSyncState(blob)
+		assert.ErrorContains(t, err, "unsupported Matrix")
+	}
+}
+
 func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -660,8 +702,19 @@ func TestImporterResumesFailedRoomBackfillCheckpoint(t *testing.T) {
 	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
 	require.NoError(err)
 	options := ImportOptions{UserID: "@archive:example.org"}
-	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
-	require.Error(err)
+	sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
+	require.NoError(err)
+	assert.EqualValues(1, sum.ErrorsCount)
+	run, err := st.GetLastSuccessfulSyncByType(t.Context(), source.ID, SourceType)
+	require.NoError(err)
+	var wire struct {
+		Version int `json:"media_discovery_version"`
+	}
+	require.NoError(json.Unmarshal([]byte(run.CursorAfter.String), &wire))
+	assert.Equal(matrixCheckpointVersion, wire.Version)
+	state, err := loadSyncState(run.CursorAfter.String)
+	require.NoError(err)
+	assert.Equal("older-2", state.Rooms["!room:example.org"].PrevBatch)
 	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), options)
 	require.NoError(err)
 	require.Equal([]string{"older-1", "older-2", "fresh-gap", "older-2"}, requestedFrom)

@@ -52,9 +52,12 @@ type RoomState struct {
 }
 
 const mediaDiscoveryVersion = 1
+const matrixCheckpointVersion = 2
 
 type SyncState struct {
-	MediaDiscoveryVersion    int                   `json:"media_discovery_version,omitzero"`
+	// Released readers reject newer values under this original wire key.
+	CheckpointVersion        int                   `json:"media_discovery_version"`
+	MediaDiscoveryVersion    int                   `json:"media_scan_version,omitzero"`
 	MediaDiscoveryScope      string                `json:"media_discovery_scope,omitempty"`
 	MediaDiscoveryAfter      int64                 `json:"media_discovery_after,omitzero"`
 	MediaDiscoveryIncomplete bool                  `json:"media_discovery_incomplete,omitzero"`
@@ -98,18 +101,27 @@ func newlyIncluded(old, current roomSelection) (roomSelection, bool) {
 }
 
 func newSyncState() *SyncState {
-	return &SyncState{Rooms: map[string]*RoomState{}}
+	return &SyncState{CheckpointVersion: matrixCheckpointVersion, Rooms: map[string]*RoomState{}}
 }
 
 func loadSyncState(blob string) (*SyncState, error) {
 	state := newSyncState()
 	if blob != "" {
+		// A missing version is a legacy checkpoint, not the current format.
+		state.CheckpointVersion = 0
 		if err := json.Unmarshal([]byte(blob), state); err != nil {
 			return nil, fmt.Errorf("decode Matrix sync state: %w", err)
+		}
+		if state.CheckpointVersion > matrixCheckpointVersion {
+			return nil, fmt.Errorf("unsupported Matrix checkpoint version %d", state.CheckpointVersion)
+		}
+		if state.CheckpointVersion < matrixCheckpointVersion {
+			state.MediaDiscoveryVersion = state.CheckpointVersion
 		}
 		if state.MediaDiscoveryVersion > mediaDiscoveryVersion {
 			return nil, fmt.Errorf("unsupported Matrix media discovery version %d", state.MediaDiscoveryVersion)
 		}
+		state.CheckpointVersion = matrixCheckpointVersion
 	}
 	if state.Rooms == nil {
 		state.Rooms = map[string]*RoomState{}
@@ -118,6 +130,7 @@ func loadSyncState(blob string) (*SyncState, error) {
 }
 
 func (s *SyncState) marshal() (string, error) {
+	s.CheckpointVersion = matrixCheckpointVersion
 	b, err := json.Marshal(s, json.Deterministic(true))
 	return string(b), err
 }
