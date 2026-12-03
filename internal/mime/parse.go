@@ -192,20 +192,6 @@ func ParseWithRecovery(raw []byte, fallbackSubject string) (*Message, error) {
 	return parseWithRecovery(raw, fallbackSubject, nil)
 }
 
-// ParseWithRecoveryAndInlineBodyCount also counts unnamed inline text parts
-// that the message parser includes in the body instead of Attachments.
-func ParseWithRecoveryAndInlineBodyCount(raw []byte, fallbackSubject string) (*Message, int, error) {
-	count := 0
-	msg, err := parseWithRecovery(raw, fallbackSubject, func(root *enmime.Part) {
-		for _, part := range root.DepthMatchAll(func(*enmime.Part) bool { return true }) {
-			if part != root && part.FirstChild == nil && isBodyPart(part) && (part.ContentID != "" || strings.EqualFold(part.Disposition, "inline")) {
-				count++
-			}
-		}
-	})
-	return msg, count, err
-}
-
 func parseWithRecovery(raw []byte, fallbackSubject string, inspect func(*enmime.Part)) (*Message, error) {
 	msg, err := parse(raw, inspect)
 	if err == nil {
