@@ -179,12 +179,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.34.0**.
+it is separate from the binary release version. The current schema is **5.42.0**.
 
-Schema 5.34.0 adds owner-only Hex meeting imports at
+Schema 5.42.0 adds owner-only Hex meeting imports at
 `POST /api/v1/import/hex` and streamed WAV imports at
 `POST /api/v1/import/hex/recording`. Recording uploads require
 `track=system|microphone`; reader and delegated credentials cannot import.
+A meeting may carry `notes_file`, the text of Hex's Separate notes file.
 
 Schema 5.33.0 adds the `refresh_labels` option to CLI full sync.
 
@@ -2876,7 +2877,7 @@ oversized scope must be narrowed. Neither case widens the request.
 **Endpoints:** `POST /api/v1/import/hex` and
 `POST /api/v1/import/hex/recording`
 
-Available in builds from `main` (API schema 5.34.0). Prefer the native
+Available in builds from `main` (API schema 5.42.0). Prefer the native
 [Hex commands](cli-reference.md#sync-hex) for local discovery, scheduled rescans
 and upload receipts. Both endpoints require owner credentials; delegated agents
 and read-only remote keys cannot import meetings or audio.
