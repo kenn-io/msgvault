@@ -754,6 +754,31 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	}
 }
 
+func TestImportMbox_CancelAfterLastIngestKeepsRunResumable(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	summary, err := ImportMbox(ctx, st, path, MboxImportOptions{
+		Identifier: "user@example.com",
+		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+			err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+			cancel()
+			return err
+		},
+	})
+	require.NoError(t, err)
+	var status string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT status FROM sync_runs WHERE source_id = ?`), summary.SourceID).Scan(&status))
+	assert.Equal(t, store.SyncStatusRunning, status)
+	resumed, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "user@example.com"})
+	require.NoError(t, err)
+	assert.True(t, resumed.WasResumed)
+	assert.EqualValues(t, 1, resumed.MessagesSkipped)
+}
+
 func TestImportMbox_RejectsLiveSyncOwner(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)

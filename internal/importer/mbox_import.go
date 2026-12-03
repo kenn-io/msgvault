@@ -234,7 +234,8 @@ func ImportMbox(
 		if err := startRun(); err != nil {
 			return err
 		}
-		if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		// Preserve the item outcome even if the import was interrupted while reading or ingesting it.
+		if err := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{
 			SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: status,
 			ErrorKind: "mbox_ingest", ErrorMessage: message,
 		}); err != nil {
@@ -608,6 +609,10 @@ func ImportMbox(
 	}
 
 	if flushPending() {
+		return summary, runErr
+	}
+	if ctx.Err() != nil {
+		stopCancelled()
 		return summary, runErr
 	}
 
