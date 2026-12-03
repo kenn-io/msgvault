@@ -523,12 +523,7 @@ func writeThreadToStore(
 		for _, message := range archived {
 			paths := make(map[string]string)
 			for _, path := range message.paths {
-				normalized := normalizeAttachmentPath(path, threadDir)
-				if _, exists := paths[normalized]; exists {
-					paths[normalized] = ""
-				} else {
-					paths[normalized] = path
-				}
+				paths[normalizeAttachmentPath(path, threadDir)] = path
 			}
 			attachmentSources[message.key] = paths
 		}

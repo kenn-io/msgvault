@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -143,6 +144,16 @@ func TestImportDYI_CancelInLastThreadFailsSyncAndRefreshesStats(t *testing.T) {
 	assert.Equal(stored, counted, "conversation message counts must cover every committed message")
 }
 
+func importUntilCanceled(t *testing.T, st *store.Store, opts ImportOptions, ready func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, ready)
+	_, err := ImportDYI(ctx, st, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, canceled())
+}
+
 func TestImportDYI_RetryPartialAttachments(t *testing.T) {
 	for _, positional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
@@ -150,22 +161,17 @@ func TestImportDYI_RetryPartialAttachments(t *testing.T) {
 			root, dir := messengerThreadDir(t)
 			writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]}`))
 			opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+			importUntilCanceled(t, st, opts, func() bool {
 				var n int
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
 				return n > 0
 			})
-			_, err := ImportDYI(ctx, st, opts)
-			require.ErrorIs(t, err, context.Canceled)
-			require.True(t, canceled())
 			require.Len(t, attachmentRows(t, st), 1)
 			if positional {
 				_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__0'`)
 				require.NoError(t, err)
 			}
-			_, err = ImportDYI(t.Context(), st, opts)
+			_, err := ImportDYI(t.Context(), st, opts)
 			require.NoError(t, err)
 			assert.Equal(t, 1, countMessages(t, st, ""))
 			assert.Len(t, attachmentRows(t, st), 2)
@@ -181,17 +187,12 @@ func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "photos/b.jpg"), []byte("photo b"), 0644))
 	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`)
 	opts := ImportOptions{Me: "user-a@facebook.messenger", RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+	importUntilCanceled(t, st, opts, func() bool {
 		var n int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
 		return n > 0
 	})
-	_, err := ImportDYI(ctx, st, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.True(t, canceled())
-	_, err = ImportDYI(t.Context(), st, opts)
+	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	assert.Len(t, attachmentRows(t, st), 2)
@@ -211,16 +212,11 @@ func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.UpsertAttachment(t.Context(), id, "a.jpg", "image/jpeg", "", "", 0))
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+	importUntilCanceled(t, st, opts, func() bool {
 		var n int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
 		return n == 2
 	})
-	_, err = ImportDYI(ctx, st, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.True(t, canceled())
 	require.Len(t, attachmentRows(t, st), 2)
 
 	_, err = ImportDYI(t.Context(), st, opts)
