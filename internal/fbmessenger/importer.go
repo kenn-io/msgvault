@@ -515,15 +515,7 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	attachmentSources := make(map[string]map[string]string)
-	for _, message := range archived {
-		paths := make(map[string]string)
-		for _, path := range message.paths {
-			paths[normalizeAttachmentPath(path, threadKey)] = path
-		}
-		attachmentSources[message.key] = paths
-	}
-	assigned, err := assignMessageKeys(normalizeAttachmentPaths(thread.Messages, archived, threadKey), archived, keyPrefix)
+	assigned, err := assignMessageKeys(thread.Messages, archived, keyPrefix)
 	if err != nil {
 		return err
 	}
@@ -532,10 +524,6 @@ func writeThreadToStore(
 	for mi, m := range thread.Messages {
 		if ctx.Err() != nil {
 			return ctx.Err()
-		}
-		if assigned[mi] == "" {
-			summary.MessagesSkipped++
-			continue
 		}
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
 			return errLimitReached
@@ -657,12 +645,10 @@ func writeThreadToStore(
 			logger.Warn("fbmessenger: upsert body", "err", err)
 		}
 
-		// Keep one raw export per thread and format.
+		// Raw bytes — store once per thread (first message only) to avoid bloat.
 		if mi == 0 && len(thread.RawBytes) > 0 {
 			if err := st.UpsertMessageRawWithFormatContext(ctx, messageID, thread.RawBytes, rawFormat); err != nil {
 				logger.Warn("fbmessenger: upsert raw", "err", err)
-			} else if _, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_raw WHERE raw_format = ? AND message_id <> ? AND message_id IN (SELECT id FROM messages WHERE source_id = ? AND conversation_id = ?)`), rawFormat, messageID, sourceID, convID); err != nil {
-				logger.Warn("fbmessenger: delete old raw", "err", err)
 			}
 		}
 
@@ -717,9 +703,6 @@ func writeThreadToStore(
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
-			if source := attachmentSources[assigned[mi]][normalizeAttachmentPath(att.URI, threadKey)]; source != "" {
-				att.URI = source
-			}
 			summary.AttachmentsFound++
 			storagePath, contentHash, size := handleAttachment(ctx, att, opts.AttachmentsDir)
 			if storagePath != "" {
