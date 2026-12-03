@@ -675,21 +675,14 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 				storeErr = fmt.Errorf("record attachment failure: %w", err)
 				cancel()
 			}
-			if r.msg.archiveID == 0 {
-				s.sum.Added++
-			} else {
-				s.sum.Updated++
-			}
-			continue
-		}
-		if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
+		} else if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
 			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "msmail_download"}); err != nil {
 				storeErr = fmt.Errorf("record download recovery: %w", err)
 				cancel()
 				continue
 			}
+			delete(s.cursors, retryPrefix+r.msg.ID)
 		}
-		delete(s.cursors, retryPrefix+r.msg.ID)
 		if r.msg.archiveID == 0 {
 			s.sum.Added++
 			continue
