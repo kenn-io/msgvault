@@ -17,13 +17,13 @@ import (
 func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
-	write := func(times ...int64) {
+	write := func(reaction string, times ...int64) {
 		t.Helper()
 		var messages []map[string]any
 		for _, ts := range times {
 			m := map[string]any{"sender_name": "Alice", "timestamp_ms": ts, "content": fmt.Sprintf("message %d", ts), "type": "Generic"}
 			if ts == 1600000001000 {
-				m["reactions"] = []map[string]any{{"reaction": "x", "actor": "Alice"}}
+				m["reactions"] = []map[string]any{{"reaction": reaction, "actor": "Alice"}}
 				m["photos"] = []map[string]any{{"uri": "missing.jpg"}}
 			}
 			messages = append(messages, m)
@@ -39,23 +39,23 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	write(1600000001000, 1600000002000)
+	write("x", 1600000001000, 1600000002000)
 	importFixture(t, st, root)
 	b := idFor(1600000001000)
 	c := idFor(1600000002000)
-	write(1600000000000, 1600000001000, 1600000002000)
+	write("y", 1600000000000, 1600000001000, 1600000002000)
 	importFixture(t, st, root)
 	assert.Equal(t, 3, countMessages(t, st, ""))
 	assert.Equal(t, b, idFor(1600000001000))
 	var reactions, attachments int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT (SELECT COUNT(*) FROM reactions WHERE message_id=?), (SELECT COUNT(*) FROM attachments WHERE message_id=?)`), b, b).Scan(&reactions, &attachments))
-	assert.Equal(t, 1, reactions)
+	assert.Equal(t, 2, reactions)
 	assert.Equal(t, 1, attachments)
 	a := idFor(1600000000000)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT (SELECT COUNT(*) FROM reactions WHERE message_id=?), (SELECT COUNT(*) FROM attachments WHERE message_id=?)`), a, a).Scan(&reactions, &attachments))
 	assert.Zero(t, reactions)
 	assert.Zero(t, attachments)
-	write(1600000000000, 1600000002000)
+	write("y", 1600000000000, 1600000002000)
 	importFixture(t, st, root)
 	assert.Equal(t, 3, countMessages(t, st, ""))
 	assert.Equal(t, b, idFor(1600000001000))
@@ -88,27 +88,6 @@ func usePositionalKeys(t *testing.T, st *store.Store) {
 	}
 }
 
-func TestImportDYI_SameBodyDifferentSenders(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	write := func(messages string) {
-		t.Helper()
-		writeMessengerFile(t, dir, messengerJSON(messages))
-	}
-	alice := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"yes"}`
-	bob := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"yes"}`
-	write(alice + "," + bob)
-	importFixture(t, st, root)
-	var before int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.id FROM messages m JOIN message_recipients r ON r.message_id=m.id WHERE r.recipient_type='from' AND r.display_name='Bob'`).Scan(&before))
-	write(bob)
-	importFixture(t, st, root)
-	var after int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.id FROM messages m JOIN message_recipients r ON r.message_id=m.id WHERE r.recipient_type='from' AND r.display_name='Bob'`).Scan(&after))
-	assert.Equal(t, before, after)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-}
-
 func attachmentRows(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT message_id, COALESCE(source_attachment_id, ''), COALESCE(filename, '') FROM attachments ORDER BY message_id, source_attachment_id, filename`)
@@ -125,35 +104,36 @@ func attachmentRows(t *testing.T, st *store.Store) []string {
 	return result
 }
 
-func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
-	t.Run("JSON content key", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		write := func(messages string) {
-			t.Helper()
-			writeMessengerFile(t, dir, messengerJSON(messages))
-		}
-		a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`
-		b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}]}`
-		write(a + "," + b)
-		importFixture(t, st, root)
-		before := attachmentRows(t, st)
-		require.Len(t, before, 2)
-		write(b)
-		importFixture(t, st, root)
-		assert.Equal(t, 2, countMessages(t, st, ""))
-		assert.Equal(t, before, attachmentRows(t, st))
-	})
-	t.Run("identical messages", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		root, dir := messengerThreadDir(t)
-		message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`
-		writeMessengerFile(t, dir, messengerJSON(message+","+message))
-		for range 3 {
+func TestImportDYI_SameTimestampMessageReplay(t *testing.T) {
+	cases := []struct {
+		name, first, second string
+	}{
+		{"different senders", `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"yes"}`, `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"yes"}`},
+		{"different attachments", `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`, `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}]}`},
+		{"identical messages", `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`, `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			writeMessengerFile(t, dir, messengerJSON(tc.first+","+tc.second))
 			importFixture(t, st, root)
-			assert.Equal(t, 2, countMessages(t, st, ""))
-		}
-	})
+			require.Equal(t, 2, countMessages(t, st, ""))
+			before := snapshotRowCounts(t, st)
+			attachments := attachmentRows(t, st)
+			if tc.name == "different attachments" {
+				require.Len(t, attachments, 2)
+			}
+			replay := tc.second
+			if tc.first == tc.second {
+				replay = tc.first + "," + tc.second
+			}
+			writeMessengerFile(t, dir, messengerJSON(replay))
+			importFixture(t, st, root)
+			assert.Equal(t, before, snapshotRowCounts(t, st))
+			assert.Equal(t, attachments, attachmentRows(t, st))
+		})
+	}
 }
 
 func messengerThreadDir(t *testing.T) (string, string) {

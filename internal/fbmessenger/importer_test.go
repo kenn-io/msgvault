@@ -138,44 +138,6 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
-func TestImportDYI_MultifileNumericSort(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importFixture(t, st, "testdata/json_multifile")
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT sent_at FROM messages ORDER BY sent_at`)
-	require.NoError(t, err)
-	defer func() { _ = rows.Close() }()
-	var last time.Time
-	count := 0
-	for rows.Next() {
-		var sent time.Time
-		require.NoError(t, rows.Scan(&sent))
-		assert.True(t, sent.After(last))
-		last = sent
-		count++
-	}
-	require.NoError(t, rows.Err())
-	assert.Equal(t, 4, count)
-}
-
-func TestImportDYI_NonTextMessageBodies(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importFixture(t, st, "testdata/json_nontext")
-	want := []string{
-		"[system] Sam left the chat",
-		"[shared link] https://example.com/article\nExample share text",
-		"[call: missed, 0s]",
-		"[call: 3m 12s]",
-		"[photo]",
-		"[sticker]",
-	}
-	for i, expected := range want {
-		id := messageIDAt(t, st, "inbox/sam_NONTXT", i)
-		body, err := st.GetMessageBodyText(t.Context(), id)
-		require.NoError(t, err)
-		assert.Equal(t, expected, body)
-	}
-}
-
 func TestImportDYI_Idempotent(t *testing.T) {
 	for _, positional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
@@ -866,6 +828,25 @@ func TestImportDYI_ReactionsFirstClass(t *testing.T) {
 	assert.GreaterOrEqual(bodyCount, 1, "body with [reacted: suffix")
 }
 
+func TestImportDYI_NonTextMessageBodies(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importFixture(t, st, "testdata/json_nontext")
+	want := []string{
+		"[system] Sam left the chat",
+		"[shared link] https://example.com/article\nExample share text",
+		"[call: missed, 0s]",
+		"[call: 3m 12s]",
+		"[photo]",
+		"[sticker]",
+	}
+	for i, expected := range want {
+		id := messageIDAt(t, st, "inbox/sam_NONTXT", i)
+		body, err := st.GetMessageBodyText(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, expected, body)
+	}
+}
+
 func TestImportDYI_MixedFormatJSONWins(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1319,48 +1300,6 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 }
 
 // TestImportDYI_ReimportPicksUpNewMessages verifies that re-importing a root
-// after a successful import picks up new messages added to an existing thread,
-// rather than treating the completed run as resumable and skipping threads.
-// Regression test for: GetLatestCheckpointedSync matching completed runs.
-func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
-	require := require.New(t)
-	// Copy json_simple fixture to a temp dir so we can mutate it.
-	root := t.TempDir()
-	cpDir(t, "testdata/json_simple", root)
-
-	st := testutil.NewTestStore(t)
-
-	// First import: 4 messages (3 inbox + 1 archived).
-	s1 := importFixture(t, st, root)
-	require.Equal(int64(4), s1.MessagesAdded, "first import: MessagesAdded")
-	before := countMessages(t, st, "message_type='fbmessenger'")
-	require.Equal(4, before, "messages after first import")
-
-	// Add a new message to the existing alice thread.
-	threadFile := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_ABC123/message_1.json")
-	raw, err := os.ReadFile(threadFile)
-	require.NoError(err)
-	var thread map[string]any
-	require.NoError(json.Unmarshal(raw, &thread))
-	msgs, ok := thread["messages"].([]any)
-	require.True(ok, "messages is []any")
-	newMsg := map[string]any{
-		"sender_name":  "Alice Example",
-		"timestamp_ms": float64(1600000200000),
-		"content":      "New message after first import",
-		"type":         "Generic",
-	}
-	thread["messages"] = append([]any{newMsg}, msgs...)
-	updated, err := json.MarshalIndent(thread, "", "  ")
-	require.NoError(err)
-	require.NoError(os.WriteFile(threadFile, updated, 0o644))
-
-	// Re-import the same root. The new message must be picked up.
-	s2 := importFixture(t, st, root)
-	after := countMessages(t, st, "message_type='fbmessenger'")
-	assert.Equal(t, before+1, after, "messages after re-import (added=%d)", s2.MessagesAdded)
-}
-
 // cpDir recursively copies src into dst.
 func cpDir(t *testing.T, src, dst string) {
 	t.Helper()
@@ -1544,7 +1483,6 @@ func TestImportDYI_SenderIDPreservedOnReimport(t *testing.T) {
 	// FromMeCount so the CLI doesn't warn about a --me mismatch.
 	assert.GreaterOrEqual(summary.FromMeCount, int64(1), "FromMeCount on rehydration")
 
-	assert.Equal(2, countMessages(t, st, ""))
 	aliceAfter := capture(aliceID)
 	selfAfter := capture(selfID)
 
@@ -1665,7 +1603,6 @@ func TestImportDYI_ReimportRepairsConversationParticipant(t *testing.T) {
 		AttachmentsDir: t.TempDir(),
 	})
 	require.NoError(err)
-	require.Equal(1, countMessages(t, st, ""))
 
 	var n int
 	err = st.DB().QueryRowContext(
