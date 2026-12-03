@@ -100,6 +100,14 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 		return fmt.Errorf("get or create source: %w", err)
 	}
 	var cursor imessageCursor
+	if src.SyncCursor.Valid {
+		var header struct {
+			Version int `json:"version"`
+		}
+		if json.Unmarshal([]byte(src.SyncCursor.String), &header) == nil && header.Version > 1 {
+			return fmt.Errorf("unsupported iMessage cursor version %d", header.Version)
+		}
+	}
 	if src.SyncCursor.Valid && json.Unmarshal([]byte(src.SyncCursor.String), &cursor) == nil && cursor.Version == 1 && cursor.FullReadDay == today && cursor.ROWID > 0 {
 		if err := client.ResumeAfter(ctx, cursor.ROWID, cursor.GUID); err != nil {
 			return fmt.Errorf("verify iMessage cursor: %w", err)
