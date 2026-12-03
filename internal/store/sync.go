@@ -1183,8 +1183,9 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 
 // RecentFetchRefusals counts consecutive refusal outcomes for a message.
 // Runs sharing a nonzero recovery ID form one attempt, even across retries.
+// Count at most one matching refusal per hour, including the current attempt.
 func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, currentRecoveryID int64, messageID, message string, limit int, sameMessage func(string, string) bool, recoveryID func(string) int64) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.sync_run_id, i.status, i.error_kind, i.error_message, COALESCE(r.cursor_before, '')
+	rows, err := s.db.QueryContext(ctx, `SELECT i.sync_run_id, i.status, i.error_kind, i.error_message, COALESCE(r.cursor_before, ''), i.created_at
  FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
  WHERE i.source_message_id = ? AND r.source_id = (SELECT source_id FROM sync_runs WHERE id = ?)
  AND i.sync_run_id != ? AND i.phase IN ('fetch', 'ingest') ORDER BY i.id DESC`, messageID, syncID, syncID)
@@ -1193,12 +1194,14 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, currentRecovery
 	}
 	defer func() { _ = rows.Close() }()
 	count := 0
+	lastCounted := time.Now()
 	recoveries := map[int64]bool{currentRecoveryID: true}
 	runs := make(map[int64]bool)
 	for rows.Next() {
 		var runID int64
 		var status, kind, previous, checkpoint string
-		if err := rows.Scan(&runID, &status, &kind, &previous, &checkpoint); err != nil {
+		var created time.Time
+		if err := rows.Scan(&runID, &status, &kind, &previous, &checkpoint, &created); err != nil {
 			return 0, fmt.Errorf("scan fetch refusal: %w", err)
 		}
 		if runs[runID] {
@@ -1217,6 +1220,10 @@ func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, currentRecovery
 				recoveries[id] = true
 			}
 		}
+		if lastCounted.Sub(created) < time.Hour {
+			continue
+		}
+		lastCounted = created
 		count++
 		if count == limit {
 			break

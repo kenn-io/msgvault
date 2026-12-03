@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,11 @@ func TestRecentFetchRefusals(t *testing.T) {
 	const refusal = "request failed (400): invalid message"
 	refused := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: refusal}
 	transient := store.SyncRunItem{Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "network failure"}
+	age := func(runID int64, hours int) {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_run_items SET created_at = ? WHERE sync_run_id = ?`), time.Now().Add(-time.Duration(hours)*time.Hour), runID)
+		require.NoError(t, err)
+	}
 	for _, tc := range []struct {
 		name  string
 		items []store.SyncRunItem
@@ -34,11 +40,12 @@ func TestRecentFetchRefusals(t *testing.T) {
 		{"transient failure", []store.SyncRunItem{refused, refused, refused, refused, transient, refused, refused, refused, refused}, 9, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, item := range tc.items {
+			for i, item := range tc.items {
 				item.SyncRunID, err = st.StartSync(source.ID, "incremental")
 				require.NoError(t, err)
 				item.SourceMessageID = tc.name
 				require.NoError(t, st.RecordSyncRunItem(item))
+				age(item.SyncRunID, len(tc.items)-i)
 				require.NoError(t, st.CompleteSync(item.SyncRunID, ""))
 			}
 			count, err := st.RecentFetchRefusals(t.Context(), run, 0, tc.name, refusal, tc.limit, sameMessage, nil)
@@ -54,6 +61,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 			item := refused
 			item.SyncRunID, item.SourceMessageID = id, "interrupted-recovery"
 			require.NoError(t, st.RecordSyncRunItem(item))
+			age(id, 2)
 			require.NoError(t, st.CompleteSync(id, ""))
 		}
 		current, err := st.StartSync(source.ID, "incremental")
@@ -87,6 +95,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 			item := refused
 			item.SyncRunID, item.SourceMessageID = id, "spaced-refusal"
 			require.NoError(t, st.RecordSyncRunItem(item))
+			age(id, 4-attempt)
 			require.NoError(t, st.CompleteSync(id, ""))
 		}
 		current, err := st.StartSync(source.ID, "incremental")
@@ -114,6 +123,7 @@ func TestRecentFetchRefusals(t *testing.T) {
 		for range 4 {
 			require.NoError(t, st.RecordSyncRunItem(item))
 		}
+		age(prior, 2)
 		require.NoError(t, st.CompleteSync(prior, ""))
 		current, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)

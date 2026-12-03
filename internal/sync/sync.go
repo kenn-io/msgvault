@@ -108,6 +108,7 @@ type Syncer struct {
 	pendingAcquisitions      map[string]struct{}
 	pendingAttachmentRepairs map[string]materializationWork
 	setAsideIDs              map[string]struct{}
+	retrySetAside            bool
 	setAsideSummary          map[string]string
 
 	// failedRelocationGuards holds run-scoped protection for forced
@@ -799,7 +800,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 		}
 	}
 	for _, id := range messageIDs {
-		if _, setAside := s.setAsideIDs[id]; setAside {
+		if _, setAside := s.setAsideIDs[id]; setAside && !s.retrySetAside {
 			continue
 		}
 		if existing, exists := existingMap[id]; exists &&
@@ -1036,9 +1037,12 @@ func (s *Syncer) processBatchWithArchivedRows(
 			ctx, fetchIDs, inconclusiveRefreshes)
 		if err != nil {
 			for _, id := range fetchIDs {
+				if _, setAside := s.setAsideIDs[id]; setAside && s.retrySetAside {
+					continue
+				}
 				s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
+				checkpoint.ErrorsCount++
 			}
-			checkpoint.ErrorsCount += int64(len(fetchIDs))
 			return nil, fmt.Errorf("fetch messages: %w", err)
 		}
 
@@ -1057,6 +1061,9 @@ func (s *Syncer) processBatchWithArchivedRows(
 						result.skipped++
 					}
 					result.acknowledged = append(result.acknowledged, sourceMessageID)
+					continue
+				}
+				if _, setAside := s.setAsideIDs[sourceMessageID]; setAside && s.retrySetAside {
 					continue
 				}
 				errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
@@ -1565,6 +1572,7 @@ func (s *Syncer) full(
 	scoped.recoveryID = state.recoveryID
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
 	scoped.requireLabelRefresh = reconcilePresence || s.opts.RefreshLabels
+	scoped.retrySetAside = !reconcilePresence
 	s = &scoped
 	summary.SyncRunID = state.syncID
 
@@ -1572,6 +1580,11 @@ func (s *Syncer) full(
 		if err := s.initAcquisitionReplay(ctx, source.ID, state.syncID); err != nil {
 			s.failStoppedSync(state.syncID, err)
 			return nil, fmt.Errorf("find pending acquisition replays: %w", err)
+		}
+	}
+	if s.retrySetAside {
+		for id := range s.setAsideIDs {
+			s.pendingAcquisitions[id] = struct{}{}
 		}
 	}
 	summary.WasResumed = state.wasResumed
