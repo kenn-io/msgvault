@@ -17,12 +17,9 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func messageStamp(sentAt time.Time, format string) int64 {
+func messageStamp(sentAt time.Time, _ string) int64 {
 	if sentAt.IsZero() {
 		return 0
-	}
-	if format == "html" {
-		sentAt = sentAt.Truncate(time.Minute)
 	}
 	return sentAt.UnixMilli()
 }
@@ -37,7 +34,6 @@ type archivedMessage struct {
 	key             string
 	index           uint64
 	stamp           int64
-	exactStamp      int64
 	sender          string
 	body            string
 	legacy          bool
@@ -77,7 +73,6 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		}
 		if sent.Valid {
 			r.stamp = messageStamp(sent.Time, format)
-			r.exactStamp = sent.Time.UnixMilli()
 		}
 		old = append(old, r)
 	}
@@ -149,7 +144,13 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 	keys := make([]string, len(messages))
 	legacy := make([]string, len(messages))
 	used := make([]bool, len(old))
+	type identity struct {
+		stamp int64
+		hash  string
+	}
 	occupied := make(map[string]bool)
+	oldByIdentity := make(map[identity][]int)
+	legacyByIdentity := make(map[identity][]int)
 	byStamp := make(map[int64][]int)
 	for j, o := range old {
 		if err := ctx.Err(); err != nil {
@@ -157,17 +158,36 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 		}
 		occupied[o.key] = true
 		byStamp[o.stamp] = append(byStamp[o.stamp], j)
+		if o.legacy {
+			id := identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}
+			legacyByIdentity[id] = append(legacyByIdentity[id], j)
+		} else {
+			suffix := strings.TrimPrefix(o.key, prefix)
+			if contentKeySuffix(suffix) {
+				id := identity{o.stamp, suffix[:32]}
+				oldByIdentity[id] = append(oldByIdentity[id], j)
+			}
+		}
 	}
 	paths := make([][]string, len(messages))
 	hashes := make([]string, len(messages))
-	incomingByStamp := make(map[int64][]int)
+	incomingByIdentity := make(map[identity][]int)
+	incomingByBody := make(map[identity][]int)
+	unnamedByBody := make(map[identity][]int)
 	for i, m := range messages {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		stamp := messageStamp(m.SentAt, format)
 		hashes[i] = contentKey(stamp, m.SenderName, m.IdentityBody)
-		incomingByStamp[stamp] = append(incomingByStamp[stamp], i)
+		id := identity{stamp, hashes[i]}
+		incomingByIdentity[id] = append(incomingByIdentity[id], i)
+		bodyID := identity{stamp, contentKey(stamp, m.SenderName, m.Body)}
+		incomingByBody[bodyID] = append(incomingByBody[bodyID], i)
+		if m.SenderName == "" {
+			id := identity{stamp, m.Body}
+			unnamedByBody[id] = append(unnamedByBody[id], i)
+		}
 		for _, a := range m.Attachments {
 			paths[i] = append(paths[i], a.URI)
 		}
@@ -177,9 +197,6 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 	candidate := func(i, j, mode int) bool {
 		m, o := messages[i], old[j]
 		if used[j] || o.stamp != messageStamp(m.SentAt, format) {
-			return false
-		}
-		if format == "html" && o.exactStamp%60000 != 0 && m.SentAt.UnixMilli()%60000 != 0 && o.exactStamp != m.SentAt.UnixMilli() {
 			return false
 		}
 		if o.legacy {
@@ -220,7 +237,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			}
 			return true
 		default:
-			return !o.legacy && !o.bodyFound && len(o.names) == 0 && len(o.paths) == 0
+			return !o.legacy && !o.bodyFound && o.attachmentCount == len(m.Attachments) && len(o.names) == 0 && len(o.paths) == 0
 		}
 	}
 	for mode := range 5 {
@@ -236,7 +253,15 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 					continue
 				}
 				matches := []int{}
-				for _, j := range byStamp[messageStamp(messages[i].SentAt, format)] {
+				stamp := messageStamp(messages[i].SentAt, format)
+				candidates := byStamp[stamp]
+				if messages[i].SenderName != "" {
+					candidates = append([]int(nil), oldByIdentity[identity{stamp, hashes[i]}]...)
+					bodyHash := contentKey(stamp, messages[i].SenderName, messages[i].Body)
+					candidates = append(candidates, legacyByIdentity[identity{stamp, bodyHash}]...)
+					slices.Sort(candidates)
+				}
+				for _, j := range candidates {
 					if err := ctx.Err(); err != nil {
 						return nil, nil, err
 					}
@@ -252,7 +277,20 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 						continue
 					}
 					count := 0
-					for _, k := range incomingByStamp[old[matches[0]].stamp] {
+					o := old[matches[0]]
+					var reverse []int
+					if o.legacy {
+						reverse = incomingByBody[identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}]
+					} else {
+						suffix := strings.TrimPrefix(o.key, prefix)
+						if contentKeySuffix(suffix) {
+							reverse = append([]int(nil), incomingByIdentity[identity{o.stamp, suffix[:32]}]...)
+							reverse = append(reverse, unnamedByBody[identity{o.stamp, o.body}]...)
+							slices.Sort(reverse)
+							reverse = slices.Compact(reverse)
+						}
+					}
+					for _, k := range reverse {
 						if err := ctx.Err(); err != nil {
 							return nil, nil, err
 						}
@@ -274,15 +312,20 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			}
 		}
 	}
+	nextOrdinal := make(map[string]int)
 	for i := range messages {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if keys[i] != "" {
 			continue
 		}
-		for n := 0; ; n++ {
+		for n := nextOrdinal[hashes[i]]; ; n++ {
 			key := fmt.Sprintf("%s%s-%d", prefix, hashes[i], n)
 			if !occupied[key] {
 				keys[i] = key
 				occupied[key] = true
+				nextOrdinal[hashes[i]] = n + 1
 				break
 			}
 		}
