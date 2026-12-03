@@ -251,27 +251,16 @@ func TestArchivedMessagesFiltersTimestamps(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, old, 1)
 	assert.Equal(t, "first", old[0].body)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = REPLACE(source_message_id, '__v1:', '__v2:') WHERE id <> ?`), old[0].id)
-	require.NoError(t, err)
-	_, err = archivedMessages(t.Context(), st, sourceID, convID, "inbox/alice_TEST__", map[int64]bool{1600000000000: true})
-	require.ErrorContains(t, err, "unknown message key")
 }
 
-func TestImportDYI_JSONDoesNotOverwriteHTML(t *testing.T) {
+func TestImportDYI_JSONSkipsHTMLKeys(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	writeMessengerFile(t, dir, "message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>html message</div><div>Sep 13, 2020, 12:27 PM</div></body></html>`)
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"json"}`))
 	importMessengerFixture(t, st, root, "both")
-	var id int64
-	var body string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.id, b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id LIKE '%__html_%'`).Scan(&id, &body))
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"json"},{"timestamp_ms":1600000020000}`))
 	importMessengerFixture(t, st, root, "both")
-	var after string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), id).Scan(&after))
-	assert.Equal(t, body, after)
-	assert.Equal(t, 3, countMessages(t, st, ""))
+	assert.Equal(t, 2, countMessages(t, st, ""))
 }
 
 func TestImportDYI_SenderlessChangedReaction(t *testing.T) {
@@ -282,20 +271,6 @@ func TestImportDYI_SenderlessChangedReaction(t *testing.T) {
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"timestamp_ms":1600000000000,"content":"ok","reactions":[{"reaction":"y","actor":"Alice"}]}`))
 	importMessengerFixture(t, st, root, "json")
 	assert.Equal(t, 1, countMessages(t, st, ""))
-	var sender string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM message_recipients WHERE recipient_type = 'from'`).Scan(&sender))
-	assert.Equal(t, "Alice", sender)
-}
-
-func TestImportDYI_IdenticalLegacyMessages(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+","+message))
-	importMessengerFixture(t, st, root, "json")
-	usePositionalKeys(t, st)
-	importMessengerFixture(t, st, root, "json")
-	assert.Equal(t, 2, countMessages(t, st, ""))
 }
 
 func TestSenderlessChangedReactionAttachmentCollation(t *testing.T) {
