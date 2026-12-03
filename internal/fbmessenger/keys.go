@@ -146,14 +146,14 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 	}
 	senderlessMatches := func(i, j int) bool {
 		m, o := messages[i], old[j]
-		if m.SenderName != "" || !o.bodyFound || stripReactionSuffix(o.body) != m.IdentityBody || o.attachmentCount != len(m.Attachments) || !slices.Equal(o.paths, paths[i]) {
+		if m.SenderName != "" || o.attachmentCount != len(m.Attachments) || !slices.Equal(o.paths, paths[i]) {
 			return false
 		}
 		if o.legacy {
-			return o.body == m.Body
+			return !o.bodyFound || o.body == m.Body
 		}
 		keyPrefix := prefix + contentKeyVersion + messageContentKey(o.stamp, o.sender, stripReactionSuffix(o.body), o.paths) + "-"
-		return strings.HasPrefix(o.key, keyPrefix)
+		return o.bodyFound && stripReactionSuffix(o.body) == m.IdentityBody && strings.HasPrefix(o.key, keyPrefix)
 	}
 	for i, m := range messages {
 		stamp := messageStamp(m.SentAt)
@@ -193,7 +193,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 			if best < 0 {
 				for _, j := range oldByStamp[stamp] {
 					o := old[j]
-					if !used[j] && o.legacy && o.sender == m.SenderName && o.bodyFound && o.body == m.Body && o.attachmentCount == len(m.Attachments) {
+					if !used[j] && o.legacy && o.sender == m.SenderName && (!o.bodyFound || o.body == m.Body) && o.attachmentCount == len(m.Attachments) {
 						best = j
 						break
 					}
