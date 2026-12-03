@@ -208,7 +208,7 @@ with its date and participants. Messages deleted from `chat.db` also stay in
 the archive.
 
 If msgvault cannot decode a message's text in `chat.db`, it keeps the archived
-text and counts the message under `Unreadable text errors` in the import summary.
+text and counts the message under `Unreadable text` in the import summary.
 Each unreadable message counts as one run error. Sources lists up to 10 of the
 most recently added unreadable messages, and each run reports them until their text can be read.
 
