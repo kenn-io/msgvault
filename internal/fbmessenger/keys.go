@@ -139,6 +139,25 @@ func contentKeySuffix(s string) bool {
 	return len(s) > 33 && s[32] == '-' && strings.Trim(s[:32], "0123456789abcdef") == "" && strings.Trim(s[33:], "0123456789") == "" && s[33:] != ""
 }
 
+func matchAttachmentNames(old archivedMessage, paths []string) bool {
+	if len(old.names) == 0 || len(old.paths)+len(old.names) != len(paths) {
+		return false
+	}
+	for _, path := range old.paths {
+		if !slices.Contains(paths, path) {
+			return false
+		}
+	}
+	var names []string
+	for _, path := range paths {
+		if !slices.Contains(old.paths, path) {
+			names = append(names, filepath.Base(path))
+		}
+	}
+	slices.Sort(names)
+	return slices.Equal(old.names, names)
+}
+
 // assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
 func assignMessageKeys(messages []Message, old []archivedMessage, prefix string, precise bool) ([]string, error) {
 	keys := make([]string, len(messages))
@@ -215,20 +234,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 		case 1:
 			return !o.legacy && o.bodyFound && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
 		case 2:
-			if len(o.names) == 0 {
-				return false
-			}
-			names := append([]string(nil), o.names...)
-			for _, path := range o.paths {
-				names = append(names, filepath.Base(path))
-			}
-			incoming := make([]string, 0, len(paths[i]))
-			for _, path := range paths[i] {
-				incoming = append(incoming, filepath.Base(path))
-			}
-			slices.Sort(names)
-			slices.Sort(incoming)
-			return slices.Equal(slices.Compact(names), slices.Compact(incoming))
+			return matchAttachmentNames(o, paths[i])
 		case 3:
 			if !o.bodyFound || len(o.names) != 0 || o.attachmentCount != len(m.Attachments) || len(o.paths) >= len(paths[i]) || o.body != m.Body {
 				return false
