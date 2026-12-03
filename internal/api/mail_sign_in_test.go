@@ -204,7 +204,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 					require.NoError(t, err)
 					assert.JSONEq(t, string(clientJSON), string(clientData))
 				} else {
-					assert.ErrorIs(t, err, os.ErrNotExist)
+					require.ErrorIs(t, err, os.ErrNotExist)
 				}
 				return
 			}
