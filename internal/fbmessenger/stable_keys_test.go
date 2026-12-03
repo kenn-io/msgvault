@@ -383,6 +383,20 @@ func TestMessageKeyPartialAttachmentsDoNotMatchShorterMessage(t *testing.T) {
 	assert.Equal(t, old[0].key, keys[1])
 }
 
+func TestMessageKeyPartialAttachmentsDoNotMatchShorterStableMessage(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	key := "thread__" + contentKeyVersion + messageContentKey(1000, "Alice", "ok", []string{"photos/b.jpg", "stickers/shared.png"}) + "-0"
+	old := []archivedMessage{{key: key, stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, attachmentCount: 2, paths: []string{"stickers/shared.png"}}}
+	messages := []Message{
+		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "stickers/shared.png"}}},
+		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "stickers/shared.png"}, {URI: "photos/b.jpg"}}},
+	}
+	keys, err := assignMessageKeys(messages, old, "thread__")
+	require.NoError(t, err)
+	assert.Equal(t, key, keys[1])
+	assert.NotEqual(t, key, keys[0])
+}
+
 func TestImportDYI_JSONThenHTMLPhoto(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
