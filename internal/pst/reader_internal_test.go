@@ -92,6 +92,33 @@ func TestExtractMessage_ThreadingProperties(t *testing.T) {
 	assert.Equal(refs, entry.References)
 }
 
+func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
+	f, err := Open(filepath.Join("testdata", "support.pst"))
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+
+	var visited []string
+	var unreadable []FolderEntry
+	corrupted := false
+	err = f.WalkFolders(func(entry FolderEntry, folder *pstlib.Folder) error {
+		visited = append(visited, entry.Path)
+		if !corrupted && !folder.HasSubFolders {
+			corrupted = true
+			folder.HasSubFolders = true
+			folder.Identifier = 0x7fffffe2
+		}
+		return nil
+	}, func(entry FolderEntry, err error) {
+		if err != nil {
+			unreadable = append(unreadable, entry)
+		}
+	})
+	require.NoError(t, err)
+	require.Len(t, unreadable, 1)
+	assert.Contains(t, visited, unreadable[0].Path)
+	assert.NotEqual(t, unreadable[0].Path, visited[len(visited)-1])
+}
+
 // failPSTRead lets the fixture's first attachment load and fails a content
 // block belonging to its second attachment.
 type failPSTRead struct {

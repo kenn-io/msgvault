@@ -233,6 +233,8 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			require.NoError(t, err)
 			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: messageID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_ingest_failed", ErrorMessage: "previous failure"}
 			if !tc.ledgerFailure {
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = (SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?)`, []byte("Subject: example\r\n\r\nBody"), first.SourceID, messageID)
+				require.NoError(t, err)
 				item.SourceMessageID += "#1"
 				item.ErrorKind = "pst_attachment_omitted"
 				item.ErrorMessage = "Attachment report.pdf was left out"
