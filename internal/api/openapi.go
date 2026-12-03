@@ -456,7 +456,8 @@ import (
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds unresolved source item pages.
 // 5.43.0 includes directory import failures for custom sources.
-const APISchemaVersion = "5.43.0"
+// 5.44.0 exposes unresolved PST import warnings in source status.
+const APISchemaVersion = "5.44.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

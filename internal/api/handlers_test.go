@@ -9812,6 +9812,7 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&before))
 	require.Len(t, before.Items, 1)
 	assert.Equal(t, "item-0", before.Items[0].SourceMessageID)
+	assert.Nil(t, before.NextBeforeID)
 
 	for _, tc := range []struct {
 		name, sourceType, runType string
@@ -9819,8 +9820,11 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 		wantCount                 int64
 	}{
 		{name: "unsupported", sourceType: "imap"},
+		{name: "eml without import", sourceType: "eml"},
+		{name: "maildir without import", sourceType: "maildir"},
 		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true, wantCount: 1},
 		{name: "google groups", sourceType: "google-groups", wantTotal: true},
+		{name: "imap mbox", sourceType: "imap", runType: "import-mbox", wantTotal: true, wantCount: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, err := st.GetOrCreateSource(tc.sourceType, tc.name+"@example.com")
@@ -9849,6 +9853,32 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 			assert.Nil(t, result.NextBeforeID)
 		})
 	}
+	pst, err := st.GetOrCreateSource("pst", "archive@example.com")
+	require.NoError(t, err)
+	pstRun, err := st.StartSync(pst.ID, "full")
+	require.NoError(t, err)
+	for i := range 101 {
+		require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: pstRun, SourceMessageID: fmt.Sprintf("omission-%d", i), Phase: "ingest", Status: "error", ErrorKind: "attachment_error"}))
+	}
+	require.NoError(t, st.CompleteSync(pstRun, ""))
+	cleanRun, err := st.StartSync(pst.ID, "full")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(cleanRun, ""))
+	pstPath := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", pst.ID)
+	w = get(pstPath)
+	require.Equal(t, http.StatusOK, w.Code)
+	var pstFirst UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&pstFirst))
+	require.NotNil(t, pstFirst.Total)
+	assert.Equal(t, int64(101), *pstFirst.Total)
+	require.Len(t, pstFirst.Items, 100)
+	require.NotNil(t, pstFirst.NextBeforeID)
+	w = get(fmt.Sprintf("%s?before_id=%d", pstPath, *pstFirst.NextBeforeID))
+	require.Equal(t, http.StatusOK, w.Code)
+	var pstSecond UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&pstSecond))
+	assert.Len(t, pstSecond.Items, 1)
+	assert.Nil(t, pstSecond.NextBeforeID)
 	assert.Equal(t, http.StatusBadRequest, get(path+"?before_id=no").Code)
 	assert.Equal(t, http.StatusNotFound, get("/api/v1/sources/999999/unresolved-items").Code)
 }
