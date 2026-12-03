@@ -29,6 +29,10 @@ func contentKey(stamp int64, sender, body string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+func messageContentKey(stamp int64, sender, body string, paths []string) string {
+	return contentKey(stamp, sender, body+"\x00"+strings.Join(paths, "\x00"))
+}
+
 const contentKeyVersion = "v1:"
 
 type archivedMessage struct {
@@ -204,9 +208,6 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		stamp := messageStamp(m.SentAt)
 		incomingBySender[identity{stamp, m.SenderName}] = append(incomingBySender[identity{stamp, m.SenderName}], i)
 		incomingByStamp[stamp] = true
-		hashes[i] = contentKey(stamp, m.SenderName, m.IdentityBody)
-		id := identity{stamp, hashes[i]}
-		incomingByIdentity[id] = append(incomingByIdentity[id], i)
 		bodyID := identity{stamp, contentKey(stamp, m.SenderName, m.Body)}
 		incomingByBody[bodyID] = append(incomingByBody[bodyID], i)
 		if m.SenderName == "" {
@@ -218,6 +219,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		}
 		slices.Sort(paths[i])
 		paths[i] = slices.Compact(paths[i])
+		hashes[i] = messageContentKey(stamp, m.SenderName, m.IdentityBody, paths[i])
+		id := identity{stamp, hashes[i]}
+		incomingByIdentity[id] = append(incomingByIdentity[id], i)
 	}
 	for _, o := range old {
 		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || len(incomingBySender[identity{o.stamp, ""}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {

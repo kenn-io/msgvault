@@ -171,6 +171,27 @@ func TestImportDYI_RetryPartialAttachments(t *testing.T) {
 	}
 }
 
+func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`)
+	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
+		return n > 0
+	})
+	_, err := ImportDYI(ctx, st, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, canceled())
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	assert.Len(t, attachmentRows(t, st), 2)
+}
+
 func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
