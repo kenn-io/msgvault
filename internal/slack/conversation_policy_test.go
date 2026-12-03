@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/assert"
@@ -288,8 +289,23 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 	assertions.Equal(1, sum.MessagesProcessed)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
 
-	// An idle incremental sync with no new messages must preserve the cold tier.
-	sum, err = imp.Import(t.Context(), opts)
+	// An idle incremental sync with no new messages or membership changes must
+	// preserve the cold tier without acquiring the exclusive policy fence.
+	var releaseFence func()
+	if imp.store.IsPostgreSQL() {
+		tx, txErr := imp.store.DB().BeginTx(t.Context(), nil)
+		requirements.NoError(txErr)
+		requirements.NoError(imp.store.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+		releaseFence = func() { _ = tx.Rollback() }
+	} else {
+		var fenceErr error
+		releaseFence, fenceErr = imp.store.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(fenceErr)
+	}
+	idleCtx, cancelIdle := context.WithTimeout(t.Context(), 5*time.Second)
+	sum, err = imp.Import(idleCtx, opts)
+	cancelIdle()
+	releaseFence()
 	requirements.NoError(err)
 	assertions.Zero(sum.MessagesProcessed)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))

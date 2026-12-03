@@ -241,7 +241,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err := imp.recordRosterOutcome(ctx, convID, roster); err != nil {
 			return fmt.Errorf("record chat %s roster: %w", ch.ID, err)
 		}
-		if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
+		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
 		chatComplete := true
@@ -318,7 +318,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 				}
 			}
 		}
-		if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
+		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
 		truncated := pageTruncated || (opts.Limit > 0 && convCount < len(msgs))
@@ -453,7 +453,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err := imp.recordRosterOutcome(ctx, convID, roster); err != nil {
 				return fmt.Errorf("record channel roster: %w", err)
 			}
-			if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
+			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
 
@@ -642,7 +642,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					sum.Errors++
 				}
 			}
-			if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
+			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
 
@@ -892,7 +892,7 @@ func (imp *Importer) refreshMembership(
 		sum.Errors++
 		return unknownMembership
 	}
-	if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{ref.ConversationID}, time.Now()); err != nil {
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{ref.ConversationID}, time.Now()); err != nil {
 		sum.Errors++
 		return unknownMembership
 	}

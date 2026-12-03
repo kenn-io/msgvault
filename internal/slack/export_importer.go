@@ -166,7 +166,7 @@ func ImportSlackdump(
 			return summary, err
 		}
 
-		if _, err = scopedStore.RefreshConversationPolicy(ctx, []int64{conversationID}, time.Now()); err != nil {
+		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
 		}
 		var replyLinks [][2]string
@@ -248,7 +248,7 @@ func ImportSlackdump(
 				return summary, err
 			}
 		}
-		if _, err = scopedStore.RefreshConversationPolicy(ctx, []int64{conversationID}, time.Now()); err != nil {
+		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
 		}
 		summary.ConversationsProcessed++

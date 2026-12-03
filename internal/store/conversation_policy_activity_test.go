@@ -1030,3 +1030,208 @@ func TestRefreshConversationPolicyActivityCombinedPathsAndPrecedence(t *testing.
 	assertions.Equal(conversationpolicy.Full, got[roomReplyToRecip].EffectiveTier)
 	assertions.True(replyAt.Equal(got[roomReplyToRecip].LastActivity))
 }
+
+// When a room has a recent source_is_from_me message, PostgreSQL's base_max
+// pruning must still surface newer replies to older own messages (both
+// source_is_from_me and fallback-attributed parents), newer mentions, and
+// non-future replies to future-dated own parents.
+func TestRefreshConversationPolicyActivityBaseMaxReplyAndMentionEdgeCases(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+
+	src, err := s.GetOrCreateSource("slack", "T88:UOWNER")
+	requirements.NoError(err)
+	ownerP, err := s.EnsureParticipant("owner@example.test", "Owner", "example.test")
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(
+		`INSERT INTO participant_identifiers(participant_id, identifier_type, identifier_value, display_value) VALUES (?, 'slack', 'T88:UOWNER', 'Owner')`,
+	), ownerP)
+	requirements.NoError(err)
+	otherP, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+
+	roomReplyOldFallback, err := s.EnsureConversationWithType(src.ID, "reply-old-fallback", "channel", "ReplyOldFallback")
+	requirements.NoError(err)
+	roomReplyOldFromMe, err := s.EnsureConversationWithType(src.ID, "reply-old-fromme", "channel", "ReplyOldFromMe")
+	requirements.NoError(err)
+	roomNewerMention, err := s.EnsureConversationWithType(src.ID, "newer-mention", "channel", "NewerMention")
+	requirements.NoError(err)
+	roomFutureParent, err := s.EnsureConversationWithType(src.ID, "future-parent", "channel", "FutureParent")
+	requirements.NoError(err)
+
+	baseAt := activityNow.Add(-5 * time.Hour)
+	newerAt := activityNow.Add(-1 * time.Hour)
+	oldParentAt := activityNow.AddDate(-2, 0, 0)
+	futureParentAt := activityNow.Add(2 * time.Hour)
+
+	// 1. Recent source_is_from_me + even newer reply to an old fallback-attributed own parent.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFallback, SourceMessageID: "rof-base",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: baseAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	oldFallbackParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFallback, SourceMessageID: "rof-old-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: oldParentAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), oldFallbackParent, "from", []int64{ownerP}, nil))
+	newerFallbackReply, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFallback, SourceMessageID: "rof-reply",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), newerFallbackReply, oldFallbackParent))
+
+	// 2. Recent source_is_from_me + even newer reply to an old source_is_from_me parent.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFromMe, SourceMessageID: "rfm-base",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: baseAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	oldFromMeParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFromMe, SourceMessageID: "rfm-old-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: oldParentAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	newerFromMeReply, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomReplyOldFromMe, SourceMessageID: "rfm-reply",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), newerFromMeReply, oldFromMeParent))
+
+	// 3. Recent source_is_from_me + even newer mention on another participant's message.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomNewerMention, SourceMessageID: "nm-base",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: baseAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	mentionMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomNewerMention, SourceMessageID: "nm-mention",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), mentionMsg, "mention", []int64{ownerP}, nil))
+
+	// 4. Future-dated own parent (> now) with a non-future reply (<= now).
+	futureParent, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomFutureParent, SourceMessageID: "fp-parent",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: ownerP, Valid: true},
+		SentAt: sql.NullTime{Time: futureParentAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	replyToFuture, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: roomFutureParent, SourceMessageID: "fp-reply",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherP, Valid: true},
+		SentAt: sql.NullTime{Time: newerAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.SetMessageReplyContext(t.Context(), replyToFuture, futureParent))
+
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{
+		roomReplyOldFallback, roomReplyOldFromMe, roomNewerMention, roomFutureParent,
+	}, activityNow)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	got := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		got[row.ConversationID] = row
+	}
+	assertions.True(newerAt.Equal(got[roomReplyOldFallback].LastActivity))
+	assertions.True(newerAt.Equal(got[roomReplyOldFromMe].LastActivity))
+	assertions.True(newerAt.Equal(got[roomNewerMention].LastActivity))
+	assertions.True(newerAt.Equal(got[roomFutureParent].LastActivity))
+}
+
+// RefreshConversationPolicyIfNeeded must skip the exclusive policy fence when
+// requested rooms are already classified, not dirty, and evaluate to their
+// stored tier, while still acquiring the exclusive fence and refreshing when a
+// room becomes dirty or its saved activity expires.
+func TestRefreshConversationPolicyIfNeededSkipsSteadyStateExclusiveLock(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+
+	src, err := s.GetOrCreateSource("slack", "T77:UOWNER")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "steady", "channel", "Steady")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, 25))
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	holdSharedFence := func() func() {
+		t.Helper()
+		if s.IsPostgreSQL() {
+			tx, txErr := s.DB().BeginTx(t.Context(), nil)
+			requirements.NoError(txErr)
+			requirements.NoError(s.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+			return func() { _ = tx.Rollback() }
+		}
+		release, fenceErr := s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(fenceErr)
+		return release
+	}
+
+	release := holdSharedFence()
+	boundedCtx, cancelBounded := context.WithTimeout(t.Context(), 5*time.Second)
+	_, err = s.RefreshConversationPolicyIfNeeded(boundedCtx, []int64{room}, activityNow)
+	cancelBounded()
+	requirements.NoError(err, "steady-state room must not block on the exclusive policy fence")
+
+	// Writing an own message marks the room dirty; now RefreshConversationPolicyIfNeeded
+	// must attempt the exclusive fence and block while the shared fence stays held.
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: room, SourceMessageID: "own-1",
+		MessageType: "slack", SentAt: sql.NullTime{Time: activityNow.Add(-time.Hour), Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+
+	shortCtx, cancelShort := context.WithTimeout(t.Context(), 200*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result while the shared policy fence stays held
+	_, err = s.RefreshConversationPolicyIfNeeded(shortCtx, []int64{room}, activityNow)
+	cancelShort()
+	requirements.Error(err, "dirty room must wait for the exclusive policy fence")
+
+	release()
+
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	tier := func() conversationpolicy.Tier {
+		t.Helper()
+		rows, listErr := s.ListConversationPolicies(t.Context())
+		requirements.NoError(listErr)
+		for _, row := range rows {
+			if row.ConversationID == room {
+				return row.EffectiveTier
+			}
+		}
+		requirements.FailNow("missing policy row")
+		return ""
+	}
+	assertions.Equal(conversationpolicy.Full, tier())
+
+	// Once saved activity ages past the 180-day window, RefreshConversationPolicyIfNeeded
+	// must detect the tier transition even without a dirty hint and demote to Cold.
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow.Add(181*24*time.Hour))
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Cold, tier())
+}

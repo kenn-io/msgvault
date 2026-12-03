@@ -163,7 +163,11 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 	_, err = s.DB().ExecContext(t.Context(), `ANALYZE messages, message_recipients`)
 	requirements.NoError(err)
 
-	readPKScans := func() int64 {
+	// Refreshing a small room AND a fallback room (source_is_from_me=false) must
+	// not probe messages_pkey across unrelated rooms, scan archive-wide owner
+	// rows in idx_message_recipients_participant, or sequentially scan
+	// message_recipients — even after PostgreSQL caches a generic plan.
+	readIndexScans := func(indexName string) int64 {
 		t.Helper()
 		_, err := s.DB().ExecContext(t.Context(), `SELECT pg_stat_force_next_flush()`)
 		requirements.NoError(err)
@@ -171,7 +175,22 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 		requirements.NoError(err)
 		var scans int64
 		err = s.DB().QueryRowContext(t.Context(),
-			`SELECT COALESCE(idx_scan, 0) FROM pg_stat_user_indexes WHERE schemaname = current_schema() AND indexrelname = 'messages_pkey'`,
+			`SELECT COALESCE(idx_scan, 0) FROM pg_stat_user_indexes WHERE schemaname = current_schema() AND indexrelname = $1`,
+			indexName,
+		).Scan(&scans)
+		requirements.NoError(err)
+		return scans
+	}
+	readSeqScans := func(tableName string) int64 {
+		t.Helper()
+		_, err := s.DB().ExecContext(t.Context(), `SELECT pg_stat_force_next_flush()`)
+		requirements.NoError(err)
+		_, err = s.DB().ExecContext(t.Context(), `SELECT pg_stat_clear_snapshot()`)
+		requirements.NoError(err)
+		var scans int64
+		err = s.DB().QueryRowContext(t.Context(),
+			`SELECT COALESCE(seq_scan, 0) FROM pg_stat_user_tables WHERE schemaname = current_schema() AND relname = $1`,
+			tableName,
 		).Scan(&scans)
 		requirements.NoError(err)
 		return scans
@@ -182,19 +201,33 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 	_, err = s.RefreshConversationPolicy(t.Context(), []int64{targetRoom, quietRoom}, now)
 	requirements.NoError(err)
 
-	beforeScans := readPKScans()
+	beforePKScans := readIndexScans("messages_pkey")
+	beforeParticipantScans := readIndexScans("idx_message_recipients_participant")
+	beforeEmailFromScans := readIndexScans("idx_message_recipients_email_from")
+	beforeMRSeqScans := readSeqScans("message_recipients")
 	for range 8 {
 		_, err = s.RefreshConversationPolicy(t.Context(), []int64{targetRoom}, now)
 		requirements.NoError(err)
 	}
-	afterScans := readPKScans()
+	afterPKScans := readIndexScans("messages_pkey")
+	afterParticipantScans := readIndexScans("idx_message_recipients_participant")
+	afterEmailFromScans := readIndexScans("idx_message_recipients_email_from")
+	afterMRSeqScans := readSeqScans("message_recipients")
 
 	// Without room_messages materialization, each refresh probes messages_pkey
 	// once per archive-wide owner message_recipients row (>2,000 probes/refresh,
 	// >16,000 across 8 refreshes). Room-scoped execution never probes
-	// messages_pkey for unrelated rooms.
-	assertions.Less(afterScans-beforeScans, int64(200),
-		"repeated single-room refresh must not probe messages_pkey across unrelated rooms (got %d scans)", afterScans-beforeScans)
+	// messages_pkey for unrelated rooms and never scans message_recipients via
+	// idx_message_recipients_participant, idx_message_recipients_email_from, or
+	// a sequential table scan.
+	assertions.Less(afterPKScans-beforePKScans, int64(200),
+		"repeated single-room refresh must not probe messages_pkey across unrelated rooms (got %d scans)", afterPKScans-beforePKScans)
+	assertions.Zero(afterParticipantScans-beforeParticipantScans,
+		"repeated single-room refresh must not scan archive-wide owner rows via idx_message_recipients_participant")
+	assertions.Zero(afterEmailFromScans-beforeEmailFromScans,
+		"repeated single-room refresh must not scan archive-wide email rows via idx_message_recipients_email_from")
+	assertions.Zero(afterMRSeqScans-beforeMRSeqScans,
+		"repeated single-room refresh must not sequentially scan message_recipients")
 
 	rows, err := s.ListConversationPolicies(t.Context())
 	requirements.NoError(err)

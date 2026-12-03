@@ -164,7 +164,7 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 		refreshCtx, cancelRefresh = opts.finalizeContext(ctx)
 		defer cancelRefresh()
 	}
-	if _, err := imp.store.RefreshConversationPolicy(refreshCtx, []int64{conversationID}, time.Now()); err != nil {
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(refreshCtx, []int64{conversationID}, time.Now()); err != nil {
 		return failed(fmt.Errorf("refresh repaired roster policy: %w", err))
 	}
 	if !complete {

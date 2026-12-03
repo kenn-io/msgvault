@@ -123,7 +123,7 @@ func (s *Store) conversationsLastActivityWith(
 	if len(conversationIDs) == 0 {
 		return latest, nil
 	}
-	fixedArgs := 5
+	fixedArgs := 10
 	if len(selfIDs) > maxInlineSelfParticipantIDs {
 		fixedArgs += len(selfIDs)
 	} else {
@@ -140,16 +140,13 @@ func (s *Store) conversationsLastActivityWith(
 	return latest, nil
 }
 
-func (s *Store) conversationsLastActivityChunkWith(
-	ctx context.Context,
-	q accountIdentityQuerier,
+func (s *Store) conversationsLastActivityQuery(
 	sourceID int64,
 	conversationIDs []int64,
 	hasConfirmed bool,
 	selfIDs []int64,
 	now time.Time,
-	latest map[int64]time.Time,
-) error {
+) (string, []any) {
 	hasSelf := len(selfIDs) > 0
 	inlineSelf := hasSelf && len(selfIDs) <= maxInlineSelfParticipantIDs
 	roomPred := `m.source_id=? AND m.conversation_id IN (` + sqlPlaceholders(len(conversationIDs)) + `)`
@@ -187,11 +184,12 @@ func (s *Store) conversationsLastActivityChunkWith(
 
 	var args []any
 	var query strings.Builder
-	// Materialize the target conversations' messages once so downstream
-	// message_recipients joins never probe messages_pkey for the archive
-	// owner's messages in unrelated conversations. Inline small selfID sets so
-	// PostgreSQL can use MCV statistics instead of estimating uniform
-	// participant selectivity through a VALUES CTE.
+	// Materialize the target conversations' messages once so downstream joins
+	// stay scoped to those rooms and never probe messages_pkey for unrelated
+	// conversations. Every message_recipients read is pinned to target message
+	// IDs (LATERAL OFFSET 0 / LIMIT 1 on PostgreSQL, CROSS JOIN on SQLite) so
+	// neither PostgreSQL's generic plan cache nor SQLite's planner can flip to
+	// archive-wide participant, email, or sequential scans of message_recipients.
 	query.WriteString("WITH room_messages AS MATERIALIZED (SELECT m.id,m.conversation_id,m.sender_id,m.reply_to_message_id,COALESCE(m.source_is_from_me,FALSE) AS is_from_me,COALESCE(m.sent_at,m.received_at,m.internal_date) AS signal_time FROM messages m WHERE ")
 	query.WriteString(roomPred)
 	query.WriteString(")")
@@ -217,13 +215,92 @@ func (s *Store) conversationsLastActivityChunkWith(
 		query.WriteString(" WHERE ai.source_id=?)")
 		args = append(args, sourceID, sourceID)
 	}
+
+	if s.IsPostgreSQL() {
+		if !hasConfirmed && !hasSelf {
+			query.WriteString(", own_messages AS (SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE rm.is_from_me)")
+			query.WriteString(", signals AS (SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id WHERE rm.reply_to_message_id IS NOT NULL) ")
+			query.WriteString("SELECT conversation_id,MAX(signal_time) FROM signals WHERE signal_time<=? GROUP BY conversation_id")
+			args = append(args, now)
+			return query.String(), args
+		}
+
+		// On PostgreSQL timestamps are exact TIMESTAMPTZ instants. Compute the
+		// source_is_from_me ceiling per room first so non-is_from_me messages
+		// that can neither beat that ceiling directly nor serve as the parent
+		// of a newer reply skip message_recipients probes altogether.
+		query.WriteString(", base_max AS MATERIALIZED (SELECT conversation_id,MAX(signal_time) AS max_time FROM room_messages WHERE is_from_me AND signal_time<=? GROUP BY conversation_id)")
+		args = append(args, now)
+
+		query.WriteString(", active_reply_parents AS MATERIALIZED (SELECT DISTINCT rm.conversation_id,rm.reply_to_message_id AS id FROM room_messages rm LEFT JOIN base_max bm ON bm.conversation_id=rm.conversation_id WHERE rm.reply_to_message_id IS NOT NULL AND rm.signal_time<=? AND (bm.max_time IS NULL OR rm.signal_time>bm.max_time))")
+		args = append(args, now)
+
+		query.WriteString(", check_messages AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.sender_id,rm.signal_time,(rm.signal_time<=? AND (bm.max_time IS NULL OR rm.signal_time>bm.max_time)) AS direct_candidate FROM room_messages rm LEFT JOIN base_max bm ON bm.conversation_id=rm.conversation_id WHERE NOT rm.is_from_me AND ((rm.signal_time<=? AND (bm.max_time IS NULL OR rm.signal_time>bm.max_time)) OR EXISTS (SELECT 1 FROM active_reply_parents arp WHERE arp.id=rm.id AND arp.conversation_id=rm.conversation_id)))")
+		args = append(args, now, now)
+
+		if hasSelf {
+			// LATERAL OFFSET 0 prevents PostgreSQL from flipping to an
+			// archive-wide idx_message_recipients_participant scan under a
+			// cached generic plan or when the owner is outside MCV stats.
+			query.WriteString(", self_mr AS MATERIALIZED (SELECT cm.id,cm.conversation_id,cm.signal_time,cm.direct_candidate,mr.recipient_type FROM check_messages cm CROSS JOIN LATERAL (SELECT mr.recipient_type FROM message_recipients mr WHERE mr.message_id=cm.id AND ")
+			query.WriteString(selfPred("mr.participant_id"))
+			query.WriteString(" AND mr.recipient_type IN ('from','mention') OFFSET 0) mr)")
+			args = appendSelfArgs(args)
+		}
+
+		// Deduplicate fallback ownership candidates before checking for a
+		// usable from-envelope so each candidate probes message_recipients once.
+		query.WriteString(", own_fallback_candidates AS (")
+		needUnion := false
+		if hasConfirmed {
+			query.WriteString("SELECT cm.id,cm.conversation_id,cm.signal_time FROM check_messages cm WHERE cm.sender_id IN (SELECT id FROM owner_senders)")
+			needUnion = true
+		}
+		if hasSelf {
+			if needUnion {
+				query.WriteString(" UNION ")
+			}
+			query.WriteString("SELECT cm.id,cm.conversation_id,cm.signal_time FROM check_messages cm WHERE ")
+			query.WriteString(selfPred("cm.sender_id"))
+			args = appendSelfArgs(args)
+			query.WriteString(" UNION SELECT sm.id,sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='from'")
+		}
+		query.WriteString(")")
+
+		// Only source_is_from_me rows referenced by active_reply_parents need to
+		// enter own_messages; base_max already carries their direct signal max.
+		query.WriteString(", own_messages AS (SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE rm.is_from_me AND EXISTS (SELECT 1 FROM active_reply_parents arp WHERE arp.id=rm.id AND arp.conversation_id=rm.conversation_id)")
+		if hasConfirmed {
+			// LATERAL LIMIT 1 keeps confirmed-email attribution scoped to
+			// check_messages instead of scanning all archive-wide email 'from' rows.
+			query.WriteString(" UNION SELECT cm.id,cm.conversation_id,cm.signal_time FROM check_messages cm CROSS JOIN LATERAL (SELECT 1 FROM message_recipients mr JOIN account_identities ai ON ai.source_id=? AND ")
+			query.WriteString(ownerEmailMatch("mr.email_address", "ai.address"))
+			query.WriteString(" WHERE mr.message_id=cm.id AND mr.recipient_type='from' LIMIT 1) matched_env")
+			args = append(args, sourceID)
+		}
+		// LEFT JOIN LATERAL LIMIT 1 prevents PostgreSQL from flattening NOT
+		// EXISTS into a Hash Anti Join with a full Seq Scan on message_recipients.
+		query.WriteString(" UNION SELECT c.id,c.conversation_id,c.signal_time FROM own_fallback_candidates c LEFT JOIN LATERAL (SELECT 1 AS has_env FROM message_recipients mr WHERE mr.message_id=c.id AND ")
+		query.WriteString(usableFromEnvelope)
+		query.WriteString(" LIMIT 1) env ON TRUE WHERE env.has_env IS NULL)")
+
+		query.WriteString(", signals AS (SELECT conversation_id,max_time AS signal_time FROM base_max UNION ALL SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id WHERE rm.reply_to_message_id IS NOT NULL")
+		if hasSelf {
+			query.WriteString(" UNION ALL SELECT sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='mention' AND sm.direct_candidate")
+		}
+		query.WriteString(") SELECT conversation_id,MAX(signal_time) FROM signals WHERE signal_time<=? GROUP BY conversation_id")
+		args = append(args, now)
+		return query.String(), args
+	}
+
+	// SQLite path: offset-bearing timestamps are compared in Go after the query
+	// returns qualifying signals. CROSS JOIN pins room_messages in the outer loop
+	// so SQLite probes message_recipients by message_id instead of scanning
+	// idx_message_recipients_participant or idx_message_recipients_email_from.
 	if hasSelf {
-		// Join message_recipients once for both from-attribution and mentions
-		// against the materialized room rows; skip from rows already attributed
-		// by source_is_from_me.
-		query.WriteString(", self_mr AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.signal_time,mr.recipient_type FROM room_messages rm JOIN message_recipients mr ON mr.message_id=rm.id WHERE ")
+		query.WriteString(", self_mr AS MATERIALIZED (SELECT rm.id,rm.conversation_id,rm.signal_time,mr.recipient_type FROM room_messages rm CROSS JOIN message_recipients mr WHERE NOT rm.is_from_me AND mr.message_id=rm.id AND ")
 		query.WriteString(selfPred("mr.participant_id"))
-		query.WriteString(" AND mr.recipient_type IN ('from','mention') AND (mr.recipient_type='mention' OR NOT rm.is_from_me))")
+		query.WriteString(" AND mr.recipient_type IN ('from','mention'))")
 		args = appendSelfArgs(args)
 	}
 
@@ -252,9 +329,9 @@ func (s *Store) conversationsLastActivityChunkWith(
 	// instead of re-evaluating ownership subqueries per parent.
 	query.WriteString(", own_messages AS (SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE rm.is_from_me")
 	if hasConfirmed {
-		query.WriteString(" UNION SELECT rm.id,rm.conversation_id,rm.signal_time FROM account_identities ai JOIN message_recipients mr ON mr.recipient_type='from' AND ")
+		query.WriteString(" UNION SELECT rm.id,rm.conversation_id,rm.signal_time FROM room_messages rm WHERE NOT rm.is_from_me AND EXISTS (SELECT 1 FROM message_recipients mr CROSS JOIN account_identities ai WHERE mr.message_id=rm.id AND mr.recipient_type='from' AND ai.source_id=? AND ")
 		query.WriteString(ownerEmailMatch("mr.email_address", "ai.address"))
-		query.WriteString(" JOIN room_messages rm ON rm.id=mr.message_id WHERE ai.source_id=? AND NOT rm.is_from_me")
+		query.WriteString(")")
 		args = append(args, sourceID)
 	}
 	if hasConfirmed || hasSelf {
@@ -262,19 +339,31 @@ func (s *Store) conversationsLastActivityChunkWith(
 		query.WriteString(usableFromEnvelope)
 		query.WriteString(")")
 	}
-	query.WriteString("), signals AS (SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id")
+	query.WriteString("), signals AS (SELECT conversation_id,signal_time FROM own_messages UNION ALL SELECT rm.conversation_id,rm.signal_time FROM room_messages rm JOIN own_messages parent ON parent.id=rm.reply_to_message_id AND parent.conversation_id=rm.conversation_id WHERE rm.reply_to_message_id IS NOT NULL")
 	if hasSelf {
 		query.WriteString(" UNION ALL SELECT sm.conversation_id,sm.signal_time FROM self_mr sm WHERE sm.recipient_type='mention'")
 	}
-	query.WriteString(") ")
+	query.WriteString(") SELECT conversation_id,signal_time FROM signals")
+	return query.String(), args
+}
 
+func (s *Store) conversationsLastActivityChunkWith(
+	ctx context.Context,
+	q accountIdentityQuerier,
+	sourceID int64,
+	conversationIDs []int64,
+	hasConfirmed bool,
+	selfIDs []int64,
+	now time.Time,
+	latest map[int64]time.Time,
+) error {
+	query, args := s.conversationsLastActivityQuery(sourceID, conversationIDs, hasConfirmed, selfIDs, now)
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
 	if s.IsPostgreSQL() {
-		query.WriteString("SELECT conversation_id,MAX(signal_time) FROM signals WHERE signal_time<=? GROUP BY conversation_id")
-		rows, err := q.QueryContext(ctx, query.String(), append(args, now)...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var convID int64
 			var activity nullableTimestamp
@@ -290,12 +379,6 @@ func (s *Store) conversationsLastActivityChunkWith(
 
 	// SQLite stores offset-bearing text. Parse only qualifying metadata and
 	// compare exact instants, avoiding lexical order and date-function rounding.
-	query.WriteString("SELECT conversation_id,signal_time FROM signals")
-	rows, err := q.QueryContext(ctx, query.String(), args...)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var convID int64
 		var activity nullableTimestamp
