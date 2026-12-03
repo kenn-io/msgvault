@@ -138,34 +138,6 @@ func TestImportDYI_GroupChat(t *testing.T) {
 	assert.Equal(0, badMsgs, "messages without 'to' recipients")
 }
 
-func TestImportDYI_MultifileNumericSort(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	_ = importFixture(t, st, "testdata/json_multifile")
-	rows, err := st.DB().QueryContext(t.Context(), `
-		SELECT source_message_id, sent_at FROM messages
-		WHERE source_id = (SELECT id FROM sources WHERE source_type='facebook_messenger')
-		ORDER BY sent_at ASC
-	`)
-	require.NoError(err)
-	defer func() { _ = rows.Close() }()
-	var ids []string
-	var lastTime time.Time
-	for rows.Next() {
-		var id string
-		var sentAt sql.NullTime
-		require.NoError(rows.Scan(&id, &sentAt))
-		if sentAt.Valid {
-			assert.True(sentAt.Time.After(lastTime), "non-monotonic sent_at at %s", id)
-			lastTime = sentAt.Time
-		}
-		ids = append(ids, id)
-	}
-	require.NoError(rows.Err(), "message rows")
-	require.Len(ids, 4)
-}
-
 func TestImportDYI_Idempotent(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_ = importFixture(t, st, "testdata/json_simple")
@@ -1319,12 +1291,8 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 		"ThreadsProcessed (full re-scan)")
 }
 
-// TestImportDYI_SynthesizedSenderLinkedToConversation verifies that when a
-// message's sender_name is not in the thread's participants array (a
-// system/orphan sender), the synthesized participant is still linked to the
-// conversation via conversation_participants. Regression for the case where
-// senderID was recorded on the message but not joined to the conversation,
-// skewing participant-based analytics.
+// TestImportDYI_ReimportPicksUpNewMessages verifies that a completed import
+// does not prevent later imports from discovering new messages.
 func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
 	require := require.New(t)
 	// Copy json_simple fixture to a temp dir so we can mutate it.

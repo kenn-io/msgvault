@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,17 +33,19 @@ func contentKey(stamp int64, sender, body string) string {
 }
 
 type archivedMessage struct {
-	id     int64
-	key    string
-	index  uint64
-	stamp  int64
-	sender string
-	body   string
-	legacy bool
-	paths  []string
+	id        int64
+	key       string
+	index     uint64
+	stamp     int64
+	sender    string
+	body      string
+	legacy    bool
+	paths     []string
+	names     []string
+	bodyFound bool
 }
 
-func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, format string, needUnnamed bool) ([]archivedMessage, error) {
+func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, format string, _ bool) ([]archivedMessage, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
 	if err != nil {
 		return nil, fmt.Errorf("find message keys: %w", err)
@@ -81,7 +85,7 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 	}
 	sort.Slice(old, func(i, j int) bool { return old[i].index < old[j].index })
 	for i := range old {
-		if !old[i].legacy && (!needUnnamed || !contentKeySuffix(strings.TrimPrefix(old[i].key, prefix))) {
+		if !old[i].legacy && !contentKeySuffix(strings.TrimPrefix(old[i].key, prefix)) {
 			continue
 		}
 		var body, sender sql.NullString
@@ -90,25 +94,29 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 			return nil, fmt.Errorf("read message body: %w", err)
 		}
 		old[i].body = body.String
-		if !old[i].legacy {
-			continue
+		old[i].bodyFound = err == nil
+		if old[i].legacy {
+			err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), old[i].id).Scan(&sender)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("read message sender: %w", err)
+			}
+			old[i].body, old[i].sender = body.String, sender.String
 		}
-		err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), old[i].id).Scan(&sender)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("read message sender: %w", err)
-		}
-		old[i].body, old[i].sender = body.String, sender.String
-		attachments, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_attachment_id FROM attachments WHERE message_id = ? AND source_attachment_id IS NOT NULL ORDER BY source_attachment_id`), old[i].id)
+		attachments, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT COALESCE(source_attachment_id, ''), COALESCE(filename, '') FROM attachments WHERE message_id = ? ORDER BY source_attachment_id, filename`), old[i].id)
 		if err != nil {
 			return nil, fmt.Errorf("read legacy attachments: %w", err)
 		}
 		for attachments.Next() {
-			var path string
-			if err := attachments.Scan(&path); err != nil {
+			var path, name string
+			if err := attachments.Scan(&path, &name); err != nil {
 				_ = attachments.Close()
 				return nil, fmt.Errorf("scan legacy attachment: %w", err)
 			}
-			old[i].paths = append(old[i].paths, path)
+			if path == "" {
+				old[i].names = append(old[i].names, name)
+			} else {
+				old[i].paths = append(old[i].paths, path)
+			}
 		}
 		if err := attachments.Err(); err != nil {
 			_ = attachments.Close()
@@ -123,4 +131,113 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 
 func contentKeySuffix(s string) bool {
 	return len(s) > 33 && s[32] == '-' && strings.Trim(s[:32], "0123456789abcdef") == "" && strings.Trim(s[33:], "0123456789") == "" && s[33:] != ""
+}
+
+// assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
+func assignMessageKeys(messages []Message, old []archivedMessage, prefix, format string) ([]string, []string) {
+	keys := make([]string, len(messages))
+	legacy := make([]string, len(messages))
+	used := make([]bool, len(old))
+	occupied := make(map[string]bool)
+	for _, o := range old {
+		occupied[o.key] = true
+	}
+	paths := make([][]string, len(messages))
+	for i, m := range messages {
+		for _, a := range m.Attachments {
+			paths[i] = append(paths[i], a.URI)
+		}
+		slices.Sort(paths[i])
+	}
+	candidate := func(i, j, mode int) bool {
+		m, o := messages[i], old[j]
+		if used[j] || o.stamp != messageStamp(m.SentAt, format) {
+			return false
+		}
+		hash := contentKey(messageStamp(m.SentAt, format), m.SenderName, m.IdentityBody)
+		if o.legacy {
+			if !o.bodyFound || o.sender != m.SenderName || o.body != m.Body {
+				return false
+			}
+		} else if !strings.HasPrefix(o.key, prefix+hash+"-") && !(m.SenderName == "" && o.body == m.Body) {
+			return false
+		}
+		switch mode {
+		case 0:
+			return o.bodyFound && o.body == m.Body && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
+		case 1:
+			return !o.legacy && o.bodyFound && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
+		case 2:
+			if len(o.names) == 0 {
+				return false
+			}
+			names := append([]string(nil), o.names...)
+			for _, path := range o.paths {
+				names = append(names, filepath.Base(path))
+			}
+			incoming := make([]string, 0, len(paths[i]))
+			for _, path := range paths[i] {
+				incoming = append(incoming, filepath.Base(path))
+			}
+			slices.Sort(names)
+			slices.Sort(incoming)
+			return slices.Equal(slices.Compact(names), slices.Compact(incoming))
+		case 3:
+			return !o.legacy && o.bodyFound && len(o.names) == 0 && len(o.paths) == 0 && len(paths[i]) > 0 && o.body == m.Body
+		default:
+			return !o.legacy && !o.bodyFound && len(o.names) == 0 && len(o.paths) == 0
+		}
+	}
+	for mode := 0; mode < 5; mode++ {
+		for i := range messages {
+			if keys[i] != "" || legacy[i] != "" {
+				continue
+			}
+			matches := []int{}
+			for j := range old {
+				if candidate(i, j, mode) {
+					matches = append(matches, j)
+				}
+			}
+			if len(matches) == 0 {
+				continue
+			}
+			if mode > 0 {
+				if len(matches) != 1 {
+					continue
+				}
+				count := 0
+				for k := range messages {
+					if keys[k] == "" && legacy[k] == "" && candidate(k, matches[0], mode) {
+						count++
+					}
+				}
+				if count != 1 {
+					continue
+				}
+			}
+			j := matches[0]
+			used[j] = true
+			if old[j].legacy {
+				legacy[i] = old[j].key
+			} else {
+				keys[i] = old[j].key
+			}
+		}
+	}
+	for i, m := range messages {
+		if keys[i] != "" {
+			continue
+		}
+		hash := contentKey(messageStamp(m.SentAt, format), m.SenderName, m.IdentityBody)
+		for n := 0; ; n++ {
+			key := fmt.Sprintf("%s%s-%d", prefix, hash, n)
+			if !occupied[key] {
+				keys[i] = key
+				occupied[key] = true
+				break
+			}
+		}
+	}
+	return keys, legacy
 }
