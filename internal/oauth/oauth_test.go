@@ -522,15 +522,15 @@ func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
 	mgr.callbackAddress = callbackAddressFor(t, listener)
 	mgr.callbackListener = listener
 	wantErr := errors.New("stop after presenting URL")
-	called := false
-	mgr = mgr.WithAuthURLHandler(func(_ context.Context, _ string) error {
-		called = true
+	var presentedURL string
+	mgr = mgr.WithAuthURLHandler(func(_ context.Context, authURL string) error {
+		presentedURL = authURL
 		return wantErr
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	_, err = mgr.browserFlow(ctx, "person@example.com", true)
-	assert.True(t, called)
+	assert.Contains(t, presentedURL, "client_id=client")
 	assert.ErrorIs(t, err, wantErr)
 }
 

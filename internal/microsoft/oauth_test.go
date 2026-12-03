@@ -24,15 +24,15 @@ import (
 func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
 	redirect := "http://127.0.0.1:0/callback/microsoft"
 	wantErr := errors.New("stop after presenting URL")
-	called := false
-	m := NewManager("client", "", redirect, t.TempDir(), nil).WithAuthURLHandler(func(_ context.Context, _ string) error {
-		called = true
+	var presentedURL string
+	m := NewManager("client", "", redirect, t.TempDir(), nil).WithAuthURLHandler(func(_ context.Context, authURL string) error {
+		presentedURL = authURL
 		return wantErr
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	_, _, err := m.browserFlow(ctx, "person@example.com", nil)
-	assert.True(t, called)
+	assert.Contains(t, presentedURL, "client_id=client")
 	assert.ErrorIs(t, err, wantErr)
 }
 

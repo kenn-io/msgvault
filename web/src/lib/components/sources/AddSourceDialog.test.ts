@@ -27,7 +27,12 @@ function daemon({ googleClient = false, microsoftClient = false, redirectURI = '
         },
       }));
     }
-    if (path === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Account added.\\n{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n');
+    if (path === '/api/v1/cli/run') {
+      const args = body?.args as string[];
+      const identifier = args[0] === 'add-imap' ? 'imaps://reader%40example.com@imap.example.com:993' :
+        args[0] === 'add-o365' ? 'imaps://reader%40example.com@outlook.office365.com:993' : 'reader@example.com';
+      return new Response(`${JSON.stringify({ type: 'stdout', data: `Account added.\n${JSON.stringify({ source_id: 42, identifier })}\n` })}\n{"type":"complete"}\n`);
+    }
     const job = jobs[Math.min(imports++, jobs.length - 1)];
     return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, ...job });
   });
@@ -45,32 +50,54 @@ async function fillIMAP() {
   await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'synthetic-password' } });
 }
 
-it('adds Gmail on a fresh install from the client file through the first sync', async () => {
-  const fake = daemon({ jobs: [{ status: 'running', processed: 2, added: 1 }, { status: 'done', processed: 3, added: 3, summary: { added: 3, errors: 1, processed: 3, skipped: 0, updated: 0 } }] });
-  const view = open('gmail', fake);
-  await screen.findByText('Google client file');
-  await fireEvent.click(screen.getByText('How do I get a client file?'));
-  expect(screen.getByText(/Test users/)).toBeDefined();
-  expect(screen.getByText(/Desktop app/)).toBeDefined();
-  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
-  expect(button.disabled).toBe(true);
-  await fireEvent.change(view.container.querySelector('input[type=file]')!, { target: { files: [new File(['{"installed":{}}'], 'client.json', { type: 'application/json' })] } });
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  await waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  await screen.findByText('Finish signing in to Google in your browser');
-  fake.send({ type: 'url', url: 'https://example.com/authorize' });
-  expect((await screen.findByRole('link', { name: 'Open sign-in page' })).getAttribute('href')).toBe('https://example.com/authorize');
-  expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com', client_json: '{"installed":{}}' });
-  fake.send({ type: 'complete' });
-  await screen.findByText('First sync running · 2 processed · 1 added');
-  expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
-  await screen.findByText('First sync finished · 3 added · 1 errors', undefined, { timeout: 4000 });
-  expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--', 'reader@example.com']));
-  expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
-  await fireEvent.click(screen.getByRole('button', { name: 'Back to Add source' }));
-  expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
+it.each(['client file', 'Workspace'])("adds Gmail on a fresh install from the client file through the first sync (%s)", async scenario => {
+  if (scenario === 'client file') {
+    const fake = daemon({ jobs: [{ status: 'running', processed: 2, added: 1 }, { status: 'done', processed: 3, added: 3, summary: { added: 3, errors: 1, processed: 3, skipped: 0, updated: 0 } }] });
+    const view = open('gmail', fake);
+    await screen.findByText('Google client file');
+    await fireEvent.click(screen.getByText('How do I get a client file?'));
+    expect(screen.getByText(/Test users/)).toBeDefined();
+    expect(screen.getByText(/Desktop app/)).toBeDefined();
+    const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    await fireEvent.change(view.container.querySelector('input[type=file]')!, { target: { files: [new File(['{"installed":{}}'], 'client.json', { type: 'application/json' })] } });
+    await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await fireEvent.click(button);
+    await screen.findByText('Finish signing in to Google in your browser');
+    fake.send({ type: 'url', url: 'https://example.com/authorize' });
+    expect((await screen.findByRole('link', { name: 'Open sign-in page' })).getAttribute('href')).toBe('https://example.com/authorize');
+    expect(fake.posts('/mail-sign-in')[0].body).toEqual({ provider: 'gmail', email: 'reader@example.com', client_json: '{"installed":{}}' });
+    fake.send({ type: 'complete' });
+    await screen.findByText('First sync running · 2 processed · 1 added');
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDefined();
+    await screen.findByText('First sync finished · 3 added · 1 errors', undefined, { timeout: 4000 });
+    expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
+    expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--', 'reader@example.com']));
+    expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to Add source' }));
+    expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
+  } else {
+    const fake = daemon();
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      const url = new URL(request.url);
+      if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
+        return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
+      }
+      return fake.client.fetch(input);
+    });
+    render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
+    await screen.findByText('Uses administrator-approved Google Workspace access.');
+    expect(screen.queryByText('Google client file')).toBeNull();
+    await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+    const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await fireEvent.click(button);
+    await screen.findByText('First sync finished · 3 added');
+    expect(fake.posts('/mail-sign-in')).toHaveLength(0);
+    expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
+  }
 }, 15_000);
 
 it('shows a new link for Microsoft\'s second consent', async () => {
@@ -142,46 +169,48 @@ it('aborts sign-in and refreshes saved client status on Start over', async () =>
   expect(fake.posts('/cli/run')).toHaveLength(0);
 });
 
-it('handles a registration error for imap', async () => {
-  const fake = daemon();
-  let registrations = 0;
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    if (new URL(request.url).pathname === '/api/v1/cli/run' && registrations++ === 0) return new Response('{"type":"error","error":"Registration failed"}\n');
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
-  await fillIMAP();
-  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  expect((await screen.findByRole('alert')).textContent).toBe('Registration failed');
-  expect(fake.posts('/imports')).toHaveLength(0);
-  expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
-});
 
-it('retries registration after the mailbox was saved but setup failed', async () => {
-  const fake = daemon({ googleClient: true });
-  let registrations = 0, refreshed = 0;
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    if (new URL(request.url).pathname === '/api/v1/cli/run' && registrations++ === 0) return new Response('{"type":"error","error":"account saved, but could not finish setup"}\n');
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {}, onpartial: () => refreshed++ });
-  await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
-  await waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
-  fake.send({ type: 'complete', readonly: true });
-  await screen.findByText('account saved, but could not finish setup');
-  expect(refreshed).toBe(1);
-  expect(fake.posts('/imports')).toHaveLength(0);
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await screen.findByText('First sync finished · 3 added');
-  expect(registrations).toBe(2);
-  expect(fake.posts('/mail-sign-in')).toHaveLength(1);
-  expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--readonly', '--', 'reader@example.com']));
-  expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
+
+it.each(['Gmail', 'IMAP'])('retries registration after setup fails (%s)', async scenario => {
+  if (scenario === 'Gmail') {
+    const fake = daemon({ googleClient: true });
+    let registrations = 0, refreshed = 0;
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      if (new URL(request.url).pathname === '/api/v1/cli/run' && registrations++ === 0) return new Response('{"type":"error","error":"account saved, but could not finish setup"}\n');
+      return fake.client.fetch(input);
+    });
+    render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {}, onpartial: () => refreshed++ });
+    await fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+    const button = screen.getByRole('button', { name: 'Sign in with Google' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await fireEvent.click(button);
+    await waitFor(() => expect(fake.posts('/mail-sign-in')).toHaveLength(1));
+    fake.send({ type: 'complete', readonly: true });
+    await screen.findByText('account saved, but could not finish setup');
+    expect(refreshed).toBe(1);
+    expect(fake.posts('/imports')).toHaveLength(0);
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('First sync finished · 3 added');
+    expect(registrations).toBe(2);
+    expect(fake.posts('/mail-sign-in')).toHaveLength(1);
+    expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--readonly', '--', 'reader@example.com']));
+    expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
+  } else {
+    const fake = daemon();
+    let registrations = 0;
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      if (new URL(request.url).pathname === '/api/v1/cli/run' && registrations++ === 0) return new Response('{"type":"error","error":"Registration failed"}\n');
+      return fake.client.fetch(input);
+    });
+    render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
+    await fillIMAP();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Registration failed');
+    expect(fake.posts('/imports')).toHaveLength(0);
+    expect((screen.getByLabelText('Server') as HTMLInputElement).value).toBe('imap.example.com');
+  }
 });
 
 it.each(['failed', 'status error'])('retries the first sync after %s', async failure => {
@@ -208,7 +237,7 @@ it.each(['failed', 'status error'])('retries the first sync after %s', async fai
   if (failure === 'failed') {
     await fireEvent.click(retry);
     expect(attempts).toBe(2);
-    expect(retryBody).toEqual({ account: 'reader@example.com', source_id: 42 });
+    expect(retryBody).toEqual({ account: 'imaps://reader%40example.com@imap.example.com:993', source_id: 42 });
     finish(Response.json({ account: 'reader@example.com', job_id: 'job', status: 'done', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null }));
   }
   await screen.findByText('First sync finished · 0 added', undefined, { timeout: 4000 });
@@ -229,7 +258,7 @@ it.each(['registration', 'first sync'])('notifies the owner when closed during %
   if (stage === 'registration') {
     await waitFor(() => expect(finish).toBeDefined());
     view.unmount();
-    finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n'));
+    finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n'));
     await waitFor(() => expect(refreshed).toBe(1));
   } else {
     await screen.findByText('You can close this; Sources keeps showing its progress');
@@ -257,12 +286,12 @@ it('shows the entered username and keeps the primary action steady while adding 
   await screen.findByText('Adding reader@example.com…');
   expect((screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
-  finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"imaps://reader%40example.com@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n'));
+  finish(new Response('{"type":"stdout","data":"{\\"source_id\\":42,\\"identifier\\":\\"imap://reader%40example.com@imap.example.com:143\\"}\\n"}\n{"type":"complete"}\n'));
   await screen.findByText('First sync running · 1 processed · 1 added');
   expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryByText(/imaps:/)).toBeNull();
   expect(args).toEqual(expect.arrayContaining(['--host=imap.example.com', '--username=reader@example.com', '--starttls']));
-  expect(fake.posts('/imports')[0].body).toEqual({ account: 'imaps://reader%40example.com@imap.example.com:993', source_id: 42 });
+  expect(fake.posts('/imports')[0].body).toEqual({ account: 'imap://reader%40example.com@imap.example.com:143', source_id: 42 });
 });
 
 it.each([
@@ -278,26 +307,4 @@ it.each([
   await fireEvent.click(screen.getByRole('button', { name: provider === 'gmail' ? 'Sign in with Google' : 'Sign in with Microsoft' }));
   expect(await screen.findByRole('button', { name: `Copy ${command}` })).toBeDefined();
   if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
-});
-
-it('adds a Workspace mailbox', async () => {
-  const fake = daemon();
-  const client = createAPIClient(async input => {
-    const request = input as Request;
-    const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/api/v1/mail-sign-in') {
-      return Response.json({ google_client: true, google_service_account: true, microsoft_client: false, microsoft_redirect_uri: 'http://localhost:8089/callback/microsoft' });
-    }
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('gmail'), client, onOpenSettings: () => {} });
-  await screen.findByText('Uses administrator-approved Google Workspace access.');
-  expect(screen.queryByText('Google client file')).toBeNull();
-  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
-  const button = screen.getByRole('button', { name: 'Add mailbox' }) as HTMLButtonElement;
-  await waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  await screen.findByText('First sync finished · 3 added');
-  expect(fake.posts('/mail-sign-in')).toHaveLength(0);
-  expect(screen.queryByRole('link', { name: 'Open sign-in page' })).toBeNull();
 });

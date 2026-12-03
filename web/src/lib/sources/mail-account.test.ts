@@ -3,21 +3,23 @@ import { createAPIClient } from '../api/client';
 import { registerAccount, signIn } from './mail-account';
 
 describe('mail account setup', () => {
-  it('sends the IMAP password only in the environment and returns the structured source ID', async () => {
-    let body: { args: string[]; env: Record<string, string> } | undefined;
-    const client = createAPIClient(async input => {
-      body = await (input as Request).json();
-      return new Response('{"type":"stdout","data":"IMAP account added successfully!\\n{\\"source_id\\":42,\\"identifier\\":\\"reader@example.com\\"}\\n"}\n{"type":"complete"}\n');
-    });
-    await expect(registerAccount(client, ['add-imap', '--host=imap.example.com', '--username=reader'], 'synthetic-password')).resolves.toEqual({ sourceID: 42, identifier: 'reader@example.com' });
-    expect(body?.env.MSGVAULT_IMAP_PASSWORD).toBe('synthetic-password');
-    expect(body?.args).toEqual(['add-imap', '--result-json', '--host=imap.example.com', '--username=reader']);
+  it.each(['success', 'missing source ID'])('sends the IMAP password and reads the structured source ID (%s)', async scenario => {
+    if (scenario === 'success') {
+      let body: { args: string[]; env: Record<string, string> } | undefined;
+      const client = createAPIClient(async input => {
+        body = await (input as Request).json();
+        return new Response('{"type":"stdout","data":"IMAP account added successfully!\\n{\\"source_id\\":42,\\"identifier\\":\\"imaps://reader@imap.example.com:993\\"}\\n"}\n{"type":"complete"}\n');
+      });
+      await expect(registerAccount(client, ['add-imap', '--host=imap.example.com', '--username=reader'], 'synthetic-password')).resolves.toEqual({ sourceID: 42, identifier: 'imaps://reader@imap.example.com:993' });
+      expect(body?.env.MSGVAULT_IMAP_PASSWORD).toBe('synthetic-password');
+      expect(body?.args).toEqual(['add-imap', '--result-json', '--host=imap.example.com', '--username=reader']);
+    } else {
+      const client = createAPIClient(async () => new Response('{"type":"stdout","data":"Source ID: 42\\n"}\n{"type":"complete"}\n'));
+      await expect(registerAccount(client, ['add-imap'])).rejects.toThrow('did not return a source ID');
+    }
   });
 
-  it('rejects a completed registration without a source ID', async () => {
-    const client = createAPIClient(async () => new Response('{"type":"stdout","data":"Source ID: 42\\n"}\n{"type":"complete"}\n'));
-    await expect(registerAccount(client, ['add-imap'])).rejects.toThrow('did not return a source ID');
-  });
+
 
   it('hands over each consent page as it arrives, then the result', async () => {
     let release!: () => void;
