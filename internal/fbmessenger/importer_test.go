@@ -1319,12 +1319,10 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 		"ThreadsProcessed (full re-scan)")
 }
 
-// TestImportDYI_SynthesizedSenderLinkedToConversation verifies that when a
-// message's sender_name is not in the thread's participants array (a
-// system/orphan sender), the synthesized participant is still linked to the
-// conversation via conversation_participants. Regression for the case where
-// senderID was recorded on the message but not joined to the conversation,
-// skewing participant-based analytics.
+// TestImportDYI_ReimportPicksUpNewMessages verifies that re-importing a root
+// after a successful import picks up new messages added to an existing thread,
+// rather than treating the completed run as resumable and skipping threads.
+// Regression test for: GetLatestCheckpointedSync matching completed runs.
 func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
 	require := require.New(t)
 	// Copy json_simple fixture to a temp dir so we can mutate it.
@@ -1365,7 +1363,6 @@ func TestImportDYI_ReimportPicksUpNewMessages(t *testing.T) {
 }
 
 // cpDir recursively copies src into dst.
-
 func cpDir(t *testing.T, src, dst string) {
 	t.Helper()
 	entries, err := os.ReadDir(src)
@@ -1390,7 +1387,6 @@ func cpDir(t *testing.T, src, dst string) {
 // conversation via conversation_participants. Regression for the case where
 // senderID was recorded on the message but not joined to the conversation,
 // skewing participant-based analytics.
-
 func TestImportDYI_SynthesizedSenderLinkedToConversation(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)

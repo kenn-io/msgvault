@@ -511,32 +511,22 @@ func writeThreadToStore(
 	for _, m := range thread.Messages {
 		needUnnamed = needUnnamed || m.SenderName == ""
 	}
-	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix, thread.Format, needUnnamed)
+	archived, err := archivedMessages(ctx, st, sourceID, convID, keyPrefix, needUnnamed)
 	if err != nil {
 		return err
 	}
-	oldKeys := make(map[string][]string)
 	existingKeys := make(map[string]bool)
-	for _, m := range archived {
-		existingKeys[m.key] = true
-		if m.legacy {
-			key := contentKey(m.stamp, m.sender, stripReactionSuffix(m.body))
-			oldKeys[key] = append(oldKeys[key], m.key)
-		}
+	for _, message := range archived {
+		existingKeys[message.key] = true
+	}
+	legacyMatches := newLegacyKeyMatches(archived)
+	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
+	assigned, reserved, err := duplicateMessageKeys(ctx, st, keyPrefix, archived, thread.Messages, existingKeys)
+	if err != nil {
+		return err
 	}
 	ordinals := make(map[string]int)
-	legacyOrdinals := make(map[string]int)
-	claimed := make(map[string]bool)
-	knownOrdinals := make(map[string]int)
-	for _, m := range thread.Messages {
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, identityText(thread.Format, m))
-		id := fmt.Sprintf("%s%s-%d", keyPrefix, key, knownOrdinals[key])
-		knownOrdinals[key]++
-		if existingKeys[id] {
-			claimed[id] = true
-		}
-	}
-	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
+	claimed := preclaimMessageKeys(thread.Messages, keyPrefix, existingKeys, reserved, assigned)
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
@@ -578,26 +568,29 @@ func writeThreadToStore(
 			}
 		}
 
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, identityText(thread.Format, m))
+		identity := identityText(m)
+		key := contentKey(messageStamp(m.SentAt), m.SenderName, identity)
 		ordinal := ordinals[key]
 		ordinals[key]++
 		srcMsgID := fmt.Sprintf("%s%s-%d", keyPrefix, key, ordinal)
-		if m.SenderName == "" && !existingKeys[srcMsgID] {
+		if assigned[mi] != "" {
+			srcMsgID = assigned[mi]
+		}
+		if m.SenderName == "" && assigned[mi] == "" && !existingKeys[srcMsgID] {
 			for _, candidate := range archived {
 				suffix := strings.TrimPrefix(candidate.key, keyPrefix)
-				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt, thread.Format) && archivedIdentityBody(candidate, keyPrefix) == identityBody(m) {
+				candidateKey := contentKey(candidate.stamp, candidate.sender, identity)
+				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt) && strings.HasPrefix(suffix, candidateKey+"-") {
 					srcMsgID = candidate.key
 					break
 				}
 			}
 		}
 		claimed[srcMsgID] = true
-		legacyKey := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, stripReactionSuffix(m.Body))
-		if keys := oldKeys[legacyKey]; !existingKeys[srcMsgID] && legacyOrdinals[legacyKey] < len(keys) {
-			if err := st.MigrateSourceMessageID(ctx, sourceID, convID, keys[legacyOrdinals[legacyKey]], srcMsgID); err != nil {
-				return fmt.Errorf("migrate message key: %w", err)
+		if !existingKeys[srcMsgID] {
+			if err := legacyMatches.migrate(ctx, st, sourceID, convID, srcMsgID, m); err != nil {
+				return err
 			}
-			legacyOrdinals[legacyKey]++
 		}
 
 		// If we couldn't resolve a sender this run but a previous import
