@@ -125,7 +125,7 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 	env.CreateSourceWithHistory(t, "1000")
 	env.Mock.GetMessageError["refused"] = gmail.NewStatusError(403, []byte(`{"error":{"errors":[{"reason":"forbidden"}]}}`))
 	env.SetHistory(1001, historyAdded("refused"))
-	for range 3 {
+	for range 2 {
 		runIncrementalSync(t, env)
 		env.SetHistory(1001)
 	}
@@ -137,6 +137,12 @@ func TestRecoveryCountsAsOneSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "fetch_error", items[0].ErrorKind)
+	env.SetHistory(1001)
+	fourth := runIncrementalSync(t, env)
+	assert.Empty(t, fourth.SetAside)
+	env.SetHistory(1001)
+	fifth := runIncrementalSync(t, env)
+	assert.Contains(t, fifth.SetAside, "refused")
 }
 
 func TestSetAsideReportedWhenHistoryFails(t *testing.T) {

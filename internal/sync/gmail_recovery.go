@@ -36,6 +36,8 @@ const (
 type recoveryCheckpoint struct {
 	Phase     string `json:"phase"`
 	PageToken string `json:"page_token,omitempty"`
+	// RecoveryID groups the scan and catch-up retries for refusal counting.
+	RecoveryID int64 `json:"recovery_id,omitempty"`
 	// Acquisition carries enumeration totals through catch-up. Each catch-up
 	// retry replays History from H, so its own counts replace the previous
 	// attempt's; the final summary adds them to these totals.
@@ -54,12 +56,23 @@ func (state *syncState) durableCheckpoint() *store.Checkpoint {
 	cp.HandoffCursor = state.handoffCursor
 	if state.recoveryPhase != "" {
 		encoded, _ := json.Marshal(recoveryCheckpoint{
-			Phase: state.recoveryPhase, PageToken: cp.PageToken, Acquisition: state.acquisition,
+			Phase: state.recoveryPhase, PageToken: cp.PageToken, Acquisition: state.acquisition, RecoveryID: state.recoveryID,
 		})
 		cp.PageToken = recoveryCheckpointPrefix + string(encoded)
 		cp.InheritFromSyncID = state.predecessorID
 	}
 	return &cp
+}
+
+func recoveryID(token string) int64 {
+	if !strings.HasPrefix(token, recoveryCheckpointPrefix) {
+		return 0
+	}
+	cp, err := decodeRecoveryCheckpoint(token)
+	if err != nil {
+		return 0
+	}
+	return cp.RecoveryID
 }
 
 func (s *Syncer) saveFullCheckpoint(ctx context.Context, state *syncState) error {

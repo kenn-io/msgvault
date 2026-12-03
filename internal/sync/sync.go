@@ -119,6 +119,7 @@ type Syncer struct {
 	requireLabelRefresh bool
 	recovering          bool
 	recoveryPredecessor int64
+	recoveryID          int64
 }
 
 // SuccessfulSyncHook runs after the durable sync run is marked complete.
@@ -464,6 +465,7 @@ type syncState struct {
 	recoveryPhase string
 	acquisition   *recoveryCounts
 	predecessorID int64
+	recoveryID    int64
 	wasResumed    bool
 }
 
@@ -594,6 +596,10 @@ func (s *Syncer) initHistoryRecoveryState(
 	state := &syncState{checkpoint: &store.Checkpoint{}, recoveryPhase: recoveryEnumerate}
 	if isPinnedHistoryRecovery(prior) {
 		state.predecessorID = prior.ID
+		state.recoveryID = recoveryID(prior.CursorBefore.String)
+		if state.recoveryID == 0 {
+			state.recoveryID = prior.ID
+		}
 		if !s.opts.NoResume {
 			state.handoffCursor = prior.CursorAfter.String
 			state.wasResumed = true
@@ -605,6 +611,9 @@ func (s *Syncer) initHistoryRecoveryState(
 	state.syncID, err = s.startSync(ctx, execution, "full", s.historyRecoveryFingerprint())
 	if err != nil {
 		return nil, fmt.Errorf("start history recovery: %w", err)
+	}
+	if state.recoveryID == 0 {
+		state.recoveryID = state.syncID
 	}
 	return state, nil
 }
@@ -1555,6 +1564,8 @@ func (s *Syncer) full(
 	}
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, state.syncID)
+	scoped.recoveryPredecessor = state.predecessorID
+	scoped.recoveryID = state.recoveryID
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
 	scoped.requireLabelRefresh, scoped.recovering = reconcilePresence || s.opts.RefreshLabels, reconcilePresence
 	s = &scoped

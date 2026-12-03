@@ -70,6 +70,7 @@ func (s *Syncer) incrementalWithRecovery(
 	}
 
 	var predecessorID int64
+	var recoveryGroupID int64
 	var acquisition *recoveryCounts
 	if recovery {
 		prior, err := s.store.GetLatestCheckpointedSync(source.ID)
@@ -82,6 +83,10 @@ func (s *Syncer) incrementalWithRecovery(
 			return nil, err
 		}
 		acquisition = cp.Acquisition
+		recoveryGroupID = cp.RecoveryID
+		if recoveryGroupID == 0 {
+			recoveryGroupID = prior.ID
+		}
 	}
 
 	// Start sync
@@ -96,6 +101,7 @@ func (s *Syncer) incrementalWithRecovery(
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, syncID)
 	scoped.recoveryPredecessor = predecessorID
+	scoped.recoveryID = recoveryGroupID
 	s = &scoped
 	summary.SyncRunID = syncID
 
@@ -118,7 +124,7 @@ func (s *Syncer) incrementalWithRecovery(
 	if recovery {
 		state := &syncState{
 			checkpoint: checkpoint, recoveryPhase: recoveryCatchup, acquisition: acquisition,
-			handoffCursor: source.SyncCursor.String, predecessorID: predecessorID,
+			handoffCursor: source.SyncCursor.String, predecessorID: predecessorID, recoveryID: recoveryGroupID,
 		}
 		checkpoint = state.durableCheckpoint()
 		if err := s.store.UpdateSyncCheckpointContext(ctx, syncID, checkpoint); err != nil {
