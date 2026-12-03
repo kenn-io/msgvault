@@ -25,6 +25,61 @@ var metadataFTSIndexes = []struct {
 	{"message_recipients", "recipients_metadata_fts", []string{"display_name", "email_address"}},
 }
 
+// metadataFTSNeedsWork reports whether ensureMetadataFTS must mutate triggers,
+// virtual tables, or archive_metadata. It runs read-only queries so steady-state
+// startups avoid write transactions and PrepareSchemaForDaemonContext can defer
+// full rebuilds without blocking HTTP startup.
+func (s *Store) metadataFTSNeedsWork(ctx context.Context, available bool) (bool, error) {
+	if s.IsPostgreSQL() {
+		return false, nil
+	}
+	var version string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	hasVersion := err == nil
+	if !available {
+		if hasVersion {
+			return true, nil
+		}
+		for _, idx := range metadataFTSIndexes {
+			for _, event := range []string{"insert", "update", "delete"} {
+				var count int
+				if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name=?`, idx.index+"_"+event).Scan(&count); err != nil {
+					return false, err
+				}
+				if count > 0 {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	}
+	if version != "2" {
+		return true, nil
+	}
+	for _, idx := range metadataFTSIndexes {
+		for _, name := range []string{idx.index, idx.index + "_insert", idx.index + "_update", idx.index + "_delete"} {
+			var count int
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name=?`, name).Scan(&count); err != nil {
+				return false, err
+			}
+			if count != 1 {
+				return true, nil
+			}
+		}
+	}
+	for _, idx := range metadataFTSIndexes {
+		var id int64
+		err := s.db.QueryRowContext(ctx, "SELECT rowid FROM "+idx.index+" WHERE "+idx.index+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("probe %s: %w", idx.index, err)
+		}
+	}
+	return false, nil
+}
+
 // ensureMetadataFTS publishes readiness only after a complete backfill and
 // trigger installation in one transaction. Missing objects force a rebuild.
 // A no-FTS setup removes the triggers without opening unloaded virtual tables;

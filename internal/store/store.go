@@ -2256,25 +2256,46 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := s.runOnceMigration(ctx, "drop_document_index_v1", 1, false, s.dropDocumentIndex); err != nil {
 		return err
 	}
-	if err := s.runOnceMigration(
-		ctx, migrationActivityProjectionTriggers, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				if err := s.dialect.EnsureActivityProjectionTriggers(
-					boundQuerier{ctx: ctx, q: tx},
-				); err != nil {
+	activityTriggersApplied, err := s.IsMigrationAppliedContext(
+		ctx, migrationActivityProjectionTriggers, 1)
+	if err != nil {
+		return fmt.Errorf("check activity projection trigger migration: %w", err)
+	}
+	if !activityTriggersApplied && deferred != nil {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			return s.dialect.EnsureActivityProjectionTriggers(
+				boundQuerier{ctx: ctx, q: tx},
+			)
+		}); err != nil {
+			return fmt.Errorf("ensure activity projection triggers: %w", err)
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationActivityProjectionTriggers, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					if deferred == nil {
+						if err := s.dialect.EnsureActivityProjectionTriggers(
+							boundQuerier{ctx: ctx, q: tx},
+						); err != nil {
+							return err
+						}
+					}
+					_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+						SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+						FROM activity_events ae JOIN messages m ON m.id = ae.message_id
+						LEFT JOIN sources src ON src.id = m.source_id
+						WHERE `+s.activityUnsentSQL()))
 					return err
-				}
-				_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
-					SELECT ae.message_id, 1, CURRENT_TIMESTAMP
-					FROM activity_events ae JOIN messages m ON m.id = ae.message_id
-					LEFT JOIN sources src ON src.id = m.source_id
-					WHERE `+s.activityUnsentSQL()))
-				return err
-			})
-		},
-	); err != nil {
-		return fmt.Errorf("ensure activity projection triggers: %w", err)
+				})
+			},
+		); err != nil {
+			return fmt.Errorf("ensure activity projection triggers: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	if err := runOrDefer(func(ctx context.Context) error {

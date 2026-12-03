@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -113,7 +114,7 @@ func TestConversationPolicyRuntimeMalformedReloadStillExpires(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runConversationPolicyRuntime(ctx, st, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
 	}()
 	ticks <- now.Add(24*time.Hour + time.Minute)
 	select {
@@ -425,7 +426,7 @@ func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runConversationPolicyBackground(ctx, st, cfg, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
+			runConversationPolicyBackground(ctx, st, cfg, nil, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
 				observed <- err
 			})
 		}()
@@ -508,7 +509,7 @@ func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runConversationPolicyBackground(ctx, st, cfg, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
+			runConversationPolicyBackground(ctx, st, cfg, nil, upgradeReady, policyReady, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) {
 				observed <- err
 			})
 		}()
@@ -712,4 +713,129 @@ func TestInitializeConversationPolicyRefreshesAfterClockRollback(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(rows, 1)
 	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
+}
+
+func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
+	t.Run("initial refresh blocks idle shutdown until completion", func(t *testing.T) {
+		prevInit := initializeServeConversationPolicy
+		t.Cleanup(func() { initializeServeConversationPolicy = prevInit })
+
+		synctest.Test(t, func(t *testing.T) {
+			requirements := require.New(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			initializeServeConversationPolicy = func(ctx context.Context, _ *store.Store, _ *config.Config, _ time.Time) error {
+				close(started)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
+			idleFired := make(chan struct{}, 1)
+			idle := api.NewIdleTracker(50*time.Millisecond, func() { idleFired <- struct{}{} })
+
+			upgradeReady := make(chan struct{})
+			close(upgradeReady)
+			policyReady := make(chan struct{})
+			ticks := make(chan time.Time)
+			bgDone := make(chan struct{})
+			go func() {
+				defer close(bgDone)
+				runConversationPolicyBackground(ctx, nil, config.NewDefaultConfig(), idle, upgradeReady, policyReady, func() (conversationpolicy.Settings, error) {
+					return conversationpolicy.Settings{}, nil
+				}, ticks, func(error) {})
+			}()
+
+			<-started
+			idleDone := make(chan struct{})
+			go func() {
+				defer close(idleDone)
+				idle.Run(ctx)
+			}()
+
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-idleFired:
+				requirements.FailNow("idle shutdown must not fire while initial conversation policy refresh is in flight")
+			default:
+			}
+
+			close(release)
+			<-policyReady
+
+			select {
+			case <-idleFired:
+			case <-time.After(100 * time.Millisecond):
+				requirements.FailNow("idle shutdown must fire once initial conversation policy refresh completes")
+			}
+
+			cancel()
+			<-bgDone
+			<-idleDone
+		})
+	})
+
+	t.Run("periodic refresh holds idle maintenance work only while running", func(t *testing.T) {
+		st, cfg, baseCtx, _ := policyRuntimeFixture(t)
+		settings := cfg.ConversationPolicySettings()
+		require.NoError(t, initializeConversationPolicy(baseCtx, st, cfg, time.Now().UTC()))
+
+		synctest.Test(t, func(t *testing.T) {
+			requirements := require.New(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			tickStarted := make(chan struct{})
+			tickRelease := make(chan struct{})
+			tickFinished := make(chan error, 1)
+			idleFired := make(chan struct{}, 1)
+			idle := api.NewIdleTracker(50*time.Millisecond, func() { idleFired <- struct{}{} })
+
+			ticks := make(chan time.Time)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				runConversationPolicyRuntime(ctx, st, idle, func() (conversationpolicy.Settings, error) {
+					close(tickStarted)
+					<-tickRelease
+					return settings, nil
+				}, ticks, func(err error) { tickFinished <- err })
+			}()
+
+			idleDone := make(chan struct{})
+			go func() {
+				defer close(idleDone)
+				idle.Run(ctx)
+			}()
+
+			ticks <- time.Now().UTC()
+			<-tickStarted
+
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-idleFired:
+				requirements.FailNow("idle shutdown must not fire while periodic conversation policy refresh is running")
+			default:
+			}
+
+			close(tickRelease)
+			requirements.NoError(<-tickFinished)
+
+			select {
+			case <-idleFired:
+			case <-time.After(100 * time.Millisecond):
+				requirements.FailNow("idle shutdown must fire after periodic refresh releases maintenance work")
+			}
+
+			cancel()
+			<-done
+			<-idleDone
+		})
+	})
 }

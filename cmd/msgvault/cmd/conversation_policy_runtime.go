@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -112,7 +113,17 @@ func refreshConversationPolicyForSync(ctx context.Context, st *store.Store, sour
 	return initializeConversationPolicySettings(ctx, st, settings, now)
 }
 
-func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, afterRefresh func(error)) {
+func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) bool {
+	done, ok := idle.BeginMaintenanceWorkContext(ctx)
+	if !ok {
+		return false
+	}
+	defer done()
+	fn()
+	return true
+}
+
+func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, afterRefresh func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -121,15 +132,20 @@ func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source f
 			if !ok {
 				return
 			}
-			// Refresh first so due hints, revisits and expiries are applied
-			// before the check; anything it still finds was missed by a writer.
-			afterRefresh(errors.Join(
-				refreshConversationPolicyFromSource(ctx, st, source, now),
-				reconcileConversationPolicyActivity(ctx, st, now),
-			))
+			if !withMaintenanceWork(ctx, idle, func() {
+				// Refresh first so due hints, revisits and expiries are applied
+				// before the check; anything it still finds was missed by a writer.
+				afterRefresh(errors.Join(
+					refreshConversationPolicyFromSource(ctx, st, source, now),
+					reconcileConversationPolicyActivity(ctx, st, now),
+				))
+			}) {
+				return
+			}
 		}
 	}
 }
+
 // conversationPolicyReconcileRooms bounds each tick's background rescan, so a
 // full pass over N managed rooms takes about N/16 minutes.
 const conversationPolicyReconcileRooms = 16
@@ -154,10 +170,13 @@ var initializeServeConversationPolicy = initializeConversationPolicy
 // after archive upgrades finish, closes policyReady once a pass succeeds, and
 // continues refreshing on each tick. Consumers that derive analytics or
 // embeddings wait on policyReady while HTTP readiness answers immediately.
+// Each active refresh acquires maintenance work on idle so autostarted daemons
+// do not idle out mid-refresh while allowing idle shutdown between ticks.
 func runConversationPolicyBackground(
 	ctx context.Context,
 	st *store.Store,
 	cfg *config.Config,
+	idle *api.IdleTracker,
 	upgradeReady <-chan struct{},
 	policyReady chan<- struct{},
 	source func() (conversationpolicy.Settings, error),
@@ -170,11 +189,19 @@ func runConversationPolicyBackground(
 	case <-upgradeReady:
 	}
 
-	err := initializeServeConversationPolicy(ctx, st, cfg, time.Now())
-	afterRefresh(err)
-	if err == nil {
-		close(policyReady)
-		runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
+	var initialized bool
+	if !withMaintenanceWork(ctx, idle, func() {
+		err := initializeServeConversationPolicy(ctx, st, cfg, time.Now())
+		afterRefresh(err)
+		if err == nil {
+			close(policyReady)
+			initialized = true
+		}
+	}) {
+		return
+	}
+	if initialized {
+		runConversationPolicyRuntime(ctx, st, idle, source, ticks, afterRefresh)
 		return
 	}
 
@@ -186,29 +213,35 @@ func runConversationPolicyBackground(
 			if !ok {
 				return
 			}
-			settings, reloadErr := source()
-			if reloadErr == nil {
-				err := initializeConversationPolicySettings(ctx, st, settings, now)
-				afterRefresh(err)
-				if err == nil {
-					close(policyReady)
-					runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
+			if !withMaintenanceWork(ctx, idle, func() {
+				settings, reloadErr := source()
+				if reloadErr == nil {
+					err := initializeConversationPolicySettings(ctx, st, settings, now)
+					afterRefresh(err)
+					if err == nil {
+						close(policyReady)
+						initialized = true
+					}
 					return
 				}
-				continue
+				// If config.toml is missing or unreadable on retry, apply the
+				// validated startup settings so policyReady can still open once
+				// archive writes succeed.
+				err := initializeServeConversationPolicy(ctx, st, cfg, now)
+				if err != nil {
+					afterRefresh(errors.Join(fmt.Errorf("reload conversation policy: %w", reloadErr), err))
+					return
+				}
+				afterRefresh(fmt.Errorf("reload conversation policy: %w", reloadErr))
+				close(policyReady)
+				initialized = true
+			}) {
+				return
 			}
-			// If config.toml is missing or unreadable on retry, apply the
-			// validated startup settings so policyReady can still open once
-			// archive writes succeed.
-			err := initializeServeConversationPolicy(ctx, st, cfg, now)
-			if err != nil {
-				afterRefresh(errors.Join(fmt.Errorf("reload conversation policy: %w", reloadErr), err))
-				continue
+			if initialized {
+				runConversationPolicyRuntime(ctx, st, idle, source, ticks, afterRefresh)
+				return
 			}
-			afterRefresh(fmt.Errorf("reload conversation policy: %w", reloadErr))
-			close(policyReady)
-			runConversationPolicyRuntime(ctx, st, source, ticks, afterRefresh)
-			return
 		}
 	}
 }
