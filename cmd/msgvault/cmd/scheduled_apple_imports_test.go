@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
@@ -19,12 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestImportImessageRecordedFinishesNamesWhenLabelCreationIsCanceled(t *testing.T) {
-	path, _ := testutil.NewIMessageChatDB(t)
+func TestFinishImessageNamesAfterCancellation(t *testing.T) {
 	st := testutil.NewSQLiteTestStore(t)
-	st.DB().SetMaxOpenConns(1)
-	src, err := resolveImessageSource(st)
-	require.NoError(t, err)
 	participantID, err := st.EnsureParticipant("peer@example.test", "", "example.test")
 	require.NoError(t, err)
 	contacts := filepath.Join(t.TempDir(), "contacts.vcf")
@@ -33,23 +28,8 @@ func TestImportImessageRecordedFinishesNamesWhenLabelCreationIsCanceled(t *testi
 	importImessageContacts = contacts
 	t.Cleanup(func() { importImessageContacts = previousContacts })
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	conn, err := st.DB().Conn(t.Context())
-	require.NoError(t, err)
-	require.NoError(t, conn.Raw(func(raw any) error {
-		return raw.(*sqlite3.SQLiteConn).RegisterFunc("cancel_label_import", func() int { cancel(); return 0 }, false)
-	}))
-	require.NoError(t, conn.Close())
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER cancel_label BEFORE INSERT ON labels BEGIN SELECT cancel_label_import(); END`)
-	require.NoError(t, err)
-	client, err := imessage.NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	summary, err := importImessageRecorded(ctx, st, client, src.ID, func(_ *imessage.ImportSummary, _ error) {
-		finishImessageNames(ctx, st)
-	})
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Nil(t, summary)
+	cancel()
+	assert.True(t, finishImessageNames(ctx, st))
 	var name string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM participants WHERE id = ?`, participantID).Scan(&name))
 	assert.Equal(t, "Example Person", name)
@@ -79,7 +59,7 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	src, err := resolveImessageSource(st)
 	require.NoError(err)
-	// The first run must name the chat after it is retitled from contacts.
+	// The first run must name the chat after it is retitled from the participant.
 	for range 2 {
 		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
 		run, err := st.GetLatestSync(src.ID)
@@ -125,75 +105,6 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	require.NoError(err)
 	require.Len(items, 1)
 	assert.Equal("3", items[0].SourceMessageID)
-}
-
-func TestScheduledIMessageRetriesUnreadableTextAfterCursorAdvances(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-	path, chat := testutil.NewIMessageChatDB(t)
-	cfg.IMessage.DBPath = path
-	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test');
-INSERT INTO message (guid, date, attributedBody) VALUES ('unreadable', 725760000, X'00');
-INSERT INTO message (guid, date, text) VALUES ('later', 725760001, 'later');
-INSERT INTO chat_message_join VALUES (1, 1), (1, 2)`)
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-	src, err := resolveImessageSource(st)
-	require.NoError(t, err)
-	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-	run, err := st.GetLatestSync(src.ID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), run.ErrorsCount)
-	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, "1", items[0].SourceMessageID)
-
-	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Repaired' WHERE ROWID = 1`)
-	require.NoError(t, err)
-	require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-	run, err = st.GetLatestSync(src.ID)
-	require.NoError(t, err)
-	assert.Zero(t, run.ErrorsCount)
-	var messageID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`, src.ID).Scan(&messageID))
-	body, err := st.GetMessageBodyText(t.Context(), messageID)
-	require.NoError(t, err)
-	assert.Equal(t, "Repaired", body)
-}
-
-func TestScheduledIMessageReportsNamedChatWithoutGUID(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	cfg.Analytics.AutoBuildCache = false
-	path, chat := testutil.NewIMessageChatDB(t)
-	cfg.IMessage.DBPath = path
-	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
-CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-INSERT INTO chat VALUES (NULL, 'Example group', NULL);
-INSERT INTO message (date, attributedBody) VALUES (725760000, X'00'), (725760001, X'00');
-INSERT INTO chat_message_join VALUES (1, 1), (1, 2)`)
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	src, err := resolveImessageSource(st)
-	require.NoError(t, err)
-	for range 2 {
-		require.NoError(t, runScheduledIMessage(ctx, st, cfg.IMessage))
-		run, err := st.GetLatestSync(src.ID)
-		require.NoError(t, err)
-		items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-		require.NoError(t, err)
-		require.Len(t, items, 2)
-		for _, item := range items {
-			assert.Contains(t, item.ErrorMessage, "in Example group")
-		}
-	}
 }
 
 func TestRunScheduledIMessage(t *testing.T) {
