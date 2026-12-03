@@ -68,6 +68,17 @@ func TestResolveParticipant_AADUserResolvesMail(t *testing.T) {
 	assert.Equal(1, fake.calls)
 }
 
+func TestResolveParticipantCachesAlternatingUsers(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	lookup := &fakeUserLookup{mail: map[string]string{"a": "alice@example.com", "b": "bob@example.com"}}
+	r := newParticipantResolver(st, lookup)
+	for _, id := range []string{"a", "b", "a", "b"} {
+		_, err := r.resolve(t.Context(), &Identity{ID: id, UserIdentityType: "aadUser"})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 2, lookup.calls)
+}
+
 func TestResolveParticipant_NilReturnsZero(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	r := newParticipantResolver(st, nil)

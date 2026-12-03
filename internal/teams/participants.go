@@ -55,11 +55,14 @@ func (r *participantResolver) resolveEmail(ctx context.Context, objectID, email,
 	if err != nil || objectID == "" {
 		return pid, err
 	}
-	pid, err = r.store.AssociateParticipantIdentifierContext(ctx, "teams", objectID, pid)
-	if err == nil {
+	merged, err := r.store.AssociateParticipantIdentifierContext(ctx, "teams", objectID, pid)
+	if err != nil {
+		return 0, err
+	}
+	if merged {
 		clear(r.cache)
 	}
-	return pid, err
+	return pid, nil
 }
 
 func (r *participantResolver) byEmail(ctx context.Context, email, displayName string) (int64, error) {

@@ -5525,8 +5525,7 @@ func repairMergedParticipantCounts(ctx context.Context, tx *loggedTx, oldID, new
 		(SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id) -
 		CASE WHEN EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id = conversations.id AND participant_id = ?) THEN 1 ELSE 0 END
 		WHERE id IN (SELECT conversation_id FROM conversation_participants WHERE participant_id = ?)
-		AND (source_id IN (SELECT id FROM sources WHERE source_type = 'teams') OR
-		participant_count <= (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id))`, newID, oldID)
+		AND participant_count <= (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id)`, newID, oldID)
 	if err != nil {
 		return fmt.Errorf("repair merged participant counts: %w", err)
 	}
@@ -5670,8 +5669,9 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 
 // AssociateParticipantIdentifierContext merges an address-free owner into pid
 // and binds the identifier to pid in the same identity transaction. A person
-// binding conflict leaves the existing identifier intact.
-func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, identifierType, identifierValue string, pid int64) (int64, error) {
+// binding conflict leaves the existing identifier intact. It reports whether a merge committed.
+func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, identifierType, identifierValue string, pid int64) (bool, error) {
+	merged := false
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		ctx := withWritableSnapshot(ctx, s.db.DB, tx)
 		previous, exists, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
@@ -5690,14 +5690,12 @@ func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, ident
 					}
 					return nil
 				}
+				merged = true
 			}
 		}
 		return s.SetParticipantIdentifierContext(ctx, pid, identifierType, identifierValue)
 	})
-	if err != nil {
-		return 0, err
-	}
-	return pid, nil
+	return merged && err == nil, err
 }
 
 // SetParticipantIdentifier points identifier (type, value) at participantID,
