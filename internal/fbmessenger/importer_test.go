@@ -18,16 +18,10 @@ import (
 
 func importFixture(t *testing.T, st *store.Store, rootDir string) *ImportSummary {
 	t.Helper()
-	return importFixtureFormat(t, st, rootDir, formatAuto, false)
-}
-
-func importFixtureFormat(t *testing.T, st *store.Store, rootDir, format string, noResume bool) *ImportSummary {
-	t.Helper()
 	opts := ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        rootDir,
-		Format:         format,
-		NoResume:       noResume,
+		Format:         formatAuto,
 		AttachmentsDir: t.TempDir(),
 	}
 	summary, err := ImportDYI(t.Context(), st, opts)
