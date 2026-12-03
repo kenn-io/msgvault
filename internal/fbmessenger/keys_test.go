@@ -242,3 +242,88 @@ func TestImportDYI_SenderlessReplayDoesNotClaimNamedMessage(t *testing.T) {
 	require.False(t, importFixture(t, st, root).HardErrors)
 	assert.Equal(t, before, messageDetails(t, st))
 }
+
+func TestImportDYI_DropSameMinutePhotos(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
+			st, root := testutil.NewTestStore(t), t.TempDir()
+			write := func(photos ...string) {
+				html := `<html><body><div>Participants: Alice, Bob</div>`
+				for _, photo := range photos {
+					html += `<div>Alice</div><img src="` + photo + `"><div>Sep 13, 2020, 12:26 PM</div>`
+				}
+				writeExport(t, root, "alice_T/message_1.html", html+`</body></html>`)
+			}
+			write("a.jpg", "b.jpg")
+			require.False(t, importFixture(t, st, root).HardErrors)
+			if legacy {
+				_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__' || CAST(id - (SELECT MIN(id) FROM messages) AS TEXT)`)
+				require.NoError(t, err)
+				require.False(t, importFixture(t, st, root).HardErrors)
+			}
+			before := messageDetails(t, st)
+			require.Len(t, before, 2)
+			write("b.jpg")
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, before, messageDetails(t, st))
+		})
+	}
+	t.Run("reordered attachments", func(t *testing.T) {
+		st, root := testutil.NewTestStore(t), t.TempDir()
+		write := func(first, second string) {
+			writeExport(t, root, "alice_T/message_1.html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><img src="`+first+`"><img src="`+second+`"><div>Sep 13, 2020, 12:26 PM</div></body></html>`)
+		}
+		write("a.jpg", "b.jpg")
+		require.False(t, importFixture(t, st, root).HardErrors)
+		before := messageDetails(t, st)
+		require.Len(t, before, 1)
+		write("b.jpg", "a.jpg")
+		require.False(t, importFixture(t, st, root).HardErrors)
+		assert.Equal(t, before, messageDetails(t, st))
+	})
+}
+
+func TestImportDYI_LiteralReactionSuffix(t *testing.T) {
+	for _, reaction := range []string{"", `,"reactions":[{"reaction":"like","actor":"Bob"}]`} {
+		for _, sender := range []string{"Alice", ""} {
+			t.Run(fmt.Sprintf("reaction=%t/sender=%t", reaction != "", sender != ""), func(t *testing.T) {
+				st, root := testutil.NewTestStore(t), t.TempDir()
+				writeJSON(t, root, jsonMessage(0, "Alice", "hello\n\n[reacted: note]", reaction))
+				require.False(t, importFixture(t, st, root).HardErrors)
+				writeJSON(t, root, jsonMessage(0, sender, "hello", reaction))
+				require.False(t, importFixture(t, st, root).HardErrors)
+				assert.Equal(t, 2, countMessages(t, st, ""))
+				var id int64
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT MIN(id) FROM messages`).Scan(&id))
+				body, err := st.GetMessageBodyText(t.Context(), id)
+				require.NoError(t, err)
+				assert.Contains(t, body, "hello\n\n[reacted: note]")
+			})
+		}
+	}
+}
+
+func TestImportDYI_MessageGainsReaction(t *testing.T) {
+	like := `,"reactions":[{"reaction":"like","actor":"Bob"}]`
+	love := `,"reactions":[{"reaction":"love","actor":"Bob"}]`
+	for _, tc := range []struct {
+		name, first, second, sender, want string
+	}{
+		{"gains reaction", "", like, "Alice", "like"},
+		{"senderless reaction change", like, love, "", "love"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, root := testutil.NewTestStore(t), t.TempDir()
+			writeJSON(t, root, jsonMessage(0, "Alice", "hello", tc.first))
+			require.False(t, importFixture(t, st, root).HardErrors)
+			var id int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+			writeJSON(t, root, jsonMessage(0, tc.sender, "hello", tc.second))
+			require.False(t, importFixture(t, st, root).HardErrors)
+			assert.Equal(t, 1, countMessages(t, st, ""))
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ? AND reaction_value = ?`), id, tc.want).Scan(&count))
+			assert.Equal(t, 1, count)
+		})
+	}
+}
