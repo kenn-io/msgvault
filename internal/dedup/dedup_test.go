@@ -475,9 +475,11 @@ func TestEngine_OptIn_StagesOnlyWithinSameSourceID(t *testing.T) {
 func TestEngine_StagesDistinctManifestsForCollidingAccountNames(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
-	other, err := st.GetOrCreateSource("gmail", "test-example@com")
+	first, err := st.GetOrCreateSource("gmail", "a.b@example.test")
 	require.NoError(t, err)
-	for i, source := range []*store.Source{f.Source, other} {
+	other, err := st.GetOrCreateSource("gmail", "a@b-example.test")
+	require.NoError(t, err)
+	for i, source := range []*store.Source{first, other} {
 		key := fmt.Sprintf("collision-%d", i)
 		raw := []byte(fmt.Sprintf("Message-ID: <%s>\r\nSubject: Same\r\n\r\nBody", key))
 		for j := range 2 {
@@ -487,7 +489,7 @@ func TestEngine_StagesDistinctManifestsForCollidingAccountNames(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "deletions")
 	eng := dedup.NewEngine(st, dedup.Config{
-		AccountSourceIDs: []int64{f.Source.ID, other.ID}, Account: "pile",
+		AccountSourceIDs: []int64{first.ID, other.ID}, Account: "pile", ScopeIsCollection: true,
 		DeleteDupsFromSourceServer: true, DeletionsDir: dir,
 	}, nil)
 	mgr, err := deletion.NewManager(dir)
@@ -509,7 +511,7 @@ func TestEngine_StagesDistinctManifestsForCollidingAccountNames(t *testing.T) {
 			require.Len(t, manifest.GmailIDs, 1)
 			ids[manifest.Source.ID] = manifest.GmailIDs
 		}
-		assert.Contains(t, ids, f.Source.ID)
+		assert.Contains(t, ids, first.ID)
 		assert.Contains(t, ids, other.ID)
 		restored, executing, err := eng.Undo(t.Context(), batch)
 		require.NoError(t, err)
