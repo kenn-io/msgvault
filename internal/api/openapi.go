@@ -454,7 +454,7 @@ import (
 // 5.39.0 adds Microsoft contacts device authorization.
 // 5.40.0 adds mail account sync settings.
 // 5.41.0 reports sources that keep failing to sync in health and source status.
-// 5.42.0 adds unresolved source item pages.
+// 5.42.0 adds unresolved source item pages, including directory import failures for custom sources.
 const APISchemaVersion = "5.42.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration

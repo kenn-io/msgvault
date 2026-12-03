@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -69,7 +72,6 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 
 	cmd := newImportEMLCommand()
 	cmd.SetContext(testCtx)
-	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{
 		"--identifier", "archive@example.com",
@@ -80,6 +82,50 @@ func TestImportEMLCommandRefreshesCacheAfterPostMigrationFailure(t *testing.T) {
 	require.ErrorContains(err, "forced legacy identity migration failure")
 	require.ErrorIs(err, cacheSentinel,
 		"cache refresh must still run after post-import migrations fail")
+}
+
+func TestImportDirectoryCommandShowsFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failures  []string
+		importErr error
+		check     func(*testing.T, string, error)
+	}{
+		{"hard errors", []string{"/mail/one: failed", "/mail/two\x1b[2J: failed"}, nil, func(t *testing.T, output string, err error) {
+			t.Helper()
+			require.Error(t, err)
+			assert.Contains(t, output, "Not imported:")
+			assert.Contains(t, output, "/mail/one: failed")
+			assert.NotContains(t, output, "\x1b")
+		}},
+		{"empty", nil, nil, func(t *testing.T, output string, err error) {
+			t.Helper()
+			require.NoError(t, err)
+			assert.NotContains(t, output, "Not imported:")
+		}},
+		{"fatal error", []string{"/mail/one: failed"}, errors.New("import stopped"), func(t *testing.T, output string, err error) {
+			t.Helper()
+			require.ErrorContains(t, err, "import stopped")
+			assert.Contains(t, output, "/mail/one: failed")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+			testCfg := lifecycleTestConfig(t.TempDir())
+			cmd := newImportRawDirectoryCommand("eml", func(_ context.Context, st *store.Store, _ string, _ importer.EMLImportOptions) (*importer.EMLImportSummary, error) {
+				source, err := st.GetOrCreateSource("eml", "user@example.com")
+				require.NoError(t, err)
+				return &importer.EMLImportSummary{SourceID: source.ID, Errors: int64(len(tc.failures)), HardErrors: len(tc.failures) > 0, Failures: tc.failures}, tc.importErr
+			})
+			cmd.SetContext(withStoreResolverConfig(t, testCfg))
+			var output bytes.Buffer
+			cmd.SetOut(&output)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"--identifier", "user@example.com", t.TempDir()})
+			err := cmd.Execute()
+			tc.check(t, output.String(), err)
+		})
+	}
 }
 
 func TestRunEMLPostImportMigrationsConfirmsIdentityAfterHardErrors(t *testing.T) {

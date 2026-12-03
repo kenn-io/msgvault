@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"go.kenn.io/msgvault/internal/eml"
@@ -59,6 +61,7 @@ type EMLImportSummary struct {
 	MessagesSkipped   int64
 	Errors            int64
 	HardErrors        bool
+	Failures          []string
 }
 
 type emlCheckpoint struct {
@@ -170,6 +173,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}()
 	var (
 		syncID     int64
+		resumedID  int64
 		checkpoint store.Checkpoint
 		saved      emlCheckpoint
 	)
@@ -179,6 +183,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			return nil, fmt.Errorf("find resumable directory import: %w", err)
 		}
 		if resumable != nil {
+			resumedID = resumable.ID
 			if err := json.Unmarshal([]byte(resumable.CursorBefore.String), &saved); err != nil {
 				return nil, fmt.Errorf("decode directory checkpoint: %w", err)
 			}
@@ -194,8 +199,32 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.WasResumed = true
 		}
 	}
-	if discoveryErr != nil && !summary.WasResumed {
+	unresolved, err := st.ListUnresolvedDirectoryItemErrors(ownershipCtx, source.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved directory messages: %w", err)
+	}
+	pending := make(map[string]struct{})
+	unresolvedFailures := make(map[string]string)
+	for _, item := range unresolved {
+		pending[item.SourceMessageID] = struct{}{}
+		if rel, err := filepath.Rel(absRoot, item.SourceMessageID); err == nil && filepath.IsLocal(rel) {
+			unresolvedFailures[item.SourceMessageID] = item.ErrorMessage
+		}
+	}
+	if discoveryErr != nil && !summary.WasResumed && len(unresolvedFailures) == 0 {
 		return nil, fmt.Errorf("discover directory mailboxes: %w", discoveryErr)
+	}
+	seen := make(map[string]bool)
+	if len(saved.FailedFiles) > 0 {
+		outcomes, err := st.ListAcquisitionOutcomesContext(ownershipCtx, source.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list directory outcomes: %w", err)
+		}
+		for _, item := range outcomes {
+			if item.SyncRunID >= resumedID {
+				seen[item.SourceMessageID] = true
+			}
+		}
 	}
 	rederive.Heal(ctx, slog.Default(), st, source)
 	syncID, err = execution.StartSyncContext(ownershipCtx, "import-"+layout.sourceType, "")
@@ -203,7 +232,23 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		return nil, fmt.Errorf("start directory import: %w", err)
 	}
 	st = st.ScopedToSync(source.ID, syncID)
-
+	var failures []string
+	finalize := func() {
+		allFailures := slices.Clone(failures)
+		for _, failure := range unresolvedFailures {
+			allFailures = append(allFailures, failure)
+		}
+		summary.Duration = time.Since(started)
+		summary.Failures = slices.Sorted(slices.Values(allFailures))
+		summary.Errors = int64(len(allFailures))
+		summary.HardErrors = summary.Errors > 0
+	}
+	defer func() {
+		if retErr != nil && (len(failures) > 0 || len(unresolvedFailures) > 0) {
+			finalize()
+			retSummary = summary
+		}
+	}()
 	// A fatal return must not leave the run stuck as 'running'; intentional
 	// cancellation keeps 'running' so the checkpoint stays resumable.
 	failSync := func(msg string) {
@@ -211,9 +256,40 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			log.Warn("failed to record sync failure", "error", fsErr)
 		}
 	}
-
-	if saved.FailedFiles == nil {
-		saved.FailedFiles = make(map[string]bool)
+	recordItem := func(filename, phase, status, kind, message string) error {
+		return st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{
+			SyncRunID: syncID, SourceMessageID: filename, Phase: phase,
+			Status: status, ErrorKind: kind, ErrorMessage: message,
+		})
+	}
+	resolveFailure := func(filename, kind string) error {
+		if _, ok := pending[filename]; !ok {
+			return nil
+		}
+		if err := recordItem(filename, "fetch", store.SyncRunItemStatusResolved, kind, kind); err != nil {
+			return err
+		}
+		delete(pending, filename)
+		delete(unresolvedFailures, filename)
+		return nil
+	}
+	rememberFailure := func(filename, phase, kind, failure string) error {
+		delete(unresolvedFailures, filename)
+		pending[filename] = struct{}{}
+		failures = append(failures, failure)
+		return recordItem(filename, phase, store.SyncRunItemStatusError, kind, failure)
+	}
+	for filename := range saved.FailedFiles {
+		if seen[filename] {
+			continue
+		}
+		failure := filename + ": import failed before retry"
+		if err := recordItem(filename, "fetch", store.SyncRunItemStatusError, "directory_legacy_error", failure); err != nil {
+			failSync(err.Error())
+			return nil, fmt.Errorf("record saved directory failure: %w", err)
+		}
+		pending[filename] = struct{}{}
+		unresolvedFailures[filename] = failure
 	}
 	lastBox := 0
 	lastPath := ""
@@ -221,7 +297,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		lastPath = mailboxes[0].Path
 	}
 	lastFile := ""
-	if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
+	if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, int64(len(pending)), &checkpoint); err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("save initial directory checkpoint: %w", err)
 	}
@@ -243,9 +319,13 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.MessagesProcessed++
 			raw, err := layout.read(filename, opts.MaxMessageBytes)
 			if err != nil {
-				saved.FailedFiles[filename] = true
+				failure := fmt.Sprintf("%s: %v", filename, err)
+				if recordErr := rememberFailure(filename, "fetch", "directory_read_error", failure); recordErr != nil {
+					failSync(recordErr.Error())
+					return nil, fmt.Errorf("record directory read failure: %w", recordErr)
+				}
 				checkpointBlocked = true
-				if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
+				if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, int64(len(pending)), &checkpoint); err != nil {
 					failSync(err.Error())
 					return nil, fmt.Errorf("save failed directory message: %w", err)
 				}
@@ -298,9 +378,16 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					ctx, st, source.ID, opts.Identifier, opts.AttachmentsDir,
 					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
 				); err != nil {
-					saved.FailedFiles[filename] = true
+					if ctx.Err() != nil {
+						break
+					}
+					failure := fmt.Sprintf("%s: %v", filename, err)
+					if recordErr := rememberFailure(filename, "ingest", "directory_ingest_error", failure); recordErr != nil {
+						failSync(recordErr.Error())
+						return nil, fmt.Errorf("record directory ingest failure: %w", recordErr)
+					}
 					checkpointBlocked = true
-					if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
+					if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, int64(len(pending)), &checkpoint); err != nil {
 						failSync(err.Error())
 						return nil, fmt.Errorf("save failed directory message: %w", err)
 					}
@@ -316,13 +403,16 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 				}
 			}
 
-			delete(saved.FailedFiles, filename)
+			if err := resolveFailure(filename, "acquired"); err != nil {
+				failSync(err.Error())
+				return nil, fmt.Errorf("resolve directory message failure: %w", err)
+			}
 			if !checkpointBlocked {
 				lastBox = boxIndex
 				lastPath = mailbox.Path
 				lastFile = filename
 				if checkpoint.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
+					if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, int64(len(pending)), &checkpoint); err != nil {
 						failSync(err.Error())
 						return nil, fmt.Errorf("save directory checkpoint: %w", err)
 					}
@@ -335,10 +425,22 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		summary.MailboxesImported++
 	}
 
-	summary.Duration = time.Since(started)
-	summary.Errors = int64(len(saved.FailedFiles))
-	summary.HardErrors = summary.Errors > 0
-	if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
+	if ctx.Err() == nil {
+		for path := range pending {
+			rel, err := filepath.Rel(absRoot, path)
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+				if err := resolveFailure(path, "source_gone"); err != nil {
+					failSync(err.Error())
+					return nil, fmt.Errorf("resolve missing directory message: %w", err)
+				}
+			}
+		}
+	}
+	finalize()
+	if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, int64(len(pending)), &checkpoint); err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("save final directory checkpoint: %w", err)
 	}
@@ -384,13 +486,13 @@ func saveEMLCheckpoint(
 	mailboxIndex int,
 	mailboxPath string,
 	lastFile string,
-	failedFiles map[string]bool,
+	errorsCount int64,
 	checkpoint *store.Checkpoint,
 ) error {
-	checkpoint.ErrorsCount = int64(len(failedFiles))
+	checkpoint.ErrorsCount = errorsCount
 	cursor, err := json.Marshal(emlCheckpoint{
 		RootDir: root, MailboxIndex: mailboxIndex,
-		MailboxPath: mailboxPath, LastFile: lastFile, FailedFiles: failedFiles,
+		MailboxPath: mailboxPath, LastFile: lastFile,
 	}, json.Deterministic(true))
 	if err != nil {
 		return err

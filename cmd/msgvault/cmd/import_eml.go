@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 type importEMLFlags struct {
@@ -78,6 +79,9 @@ duplicate messages receive every mailbox label where they appear.`,
 				RelayedSenders:     cfg.RelayedSenders,
 				Logger:             logger,
 			})
+			if summary != nil {
+				printDirectoryFailures(cmd.OutOrStdout(), summary.Failures)
+			}
 			if importErr != nil {
 				return errors.Join(importErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 			}
@@ -123,6 +127,16 @@ Example:
 	cmd.Flags().BoolVar(&flags.noAttachments, "no-attachments", false, "Do not write attachment files")
 	cmd.Flags().BoolVar(&flags.noDefaultIdentity, "no-default-identity", false, "Do not confirm the identifier as the source's default identity")
 	return cmd
+}
+
+func printDirectoryFailures(out io.Writer, failures []string) {
+	if len(failures) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(out, "Not imported:")
+	for _, failure := range failures {
+		_, _ = fmt.Fprintf(out, "  %s\n", textutil.SanitizeTerminal(failure))
+	}
 }
 
 func runEMLPostImportMigrations(

@@ -1197,7 +1197,7 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 		SELECT id, sync_run_id, source_message_id, phase, status,
 		       error_kind, error_message, created_at
 		FROM sync_run_items
-		WHERE id IN (`+latestSyncItemIDsQuery(false, false)+`) AND status = ?
+		WHERE id IN (`+latestSyncItemIDsQuery(false, false, "")+`) AND status = ?
 		ORDER BY id
 	`, sourceID, lowerBound, SyncRunItemStatusError)
 	if err != nil {
@@ -1207,11 +1207,40 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
+// ListUnresolvedDirectoryItemErrors returns unresolved directory imports across all runs.
+func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, false, " AND r.sync_type IN ('import-eml', 'import-maildir')")+`) AND status = ? ORDER BY id
+	`, sourceID, 0, SyncRunItemStatusError)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved directory item errors: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanSyncRunItems(rows)
+}
+
+// HasDirectoryImportContext reports whether a source has a directory import run.
+func (s *Store) HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir'))`), sourceID).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("find directory imports: %w", err)
+	}
+	return found, nil
+}
+
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
-func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []SyncRunItem, error) {
+func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, directoryOnly bool) (int64, []SyncRunItem, error) {
+	runFilter := ""
+	latestFilter := " AND phase NOT IN ('fetch', 'ingest')"
+	if directoryOnly {
+		runFilter = " AND r.sync_type IN ('import-eml', 'import-maildir')"
+		latestFilter = " AND (phase NOT IN ('fetch', 'ingest') OR sync_run_id IN (SELECT id FROM sync_runs WHERE sync_type NOT IN ('import-eml', 'import-maildir')))"
+	}
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
-		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, true)+`)
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, true, runFilter)+`)
 		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
 			'gmail_not_found', 'message_gone', 'excluded_gmail_label',
 			'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error',
@@ -1219,7 +1248,7 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 		UNION ALL
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs WHERE source_id = ?)
-		AND phase NOT IN ('fetch', 'ingest') AND status = 'error'
+		`+latestFilter+` AND status = 'error'
 	), page AS (SELECT * FROM unresolved WHERE (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?)
 	SELECT COALESCE(page.id, 0), COALESCE(page.sync_run_id, 0), COALESCE(page.source_message_id, ''),
 	       COALESCE(page.phase, ''), COALESCE(page.status, ''), COALESCE(page.error_kind, ''),

@@ -2725,7 +2725,7 @@ Lists configured accounts with their sync status.
 
 ### Source sync status {#get-apiv1sourcesstatus}
 
-`GET /api/v1/sources/{source_id}/unresolved-items` returns the total and a newest-first page of up to 100 unresolved items across runs for Gmail, Microsoft mail, HEY, Google Groups, and mbox sources. Pass `next_before_id` as `before_id` to fetch the next page. A later recorded success clears a fetch or ingest item. Gmail messages that are gone or excluded by the user are omitted. For other source types, including IMAP, PST, EML, and Maildir, `total` is null and `items` is empty.
+`GET /api/v1/sources/{source_id}/unresolved-items` returns the total and a newest-first page of up to 100 unresolved items across runs for Gmail, Microsoft mail, HEY, Google Groups, mbox, PST, EML, and Maildir sources. Pass `next_before_id` as `before_id` to fetch the next page. A later recorded success clears a fetch or ingest item. Gmail messages that are gone or excluded by the user are omitted. Sources with directory imports also include unresolved import failures. For other source types without directory imports, `total` is null and `items` is empty.
 
 **Endpoint:** `GET /api/v1/sources/status`
 

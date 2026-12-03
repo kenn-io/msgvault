@@ -9782,6 +9782,26 @@ func TestCLIAccountsIncludeIMAPAuthMethod(t *testing.T) {
 	assert.Nil(t, methods["gmail@example.com"])
 }
 
+func TestDirectoryImportUnresolvedItemsForCustomSource(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+	source, err := st.GetOrCreateSource("apple-mail", "user@example.com")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "import-eml")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "failed.eml", Phase: "fetch", Status: "error"}))
+	path := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var response UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
+	require.NotNil(t, response.Total)
+	assert.Equal(t, int64(1), *response.Total)
+	require.Len(t, response.Items, 1)
+	assert.Equal(t, "failed.eml", response.Items[0].SourceMessageID)
+}
+
 func TestHandleUnresolvedSyncItems(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())

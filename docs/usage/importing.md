@@ -201,6 +201,8 @@ command again. Filename changes do not create duplicate copies. Reruns do not
 remove messages or labels you already archived, so this builds an accumulating
 archive rather than mirroring the current mailbox state.
 
+The summary lists files that could not be imported and their reasons. Sources keeps each failure until a later import succeeds or a scan of the same root confirms the file is gone.
+
 See the [command reference](../cli-reference.md#import-maildir) for flags,
 label mappings, message size limits, and attachment failure behavior.
 
@@ -228,6 +230,8 @@ This layout creates the labels `Inbox` and `Projects/Planning`. The importer
 reads nested `.mailbox` folders, keeps raw MIME and attachments, and applies
 every mailbox label when the same raw message appears in multiple folders. It
 does not accept a loose `.eml` file or a directory without `.mailbox` folders.
+
+The summary lists files that could not be imported and their reasons. Sources keeps each failure until a later import succeeds or a scan of the same root confirms the file is gone.
 
 | Flag | Default | Description |
 |---|---|---|
