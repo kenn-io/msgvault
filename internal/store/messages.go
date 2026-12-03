@@ -1318,14 +1318,16 @@ func (s *Store) updateMessageOnDedup(
 // MigrateSourceMessageID rewrites a legacy source_message_id to a new value
 // for one conversation. If the new ID already exists, dependents are repointed
 // and the legacy row is removed so future imports converge on the new key.
-func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) error {
+// It reports whether either message ID already existed.
+func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) (bool, error) {
 	if legacySourceMessageID == "" || legacySourceMessageID == newSourceMessageID {
-		return nil
+		return false, nil
 	}
 	if err := s.requireSyncSource(sourceID); err != nil {
-		return err
+		return false, err
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	var existed bool
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		var newID int64
 		err := tx.QueryRowContext(
 			ctx,
@@ -1336,6 +1338,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return fmt.Errorf("find migrated message id: %w", err)
 		}
 		if err == nil {
+			existed = true
 			if _, err = tx.ExecContext(
 				ctx,
 				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
@@ -1388,7 +1391,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return nil
 		}
 
-		_, err = tx.ExecContext(
+		result, err := tx.ExecContext(
 			ctx,
 			`UPDATE messages
 			 SET source_message_id = ?, deleted_from_source_at = NULL
@@ -1398,8 +1401,14 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		if err != nil {
 			return fmt.Errorf("migrate source_message_id: %w", err)
 		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count migrated messages: %w", err)
+		}
+		existed = rows > 0
 		return nil
 	})
+	return existed, err
 }
 
 // MessageExistsWithRawBatch checks which message IDs already exist in the database
