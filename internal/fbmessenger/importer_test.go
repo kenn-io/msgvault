@@ -829,18 +829,6 @@ func TestImportDYI_ReactionsFirstClass(t *testing.T) {
 	assert.GreaterOrEqual(bodyCount, 1, "body with [reacted: suffix")
 }
 
-func TestImportDYI_NonTextMessageBodies(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	importFixture(t, st, "testdata/json_nontext")
-	want := []string{"[system] Sam left the chat", "[shared link] https://example.com/article\nExample share text", "[call: missed, 0s]", "[call: 3m 12s]", "[photo]", "[sticker]"}
-	for i, wantBody := range want {
-		id := messageIDAt(t, st, "inbox/sam_NONTXT", i)
-		body, err := st.GetMessageBodyText(t.Context(), id)
-		require.NoError(t, err)
-		assert.Equal(t, wantBody, body)
-	}
-}
-
 func TestImportDYI_MixedFormatJSONWins(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

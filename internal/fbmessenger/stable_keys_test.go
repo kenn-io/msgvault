@@ -61,6 +61,13 @@ func TestImportDYI_StableKeysAcrossExports(t *testing.T) {
 }
 
 func TestImportDYI_ReimportPositionalKeys(t *testing.T) {
+	t.Run("positional", reimportPositionalKeys)
+	t.Run("identical legacy", identicalLegacyMessages)
+	t.Run("reaction-shaped literal", reactionShapedLiteral)
+	t.Run("ambiguous attachments", ambiguousLegacyAttachments)
+}
+
+func reimportPositionalKeys(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	importFixture(t, st, "testdata/json_simple")
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, c.source_conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id ORDER BY c.source_conversation_id, m.sent_at, m.id`)
@@ -94,7 +101,7 @@ func TestImportDYI_ReimportPositionalKeys(t *testing.T) {
 	}
 }
 
-func TestImportDYI_SameTimestampKeys(t *testing.T) {
+func sameTimestampKeys(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
@@ -148,7 +155,7 @@ func TestImportDYI_BothFormatsReimport(t *testing.T) {
 	}
 }
 
-func TestImportDYI_IdenticalLegacyMessages(t *testing.T) {
+func identicalLegacyMessages(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
@@ -223,7 +230,7 @@ func TestImportDYI_LimitThenFullImport(t *testing.T) {
 	assert.Equal(t, count, countMessages(t, st, ""))
 }
 
-func TestImportDYI_ReactionShapedLiteral(t *testing.T) {
+func reactionShapedLiteral(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
@@ -239,6 +246,11 @@ func TestImportDYI_ReactionShapedLiteral(t *testing.T) {
 }
 
 func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
+	t.Run("without attachments", sameTimestampKeys)
+	t.Run("with attachments", identicalMessageAttachmentReplay)
+}
+
+func identicalMessageAttachmentReplay(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
@@ -261,7 +273,7 @@ func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
 	}
 }
 
-func TestImportDYI_AmbiguousLegacyAttachments(t *testing.T) {
+func ambiguousLegacyAttachments(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")

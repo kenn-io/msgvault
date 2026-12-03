@@ -21,6 +21,30 @@ func TestReviewMessageKeyCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+type cancelDuringMatch struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *cancelDuringMatch) Err() error {
+	c.checks++
+	if c.checks == 4 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestReviewMessageKeyCancellationDuringMatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stamp := time.UnixMilli(1000)
+	msg := Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
+	old := archivedMessage{stamp: 1000, key: "thread__" + contentKey(1000, "Alice", "ok") + "-0", body: "ok", bodyFound: true}
+	_, _, err := assignMessageKeys(&cancelDuringMatch{Context: ctx, cancel: cancel}, []Message{msg}, []archivedMessage{old}, "thread__", "json")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func reviewThreadDir(t *testing.T) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -46,6 +70,17 @@ func reviewImport(t *testing.T, st *store.Store, root, format string) {
 }
 
 func TestReviewAttachmentRecovery(t *testing.T) {
+	t.Run("missing text body does not claim a photo", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		root, dir := reviewThreadDir(t)
+		reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"}`))
+		reviewImport(t, st, root, "json")
+		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+		require.NoError(t, err)
+		reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`))
+		reviewImport(t, st, root, "json")
+		assert.Equal(t, 2, countMessages(t, st, ""))
+	})
 	t.Run("complete text stays separate", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		root, dir := reviewThreadDir(t)
@@ -159,20 +194,26 @@ func TestReviewRepeatedAttachmentReplay(t *testing.T) {
 }
 
 func BenchmarkReviewMessageKeyReplay(b *testing.B) {
-	for _, n := range []int{1000, 4000, 16000} {
-		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			messages := make([]Message, n)
-			old := make([]archivedMessage, n)
-			for i := range n {
-				stamp := time.UnixMilli(int64(i + 1))
-				messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok"}
-				old[i] = archivedMessage{key: fmt.Sprintf("thread__%s-0", contentKey(stamp.UnixMilli(), "Alice", "ok")), stamp: stamp.UnixMilli(), body: "ok", bodyFound: true}
-			}
-			b.ResetTimer()
-			for range b.N {
-				_, _, err := assignMessageKeys(b.Context(), messages, old, "thread__", "json")
-				require.NoError(b, err)
-			}
-		})
+	for _, sameStamp := range []bool{false, true} {
+		for _, n := range []int{1000, 4000, 16000} {
+			b.Run(fmt.Sprintf("same-stamp=%t/%d", sameStamp, n), func(b *testing.B) {
+				messages := make([]Message, n)
+				old := make([]archivedMessage, n)
+				for i := range n {
+					stamp := time.UnixMilli(int64(i + 1))
+					if sameStamp {
+						stamp = time.UnixMilli(1)
+					}
+					body := fmt.Sprint(i)
+					messages[i] = Message{SentAt: stamp, SenderName: "Alice", Body: body, IdentityBody: body}
+					old[i] = archivedMessage{key: fmt.Sprintf("thread__%s-0", contentKey(stamp.UnixMilli(), "Alice", body)), stamp: stamp.UnixMilli(), body: body, bodyFound: true}
+				}
+				b.ResetTimer()
+				for range b.N {
+					_, _, err := assignMessageKeys(b.Context(), messages, old, "thread__", "json")
+					require.NoError(b, err)
+				}
+			})
+		}
 	}
 }
