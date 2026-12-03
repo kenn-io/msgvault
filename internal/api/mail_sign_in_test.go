@@ -30,8 +30,14 @@ type microsoftMailSignInStore struct {
 	sources []*store.Source
 }
 
-func (s *microsoftMailSignInStore) ListSources(string) ([]*store.Source, error) {
-	return s.sources, nil
+func (s *microsoftMailSignInStore) ListSources(sourceType string) ([]*store.Source, error) {
+	var sources []*store.Source
+	for _, source := range s.sources {
+		if sourceType == "" || source.SourceType == sourceType {
+			sources = append(sources, source)
+		}
+	}
+	return sources, nil
 }
 
 func TestMicrosoftMailSignInRefusesExistingAccount(t *testing.T) {
