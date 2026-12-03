@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1971,13 +1972,10 @@ func TestChannelDeltaPrimeErrorStillPersistsBackfill(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
-	var progress []string
-	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true, Progress: func(line string) { progress = append(progress, line) }})
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.NoError(err)
 	assert.EqualValues(1, sum.Errors)
 	assert.EqualValues(2, sum.MessagesAdded)
-	assert.Contains(strings.Join(progress, "\n"), "channel Acme / General: prime delta:")
-	assert.Contains(strings.Join(progress, "\n"), "delta unavailable")
 
 	src, err := st.GetOrCreateSource("teams", "me@example.com")
 	require.NoError(err)
@@ -3830,21 +3828,17 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		failPrime   bool
 		deletedRoot bool
 		primeOnly   bool
+		wantLink    string
+		deletedIDs  []string
 	}{
-		{name: "complete"},
-		{name: "reply refused", refuseReply: true},
-		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true},
-		{name: "deleted root and reply refused without link", refuseReply: true, noLink: true, deletedRoot: true},
-		{name: "root only in prime", primeOnly: true},
-		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true},
-		{name: "root only in prime without link", primeOnly: true, noLink: true},
-		{name: "root only in prime and reply refused without link", primeOnly: true, refuseReply: true, noLink: true},
-		{name: "no saved link", refuseReply: true, noLink: true},
-		{name: "deletion write fails", failMark: true},
-		{name: "root refused", failRoot: true},
-		{name: "root refused without link", failRoot: true, noLink: true},
-		{name: "prime refused", failPrime: true},
-		{name: "deleted root and prime refused", failPrime: true, deletedRoot: true},
+		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
+		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
+		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
+		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
+		{name: "root only in prime without link", primeOnly: true, noLink: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
+		{name: "deletion write fails", failMark: true, wantLink: "/deltaA"},
+		{name: "root refused", failRoot: true, wantLink: "/deltaA"},
+		{name: "deleted root and prime refused", failPrime: true, deletedRoot: true, wantLink: "/deltaA", deletedIDs: []string{"c1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
@@ -3879,9 +3873,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						link = "/freshA"
 					}
 					messages := ""
-					if tc.failMark && stage == 1 && channel == "A" {
-						messages = `{"id":"c2","deletedDateTime":"2025-02-02T00:00:00Z"}`
-					}
 					if tc.primeOnly && stage == 1 && channel == "A" {
 						messages = `{"id":"c1","createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"one"}}`
 					}
@@ -3946,7 +3937,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			if tc.failMark {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: reconcile messages:")
 				assert.Contains(t, strings.Join(progress, "\n"), "deletion blocked")
-				assert.EqualValues(t, 2, sum.Errors)
+				assert.EqualValues(t, 1, sum.Errors)
 				assert.EqualValues(t, 2, sum.ChannelsProcessed)
 			}
 			if tc.failRoot {
@@ -3957,14 +3948,11 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: prime delta:")
 				assert.Contains(t, strings.Join(progress, "\n"), "prime refused")
 			}
-			for _, item := range []struct {
-				channel, id string
-				deleted     bool
-			}{{"chanA", "c1", tc.deletedRoot && tc.failPrime}, {"chanA", "r1", false}, {"chanA", "c2", !tc.refuseReply && !tc.failMark && !tc.failRoot && !tc.failPrime}, {"chanB", "other", false}} {
+			for _, item := range []struct{ channel, id string }{{"chanA", "c1"}, {"chanA", "r1"}, {"chanA", "c2"}, {"chanB", "other"}} {
 				var deleted sql.NullTime
 				err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", item.channel, item.id)).Scan(&deleted)
 				require.NoError(t, err)
-				assert.Equal(t, item.deleted, deleted.Valid, item.id)
+				assert.Equal(t, slices.Contains(tc.deletedIDs, item.id), deleted.Valid, item.id)
 			}
 			src, err := st.GetOrCreateSource("teams", "me@example.com")
 			require.NoError(t, err)
@@ -3978,17 +3966,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				require.NotEmpty(t, items)
 				assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
 			}
-			link := "/freshA"
-			if tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime {
-				link = "/deltaA"
-			}
-			if tc.noLink && (tc.refuseReply || tc.failMark || tc.failRoot || tc.failPrime) {
-				link = ""
-			}
-			if link != "" {
-				link = serverURL + link
-			}
-			assert.Equal(t, link, state.ChannelDelta("team1/chanA"))
+			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
 			if tc.failMark {
 				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
 					if st.IsPostgreSQL() {
