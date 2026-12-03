@@ -477,7 +477,16 @@ func importPstWithBatchSize(
 				}
 			}
 			// An archived copy keeps what it held; carry its warnings forward
-			// instead of warning about attachments it already stores.
+			// instead of warning about attachments it already stores. When
+			// this read includes an attachment the copy left out and leaves
+			// out nothing the copy held, archive it again.
+			if exists && len(p.Notes) < len(heldAttachments[p.ItemKey]) {
+				lacked := make(map[string]bool)
+				for _, item := range heldAttachments[p.ItemKey] {
+					lacked[item.SourceMessageID] = true
+				}
+				exists = slices.ContainsFunc(p.Notes, func(n note) bool { return !lacked[n.key] })
+			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
 			for _, n := range p.Notes {
 				if exists {
