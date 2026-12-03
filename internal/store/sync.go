@@ -1392,6 +1392,10 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 // clearSupersededSyncCursors performs bounded, best-effort maintenance after
 // the terminal record is durable. Later runs continue draining any backlog.
 func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, requireCheckpoint bool) {
+	s.clearSupersededSyncCursorsBatch(ctx, syncID, requireCheckpoint, 200)
+}
+
+func (s *Store) clearSupersededSyncCursorsBatch(ctx context.Context, syncID int64, requireCheckpoint bool, limit int) {
 	var sourceID int64
 	var syncType string
 	var checkpoint sql.NullString
@@ -1408,6 +1412,7 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 			selection = lastSuccessfulSyncSelection("")
 			args = []any{sourceID, syncID, sourceID, sourceID}
 		}
+		args = append(args, limit)
 		_, err = s.db.ExecContext(ctx, `
 			UPDATE sync_runs SET cursor_before = NULL, cursor_after = NULL
 			WHERE id IN (
@@ -1415,7 +1420,7 @@ func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, re
 				AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
 				AND id <> COALESCE((SELECT id `+selection+`), 0)
 				AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)
-				ORDER BY id LIMIT 200
+				ORDER BY id LIMIT ?
 			)`, args...)
 	}
 	if err != nil {
