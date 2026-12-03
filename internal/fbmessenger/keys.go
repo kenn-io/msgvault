@@ -252,7 +252,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		incomingByIdentity[id] = append(incomingByIdentity[id], i)
 	}
 	for _, o := range old {
-		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
+		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || len(incomingBySender[identity{o.stamp, ""}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
 			return nil, errors.New("incomplete positional message")
 		}
 	}
@@ -274,9 +274,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		case 1:
 			return !o.legacy && o.bodyFound && o.attachmentCount == len(m.Attachments) && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
 		case 2:
-			return matchAttachmentNames(o, paths[i])
+			return (o.attachmentCount == 0 || o.attachmentCount == len(m.Attachments)) && matchAttachmentNames(o, paths[i])
 		case 3:
-			if !o.bodyFound || len(o.names) != 0 || o.attachmentCount != len(m.Attachments) || len(o.paths) >= len(paths[i]) || o.body != m.Body {
+			if !o.bodyFound || len(o.names) != 0 || o.attachmentCount != len(m.Attachments) || len(o.paths) >= len(paths[i]) || o.body != m.Body && (o.legacy || !strings.HasPrefix(o.key, prefix+contentKeyVersion+hashes[i]+"-")) {
 				return false
 			}
 			for _, path := range o.paths {
