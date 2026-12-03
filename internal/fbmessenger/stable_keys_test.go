@@ -189,7 +189,7 @@ func namedMatchPrecedesSenderless(t *testing.T) {
 		{SentAt: stamp, Body: old[0].body, IdentityBody: "ok", Reactions: []Reaction{{Actor: "Alice", Reaction: "x"}}},
 		{SentAt: stamp, SenderName: "Alice", Body: "ok\n\n[reacted: y]", IdentityBody: "ok"},
 	}
-	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, key, keys[1])
 	assert.NotEqual(t, key, keys[0])
@@ -200,7 +200,7 @@ func senderlessCandidateAppearsOnce(t *testing.T) {
 	key := "thread__" + contentKeyVersion + contentKey(1000, "", "ok") + "-0"
 	old := []archivedMessage{{stamp: 1000, key: key, body: "ok", bodyFound: true}}
 	messages := []Message{{SentAt: stamp, Body: "ok", IdentityBody: "ok"}}
-	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, key, keys[0])
 }
@@ -260,7 +260,7 @@ func TestImportDYI_ChangedText(t *testing.T) {
 		name, file, format, template, body string
 		rows                               int
 	}{
-		{"JSON edit keeps row", "message_1.json", "json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"%s"}`), "after", 1},
+		{"JSON changed text keeps both", "message_1.json", "json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"%s"}`), "before", 2},
 		{"HTML minute keeps both", "message_1.html", "html", `<html><body><div>Participants: Alice, Bob</div><div>Alice</div><div>%s</div><div>Sep 13, 2020, 12:26 PM</div></body></html>`, "before", 2},
 		{"missing timestamp keeps both", "message_1.json", "json", messengerJSON(`{"sender_name":"Alice","content":"%s"}`), "before", 2},
 	} {
@@ -291,14 +291,49 @@ func TestImportDYI_EditedMessageAndOriginalText(t *testing.T) {
 	importMessengerFixture(t, st, root, "json")
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("after")))
-	importMessengerFixture(t, st, root, "json")
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), "after", id)
+	require.NoError(t, err)
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("before")+","+message("after")))
 	importMessengerFixture(t, st, root, "json")
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	body, err := st.GetMessageBodyText(t.Context(), id)
 	require.NoError(t, err)
 	assert.Equal(t, "after", body)
+}
+
+func TestImportDYI_SameTimestampKeepsPriorDetails(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"first","reactions":[{"reaction":"x","actor":"Alice"}]}`))
+	importMessengerFixture(t, st, root, "json")
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"second"}`))
+	importMessengerFixture(t, st, root, "json")
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Contains(t, body, "first")
+	var reactions int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), id).Scan(&reactions))
+	assert.Equal(t, 1, reactions)
+}
+
+func TestArchivedMessagesFiltersTimestamps(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"first"},{"sender_name":"Alice","timestamp_ms":1600000001000,"content":"second"}`))
+	importMessengerFixture(t, st, root, "json")
+	var sourceID, convID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, conversation_id FROM messages LIMIT 1`).Scan(&sourceID, &convID))
+	old, err := archivedMessages(t.Context(), st, sourceID, convID, "inbox/alice_TEST__", map[int64]bool{1600000000000: true})
+	require.NoError(t, err)
+	require.Len(t, old, 1)
+	assert.Equal(t, "first", old[0].body)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = REPLACE(source_message_id, '__v1:', '__v2:') WHERE id <> ?`), old[0].id)
+	require.NoError(t, err)
+	_, err = archivedMessages(t.Context(), st, sourceID, convID, "inbox/alice_TEST__", map[int64]bool{1600000000000: true})
+	require.ErrorContains(t, err, "unknown message key")
 }
 
 func TestImportDYI_PositionalRowRetry(t *testing.T) {
@@ -339,11 +374,11 @@ func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
 	stamp := time.UnixMilli(1000)
 	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true}}
 	messages := []Message{{SentAt: stamp, Body: "ok", IdentityBody: "ok"}, {SentAt: stamp, Body: "ok", IdentityBody: "ok"}}
-	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"", ""}, keys)
 	old = append(old, archivedMessage{key: "thread__1", index: 1, stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true})
-	keys, err = assignMessageKeys(messages[:1], old, "thread__", true)
+	keys, err = assignMessageKeys(messages[:1], old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, []string{""}, keys)
 }
@@ -356,7 +391,7 @@ func TestMessageKeyLegacySenderlessCompetesWithNamed(t *testing.T) {
 		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
 		{SentAt: stamp, Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
 	}
-	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"", "", ""}, keys)
 }
@@ -365,11 +400,11 @@ func TestMessageKeyKnownAttachmentPathDoesNotMatchDifferentDirectory(t *testing.
 	stamp := time.UnixMilli(1000)
 	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true, paths: []string{"a/photo.jpg"}, names: []string{"note.txt"}, attachmentCount: 2}}
 	messages := []Message{{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "b/photo.jpg"}, {URI: "note.txt"}}}}
-	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	keys, err := assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.NotEqual(t, old[0].key, keys[0])
 	messages[0].Attachments[0].URI = "a/photo.jpg"
-	keys, err = assignMessageKeys(messages, old, "thread__", true)
+	keys, err = assignMessageKeys(messages, old, "thread__")
 	require.NoError(t, err)
 	assert.Equal(t, old[0].key, keys[0])
 }
