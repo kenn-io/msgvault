@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -516,55 +515,7 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
-	oldKeys := make(map[string][]archivedMessage)
-	existingKeys := make(map[string]bool)
-	for _, m := range archived {
-		existingKeys[m.key] = true
-		if m.legacy {
-			key := contentKey(m.stamp, m.sender, m.body)
-			oldKeys[key] = append(oldKeys[key], m)
-		}
-	}
-	ordinals := make(map[string]int)
-	legacyUsed := make(map[string]bool)
-	legacyMatches := make(map[int]string)
-	// Reserve exact attachment matches before assigning remaining positional rows.
-	reservationOrdinals := make(map[string]int)
-	for i, m := range thread.Messages {
-		newKey := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.IdentityBody)
-		target := fmt.Sprintf("%s%s-%d", keyPrefix, newKey, reservationOrdinals[newKey])
-		reservationOrdinals[newKey]++
-		if existingKeys[target] {
-			continue
-		}
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.Body)
-		paths := make([]string, 0, len(m.Attachments))
-		for _, a := range m.Attachments {
-			paths = append(paths, a.URI)
-		}
-		slices.Sort(paths)
-		if len(paths) == 0 {
-			continue
-		}
-		for _, old := range oldKeys[key] {
-			if !legacyUsed[old.key] && slices.Equal(paths, old.paths) {
-				legacyMatches[i] = old.key
-				legacyUsed[old.key] = true
-				break
-			}
-		}
-	}
-	claimed := make(map[string]bool)
-	knownOrdinals := make(map[string]int)
-	for _, m := range thread.Messages {
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.IdentityBody)
-		id := fmt.Sprintf("%s%s-%d", keyPrefix, key, knownOrdinals[key])
-		knownOrdinals[key]++
-		if existingKeys[id] {
-			claimed[id] = true
-		}
-	}
-	sort.Slice(archived, func(i, j int) bool { return archived[i].key < archived[j].key })
+	assigned, legacy := assignMessageKeys(thread.Messages, archived, keyPrefix, thread.Format)
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
@@ -606,36 +557,10 @@ func writeThreadToStore(
 			}
 		}
 
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.IdentityBody)
-		ordinal := ordinals[key]
-		ordinals[key]++
-		srcMsgID := fmt.Sprintf("%s%s-%d", keyPrefix, key, ordinal)
-		if m.SenderName == "" && !existingKeys[srcMsgID] {
-			for _, candidate := range archived {
-				suffix := strings.TrimPrefix(candidate.key, keyPrefix)
-				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt, thread.Format) && candidate.body == m.Body {
-					srcMsgID = candidate.key
-					break
-				}
-			}
-		}
-		claimed[srcMsgID] = true
-		if !existingKeys[srcMsgID] {
-			legacyKey := legacyMatches[mi]
-			if legacyKey == "" {
-				evidence := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.Body)
-				for _, old := range oldKeys[evidence] {
-					if !legacyUsed[old.key] {
-						legacyKey = old.key
-						break
-					}
-				}
-			}
-			if legacyKey != "" {
-				if err := st.MigrateSourceMessageID(ctx, sourceID, convID, legacyKey, srcMsgID); err != nil {
-					return fmt.Errorf("migrate message key: %w", err)
-				}
-				legacyUsed[legacyKey] = true
+		srcMsgID := assigned[mi]
+		if legacy[mi] != "" {
+			if err := st.MigrateSourceMessageID(ctx, sourceID, convID, legacy[mi], srcMsgID); err != nil {
+				return fmt.Errorf("migrate message key: %w", err)
 			}
 		}
 

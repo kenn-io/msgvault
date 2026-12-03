@@ -233,3 +233,72 @@ func TestImportDYI_ReactionShapedLiteral(t *testing.T) {
 	importFixture(t, st, root)
 	assert.Equal(t, 2, countMessages(t, st, ""))
 }
+
+func TestImportDYI_IdenticalMessageAttachmentReplay(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	write := func(messages string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Alice"}],"messages":[`+messages+`]}`), 0644))
+	}
+	a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`
+	b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}]}`
+	write(a + "," + b)
+	importFixture(t, st, root)
+	before := attachmentRows(t, st)
+	require.Len(t, before, 2)
+	write(b)
+	for range 2 {
+		importFixture(t, st, root)
+		assert.Equal(t, 2, countMessages(t, st, ""))
+		assert.Equal(t, before, attachmentRows(t, st))
+	}
+}
+
+func TestImportDYI_AmbiguousLegacyAttachments(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	write := func(messages string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Alice"}],"messages":[`+messages+`]}`), 0644))
+	}
+	a := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a/photo.jpg"}]}`
+	b := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b/photo.jpg"}]}`
+	write(a + "," + b)
+	importFixture(t, st, root)
+	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__' || id`)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL`)
+	require.NoError(t, err)
+	before := attachmentRows(t, st)
+	write(b)
+	for range 2 {
+		importFixture(t, st, root)
+		assert.Equal(t, 3, countMessages(t, st, ""))
+	}
+	assert.Subset(t, attachmentRows(t, st), before)
+}
+
+func TestImportDYI_ReactionChangeKeepsMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "your_activity_across_facebook/messages/inbox/alice_TEST")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	write := func(reaction string) {
+		t.Helper()
+		data := `{"participants":[{"name":"Alice"}],"messages":[{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","reactions":[{"reaction":"` + reaction + `","actor":"Alice"}]}]}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(data), 0644))
+	}
+	write("like")
+	importFixture(t, st, root)
+	write("love")
+	importFixture(t, st, root)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE reaction_value = 'love'`).Scan(&count))
+	assert.Equal(t, 1, count)
+}
