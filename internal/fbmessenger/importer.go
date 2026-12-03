@@ -515,11 +515,19 @@ func writeThreadToStore(
 	if err != nil {
 		return err
 	}
+	ambiguous := false
+	for _, key := range assigned {
+		ambiguous = ambiguous || key == ""
+	}
 
 	// Iterate messages.
 	for mi, m := range thread.Messages {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if assigned[mi] == "" {
+			summary.MessagesSkipped++
+			continue
 		}
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
 			return errLimitReached
@@ -647,7 +655,7 @@ func writeThreadToStore(
 		}
 
 		// Keep one raw export per thread and format.
-		if mi == 0 && len(thread.RawBytes) > 0 {
+		if mi == 0 && !ambiguous && len(thread.RawBytes) > 0 {
 			if err := st.UpsertMessageRawWithFormatContext(ctx, messageID, thread.RawBytes, rawFormat); err != nil {
 				logger.Warn("fbmessenger: upsert raw", "err", err)
 			} else if _, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_raw WHERE raw_format = ? AND message_id <> ? AND message_id IN (SELECT id FROM messages WHERE source_id = ? AND conversation_id = ?)`), rawFormat, messageID, sourceID, convID); err != nil {

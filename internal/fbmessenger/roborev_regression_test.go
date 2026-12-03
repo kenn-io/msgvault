@@ -102,11 +102,11 @@ func TestReviewAmbiguousReactionsLeaveThreadUnchanged(t *testing.T) {
 	reviewImport(t, st, root, "json")
 	var rawBefore []byte
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT raw_data FROM message_raw LIMIT 1`).Scan(&rawBefore))
-	reviewWrite(t, dir, "message_1.json", reviewJSON(message("c")))
+	reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Bob","timestamp_ms":1599999999000,"content":"new"},`+message("c")))
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "json", AttachmentsDir: t.TempDir(), NoResume: true})
 	require.NoError(t, err)
-	assert.True(t, summary.HardErrors)
-	assert.Equal(t, 2, countMessages(t, st, ""))
+	assert.False(t, summary.HardErrors)
+	assert.Equal(t, 3, countMessages(t, st, ""))
 	var reactions int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE reaction_value = 'c'`).Scan(&reactions))
 	assert.Zero(t, reactions)
@@ -187,6 +187,37 @@ func TestReviewAttachmentRecovery(t *testing.T) {
 		assert.Equal(t, 1, countMessages(t, st, ""))
 		assert.Len(t, attachmentRows(t, st), 2)
 	})
+	t.Run("partial positional attachment write is retried", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		root, dir := reviewThreadDir(t)
+		reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]}`))
+		reviewImport(t, st, root, "json")
+		_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__0'`)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), `DELETE FROM attachments WHERE source_attachment_id = 'b.jpg'`)
+		require.NoError(t, err)
+		reviewImport(t, st, root, "json")
+		assert.Equal(t, 1, countMessages(t, st, ""))
+		assert.Len(t, attachmentRows(t, st), 2)
+	})
+}
+
+func TestReviewEditedMessageKeepsRow(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := reviewThreadDir(t)
+	write := func(body string) {
+		reviewWrite(t, dir, "message_1.json", reviewJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"`+body+`"}`))
+	}
+	write("before")
+	reviewImport(t, st, root, "json")
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	write("after")
+	reviewImport(t, st, root, "json")
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "after", body)
 }
 
 func TestReviewHTMLSecondsStayOnOriginalRow(t *testing.T) {

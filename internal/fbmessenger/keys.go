@@ -97,13 +97,11 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		}
 		old[i].body = body.String
 		old[i].bodyFound = err == nil
-		if old[i].legacy {
-			err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), old[i].id).Scan(&sender)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, fmt.Errorf("read message sender: %w", err)
-			}
-			old[i].body, old[i].sender = body.String, sender.String
+		err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), old[i].id).Scan(&sender)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("read message sender: %w", err)
 		}
+		old[i].sender = sender.String
 		if err := loadArchivedAttachments(ctx, st, &old[i]); err != nil {
 			return nil, err
 		}
@@ -157,12 +155,14 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 	occupied := make(map[string]bool)
 	oldByIdentity := make(map[identity][]int)
 	oldByBody := make(map[identity][]int)
+	oldBySender := make(map[identity][]int)
 	legacyByIdentity := make(map[identity][]int)
 	for j, o := range old {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		occupied[o.key] = true
+		oldBySender[identity{o.stamp, o.sender}] = append(oldBySender[identity{o.stamp, o.sender}], j)
 		if o.legacy {
 			id := identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}
 			legacyByIdentity[id] = append(legacyByIdentity[id], j)
@@ -181,14 +181,14 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 	incomingByIdentity := make(map[identity][]int)
 	incomingByBody := make(map[identity][]int)
 	unnamedByBody := make(map[identity][]int)
-	incomingBySender := make(map[identity]bool)
+	incomingBySender := make(map[identity][]int)
 	incomingByStamp := make(map[int64]bool)
 	for i, m := range messages {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		stamp := messageStamp(m.SentAt)
-		incomingBySender[identity{stamp, m.SenderName}] = true
+		incomingBySender[identity{stamp, m.SenderName}] = append(incomingBySender[identity{stamp, m.SenderName}], i)
 		incomingByStamp[stamp] = true
 		hashes[i] = contentKey(stamp, m.SenderName, m.IdentityBody)
 		id := identity{stamp, hashes[i]}
@@ -206,7 +206,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 		paths[i] = slices.Compact(paths[i])
 	}
 	for _, o := range old {
-		if o.legacy && !o.bodyFound && (incomingBySender[identity{o.stamp, o.sender}] || o.sender == "" && incomingByStamp[o.stamp]) {
+		if o.legacy && !o.bodyFound && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
 			return nil, nil, errors.New("incomplete positional message")
 		}
 	}
@@ -243,7 +243,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			slices.Sort(incoming)
 			return slices.Equal(slices.Compact(names), slices.Compact(incoming))
 		case 3:
-			if o.legacy || !o.bodyFound || len(o.names) != 0 || o.attachmentCount != len(m.Attachments) || len(o.paths) >= len(paths[i]) || o.body != m.Body {
+			if !o.bodyFound || len(o.names) != 0 || o.attachmentCount != len(m.Attachments) || len(o.paths) >= len(paths[i]) || o.body != m.Body {
 				return false
 			}
 			for _, path := range o.paths {
@@ -354,9 +354,23 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			}
 		}
 	}
-	for i := range messages {
-		if ambiguous[i] && keys[i] == "" && legacy[i] == "" {
-			return nil, nil, errors.New("ambiguous message matches")
+	for i, m := range messages {
+		if keys[i] != "" || legacy[i] != "" || ambiguous[i] || m.SenderName == "" {
+			continue
+		}
+		id := identity{messageStamp(m.SentAt), m.SenderName}
+		matches := oldBySender[id]
+		if len(matches) != 1 || len(incomingBySender[id]) != 1 {
+			continue
+		}
+		j := matches[0]
+		if !used[j] && old[j].bodyFound && len(old[j].names) == 0 && slices.Equal(old[j].paths, paths[i]) {
+			used[j] = true
+			if old[j].legacy {
+				legacy[i] = old[j].key
+			} else {
+				keys[i] = old[j].key
+			}
 		}
 	}
 	nextOrdinal := make(map[string]int)
@@ -364,7 +378,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if keys[i] != "" {
+		if keys[i] != "" || ambiguous[i] && legacy[i] == "" {
 			continue
 		}
 		for n := nextOrdinal[hashes[i]]; ; n++ {
