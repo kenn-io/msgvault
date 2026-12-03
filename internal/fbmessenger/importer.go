@@ -511,7 +511,7 @@ func writeThreadToStore(
 	if td.Format != "e2ee_json" {
 		threadDir = threadKey
 	}
-	assigned, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, threadDir, thread.Messages)
+	assigned, attachmentSources, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, threadDir, thread.Messages)
 	if err != nil {
 		return err
 	}
@@ -521,13 +521,16 @@ func writeThreadToStore(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if assigned[mi] == "" {
-			continue
-		}
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
 			return errLimitReached
 		}
 		summary.MessagesProcessed++
+		if assigned[mi] == "" {
+			summary.MessagesSkipped++
+			summary.Errors++
+			logger.Warn("fbmessenger: ambiguous message skipped", "thread", td.Name)
+			continue
+		}
 
 		// Resolve sender.
 		senderName := m.SenderName
@@ -702,6 +705,9 @@ func writeThreadToStore(
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
+			if source := attachmentSources[mi][normalizeAttachmentPath(att.URI, threadDir)]; source != "" {
+				att.URI = source
+			}
 			summary.AttachmentsFound++
 			storagePath, contentHash, size := handleAttachment(ctx, att, opts.AttachmentsDir)
 			if storagePath != "" {

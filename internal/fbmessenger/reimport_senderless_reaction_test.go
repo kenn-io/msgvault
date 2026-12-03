@@ -42,7 +42,8 @@ func TestImportDYI_SenderlessNarrowerReaction(t *testing.T) {
 	assert.Equal(t, Address("Alice").Email, actor)
 
 	writeMessengerFile(t, dir, messengerJSON(message("z")))
-	importFixture(t, st, root)
+	summary := importFixture(t, st, root)
+	assert.Equal(t, int64(1), summary.MessagesSkipped)
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	assert.Equal(t, idX, idFor("x"))
 	assert.Equal(t, idY, idFor("y"))
@@ -127,6 +128,7 @@ func TestImportDYI_SenderRemovedKeepsExactReaction(t *testing.T) {
 	writeMessengerFile(t, dir, messengerJSON(message("", "y")))
 	summary := importFixture(t, st, root)
 	assert.Equal(t, int64(1), summary.MessagesProcessed)
+	assert.Zero(t, summary.MessagesSkipped)
 	var body string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id=?`), idY).Scan(&body))
 	assert.Contains(t, body, "reacted: y")

@@ -24,6 +24,8 @@ type archivedMessage struct {
 	bodyFound, baseFound        bool
 	attachmentCount             int
 	paths, reactions            []string
+	missingNames                []string
+	sources                     map[string]string
 }
 
 type messageBucket struct {
@@ -124,7 +126,7 @@ func loadArchivedEvidence(ctx context.Context, st *store.Store, old []archivedMe
 	}
 	ids := "(" + strings.TrimSuffix(strings.Repeat("?,", len(old)), ",") + ")"
 	q := `SELECT m.id, 0, COALESCE(NULLIF((SELECT display_name FROM message_recipients WHERE message_id=m.id AND recipient_type='from' LIMIT 1), ''), p.display_name, ''), '', '', 0 FROM messages m LEFT JOIN participants p ON p.id=m.sender_id WHERE m.id IN ` + ids + `
-		UNION ALL SELECT a.message_id, 1, COALESCE(a.source_attachment_id, ''), '', '', 0 FROM attachments a WHERE a.message_id IN ` + ids + `
+		UNION ALL SELECT a.message_id, 1, COALESCE(a.source_attachment_id, ''), COALESCE(a.filename, ''), '', 0 FROM attachments a WHERE a.message_id IN ` + ids + `
 		UNION ALL SELECT r.message_id, 2, r.reaction_value, COALESCE(p.email_address, ''), COALESCE(p.display_name, ''), r.id FROM reactions r JOIN participants p ON p.id=r.participant_id WHERE r.message_id IN ` + ids + ` ORDER BY 1, 2, 6`
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(q), args...)
 	if err != nil {
@@ -143,7 +145,20 @@ func loadArchivedEvidence(ctx context.Context, st *store.Store, old []archivedMe
 		case 0:
 			byID[id].sender = value
 		case 1:
-			byID[id].paths = append(byID[id].paths, normalizeAttachmentPath(value, threadDir))
+			if value == "" {
+				byID[id].missingNames = append(byID[id].missingNames, actor)
+			} else {
+				path := normalizeAttachmentPath(value, threadDir)
+				byID[id].paths = append(byID[id].paths, path)
+				if byID[id].sources == nil {
+					byID[id].sources = make(map[string]string)
+				}
+				if _, exists := byID[id].sources[path]; exists {
+					byID[id].sources[path] = ""
+				} else {
+					byID[id].sources[path] = value
+				}
+			}
 		case 2:
 			byID[id].reactions = append(byID[id].reactions, value+"\x00"+actor)
 			if actorName == "" {
@@ -158,11 +173,7 @@ func loadArchivedEvidence(ctx context.Context, st *store.Store, old []archivedMe
 	for i := range old {
 		slices.Sort(old[i].paths)
 		slices.Sort(old[i].reactions)
-		body := old[i].body
-		if suffix := strings.LastIndex(body, "\n\n[reacted: "); suffix >= 0 {
-			body = body[:suffix]
-		}
-		suffix := strings.TrimPrefix(old[i].body, body)
+		body, suffix := reactionSummary(old[i].body)
 		var present []Reaction
 		for _, r := range savedReactions[old[i].id] {
 			if strings.Contains(suffix, fmt.Sprintf("%s (%s)", r.Reaction, r.Actor)) {
@@ -177,9 +188,8 @@ func loadArchivedEvidence(ctx context.Context, st *store.Store, old []archivedMe
 }
 
 func reactionActor(body, value, email string) string {
-	if i := strings.LastIndex(body, "\n\n[reacted: "); i >= 0 {
-		body = body[i:]
-	} else {
+	_, body = reactionSummary(body)
+	if body == "" {
 		return ""
 	}
 	marker := value + " ("
@@ -198,16 +208,25 @@ func reactionActor(body, value, email string) string {
 	return ""
 }
 
-func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, threadDir string, messages []Message) ([]string, error) {
+func reactionSummary(body string) (string, string) {
+	if i := strings.LastIndex(body, "\n\n[reacted: "); i >= 0 {
+		return body[:i], body[i:]
+	}
+	return body, ""
+}
+
+func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, threadDir string, messages []Message) ([]string, []map[string]string, error) {
 	old, occupied, err := loadArchivedMessages(ctx, st, sourceID, convID, prefix, threadDir, messages)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keys := make([]string, len(messages))
+	sources := make([]map[string]string, len(messages))
 	used := make([]bool, len(old))
 	paths, reactions := make([][]string, len(messages)), make([][]string, len(messages))
 	buckets := make(map[messageBucket][]int)
 	incoming := make(map[messageBucket][]int)
+	rendered := make(map[messageBucket][]int)
 	incomingByStamp := make(map[int64][]int)
 	partialByStamp := make(map[int64][]int)
 	for j, o := range old {
@@ -224,6 +243,7 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		stamp := messageStamp(m.SentAt)
 		bucket := messageBucket{stamp, m.IdentityBody}
 		incoming[bucket] = append(incoming[bucket], i)
+		rendered[messageBucket{stamp, m.Body}] = append(rendered[messageBucket{stamp, m.Body}], i)
 		incomingByStamp[stamp] = append(incomingByStamp[stamp], i)
 		paths[i] = messagePaths(m, threadDir)
 		for _, r := range m.Reactions {
@@ -234,37 +254,51 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	match := func(i, j, pass int) bool {
 		m, o := messages[i], old[j]
 		mode, strength := pass/4, pass%4
-		if mode == 0 && o.body != m.IdentityBody || mode == 1 && (!o.baseFound || o.base != m.IdentityBody) {
+		if mode == 0 && o.body != m.IdentityBody || mode == 1 && (!o.baseFound || o.base != m.IdentityBody) || mode == 2 && (o.body != m.Body || len(o.reactions) >= len(reactions[i]) || !reactionsSubset(o.reactions, reactions[i])) {
 			return false
 		}
-		pathsMatch := slices.Equal(paths[i], o.paths) || strength == 3 && o.attachmentCount == len(m.Attachments) && pathsSubset(o.paths, paths[i])
-		if !pathsMatch || (m.SenderName != o.sender && (strength == 0 || m.SenderName != "")) {
+		pathsMatch := attachmentMatches(o, paths[i], strength == 3)
+		if !pathsMatch || (m.SenderName != o.sender && (strength == 0 || m.SenderName != "" && o.sender != "")) {
 			return false
 		}
-		return strength == 2 || slices.Equal(reactions[i], o.reactions)
+		return mode == 2 || strength == 2 || slices.Equal(reactions[i], o.reactions)
 	}
-	for pass := range 8 {
+	for pass := range 12 {
 		for i, m := range messages {
 			if keys[i] != "" {
 				continue
 			}
 			bucket := messageBucket{messageStamp(m.SentAt), m.IdentityBody}
-			best, count := -1, 0
+			incomingGroup := incoming[bucket]
+			if pass/4 == 2 {
+				bucket.body = m.Body
+				incomingGroup = rendered[bucket]
+			}
+			best, count, identical := -1, 0, true
 			for _, j := range buckets[bucket] {
 				if !used[j] && match(i, j, pass) {
+					if len(old[j].missingNames) > 0 || best >= 0 && old[j].body != old[best].body {
+						identical = false
+					}
 					best, count = j, count+1
 				}
 			}
-			if count != 1 {
+			interchangeable := pass%4 == 0 && pass/4 < 2 && identical
+			if count == 0 || count > 1 && !interchangeable {
 				continue
 			}
-			for _, k := range incoming[bucket] {
+			count = 1
+			for _, k := range incomingGroup {
 				if k != i && keys[k] == "" && match(k, best, pass) {
 					count++
+					if messages[k].Body != m.Body {
+						interchangeable = false
+					}
 				}
 			}
-			if count == 1 {
+			if count == 1 || interchangeable {
 				keys[i], used[best] = old[best].key, true
+				sources[i] = old[best].sources
 			}
 		}
 	}
@@ -280,11 +314,16 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 				ambiguous = true
 			}
 		}
+		for _, j := range buckets[messageBucket{bucket.stamp, m.Body}] {
+			if !used[j] && match(i, j, 10) {
+				ambiguous = true
+			}
+		}
 		// An interrupted write has no body. Reuse it only when its other evidence identifies one message.
 		partial := func(k, j int) bool {
 			candidate, o := messages[k], old[j]
 			suffix := strings.TrimPrefix(o.key, prefix)
-			return !used[j] && !o.bodyFound && (strings.HasPrefix(suffix, "m") || o.key == fmt.Sprintf("%s%d", prefix, candidate.Index)) && o.stamp == messageStamp(candidate.SentAt) && o.attachmentCount == len(candidate.Attachments) && (o.sender == "" || candidate.SenderName == "" || o.sender == candidate.SenderName) && (o.snippet == "" || o.snippet == buildSnippet(candidate.Body)) && pathsSubset(o.paths, paths[k])
+			return !used[j] && !o.bodyFound && (strings.HasPrefix(suffix, "m") || o.key == fmt.Sprintf("%s%d", prefix, candidate.Index)) && o.stamp == messageStamp(candidate.SentAt) && o.attachmentCount == len(candidate.Attachments) && (o.sender == "" || candidate.SenderName == "" || o.sender == candidate.SenderName) && (o.snippet == "" || o.snippet == buildSnippet(candidate.Body)) && attachmentMatches(o, paths[k], true)
 		}
 		best, count := -1, 0
 		for _, j := range partialByStamp[bucket.stamp] {
@@ -301,6 +340,7 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		}
 		if count == 1 && !ambiguous {
 			keys[i], used[best] = old[best].key, true
+			sources[i] = old[best].sources
 		} else if count > 0 {
 			ambiguous = true
 		}
@@ -316,13 +356,43 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 			}
 		}
 	}
-	return keys, nil
+	return keys, sources, nil
 }
 
-func pathsSubset(saved, incoming []string) bool {
+func attachmentMatches(saved archivedMessage, incoming []string, partial bool) bool {
+	if saved.attachmentCount != len(incoming) {
+		return false
+	}
+	if len(saved.missingNames) == 0 && slices.Equal(saved.paths, incoming) {
+		return true
+	}
+	matched := make([]bool, len(incoming))
+	for _, path := range saved.paths {
+		i := slices.Index(incoming, path)
+		if i < 0 || matched[i] {
+			return false
+		}
+		matched[i] = true
+	}
+	for _, name := range saved.missingNames {
+		index, count := -1, 0
+		for i, path := range incoming {
+			if name != "" && filepath.Base(path) == name {
+				index, count = i, count+1
+			}
+		}
+		if count != 1 {
+			return false
+		}
+		matched[index] = true
+	}
+	return partial || !slices.Contains(matched, false)
+}
+
+func reactionsSubset(saved, incoming []string) bool {
 	remaining := slices.Clone(incoming)
-	for _, path := range saved {
-		i := slices.Index(remaining, path)
+	for _, reaction := range saved {
+		i := slices.Index(remaining, reaction)
 		if i < 0 {
 			return false
 		}
