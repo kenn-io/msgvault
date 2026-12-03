@@ -170,3 +170,35 @@ func TestImportDYI_RetryPartialAttachments(t *testing.T) {
 		})
 	}
 }
+
+func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`))
+	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	usePositionalKeys(t, st)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertAttachment(t.Context(), id, "a.jpg", "image/jpeg", "", "", 0))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
+		return n == 2
+	})
+	_, err = ImportDYI(ctx, st, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, canceled())
+	require.Len(t, attachmentRows(t, st), 2)
+
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	assert.Len(t, attachmentRows(t, st), 1)
+}
