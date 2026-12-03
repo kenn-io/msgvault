@@ -221,34 +221,13 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return errors.New("configuration is unavailable")
 	}
 	state.liveMailClients = true
-	cfg := state.cfg
-	logger := state.logger
-	overrides := serveRuntimeOverrides(cmd)
-	restartAddress, err := os.ReadFile(restartPortPath(cfg.Data.DataDir))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read restart listener: %w", err)
-	}
-	if err == nil {
-		bind, portString, splitErr := net.SplitHostPort(string(restartAddress))
-		if splitErr != nil {
-			return fmt.Errorf("invalid restart listener: %w", splitErr)
-		}
-		port, parseErr := strconv.Atoi(portString)
-		if parseErr != nil || port < 1 || port > 65535 || bind == "" {
-			return errors.New("invalid restart listener")
-		}
-		overrides.BindAddr, overrides.APIPort = &bind, &port
-		cfg, err = config.LoadWithOverrides(state.options.cfgFile, state.options.homeDir, overrides)
-		if err != nil {
-			return err
-		}
-		state.cfg = cfg
-	}
 	// Resolve the interface before reserving a listener. Credential creation
 	// waits until this process owns the daemon lock.
-	if _, err := cfg.ResolveServerBindAddress(); err != nil {
+	cfg, overrides, err := restartServeConfig(cmd, state)
+	if err != nil {
 		return err
 	}
+	logger := state.logger
 	if runtime := findAnyDaemonRuntimeContext(cmd.Context(), cfg.Data.DataDir); runtime != nil {
 		return daemonOwnerLockHeldError{url: urlFromDaemonRuntime(runtime)}
 	}
