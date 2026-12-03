@@ -50,7 +50,8 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, "bad_request", "Provide a valid account email")
 		return
 	}
-	if c.cfg.Microsoft.ClientID == "" {
+	cfg := c.cfg.ReloadMailClients()
+	if cfg.Microsoft.ClientID == "" {
 		writeError(w, http.StatusBadRequest, "oauth_not_configured", "Set [microsoft].client_id in your configuration.")
 		return
 	}
@@ -79,7 +80,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 	c.microsoftAuthMu.Unlock()
 	ready := make(chan CardDAVMicrosoftAuthorizeResponse, 1)
 	done := make(chan error, 1)
-	mgr := microsoft.NewGraphContactsManager(c.cfg.Microsoft.ClientID, c.cfg.Microsoft.EffectiveTenantID(), c.cfg.Microsoft.EffectiveRedirectURI(), c.cfg.TokensDir(), s.logger)
+	mgr := microsoft.NewGraphContactsManager(cfg.Microsoft.ClientID, cfg.Microsoft.EffectiveTenantID(), cfg.Microsoft.EffectiveRedirectURI(), cfg.TokensDir(), s.logger)
 	present := func(uri, code string, expiry time.Time) {
 		c.microsoftAuthMu.Lock()
 		pending.expires = expiry

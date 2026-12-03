@@ -27,7 +27,7 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	issuer := "https://login.microsoftonline.com/test-tenant/v2.0"
-	claims := jwt.MapClaims{"iss": issuer, "aud": "synthetic-client", "sub": "synthetic", "tid": "test-tenant", "email": "person@example.com", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}
+	claims := jwt.MapClaims{"iss": issuer, "aud": "00000000-0000-0000-0000-000000000001", "sub": "synthetic", "tid": "test-tenant", "email": "person@example.com", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}
 	idToken := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	idToken.Header["kid"] = "test-key"
 	signed, err := idToken.SignedString(key)
@@ -36,6 +36,8 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/common/oauth2/v2.0/devicecode":
+			assert.NoError(t, r.ParseForm())
+			assert.Equal(t, "00000000-0000-0000-0000-000000000001", r.Form.Get("client_id"))
 			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "device", "user_code": "ABCD", "verification_uri": "https://login.example.com/device", "expires_in": 900, "interval": 1})
 		case "/common/oauth2/v2.0/token":
 			assert.NoError(t, r.ParseForm())
@@ -60,9 +62,12 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
-	cfg.Microsoft.ClientID = "synthetic-client"
+	require.NoError(t, cfg.Save())
 	controller := &CardDAVController{cfg: cfg, store: testutil.NewTestStore(t), microsoftGraphBaseURL: server.URL + "/v1.0"}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
+	snapshot, err := config.ReadConfigFile(cfg.ConfigFilePath())
+	require.NoError(t, err)
+	require.NoError(t, srv.saveMailClient(mailSignInRequest{Provider: "microsoft", ClientID: "00000000-0000-0000-0000-000000000001"}, cfg, snapshot.ETag))
 	srv.importContext = context.WithValue(srv.importContext, oauth2.HTTPClient, &http.Client{Transport: peopleInferenceRewriteTransport{target: target}})
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
