@@ -879,10 +879,11 @@ func TestImportPst_FolderWarningAfterChange(t *testing.T) {
 			failedPstRun(t, st, src.ID, key, "pst_subfolders_unreadable", func(syncID int64) error {
 				return savePstCheckpoint(st, syncID, path, archiveID, 0, "", 0, &store.Checkpoint{})
 			})
-			if change == "header" {
+			switch change {
+			case "header":
 				data[1024] ^= 1
 				require.NoError(t, os.WriteFile(path, data, 0600))
-			} else if change == "move" {
+			case "move":
 				moved := filepath.Join(dir, "moved.pst")
 				require.NoError(t, os.Rename(path, moved))
 				path = moved

@@ -178,7 +178,7 @@ func TestReadAttachments_KeepsEarlierAttachmentOnReadError(t *testing.T) {
 			require.Len(t, omitted, 2)
 			assert.Equal(t, 1, omitted[0].Index)
 			assert.Equal(t, 2, omitted[1].Index)
-			assert.NoError(t, omitted[0].Error)
+			require.NoError(t, omitted[0].Error)
 			second, err := msg.GetAttachment(1)
 			require.NoError(t, err)
 			reader.offsets = nil
