@@ -320,6 +320,12 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 				}
 				if mode > 0 || senderless == 1 {
 					if len(matches) != 1 {
+						for _, j := range matches {
+							o := old[j]
+							if o.legacy && o.attachmentCount > len(o.paths)+len(o.names) {
+								return nil, errors.New("ambiguous incomplete attachment message")
+							}
+						}
 						ambiguous[i] = true
 						continue
 					}
@@ -343,6 +349,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 						}
 					}
 					if count != 1 {
+						if o.legacy && o.attachmentCount > len(o.paths)+len(o.names) {
+							return nil, errors.New("ambiguous incomplete attachment message")
+						}
 						ambiguous[i] = true
 						continue
 					}

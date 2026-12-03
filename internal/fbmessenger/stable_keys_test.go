@@ -134,6 +134,31 @@ func identicalLegacyMessages(t *testing.T) {
 	assert.Equal(t, before, attachmentRows(t, st))
 }
 
+func TestImportDYI_AmbiguousIncompletePositionalAttachments(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	first := `<div>Alice</div><img src="a.jpg"><div>Sep 13, 2020, 12:26 PM</div>`
+	second := `<div>Alice</div><img src="b.jpg"><div>Sep 13, 2020, 12:26 PM</div>`
+	write := func(messages string) {
+		writeMessengerFile(t, dir, "message_1.html", `<html><body><div>Participants: Alice, Bob</div>`+messages+`</body></html>`)
+	}
+	write(first)
+	importMessengerFixture(t, st, root, "html")
+	usePositionalKeys(t, st)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM attachments`)
+	require.NoError(t, err)
+	write(first + second)
+	summary := importFixtureFormat(t, st, root, "html", true)
+	assert.True(t, summary.HardErrors)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	var after int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&after))
+	assert.Equal(t, id, after)
+	assert.Empty(t, attachmentRows(t, st))
+}
+
 func attachmentRows(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT message_id, COALESCE(source_attachment_id, ''), COALESCE(filename, '') FROM attachments ORDER BY message_id, source_attachment_id, filename`)
