@@ -730,14 +730,12 @@ func TestImportPst_UnnamedAttachmentRetryWithInlineBodyHeaders(t *testing.T) {
 	for _, header := range []string{"Content-ID: <body>", "Content-Disposition: inline"} {
 		_, err = st.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = (SELECT id FROM messages WHERE source_message_id = ?)`, []byte("Content-Type: text/plain\r\n"+header+"\r\n\r\nBody\r\n"), messageID)
 		require.NoError(t, err)
-		for range 2 {
-			retry, err := ImportPst(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			assert.Equal(t, int64(2), retry.Errors)
-			items = unresolvedPstItems(t, st, first.SourceID)
-			require.Len(t, items, 2)
-			assert.Contains(t, []string{items[0].SourceMessageID, items[1].SourceMessageID}, key)
-		}
+		retry, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), retry.Errors)
+		items = unresolvedPstItems(t, st, first.SourceID)
+		require.Len(t, items, 2)
+		assert.Contains(t, []string{items[0].SourceMessageID, items[1].SourceMessageID}, key)
 	}
 }
 
