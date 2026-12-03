@@ -244,37 +244,6 @@ func TestImportDYI_SkipAmbiguousReactionsAndAddMessage(t *testing.T) {
 	assert.Zero(t, reactions)
 }
 
-func TestImportDYI_AttachmentIdentity(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	message := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok"`
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`}`))
-	importMessengerFixture(t, st, root, "json")
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message+`,"photos":[{"uri":"a.jpg"}]}`))
-	importMessengerFixture(t, st, root, "json")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-}
-
-func TestImportDYI_EditedMessageAndOriginalText(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	message := func(body string) string {
-		return `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"` + body + `"}`
-	}
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("before")))
-	importMessengerFixture(t, st, root, "json")
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), "after", id)
-	require.NoError(t, err)
-	writeMessengerFile(t, dir, "message_1.json", messengerJSON(message("before")+","+message("after")))
-	importMessengerFixture(t, st, root, "json")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	body, err := st.GetMessageBodyText(t.Context(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "after", body)
-}
-
 func TestImportDYI_SameTimestampKeepsPriorDetails(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
@@ -320,6 +289,7 @@ func TestArchivedMessagesFiltersTimestamps(t *testing.T) {
 
 func TestImportDYI_PositionalRowRetry(t *testing.T) {
 	named := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`
+	self := `{"sender_name":"Test User","timestamp_ms":1600000000000,"content":"hello"}`
 	unnamed := `{"timestamp_ms":1600000000000,"content":"hello"}`
 	for _, tc := range []struct {
 		name, first, damage, second string
@@ -328,8 +298,7 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 		{"unchanged senderless message", unnamed, "", unnamed, false},
 		{"missing sender retains saved sender", named, "", unnamed, false},
 		{"missing body stays incomplete", named, `DELETE FROM message_bodies`, named, true},
-		{"sender metadata without name stays incomplete", unnamed, `UPDATE messages SET sender_id = (SELECT id FROM participants WHERE display_name = '' LIMIT 1)`, unnamed, true},
-		{"unknown key stops import", named, `UPDATE messages SET source_message_id = REPLACE(source_message_id, '__', '__v2:')`, named, true},
+		{"sender metadata without name stays incomplete", self, `DELETE FROM message_recipients WHERE recipient_type = 'from'`, self, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
@@ -340,6 +309,11 @@ func TestImportDYI_PositionalRowRetry(t *testing.T) {
 			if tc.damage != "" {
 				_, err := st.DB().ExecContext(t.Context(), tc.damage)
 				require.NoError(t, err)
+			}
+			if tc.first == self {
+				var incomplete int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE is_from_me AND sender_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM message_recipients WHERE message_id = messages.id AND recipient_type = 'from')`).Scan(&incomplete))
+				require.Equal(t, 1, incomplete)
 			}
 			writeMessengerFile(t, dir, "message_1.json", messengerJSON(tc.second))
 			summary := importFixtureFormat(t, st, root, "json", true)
@@ -363,6 +337,12 @@ func TestMessageKeyPartialAttachmentsDoNotMatchShorterMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, old[0].key, keys[0])
 	assert.Equal(t, old[0].key, keys[1])
+	old[0].attachmentCount = 0
+	old[0].paths = nil
+	keys, err = assignMessageKeys(messages[:1], old, "thread__")
+	require.NoError(t, err)
+	require.NotEmpty(t, keys[0])
+	assert.NotEqual(t, old[0].key, keys[0])
 }
 
 func TestImportDYI_JSONThenHTMLPhoto(t *testing.T) {

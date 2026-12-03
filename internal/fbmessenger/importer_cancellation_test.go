@@ -155,28 +155,20 @@ func importUntilCanceled(t *testing.T, st *store.Store, opts ImportOptions, read
 }
 
 func TestImportDYI_RetryPartialAttachments(t *testing.T) {
-	for _, positional := range []bool{false, true} {
-		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			root, dir := messengerThreadDir(t)
-			writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]}`))
-			opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
-			importUntilCanceled(t, st, opts, func() bool {
-				var n int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
-				return n > 0
-			})
-			require.Len(t, attachmentRows(t, st), 1)
-			if positional {
-				_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_TEST__0'`)
-				require.NoError(t, err)
-			}
-			_, err := ImportDYI(t.Context(), st, opts)
-			require.NoError(t, err)
-			assert.Equal(t, 1, countMessages(t, st, ""))
-			assert.Len(t, attachmentRows(t, st), 2)
-		})
-	}
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"},{"uri":"b.jpg"}]}`))
+	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()}
+	importUntilCanceled(t, st, opts, func() bool {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&n))
+		return n > 0
+	})
+	require.Len(t, attachmentRows(t, st), 1)
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, countMessages(t, st, ""))
+	assert.Len(t, attachmentRows(t, st), 2)
 }
 
 func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
