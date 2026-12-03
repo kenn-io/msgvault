@@ -375,11 +375,21 @@ func TestTimestampDetectionWithoutRealPositiveDates(t *testing.T) {
 			_, err := db.ExecContext(t.Context(), `INSERT INTO message (date) VALUES (?)`, date)
 			require.NoError(err)
 		}
-		c, err := NewClient(t.Context(), path)
+		c, err := NewClient(t.Context(), path, WithAfterDate(time.Now()))
 		require.NoError(err)
 		assert.False(c.useNanoseconds)
 		require.NoError(c.Close())
 	}
+}
+
+func TestTimestampDetectionSkippedWithoutFilter(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date) VALUES (725760000000000000)`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	assert.False(t, client.useNanoseconds)
 }
 
 func TestNewClientDoesNotRequireHomeWhenAttachmentCaptureIsDisabled(t *testing.T) {

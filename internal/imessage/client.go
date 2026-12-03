@@ -48,17 +48,11 @@ type Client struct {
 type ClientOption func(*Client)
 
 // ResumeAfter starts the next import after the saved message when it still exists.
-func (c *Client) ResumeAfter(ctx context.Context, rowID int64, guid string) error {
+func (c *Client) ResumeAfter(ctx context.Context, rowID int64, guid string) {
 	var found int
-	err := c.db.QueryRowContext(ctx, `SELECT 1 FROM message WHERE ROWID = ? AND guid = ?`, rowID, guid).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+	if c.db.QueryRowContext(ctx, `SELECT 1 FROM message WHERE ROWID = ? AND guid = ?`, rowID, guid).Scan(&found) == nil {
+		c.afterROWID, c.afterGUID = rowID, guid
 	}
-	if err != nil {
-		return err
-	}
-	c.afterROWID, c.afterGUID = rowID, guid
-	return nil
 }
 
 // WithAfterDate filters to messages on or after this date.
@@ -141,9 +135,11 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 		c.messagesRoot = filepath.Join(home, "Library", "Messages")
 	}
 
-	if err := c.detectTimestampFormat(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("detect timestamp format: %w", err)
+	if !c.afterDate.IsZero() || !c.beforeDate.IsZero() {
+		if err := c.detectTimestampFormat(ctx); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("detect timestamp format: %w", err)
+		}
 	}
 
 	return c, nil

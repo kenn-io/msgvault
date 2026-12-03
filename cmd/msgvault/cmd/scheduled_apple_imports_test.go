@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"math"
 	"os"
 	"path/filepath"
@@ -401,11 +402,7 @@ func TestImportImessageRecordedRecordsWarningsAndFailures(t *testing.T) {
 	assert.Equal("failed", run.Status)
 }
 
-func TestScheduledIMessageIncremental(t *testing.T) {
-	day := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
-	previousNow := scheduledIMessageNow
-	scheduledIMessageNow = func() time.Time { return day }
-	t.Cleanup(func() { scheduledIMessageNow = previousNow })
+func TestScheduledIMessageScale(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	cfg := config.NewDefaultConfig()
@@ -415,7 +412,7 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	cfg.IMessage.DBPath = path
 	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
 		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-		WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1200)
+		WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20001)
 		INSERT INTO message (date,text) SELECT 725760000, 'original' FROM n`)
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
@@ -429,7 +426,7 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(want, latest.MessagesProcessed)
 	}
-	run(1200)
+	run(20001)
 	run(0)
 	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='edited' WHERE ROWID=1;
 		INSERT INTO message (date,text) VALUES (100,'late')`)
@@ -438,13 +435,69 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	var body string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
 	assert.Equal("original", body)
-	day = day.AddDate(0, 0, 1)
-	run(1201)
+	src, err = st.GetSourceByID(src.ID)
+	require.NoError(err)
+	var cursor imessageCursor
+	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
+	cursor.FullReadDay = "2000-01-01"
+	encoded, err := json.Marshal(cursor)
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
+	run(20002)
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
 	assert.Equal("edited", body)
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(1201, count)
+	assert.Equal(20002, count)
+}
+
+func TestScheduledIMessageIncremental(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Analytics.AutoBuildCache = false
+	path, chat := testutil.NewIMessageChatDB(t)
+	cfg.IMessage.DBPath = path
+	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
+		CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+		WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2)
+		INSERT INTO message (date,text) SELECT 725760000, 'original' FROM n`)
+	require.NoError(err)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+	run := func(want int64) {
+		t.Helper()
+		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
+		latest, err := st.GetLatestSync(src.ID)
+		require.NoError(err)
+		assert.Equal(want, latest.MessagesProcessed)
+	}
+	run(2)
+	run(0)
+	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='edited' WHERE ROWID=1;
+		INSERT INTO message (date,text) VALUES (100,'late')`)
+	require.NoError(err)
+	run(1)
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
+	assert.Equal("original", body)
+	src, err = st.GetSourceByID(src.ID)
+	require.NoError(err)
+	var cursor imessageCursor
+	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
+	cursor.FullReadDay = "2000-01-01"
+	encoded, err := json.Marshal(cursor)
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
+	run(3)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
+	assert.Equal("edited", body)
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(3, count)
 
 	before, err := st.GetSourceByID(src.ID)
 	require.NoError(err)
@@ -453,14 +506,14 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	summary, err := importImessageRecorded(t.Context(), st, client, src.ID)
 	require.NoError(err)
-	assert.Equal(1201, summary.MessagesImported+summary.Skipped)
+	assert.Equal(3, summary.MessagesImported+summary.Skipped)
 	after, err := st.GetSourceByID(src.ID)
 	require.NoError(err)
 	assert.Equal(before.SyncCursor, after.SyncCursor)
 
 	_, err = chat.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000,'retry')`)
 	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '1202' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_imessage BEFORE INSERT ON messages WHEN NEW.source_message_id = '4' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
 	require.NoError(err)
 	run(1)
 	after, err = st.GetSourceByID(src.ID)
@@ -470,18 +523,24 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	require.NoError(err)
 	run(1)
 	run(0)
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='1202'`).Scan(&count))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='4'`).Scan(&count))
 	assert.Equal(1, count)
 
 	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text='retry edit' WHERE ROWID=1`)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_edit BEFORE UPDATE ON messages WHEN OLD.source_message_id = '1' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
 	require.NoError(err)
-	day = day.AddDate(0, 0, 1)
-	run(1202)
+	src, err = st.GetSourceByID(src.ID)
+	require.NoError(err)
+	require.NoError(json.Unmarshal([]byte(src.SyncCursor.String), &cursor))
+	cursor.FullReadDay = "2000-01-01"
+	encoded, err = json.Marshal(cursor)
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(encoded)))
+	run(4)
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_edit`)
 	require.NoError(err)
-	run(1202)
+	run(4)
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE source_message_id='1'`).Scan(&body))
 	assert.Equal("retry edit", body)
 	run(0)
@@ -523,20 +582,16 @@ func TestScheduledIMessageCursorIdentity(t *testing.T) {
 	run(1)
 	run(0)
 	require.NoError(t, st.UpdateSourceSyncCursor(src.ID, `{"version":2,"rowid":"new format"}`))
+	run(1)
 	before, err := st.GetSourceByID(src.ID)
 	require.NoError(t, err)
-	lastRun, err := st.GetLatestSync(src.ID)
+	_, err = other.ExecContext(t.Context(), `ALTER TABLE message RENAME COLUMN guid TO old_guid`)
 	require.NoError(t, err)
-	_, err = other.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES ('new', 700000001, 'new')`)
-	require.NoError(t, err)
-	require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 2")
+	require.Error(t, runScheduledIMessage(ctx, st, cfg.IMessage))
 	after, err := st.GetSourceByID(src.ID)
 	require.NoError(t, err)
 	assert.Equal(t, before.SyncCursor, after.SyncCursor)
-	currentRun, err := st.GetLatestSync(src.ID)
+	lastRun, err := st.GetLatestSync(src.ID)
 	require.NoError(t, err)
-	assert.Equal(t, lastRun.ID, currentRun.ID)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Equal(t, 2, count)
+	assert.Equal(t, "failed", lastRun.Status)
 }
