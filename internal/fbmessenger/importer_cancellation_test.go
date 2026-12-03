@@ -175,7 +175,7 @@ func TestImportDYI_RetryInterruptedLegacyAttachmentReplacement(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}]}`))
-	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	opts := ImportOptions{Me: "user-a@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
 	var id int64
