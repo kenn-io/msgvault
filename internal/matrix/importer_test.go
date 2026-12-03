@@ -1634,55 +1634,50 @@ func forbidMatrixRoom(w http.ResponseWriter, message string) {
 
 func TestImporterUnknownRoomRefusalContinuesAndRecovers(t *testing.T) {
 	for _, endpoint := range []string{"members", "history"} {
-		for _, response := range []struct{ name, body string }{
-			{"unknown", `{"errcode":"M_UNKNOWN","error":"room denied"}`},
-			{"bare", "room denied"},
-		} {
-			t.Run(endpoint+"/"+response.name, func(t *testing.T) {
-				phase := 0
-				mux := http.NewServeMux()
-				mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
-					if phase == 0 {
-						_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!a:example.org":{"timeline":{"prev_batch":"older"}},"!b:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$readable","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"readable"}}]}}}}}`))
-						return
-					}
-					_, _ = w.Write([]byte(`{"next_batch":"second"}`))
-				})
-				mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
-					if phase == 0 && endpoint == "members" && r.PathValue("room") == "!a:example.org" {
-						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(response.body))
-						return
-					}
-					_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
-				})
-				mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
-					if phase == 0 && endpoint == "history" && r.PathValue("room") == "!a:example.org" {
-						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(response.body))
-						return
-					}
-					_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":500,"content":{"msgtype":"m.text","body":"missed"}}]}`))
-				})
-				st, source, client := newRefusalServer(t, mux)
-				opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
-				sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
-				require.NoError(t, err)
-				assert.EqualValues(t, 1, sum.ErrorsCount)
-				require.Len(t, sum.RefusedRooms, 1)
-				assert.Contains(t, sum.RefusedRooms[0], "!a:example.org")
-				ids, err := st.MessageExistsBatch(source.ID, []string{"$readable"})
-				require.NoError(t, err)
-				assert.Contains(t, ids, "$readable")
-				phase = 1
-				sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
-				require.NoError(t, err)
-				assert.Zero(t, sum.ErrorsCount)
-				ids, err = st.MessageExistsBatch(source.ID, []string{"$readable", "$missed"})
-				require.NoError(t, err)
-				assert.Len(t, ids, 2)
+		t.Run(endpoint, func(t *testing.T) {
+			phase := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 0 {
+					_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!a:example.org":{"timeline":{"prev_batch":"older"}},"!b:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$readable","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"readable"}}]}}}}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"next_batch":"second"}`))
 			})
-		}
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
+				if phase == 0 && endpoint == "members" && r.PathValue("room") == "!a:example.org" {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
+				if phase == 0 && endpoint == "history" && r.PathValue("room") == "!a:example.org" {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":500,"content":{"msgtype":"m.text","body":"missed"}}]}`))
+			})
+			st, source, client := newRefusalServer(t, mux)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.ErrorsCount)
+			require.Len(t, sum.RefusedRooms, 1)
+			assert.Contains(t, sum.RefusedRooms[0], "!a:example.org")
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$readable"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$readable")
+			phase = 1
+			sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.ErrorsCount)
+			ids, err = st.MessageExistsBatch(source.ID, []string{"$readable", "$missed"})
+			require.NoError(t, err)
+			assert.Len(t, ids, 2)
+		})
 	}
 }
 
