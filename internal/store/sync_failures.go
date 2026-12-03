@@ -27,15 +27,17 @@ func pollingRun(alias string) string {
 		alias + ".sync_type NOT LIKE '%_media'"
 }
 
-// failedAttempt limits failed runs to real failures. A run that was stopped,
-// gave way to other work, or was cut short by a daemon restart was
-// interrupted, so it neither counts as a failure nor ends a failure run.
+// failedAttempt limits failed runs to real failures. A run cut short by a
+// daemon restart, or stopped or yielded with no item errors, was interrupted,
+// so it neither counts as a failure nor ends a failure run. A stopped run
+// that also hit item errors still counts.
 func failedAttempt(alias string) string {
 	msg := "COALESCE(" + alias + ".error_message, '')"
 	return alias + ".status = 'failed' AND " + pollingRun(alias) +
 		" AND " + msg + " NOT IN ('" + syncRunRestartedError + "', '" + syncWorkerExitedMessage + "')" +
-		" AND " + msg + " NOT LIKE '%context canceled%'" +
-		" AND " + msg + " NOT LIKE '%" + jobctx.ErrYieldedToWaiter.Error() + "%'"
+		" AND NOT (COALESCE(" + alias + ".errors_count, 0) = 0 AND (" +
+		msg + " LIKE '%context canceled%' OR " +
+		msg + " LIKE '%" + jobctx.ErrYieldedToWaiter.Error() + "%'))"
 }
 
 // ListSourceFailureRuns returns sources with at least minFailures failed
