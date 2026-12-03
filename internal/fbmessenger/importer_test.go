@@ -277,8 +277,6 @@ func TestImportDYI_AttachmentStorageReimportMigratesLegacyEmptyHashRow(t *testin
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), "inbox/bob_XYZ789__0", messageID)
-	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "tiny.png", "image/png", "", "", 0), "seed legacy empty-hash attachment")
@@ -457,8 +455,6 @@ func TestImportDYI_AttachmentStorageHashlessReimportRemovesStaleRealHashRow(t *t
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), "inbox/bob_XYZ789__0", messageID)
-	require.NoError(err)
 	var placeholderHash string
 	err = st.DB().QueryRowContext(t.Context(), st.Rebind(
 		"SELECT content_hash FROM attachments WHERE message_id = ?",
@@ -585,8 +581,6 @@ func TestImportDYI_AttachmentStorageReimportRepairsRealHashEmptyPathRow(t *testi
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/bob_XYZ789", 0)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), "inbox/bob_XYZ789__0", messageID)
-	require.NoError(err)
 	png, err := os.ReadFile("testdata/json_with_media/your_activity_across_facebook/messages/inbox/bob_XYZ789/photos/tiny.png")
 	require.NoError(err)
 	wantHash := fmt.Sprintf("%x", sha256.Sum256(png))
@@ -750,8 +744,6 @@ func TestImportDYI_MissingAttachmentReimportMigratesLegacyEmptyHashRow(t *testin
 	require.NoError(err)
 
 	messageID := messageIDAt(t, st, "inbox/missing_MIS", 0)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET source_message_id = ? WHERE id = ?"), "inbox/missing_MIS__0", messageID)
-	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM attachments WHERE message_id = ?"), messageID)
 	require.NoError(err, "delete current synthetic attachment")
 	require.NoError(st.UpsertAttachment(t.Context(), messageID, "gone.png", "", "", "", 0), "seed legacy empty-hash attachment")
