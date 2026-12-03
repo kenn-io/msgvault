@@ -229,6 +229,15 @@ func TestSourceSyncSettingsDisablesAllMatchingSchedules(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, cfg.ScheduledAccounts(), 1)
 	assert.Equal(t, "other@example.test", cfg.ScheduledAccounts()[0].Email)
+	put = performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"0 4 * * *","enabled":true}`), put.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	cfg, err = config.Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, cfg.ScheduledAccounts(), 3)
+	assert.Equal(t, "Work", cfg.ScheduledAccounts()[0].Email)
+	assert.Equal(t, "0 4 * * *", cfg.ScheduledAccounts()[0].Schedule)
+	assert.Equal(t, "person@example.test", cfg.ScheduledAccounts()[1].Email)
+	assert.Equal(t, "0 4 * * *", cfg.ScheduledAccounts()[1].Schedule)
 }
 
 func TestSourceSyncSettingsMultipleSchedulesAndRuleOnly(t *testing.T) {

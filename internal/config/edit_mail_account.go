@@ -6,14 +6,15 @@ import (
 )
 
 type MailAccountSync struct {
-	Schedule       string
-	Enabled        bool
-	SkipSpamTrash  *bool
-	SkipFolders    *[]string
-	KeepSchedule   bool
-	ScheduleLabel  string
-	ScheduleLabels []string
-	RuleLabels     []string
+	Schedule         string
+	Enabled          bool
+	SkipSpamTrash    *bool
+	SkipFolders      *[]string
+	KeepSchedule     bool
+	ScheduleLabel    string
+	ScheduleLabels   []string
+	RestoreSchedules bool
+	RuleLabels       []string
 }
 
 // EditMailAccountSync preserves unrelated config and checks the supplied ETag.
@@ -90,7 +91,7 @@ func editMailSchedules(content []byte, label string, update MailAccountSync) ([]
 			var err error
 			content, err = replaceArrayTableEntriesWhere(content, []string{"accounts"}, assignments, func(entry map[string]any) bool {
 				schedule, _ := entry["schedule"].(string)
-				return entry["email"] == other && entry["enabled"] == true && schedule != ""
+				return entry["email"] == other && (entry["enabled"] == true || update.RestoreSchedules) && schedule != ""
 			}, "email", false, true)
 			if err != nil {
 				return nil, err

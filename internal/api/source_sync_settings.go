@@ -129,6 +129,7 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	label := source.Identifier
 	var shared []string
 	var ruleLabels, scheduleLabels []string
+	var disabledScheduleLabels []string
 	var fallback *config.AccountSchedule
 	var fallbackMatches []*store.Source
 	sharedNames := func(matches []*store.Source) {
@@ -164,6 +165,8 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			label = entry.Email
 			account.Schedule, account.Enabled = entry.Schedule, entry.Enabled
 			sharedNames(matches)
+		} else if entry.Schedule != "" {
+			disabledScheduleLabels = append(disabledScheduleLabels, entry.Email)
 		}
 	}
 	if account.Schedule == "" {
@@ -195,13 +198,17 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			}
 		}
 		schedule, enabled := account.Schedule, account.Enabled
+		restoreSchedules := request.Enabled != nil && *request.Enabled && len(scheduleLabels) == 0 && len(disabledScheduleLabels) > 0
+		if restoreSchedules {
+			scheduleLabels = disabledScheduleLabels
+		}
 		if request.Schedule != nil {
 			enabled = *request.Enabled
 			if enabled {
 				schedule = *request.Schedule
 			}
 		}
-		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, source.Identifier, config.MailAccountSync{ScheduleLabel: label, ScheduleLabels: scheduleLabels, RuleLabels: ruleLabels, Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil || (fallback == nil && !enabled), SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
+		written, err := config.EditMailAccountSync(s.cfg.ConfigFilePath(), ifMatch, source.Identifier, config.MailAccountSync{ScheduleLabel: label, ScheduleLabels: scheduleLabels, RestoreSchedules: restoreSchedules, RuleLabels: ruleLabels, Schedule: schedule, Enabled: enabled, KeepSchedule: request.Schedule == nil || (fallback == nil && !enabled), SkipSpamTrash: request.SkipSpamTrash, SkipFolders: request.SkipFolders})
 		if err != nil {
 			if errors.Is(err, config.ErrConfigChanged) {
 				s.settingsPendingRestart.Store(true)
