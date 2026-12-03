@@ -87,7 +87,7 @@ for (const theme of ['light', 'dark'] as const) {
         error_message: 'Synthetic failure' }
     }] } }));
     await page.route('**/api/v1/sources/1/unresolved-items', (route) => route.fulfill({ json: {
-      total: 0, items: [], next_before_id: null
+      total: 101, items: [{ id: 2, source_message_id: 'example-message', phase: 'ingest', error_kind: 'ingest_error', error_message: 'Import failed', created_at: '2026-07-19T10:00:00Z' }], next_before_id: 2
     } }));
     await page.goto('/');
     await setKitTheme(page, theme);
@@ -98,6 +98,7 @@ for (const theme of ['light', 'dark'] as const) {
     expect((await unresolvedResponse).ok()).toBe(true);
     await expect(page.getByRole('region', { name: 'Failure' })).toContainText('Synthetic failure');
     await expect(page.getByRole('region', { name: 'Runs' })).toContainText('1 error');
+    await page.getByText('101 items still unresolved after the latest run').click();
     await assertNoViolations(page, `Sources row detail ${theme}`);
 
     await selectWorkspace(page, 'Staged deletions');

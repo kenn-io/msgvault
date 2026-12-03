@@ -1197,7 +1197,7 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 		SELECT id, sync_run_id, source_message_id, phase, status,
 		       error_kind, error_message, created_at
 		FROM sync_run_items
-		WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status = ?
+		WHERE id IN (`+latestSyncItemIDsQuery(false, false)+`) AND status = ?
 		ORDER BY id
 	`, sourceID, lowerBound, SyncRunItemStatusError)
 	if err != nil {
@@ -1211,7 +1211,7 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int) (int64, []SyncRunItem, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
-		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false)+`)
+		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, true)+`)
 		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
 			'gmail_not_found', 'message_gone', 'excluded_gmail_label',
 			'fetch_error', 'batch_fetch_error', 'ingest_error', 'attachment_error',

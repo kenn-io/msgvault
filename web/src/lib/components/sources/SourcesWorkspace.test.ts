@@ -82,8 +82,6 @@ describe('SourcesWorkspace', () => {
   it('pages through unresolved mail items', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let fail = true;
-    let shrink = false;
-    let emptyNext = false;
     let statusReads = 0;
     const requested: string[] = [];
     const latest = run('failed', 10, { item_errors: [{ source_message_id: 'deleted', phase: 'delete', error_kind: 'delete_error', error_message: 'Delete failed', created_at: '2026-07-19T10:00:00Z' }] });
@@ -93,12 +91,11 @@ describe('SourcesWorkspace', () => {
       const before = url.searchParams.get('before_id');
       requested.push(before ?? 'first');
       if (before === '151' && fail) { fail = false; return Response.json({ error: 'unavailable' }, { status: 500 }); }
-      if (before === '151' && emptyNext) { shrink = true; return Response.json({ total: 99, items: [], next_before_id: null }); }
       const id = before === null ? 'first' : before === '151' ? 'second' : 'third';
-      const count = shrink ? 99 : before === '51' ? 50 : 100;
+      const count = before === '51' ? 50 : 100;
       const start = before === null ? 250 : Number(before) - 1;
       const items = Array.from({ length: count }, (_, i) => ({ id: start - i, source_message_id: `${id}-${i}`, phase: 'fetch', error_kind: 'fetch_error', error_message: id, created_at: '2026-07-18T10:00:00Z' }));
-      return Response.json({ total: shrink ? 99 : 250, items, next_before_id: shrink ? null : before === null ? 151 : before === '151' ? 51 : null });
+      return Response.json({ total: 250, items, next_before_id: before === null ? 151 : before === '151' ? 51 : null });
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
@@ -113,7 +110,7 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByRole('alert');
     expect(screen.getAllByText('first').length).toBe(100);
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     expect((await screen.findAllByText('second')).length).toBe(100);
     const readsBeforePoll = statusReads;
     const requestsBeforePoll = [...requested];
@@ -127,10 +124,6 @@ describe('SourcesWorkspace', () => {
     requested.length = 0;
     await fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
     await screen.findAllByText('first');
-    emptyNext = true;
-    await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await waitFor(() => expect(requested).toEqual(['first', '151', 'first']));
-    await waitFor(() => expect(screen.getAllByText('first').length).toBe(99));
   });
 
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {

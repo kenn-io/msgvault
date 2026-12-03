@@ -899,3 +899,46 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Equal(t, 3, count)
 }
+
+func TestImportMboxUnresolvedItemsClearAfterRetry(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "groups.mbox")
+	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
+	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		return errors.New("ingest failed")
+	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	opts.IngestFunc = nil
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
+
+func TestImportMboxReadFailureUnresolvedUntilRetry(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "groups.mbox")
+	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true, MaxMessageBytes: 20}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, items, 1)
+	opts.MaxMessageBytes = 1024
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
