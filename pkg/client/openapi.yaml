@@ -17330,10 +17330,12 @@ components:
           format: int64
           nullable: true
           type: integer
+          x-go-type: "*int64"
         total:
           format: int64
           nullable: true
           type: integer
+          x-go-type: "*int64"
       required:
         - total
         - items

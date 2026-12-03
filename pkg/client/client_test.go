@@ -18,6 +18,16 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
+func TestGeneratedUnresolvedItemsNullableCounts(t *testing.T) {
+	for _, payload := range []string{`{"total":null,"items":[],"next_before_id":null}`, `{"total":0,"items":[],"next_before_id":0}`} {
+		var response generated.UnresolvedSyncItemsResponse
+		require.NoError(t, json.Unmarshal([]byte(payload), &response))
+		encoded, err := json.Marshal(response)
+		require.NoError(t, err)
+		assert.JSONEq(t, payload, string(encoded))
+	}
+}
+
 func TestGeneratedPersonMergeRequiredResponseExposesProfiles(t *testing.T) {
 	requirements := require.New(t)
 	now := time.Date(2026, time.August, 22, 12, 0, 0, 0, time.UTC)

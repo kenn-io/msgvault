@@ -17587,8 +17587,8 @@ func (t TriggerSyncResponse) Validate() error {
 
 type UnresolvedSyncItemsResponse struct {
 	Items        []SyncRunItemStatus `json:"items" validate:"required"`
-	NextBeforeID int64               `json:"next_before_id"`
-	Total        int64               `json:"total"`
+	NextBeforeID *int64              `json:"next_before_id"`
+	Total        *int64              `json:"total"`
 }
 
 func (u UnresolvedSyncItemsResponse) Validate() error {
@@ -17601,6 +17601,16 @@ func (u UnresolvedSyncItemsResponse) Validate() error {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Items[%d]", i), err)
 			}
+		}
+	}
+	if v, ok := any(u.NextBeforeID).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("NextBeforeID", err)
+		}
+	}
+	if v, ok := any(u.Total).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Total", err)
 		}
 	}
 	if len(errors) == 0 {

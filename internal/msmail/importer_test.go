@@ -625,14 +625,22 @@ func TestImportStoreFailureDoesNotAdvanceCursor(t *testing.T) {
 		WHEN NEW.source_message_id = 'm2' BEGIN SELECT RAISE(ABORT, 'boom'); END`)
 	require.NoError(err)
 
-	_, err = f.sync(t, st)
+	sum, err := f.sync(t, st)
 	require.Error(err)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(err)
+	assert.EqualValues(1, total)
+	require.Len(items, 1)
+	assert.Equal("m2", items[0].SourceMessageID)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_m2`)
 	require.NoError(err)
 	_, err = f.sync(t, st)
 	require.NoError(err)
 	assert.Equal(map[string]string{"m1": "Inbox", "m2": "Inbox"}, state(t, st))
+	total, _, err = st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100)
+	require.NoError(err)
+	assert.Zero(total)
 }
 
 // A walk after an expired cursor that is interrupted starts over on the next

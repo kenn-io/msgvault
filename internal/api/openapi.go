@@ -1066,6 +1066,13 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		return
 	}
 	schemas := doc.Components.Schemas.Map()
+	if response := schemas["UnresolvedSyncItemsResponse"]; response != nil {
+		for _, name := range []string{"total", "next_before_id"} {
+			if property := response.Properties[name]; property != nil {
+				setCodegenGoType(property, "*int64")
+			}
+		}
+	}
 	// These response properties stay required in JSON, but allow empty strings.
 	for _, field := range []struct{ schema, property string }{
 		{"Attendee", "email"},
