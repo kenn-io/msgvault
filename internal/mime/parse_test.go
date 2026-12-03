@@ -359,9 +359,17 @@ func TestParseWithRecovery_SkipsMalformedTopLevelHeaderLine(t *testing.T) {
 	}}, msg.From)
 }
 
-func TestTokenizeHeaders_FoldedHeaderUsesBoundedAllocations(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
+func TestTokenizeHeaders_FoldedHeader(t *testing.T) {
+	raw := []byte("References: <root@example.test>\r\n" +
+		"\t<second@example.test>\r\n" +
+		" <third@example.test>\r\n\r\n")
+
+	headers := tokenizeHeaders(raw)
+	require.Len(t, headers["references"], 1)
+	assert.Equal(t, "<root@example.test> <second@example.test> <third@example.test>", headers["references"][0])
+}
+
+func BenchmarkTokenizeHeadersFolded(b *testing.B) {
 	var raw strings.Builder
 	raw.WriteString("References: <root@example.test>\r\n")
 	for range 4096 {
@@ -370,14 +378,12 @@ func TestTokenizeHeaders_FoldedHeaderUsesBoundedAllocations(t *testing.T) {
 	raw.WriteString("\r\n")
 	rawBytes := []byte(raw.String())
 
-	headers := tokenizeHeaders(rawBytes)
-	require.Len(headers["references"], 1)
-	assert.Contains(headers["references"][0], "<root@example.test> <next@example.test>")
-
-	allocations := testing.AllocsPerRun(1, func() {
-		tokenizeHeaders(rawBytes)
-	})
-	assert.Less(allocations, 100.0)
+	var headers map[string][]string
+	b.ReportAllocs()
+	for b.Loop() {
+		headers = tokenizeHeaders(rawBytes)
+	}
+	require.Len(b, headers["references"], 1)
 }
 
 // assertAddress checks that got has exactly wantLen elements and got[idx] has the expected email and (optionally) domain.

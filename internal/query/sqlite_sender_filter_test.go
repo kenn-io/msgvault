@@ -19,15 +19,14 @@ import (
 
 func TestSenderListBoundedWork(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
-	t.Run("30000", func(t *testing.T) {
-		setupRequire := require.New(t)
-		path := filepath.Join(t.TempDir(), "archive.db")
-		st := testutil.NewSQLiteTestStoreAt(t, path)
-		fixture := &dbtest.TestDB{DB: st.DB(), T: t}
-		fixture.SeedStandardDataSet()
-		_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<30100)
+	setupRequire := require.New(t)
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	fixture := &dbtest.TestDB{DB: st.DB(), T: t}
+	fixture.SeedStandardDataSet()
+	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<1099)
  INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
- SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id=100 THEN 3 WHEN id<=1100 THEN 2 ELSE 1 END,'email' FROM ids;
+ SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id=100 THEN 3 WHEN id<=150 THEN 2 ELSE 1 END,'email' FROM ids;
  INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES (100,3,'from');
  UPDATE participants SET email_address='old@example.org' WHERE id=2;
  INSERT INTO message_labels(message_id,label_id) VALUES (101,1);
@@ -38,42 +37,49 @@ func TestSenderListBoundedWork(t *testing.T) {
  WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id<40010)
  INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
  SELECT id,2,2,'small-' || id,'2020-01-01 00:00:00',CASE WHEN id=40001 THEN 2 ELSE 1 END,'email' FROM ids`)
-		setupRequire.NoError(err)
-		setupRequire.NoError(st.Close())
-		st, err = store.Open(path) // Include the production open-time optimizer.
-		setupRequire.NoError(err)
-		defer func() { setupRequire.NoError(st.Close()) }()
-		visits := countSenderMessageVisits(t, st.DB())
-		for _, tc := range []struct {
-			sender, label string
-			want          int
-		}{
-			{"carol@example.com", "", 1}, {"old@example.org", "", 100}, {"absent@example.com", "", 0}, {"old@example.org", "INBOX", 3},
-		} {
-			t.Run(tc.sender+tc.label, func(t *testing.T) {
-				require := require.New(t)
-				*visits = 0
-				messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{Sender: tc.sender, Label: tc.label,
-					Sorting: query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc}, Pagination: query.Pagination{Limit: 100}})
-				require.NoError(err)
-				assert.Len(t, messages, tc.want)
-				// The probe, membership query, and result query each visit sender candidates.
-				assert.Less(t, *visits, 4000, "sender work must stay bounded as unrelated messages grow")
+	setupRequire.NoError(err)
+	setupRequire.NoError(st.Close())
+	st, err = store.Open(path) // Include the production open-time optimizer.
+	setupRequire.NoError(err)
+	defer func() { setupRequire.NoError(st.Close()) }()
+	visits := countSenderMessageVisits(t, st.DB())
+	for _, tc := range []struct {
+		sender, label string
+		want          int
+	}{
+		{"carol@example.com", "", 1},
+		{"old@example.org", "", 20},
+		{"absent@example.com", "", 0},
+		{"old@example.org", "INBOX", 3},
+	} {
+		t.Run(tc.sender+tc.label, func(t *testing.T) {
+			require := require.New(t)
+			*visits = 0
+			messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+				Sender: tc.sender, Label: tc.label,
+				Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
+				Pagination: query.Pagination{Limit: 20},
 			})
-		}
-	})
+			require.NoError(err)
+			assert.Len(t, messages, tc.want)
+			// The probe, membership query, and result query each visit sender candidates,
+			// staying far below the ~950 unrelated messages.
+			assert.Less(t, *visits, 250, "sender work must stay bounded as unrelated messages grow")
+		})
+	}
 }
 
 func TestSenderListLiveCandidateWork(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
+	const testBound = 50
 	for _, tc := range []struct {
 		name, hidden string
 		count, want  int
 		firstID      int64
 		hideSource   bool
 	}{
-		{"deduplicated messages", "deleted_at", 4900, 1, 100, false},
-		{"source-deleted messages", "deleted_from_source_at", 4900, 1, 100, true},
+		{"deduplicated messages", "deleted_at", 49, 1, 100, false},
+		{"source-deleted messages", "deleted_from_source_at", 49, 1, 100, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -82,7 +88,7 @@ func TestSenderListLiveCandidateWork(t *testing.T) {
 			fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 			fixture.SeedStandardDataSet()
 			_, err := st.DB().ExecContext(t.Context(), fmt.Sprintf(`INSERT INTO participants(id,email_address) VALUES(4,'bounded@example.org');
- WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<300099)
+ WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<1099)
  INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
  SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id<%d THEN 4 ELSE 1 END,'email' FROM ids;
  INSERT INTO message_recipients(message_id,participant_id,recipient_type)
@@ -99,19 +105,21 @@ func TestSenderListLiveCandidateWork(t *testing.T) {
 			visits := countSenderMessageVisits(t, st.DB())
 			filter := query.MessageFilter{
 				Sender: "bounded@example.org", HideDeletedFromSource: tc.hideSource,
-				Sorting: query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc}, Pagination: query.Pagination{Limit: 100},
+				Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
+				Pagination: query.Pagination{Limit: 10},
 			}
 			engine := query.NewSQLiteEngine(st.DB())
+			engine.SetSenderMessageBoundForTest(testBound)
 			messages, err := engine.ListMessages(t.Context(), filter)
 			require.NoError(err)
 			require.Len(messages, tc.want)
 			assert.Equal(t, tc.firstID, messages[0].ID)
-			assert.Less(t, *visits, 20000, "overlap and hidden messages must retain bounded sender work")
+			assert.Less(t, *visits, 300, "overlap and hidden messages must retain bounded sender work")
 			if tc.hideSource {
 				filter.HideDeletedFromSource = false
 				messages, err = engine.ListMessages(t.Context(), filter)
 				require.NoError(err)
-				require.Len(messages, 100)
+				require.Len(messages, 10)
 				assert.Equal(t, int64(99+tc.count), messages[0].ID)
 			}
 		})
@@ -120,12 +128,13 @@ func TestSenderListLiveCandidateWork(t *testing.T) {
 
 func TestSenderListDistinctMessageWork(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
+	const testBound = 50
 	for _, tc := range []struct {
 		name           string
 		count, aliases int
 	}{
-		{"4900 dual representations", 4900, 1},
-		{"3000 merged From aliases", 3000, 3},
+		{"49 dual representations", 49, 1},
+		{"30 merged From aliases", 30, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -135,7 +144,7 @@ func TestSenderListDistinctMessageWork(t *testing.T) {
 			fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 			fixture.SeedStandardDataSet()
 			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address) VALUES(4,'bounded@example.org');
-WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<300099)
+WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<1099)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
 SELECT id,1,1,'bulk-' || id,datetime('2024-06-01','+' || id || ' seconds'),CASE WHEN id<? THEN 4 ELSE 1 END,'email' FROM ids`, 100+tc.count)
 			require.NoError(err)
@@ -150,21 +159,24 @@ SELECT id,4,'from',? FROM messages WHERE sender_id=4`, fmt.Sprintf("alias-%d@exa
 			require.NoError(err)
 			defer func() { require.NoError(st.Close()) }()
 			visits := countSenderMessageVisits(t, st.DB())
-			messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+			engine := query.NewSQLiteEngine(st.DB())
+			engine.SetSenderMessageBoundForTest(testBound)
+			messages, err := engine.ListMessages(t.Context(), query.MessageFilter{
 				Sender:     "bounded@example.org",
 				Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
-				Pagination: query.Pagination{Limit: 100},
+				Pagination: query.Pagination{Limit: 10},
 			})
 			require.NoError(err)
-			require.Len(messages, 100)
+			require.Len(messages, 10)
 			assert.Equal(int64(99+tc.count), messages[0].ID)
-			assert.Less(*visits, 30000, "duplicate sender representations must avoid scanning unrelated messages")
+			assert.Less(*visits, 300, "duplicate sender representations must avoid scanning unrelated messages")
 		})
 	}
 }
 
 func TestSenderListEquivalence(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite candidate-path comparison")
+	const testBound = 50
 	st := testutil.NewSQLiteTestStore(t)
 	fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 	fixture.SeedStandardDataSet()
@@ -184,14 +196,15 @@ func TestSenderListEquivalence(t *testing.T) {
  INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(7,3,'from')`)
 	require.NoError(t, err)
 	engine := query.NewSQLiteEngine(st.DB())
+	engine.SetSenderMessageBoundForTest(testBound)
 	baseline := make(map[string][]query.MessageSummary)
-	for _, extra := range []int{0, 10001} {
+	for _, extra := range []int{0, testBound + 10} {
 		if extra > 0 {
-			_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<10100)
+			_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<?)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,message_type,sent_at,sender_id,deleted_at)
 SELECT id,1,1,'hidden-' || id,'email','2024-01-01 00:00:00',1,'2024-06-01 00:00:00' FROM ids;
 INSERT INTO message_recipients(message_id,participant_id,recipient_type)
-SELECT id,1,'from' FROM messages WHERE id>=100`)
+SELECT id,1,'from' FROM messages WHERE id>=100`, 100+extra)
 			require.NoError(t, err)
 		}
 		for _, tc := range []struct {
@@ -263,6 +276,7 @@ func countSenderMessageVisits(t *testing.T, db *sql.DB) *int {
 
 func TestSenderListProbeWork(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
+	const testBound = 50
 	t.Run("hidden-prefix=true", func(t *testing.T) {
 		require := require.New(t)
 		path := filepath.Join(t.TempDir(), "archive.db")
@@ -270,10 +284,10 @@ func TestSenderListProbeWork(t *testing.T) {
 		fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 		fixture.SeedStandardDataSet()
 		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address) VALUES(4,'large@example.org');
-WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<200099)
+WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<599)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,message_type,deleted_at)
 SELECT id,1,1,'large-' || id,datetime('2024-06-01','+' || id || ' seconds'),'email',
- CASE WHEN id<100100 THEN '2024-06-02 00:00:00' END FROM ids;
+ CASE WHEN id<500 THEN '2024-06-02 00:00:00' END FROM ids;
 INSERT INTO message_recipients(message_id,participant_id,recipient_type)
 SELECT id,4,'from' FROM messages WHERE id>=100`)
 		require.NoError(err)
@@ -282,16 +296,87 @@ SELECT id,4,'from' FROM messages WHERE id>=100`)
 		require.NoError(err)
 		defer func() { require.NoError(st.Close()) }()
 		visits := countSenderMessageVisits(t, st.DB())
-		messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+		engine := query.NewSQLiteEngine(st.DB())
+		engine.SetSenderMessageBoundForTest(testBound)
+		messages, err := engine.ListMessages(t.Context(), query.MessageFilter{
+			Sender:     "large@example.org",
+			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
+			Pagination: query.Pagination{Limit: 10},
+		})
+		require.NoError(err)
+		require.Len(messages, 10)
+		assert.Equal(t, int64(599), messages[0].ID)
+		// A large sender must use the fallback. The candidate path walks
+		// all 500 messages, including the 400-row hidden prefix.
+		assert.Less(t, *visits, 150, "large senders must use the fallback instead of the candidate path")
+	})
+}
+
+func BenchmarkSenderList(b *testing.B) {
+	b.Run("small_sender_30k", func(b *testing.B) {
+		path := filepath.Join(b.TempDir(), "archive.db")
+		st, err := store.OpenForTest(b.Context(), path)
+		require.NoError(b, err)
+		require.NoError(b, st.InitSchema())
+		_, err = st.DB().ExecContext(b.Context(), `
+			INSERT INTO sources(id,source_type,identifier) VALUES (1,'gmail','bench@example.com');
+			INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (1,1,'c1','email_thread');
+			INSERT INTO participants(id,email_address) VALUES (1,'bulk@example.com'),(2,'rare@example.org');
+			WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<30100)
+			INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
+			SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id<=1100 THEN 2 ELSE 1 END,'email' FROM ids;
+			INSERT INTO message_recipients(message_id,participant_id,recipient_type)
+			SELECT id,sender_id,'from' FROM messages`)
+		require.NoError(b, err)
+		require.NoError(b, st.Close())
+		st, err = store.Open(path)
+		require.NoError(b, err)
+		b.Cleanup(func() { require.NoError(b, st.Close()) })
+		engine := query.NewSQLiteEngine(st.DB())
+		filter := query.MessageFilter{
+			Sender:     "rare@example.org",
+			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
+			Pagination: query.Pagination{Limit: 100},
+		}
+		b.ResetTimer()
+		for b.Loop() {
+			messages, err := engine.ListMessages(b.Context(), filter)
+			require.NoError(b, err)
+			require.Len(b, messages, 100)
+		}
+	})
+
+	b.Run("large_sender_fallback_50k", func(b *testing.B) {
+		path := filepath.Join(b.TempDir(), "archive.db")
+		st, err := store.OpenForTest(b.Context(), path)
+		require.NoError(b, err)
+		require.NoError(b, st.InitSchema())
+		_, err = st.DB().ExecContext(b.Context(), `
+			INSERT INTO sources(id,source_type,identifier) VALUES (1,'gmail','bench@example.com');
+			INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (1,1,'c1','email_thread');
+			INSERT INTO participants(id,email_address) VALUES (1,'large@example.org');
+			WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<50099)
+			INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,message_type,deleted_at)
+			SELECT id,1,1,'large-' || id,datetime('2024-06-01','+' || id || ' seconds'),'email',
+			 CASE WHEN id<25100 THEN '2024-06-02 00:00:00' END FROM ids;
+			INSERT INTO message_recipients(message_id,participant_id,recipient_type)
+			SELECT id,1,'from' FROM messages`)
+		require.NoError(b, err)
+		require.NoError(b, st.Close())
+		st, err = store.Open(path)
+		require.NoError(b, err)
+		b.Cleanup(func() { require.NoError(b, st.Close()) })
+		engine := query.NewSQLiteEngine(st.DB())
+		filter := query.MessageFilter{
 			Sender:     "large@example.org",
 			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
 			Pagination: query.Pagination{Limit: 100},
-		})
-		require.NoError(err)
-		require.Len(messages, 100)
-		assert.Equal(t, int64(200099), messages[0].ID)
-		// A large sender must use the fallback. The candidate path walks
-		// all 200,000 messages, including the hidden prefix.
-		assert.Less(t, *visits, 101000, "large senders must use the fallback instead of the candidate path")
+		}
+		b.ResetTimer()
+		for b.Loop() {
+			messages, err := engine.ListMessages(b.Context(), filter)
+			require.NoError(b, err)
+			require.Len(b, messages, 100)
+		}
 	})
 }

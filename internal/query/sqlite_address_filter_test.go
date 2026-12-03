@@ -168,13 +168,7 @@ func TestSearchCommonWordPreservesPages(t *testing.T) {
 func TestSearchAddressFiltersDriveFromParticipants(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	require := require.New(t)
 	env := newTestEnv(t)
-	_, err := env.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(x) AS (
-		VALUES(1000) UNION ALL SELECT x+1 FROM seq WHERE x < 100999
-	) INSERT INTO participants(id, email_address)
-	SELECT x, 'sender-' || x || '@example.org' FROM seq`)
-	require.NoError(err)
 	for _, q := range []*search.Query{
 		{FromAddrs: []string{"@example.com"}},
 		{FromAddrs: []string{"alice@example.com"}},

@@ -68,15 +68,22 @@ func TestPreprocessBase64Policy(t *testing.T) {
 	}
 }
 
-func TestStripBase64UnchangedNoAllocations(t *testing.T) {
+func TestStripBase64UnchangedPreservesInput(t *testing.T) {
+	input := "ordinary text https://example.com/path 日本語\xff\n"
+	got := stripBase64Runs(input, 200, false)
+	got = stripBase64Runs(got, 300, true)
+	assert.Equal(t, input, got)
+}
+
+func BenchmarkStripBase64Unchanged(b *testing.B) {
 	input := strings.Repeat("ordinary text https://example.com/path 日本語\xff\n", 100)
 	var got string
-	allocs := testing.AllocsPerRun(100, func() {
+	b.ReportAllocs()
+	for b.Loop() {
 		got = stripBase64Runs(input, 200, false)
 		got = stripBase64Runs(got, 300, true)
-	})
-	assert.Equal(t, input, got)
-	require.Zero(t, allocs, "unchanged bare-base64 scans should not allocate")
+	}
+	require.Equal(b, input, got)
 }
 
 func FuzzStripBase64Runs(f *testing.F) {

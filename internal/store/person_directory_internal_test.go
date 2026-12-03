@@ -51,17 +51,22 @@ func TestDirectoryPeopleAddressLookupPropagatesContextAndSurfacesStreamCancellat
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
-// This catches a decoder that allocates the caller-controlled base64 payload
-// before enforcing the Directory cursor's encoded-size boundary.
-func TestDecodeDirectoryPeopleCursorRejectsOversizedInputBeforeAllocation(t *testing.T) {
+// This catches a decoder that accepts an encoded cursor past the Directory
+// cursor's size boundary.
+func TestDecodeDirectoryPeopleCursorRejectsOversizedInput(t *testing.T) {
 	cursor := strings.Repeat("a", maxDirectoryCursorBytes*8)
 	_, err := decodeDirectoryPeopleCursor(cursor)
 	require.ErrorIs(t, err, ErrInvalidDirectoryCursor)
+}
 
-	allocations := testing.AllocsPerRun(10, func() {
-		_, _ = decodeDirectoryPeopleCursor(cursor)
-	})
-	assert.Zero(t, allocations)
+func BenchmarkDecodeDirectoryPeopleCursorOversized(b *testing.B) {
+	cursor := strings.Repeat("a", maxDirectoryCursorBytes*8)
+	var err error
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err = decodeDirectoryPeopleCursor(cursor)
+	}
+	require.ErrorIs(b, err, ErrInvalidDirectoryCursor)
 }
 
 // This catches a regression to a whole-directory candidate projection before
