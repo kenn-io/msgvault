@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,11 +33,7 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	run(failing.ID, store.SyncTypeWebhook, "") // pushed changes are not a sync success
 	run(failing.ID, "beeper_media", "")        // nor is an attachment backfill
 	run(failing.ID, "beeper_media", "media server down")
-	// A daemon restart interrupts a run; that is not a failure either.
-	_, err = st.StartSyncContext(ctx, failing.ID, "")
-	require.NoError(t, err)
-	_, err = st.RecoverSyncRunsContext(ctx, time.Now())
-	require.NoError(t, err)
+	run(failing.ID, "", "daemon_restarted")                    // a restart interrupted it; not a failure either
 	run(failing.ID, "", "gmail sync failed: context canceled") // a stop request
 	run(failing.ID, "", "unauthorized (401): mint a new token")
 

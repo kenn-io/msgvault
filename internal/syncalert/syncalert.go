@@ -41,6 +41,7 @@ type Source struct {
 // Transition reports a source entering or leaving the failing state.
 type Transition struct {
 	Source
+
 	// Failing is true when the source started failing. False means it is no
 	// longer failing: it synced successfully, or it was retired or removed.
 	Failing bool
