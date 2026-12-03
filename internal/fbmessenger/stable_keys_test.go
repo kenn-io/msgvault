@@ -255,22 +255,6 @@ func TestImportDYI_AttachmentIdentity(t *testing.T) {
 	assert.Equal(t, 2, countMessages(t, st, ""))
 }
 
-func TestImportDYI_ChangedText(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	template := messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"%s"}`)
-	writeMessengerFile(t, dir, "message_1.json", fmt.Sprintf(template, "before"))
-	importMessengerFixture(t, st, root, "json")
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-	writeMessengerFile(t, dir, "message_1.json", fmt.Sprintf(template, "after"))
-	importMessengerFixture(t, st, root, "json")
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	body, err := st.GetMessageBodyText(t.Context(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "before", body)
-}
-
 func TestImportDYI_EditedMessageAndOriginalText(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
@@ -307,6 +291,14 @@ func TestImportDYI_SameTimestampKeepsPriorDetails(t *testing.T) {
 	var reactions int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), id).Scan(&reactions))
 	assert.Equal(t, 1, reactions)
+	var secondID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE id <> ?`), id).Scan(&secondID))
+	writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"third"}`))
+	importMessengerFixture(t, st, root, "json")
+	assert.Equal(t, 3, countMessages(t, st, ""))
+	body, err = st.GetMessageBodyText(t.Context(), secondID)
+	require.NoError(t, err)
+	assert.Equal(t, "second", body)
 }
 
 func TestArchivedMessagesFiltersTimestamps(t *testing.T) {
