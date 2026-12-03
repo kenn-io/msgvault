@@ -520,7 +520,7 @@ func writeThreadToStore(
 	for _, m := range archived {
 		existingKeys[m.key] = true
 		if m.legacy {
-			key := contentKey(m.stamp, m.sender, m.body)
+			key := contentKey(m.stamp, m.sender, stripReactionSuffix(m.body))
 			oldKeys[key] = append(oldKeys[key], m.key)
 		}
 	}
@@ -529,7 +529,7 @@ func writeThreadToStore(
 	claimed := make(map[string]bool)
 	knownOrdinals := make(map[string]int)
 	for _, m := range thread.Messages {
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.Body)
+		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, identityText(thread.Format, m))
 		id := fmt.Sprintf("%s%s-%d", keyPrefix, key, knownOrdinals[key])
 		knownOrdinals[key]++
 		if existingKeys[id] {
@@ -578,25 +578,26 @@ func writeThreadToStore(
 			}
 		}
 
-		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, m.Body)
+		key := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, identityText(thread.Format, m))
 		ordinal := ordinals[key]
 		ordinals[key]++
 		srcMsgID := fmt.Sprintf("%s%s-%d", keyPrefix, key, ordinal)
 		if m.SenderName == "" && !existingKeys[srcMsgID] {
 			for _, candidate := range archived {
 				suffix := strings.TrimPrefix(candidate.key, keyPrefix)
-				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt, thread.Format) && stripReactionSuffix(candidate.body) == stripReactionSuffix(m.Body) {
+				if !candidate.legacy && contentKeySuffix(suffix) && !claimed[candidate.key] && candidate.stamp == messageStamp(m.SentAt, thread.Format) && archivedIdentityBody(candidate, keyPrefix) == identityBody(m) {
 					srcMsgID = candidate.key
 					break
 				}
 			}
 		}
 		claimed[srcMsgID] = true
-		if keys := oldKeys[key]; !existingKeys[srcMsgID] && legacyOrdinals[key] < len(keys) {
-			if err := st.MigrateSourceMessageID(ctx, sourceID, convID, keys[legacyOrdinals[key]], srcMsgID); err != nil {
+		legacyKey := contentKey(messageStamp(m.SentAt, thread.Format), m.SenderName, stripReactionSuffix(m.Body))
+		if keys := oldKeys[legacyKey]; !existingKeys[srcMsgID] && legacyOrdinals[legacyKey] < len(keys) {
+			if err := st.MigrateSourceMessageID(ctx, sourceID, convID, keys[legacyOrdinals[legacyKey]], srcMsgID); err != nil {
 				return fmt.Errorf("migrate message key: %w", err)
 			}
-			legacyOrdinals[key]++
+			legacyOrdinals[legacyKey]++
 		}
 
 		// If we couldn't resolve a sender this run but a previous import

@@ -26,8 +26,28 @@ func messageStamp(sentAt time.Time, format string) int64 {
 }
 
 func contentKey(stamp int64, sender, body string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s", stamp, sender, stripReactionSuffix(body))))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s", stamp, sender, body)))
 	return hex.EncodeToString(sum[:16])
+}
+
+func identityBody(m Message) string {
+	if len(m.Reactions) == 0 {
+		return m.Body
+	}
+	return strings.TrimSuffix(m.Body, appendReactionSummary("", m.Reactions))
+}
+
+func identityText(format string, m Message) string {
+	body := identityBody(m)
+	if format == formatHTML && body == "[photo]" && len(m.Attachments) > 0 {
+		names := make([]string, 0, len(m.Attachments))
+		for _, attachment := range m.Attachments {
+			names = append(names, attachment.Filename)
+		}
+		sort.Strings(names)
+		return fmt.Sprintf("%s\x00%q", body, names)
+	}
+	return body
 }
 
 type archivedMessage struct {
@@ -38,6 +58,20 @@ type archivedMessage struct {
 	sender string
 	body   string
 	legacy bool
+}
+
+// archivedIdentityBody verifies a generated suffix against the stored content key.
+func archivedIdentityBody(m archivedMessage, prefix string) string {
+	index := strings.LastIndex(m.body, "\n\n[reacted: ")
+	if index < 0 || !strings.HasSuffix(m.body, "]") {
+		return m.body
+	}
+	body := m.body[:index]
+	key := contentKey(m.stamp, m.sender, body)
+	if strings.HasPrefix(strings.TrimPrefix(m.key, prefix), key+"-") {
+		return body
+	}
+	return m.body
 }
 
 func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, format string, needUnnamed bool) ([]archivedMessage, error) {
@@ -87,10 +121,6 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 		err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), old[i].id).Scan(&body)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("read message body: %w", err)
-		}
-		old[i].body = body.String
-		if !old[i].legacy {
-			continue
 		}
 		err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT display_name FROM message_recipients WHERE message_id = ? AND recipient_type = 'from' LIMIT 1`), old[i].id).Scan(&sender)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
