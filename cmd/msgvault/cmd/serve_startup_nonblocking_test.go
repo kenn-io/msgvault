@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -164,6 +166,22 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 	secrets := filepath.Join(dir, "client.json")
 	requirements.NoError(os.WriteFile(secrets, []byte(`{"web":{"client_id":"synthetic-client","client_secret":"synthetic-secret","redirect_uris":["https://archive.example/"]}}`), 0600))
 
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	accepted := make(chan net.Conn, 1)
+	acceptErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			acceptErr <- err
+			return
+		}
+		accepted <- conn
+	}()
+
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Data.DatabaseURL = dbPath
@@ -173,7 +191,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 	cfg.Vector.Enabled = false
 	cfg.OAuth.ClientSecrets = secrets
 	cfg.OAuth.Tokens = config.OAuthTokenCommands(testutil.SecretStoreFixture(t))
-	cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "wait")
+	cfg.OAuth.Tokens.ReadCommand = append(testutil.SecretCommand(t, "wait-tcp"), ln.Addr().String())
 	cfg.CardDAV = config.CardDAVConfig{
 		Provider: "google",
 		BaseURL:  carddav.GoogleDiscoveryURL,
@@ -204,18 +222,40 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 
-	// HTTP /health and /api/ping must respond promptly even while the CardDAV
-	// Google OAuth credential command is blocked in the background.
+	// Confirm the external credential command launches in the background and
+	// hold its live TCP connection.
+	var credConn net.Conn
+	select {
+	case credConn = <-accepted:
+		t.Cleanup(func() { _ = credConn.Close() })
+	case err := <-acceptErr:
+		requirements.NoError(err, "accept CardDAV credential command connection")
+	case err := <-done:
+		requirements.NoError(err, "runServe exited before CardDAV credential command started")
+		requirements.FailNow("runServe exited before CardDAV credential command started")
+	case <-time.After(15 * time.Second):
+		requirements.FailNow("CardDAV credential command did not start")
+	}
+
+	// HTTP /health and /api/ping must respond while the credential command is
+	// still blocked in the background.
 	waitForServeHealthBounded(t, cfg.Server.APIPort, done)
 	assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
 	assertEndpointOK(t, cfg.Server.APIPort, "/health")
 
-	// Confirm the external credential command actually launched in the background.
-	requirements.Eventually(func() bool {
-		_, statErr := os.Stat(filepath.Join(os.Getenv("MSGVAULT_TEST_SECRET_ROOT"), "started"))
-		return statErr == nil
-	}, 15*time.Second, 10*time.Millisecond, "CardDAV credential command did not start in background")
+	// Prove the very same credential command subprocess is still alive after
+	// HTTP became ready: if HTTP waited for the command to finish or hit its
+	// 30-second timeout, credConn would already be closed.
+	requirements.NoError(credConn.SetDeadline(time.Now().Add(2 * time.Second)))
+	_, err = credConn.Write([]byte{'p'})
+	requirements.NoError(err, "write liveness probe to running CardDAV credential command")
+	var pong [1]byte
+	_, err = io.ReadFull(credConn, pong[:])
+	requirements.NoError(err, "CardDAV credential command must still be running after HTTP became ready")
+	requirements.Equal(byte('p'), pong[0])
 
+	// Cancel while the credential command is demonstrably running, then confirm
+	// shutdown exits cleanly and terminates the running command.
 	cancel()
 	select {
 	case err := <-done:
@@ -223,6 +263,11 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 	case <-time.After(20 * time.Second):
 		requirements.FailNow("daemon did not stop while CardDAV credential command was blocked")
 	}
+
+	requirements.NoError(credConn.SetReadDeadline(time.Now().Add(5 * time.Second)))
+	_, err = credConn.Read(pong[:])
+	requirements.Error(err, "cancelling daemon must terminate the running CardDAV credential command")
+	requirements.NotErrorIs(err, os.ErrDeadlineExceeded, "CardDAV credential command remained running after daemon shutdown")
 }
 
 func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testing.T) {
