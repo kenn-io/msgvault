@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func messageStamp(sentAt time.Time, _ string) int64 {
+func messageStamp(sentAt time.Time) int64 {
 	if sentAt.IsZero() {
 		return 0
 	}
@@ -43,7 +43,7 @@ type archivedMessage struct {
 	attachmentCount int
 }
 
-func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix, format string, _ bool) ([]archivedMessage, error) {
+func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix string) ([]archivedMessage, error) {
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT id, source_message_id, sent_at, COALESCE(attachment_count, 0) FROM messages WHERE source_id = ? AND conversation_id = ?`), sourceID, convID)
 	if err != nil {
 		return nil, fmt.Errorf("find message keys: %w", err)
@@ -69,10 +69,13 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 				return nil, fmt.Errorf("parse positional message key: %w", err)
 			}
 		} else if !contentKeySuffix(suffix) {
-			continue
+			if !strings.HasSuffix(prefix, "html_") && strings.HasPrefix(suffix, "html_") {
+				continue
+			}
+			return nil, fmt.Errorf("unknown message key: %s", r.key)
 		}
 		if sent.Valid {
-			r.stamp = messageStamp(sent.Time, format)
+			r.stamp = messageStamp(sent.Time)
 		}
 		old = append(old, r)
 	}
@@ -85,9 +88,6 @@ func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int
 	}
 	sort.Slice(old, func(i, j int) bool { return old[i].index < old[j].index })
 	for i := range old {
-		if !old[i].legacy && !contentKeySuffix(strings.TrimPrefix(old[i].key, prefix)) {
-			continue
-		}
 		var body, sender sql.NullString
 		err := st.DB().QueryRowContext(ctx, st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), old[i].id).Scan(&body)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -140,7 +140,7 @@ func contentKeySuffix(s string) bool {
 }
 
 // assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
-func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMessage, prefix, format string) ([]string, []string, error) {
+func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMessage, prefix string) ([]string, []string, error) {
 	keys := make([]string, len(messages))
 	legacy := make([]string, len(messages))
 	used := make([]bool, len(old))
@@ -179,7 +179,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		stamp := messageStamp(m.SentAt, format)
+		stamp := messageStamp(m.SentAt)
 		hashes[i] = contentKey(stamp, m.SenderName, m.IdentityBody)
 		id := identity{stamp, hashes[i]}
 		incomingByIdentity[id] = append(incomingByIdentity[id], i)
@@ -197,7 +197,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 	}
 	candidate := func(i, j, mode int) bool {
 		m, o := messages[i], old[j]
-		if used[j] || o.stamp != messageStamp(m.SentAt, format) {
+		if used[j] || o.stamp != messageStamp(m.SentAt) {
 			return false
 		}
 		if o.legacy {
@@ -241,6 +241,13 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 			return !o.legacy && !o.bodyFound && o.attachmentCount == len(m.Attachments) && len(o.names) == 0 && len(o.paths) == 0
 		}
 	}
+	type exactIdentity struct {
+		stamp             int64
+		hash, body, paths string
+	}
+	nextExact := make(map[exactIdentity]int)
+	exactCandidates := make(map[exactIdentity][]int)
+	ambiguous := make([]bool, len(messages))
 	for senderless := range 2 {
 		for mode := range 5 {
 			for i := range messages {
@@ -254,21 +261,37 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 					continue
 				}
 				matches := []int{}
-				stamp := messageStamp(messages[i].SentAt, format)
-				candidates := append([]int(nil), oldByIdentity[identity{stamp, hashes[i]}]...)
-				bodyHash := contentKey(stamp, messages[i].SenderName, messages[i].Body)
-				candidates = append(candidates, legacyByIdentity[identity{stamp, bodyHash}]...)
-				if senderless == 1 {
-					candidates = append(candidates, oldByBody[identity{stamp, messages[i].Body}]...)
+				stamp := messageStamp(messages[i].SentAt)
+				exact := exactIdentity{stamp, hashes[i], messages[i].Body, fmt.Sprintf("%q", paths[i])}
+				candidates, cached := exactCandidates[exact]
+				if !cached || mode != 0 || senderless != 0 {
+					candidates = append([]int(nil), oldByIdentity[identity{stamp, hashes[i]}]...)
+					bodyHash := contentKey(stamp, messages[i].SenderName, messages[i].Body)
+					candidates = append(candidates, legacyByIdentity[identity{stamp, bodyHash}]...)
+					if senderless == 1 {
+						candidates = append(candidates, oldByBody[identity{stamp, messages[i].Body}]...)
+					}
+					slices.Sort(candidates)
+					candidates = slices.Compact(candidates)
+					if mode == 0 && senderless == 0 {
+						exactCandidates[exact] = candidates
+					}
 				}
-				slices.Sort(candidates)
-				candidates = slices.Compact(candidates)
-				for _, j := range candidates {
+				start := 0
+				if mode == 0 && senderless == 0 {
+					start = nextExact[exact]
+				}
+				for pos := start; pos < len(candidates); pos++ {
+					j := candidates[pos]
 					if err := ctx.Err(); err != nil {
 						return nil, nil, err
 					}
 					if candidate(i, j, mode) {
 						matches = append(matches, j)
+						if mode == 0 && senderless == 0 {
+							nextExact[exact] = pos + 1
+							break
+						}
 					}
 				}
 				if len(matches) == 0 {
@@ -276,6 +299,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 				}
 				if mode > 0 || senderless == 1 {
 					if len(matches) != 1 {
+						ambiguous[i] = true
 						continue
 					}
 					count := 0
@@ -301,6 +325,7 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 						}
 					}
 					if count != 1 {
+						ambiguous[i] = true
 						continue
 					}
 				}
@@ -312,6 +337,11 @@ func assignMessageKeys(ctx context.Context, messages []Message, old []archivedMe
 					keys[i] = old[j].key
 				}
 			}
+		}
+	}
+	for i := range messages {
+		if ambiguous[i] && keys[i] == "" && legacy[i] == "" {
+			return nil, nil, errors.New("ambiguous message matches")
 		}
 	}
 	nextOrdinal := make(map[string]int)
