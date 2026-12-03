@@ -383,9 +383,6 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 }
 
 func recordUnreadable(ctx context.Context, s *store.Store, sourceID, syncID int64, items []imessage.UnreadableMessage) error {
-	if len(items) == 0 {
-		return nil
-	}
 	// Preserve run details even when the import was canceled.
 	ctx = context.WithoutCancel(ctx)
 	ids := make([]string, 0, len(items))
