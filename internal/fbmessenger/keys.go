@@ -142,7 +142,7 @@ func contentKeySuffix(s string) bool {
 }
 
 func matchAttachmentNames(old archivedMessage, paths []string) bool {
-	if len(old.names) == 0 || len(old.paths)+len(old.names) != len(paths) {
+	if len(old.names) == 0 {
 		return false
 	}
 	for _, path := range old.paths {
@@ -150,14 +150,22 @@ func matchAttachmentNames(old archivedMessage, paths []string) bool {
 			return false
 		}
 	}
-	var names []string
+	names := slices.Clone(old.names)
 	for _, path := range paths {
 		if !slices.Contains(old.paths, path) {
-			names = append(names, filepath.Base(path))
+			i := slices.Index(names, filepath.Base(path))
+			if i < 0 {
+				return false
+			}
+			names = slices.Delete(names, i, i+1)
 		}
 	}
-	slices.Sort(names)
-	return slices.Equal(old.names, names)
+	for _, path := range old.paths {
+		if i := slices.Index(names, filepath.Base(path)); i >= 0 {
+			names = slices.Delete(names, i, i+1)
+		}
+	}
+	return len(names) == 0
 }
 
 // assignMessageKeys first pairs exact evidence, then only mutually unique partial evidence.
