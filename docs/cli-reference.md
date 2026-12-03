@@ -1054,7 +1054,6 @@ sync starts by retrying messages an earlier sync could not download or save.
 Retries stop once the message is archived, the account's Spam and Trash setting
 excludes it, or Gmail reports it gone. After five syncs with the same permanent
 Gmail refusal, msgvault sets the message aside and lists it in the sync output.
-A full sync tries it again.
 
 ```bash
 msgvault sync [account] [flags]
@@ -3802,7 +3801,6 @@ sync records. Pass `--all` to include the other states:
 | Text | JSON `state` | Meaning |
 |---|---|---|
 | `still failing` | `active` | Sync retries the failure. |
-| `set aside` | `set_aside` | Sync stopped retrying the message. |
 | `fixed` | `resolved` | A later sync recorded confirmation that the work succeeded. |
 | `retired` | `historical` | Cleanup retired the failure for a message deleted from Gmail. |
 | `unknown` | `indeterminate` | No retry or confirmation is recorded, sync skipped a later download, or msgvault does not recognize the failure. |

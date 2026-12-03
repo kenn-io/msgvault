@@ -117,7 +117,6 @@ type Syncer struct {
 
 	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
-	recovering          bool
 	recoveryID          int64
 }
 
@@ -800,6 +799,9 @@ func (s *Syncer) processBatchWithArchivedRows(
 		}
 	}
 	for _, id := range messageIDs {
+		if _, setAside := s.setAsideIDs[id]; setAside {
+			continue
+		}
 		if existing, exists := existingMap[id]; exists &&
 			(s.relocationCompositeProtected(id) ||
 				s.relocationRowProtectedByID(existing.ID)) {
@@ -816,7 +818,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 		if _, exists := existingMap[id]; !exists {
 			_, archived := refreshArchived[id]
 			_, pending := s.pendingAcquisitions[id]
-			if s.opts.RefreshLabels && !archived && !pending || s.skipRecoverySetAside(id) {
+			if s.opts.RefreshLabels && !archived && !pending {
 				continue
 			}
 			fetchIDs = append(fetchIDs, id)
@@ -1398,9 +1400,6 @@ func (s *Syncer) runWithSyncExecution(
 	}
 	s.setAsideSummary = make(map[string]string)
 	summary, err = run(execution)
-	if summary == nil && len(s.setAsideSummary) > 0 {
-		summary = &gmail.SyncSummary{}
-	}
 	if summary != nil {
 		summary.SetAside = s.setAsideSummary
 	}
@@ -1565,7 +1564,7 @@ func (s *Syncer) full(
 	scoped.store = s.store.ScopedToSync(source.ID, state.syncID)
 	scoped.recoveryID = state.recoveryID
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
-	scoped.requireLabelRefresh, scoped.recovering = reconcilePresence || s.opts.RefreshLabels, reconcilePresence
+	scoped.requireLabelRefresh = reconcilePresence || s.opts.RefreshLabels
 	s = &scoped
 	summary.SyncRunID = state.syncID
 
@@ -1796,14 +1795,6 @@ func (s *Syncer) full(
 		if err != nil {
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
-		}
-		for id := range s.setAsideIDs {
-			if _, exists := present[id]; !exists {
-				if err := s.settleAcquisition(id); err != nil {
-					s.failStoppedSync(state.syncID, err)
-					return nil, fmt.Errorf("resolve absent set-aside message: %w", err)
-				}
-			}
 		}
 		reconciled, err := s.store.ReconcileSourceMessageSnapshot(ctx, source.ID, present)
 		if err != nil {

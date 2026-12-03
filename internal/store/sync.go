@@ -1184,21 +1184,27 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 // RecentFetchRefusals counts consecutive refusal outcomes for a message.
 // Runs sharing a nonzero recovery ID form one attempt, even across retries.
 func (s *Store) RecentFetchRefusals(ctx context.Context, syncID, currentRecoveryID int64, messageID, message string, limit int, sameMessage func(string, string) bool, recoveryID func(string) int64) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.status, i.error_kind, i.error_message, COALESCE(r.cursor_before, '') FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id WHERE i.id IN (
- SELECT MAX(i2.id) FROM sync_run_items i2 JOIN sync_runs r ON r.id = i2.sync_run_id
- WHERE r.source_id = (SELECT source_id FROM sync_runs WHERE id = ?) AND i2.sync_run_id != ? AND i2.source_message_id = ? AND i2.phase IN ('fetch', 'ingest') GROUP BY i2.sync_run_id
- ) ORDER BY i.id DESC`, syncID, syncID, messageID)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.sync_run_id, i.status, i.error_kind, i.error_message, COALESCE(r.cursor_before, '')
+ FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+ WHERE i.source_message_id = ? AND r.source_id = (SELECT source_id FROM sync_runs WHERE id = ?)
+ AND i.sync_run_id != ? AND i.phase IN ('fetch', 'ingest') ORDER BY i.id DESC`, messageID, syncID, syncID)
 	if err != nil {
 		return 0, fmt.Errorf("list recent fetch refusals: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	count := 0
 	recoveries := map[int64]bool{currentRecoveryID: true}
+	runs := make(map[int64]bool)
 	for rows.Next() {
+		var runID int64
 		var status, kind, previous, checkpoint string
-		if err := rows.Scan(&status, &kind, &previous, &checkpoint); err != nil {
+		if err := rows.Scan(&runID, &status, &kind, &previous, &checkpoint); err != nil {
 			return 0, fmt.Errorf("scan fetch refusal: %w", err)
 		}
+		if runs[runID] {
+			continue
+		}
+		runs[runID] = true
 		if status != "error" || (kind != "fetch_error" && kind != "set_aside") || !sameMessage(previous, message) {
 			break
 		}
@@ -1272,6 +1278,7 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
 		FROM sync_run_items WHERE id IN (`+latestSyncItemIDsQuery(false, true)+`)
+
 		AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (
 			'gmail_not_found', 'message_gone', 'excluded_gmail_label',
 			'fetch_error', 'batch_fetch_error', 'set_aside', 'ingest_error', 'attachment_error',

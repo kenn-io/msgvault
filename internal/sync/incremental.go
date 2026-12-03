@@ -371,14 +371,6 @@ func (s *Syncer) incrementalWithRecovery(
 					s.failStoppedSync(syncID, err)
 					return nil, fmt.Errorf("save deleted-message state: %w", err)
 				}
-				for _, id := range deletedIDs {
-					if _, setAside := s.setAsideIDs[id]; setAside {
-						if err := s.settleAcquisition(id); err != nil {
-							s.failStoppedSync(syncID, err)
-							return nil, fmt.Errorf("resolve deleted set-aside message: %w", err)
-						}
-					}
-				}
 			}
 
 			identityDiscoveryIDs := make([]string, 0, len(identityDiscoverySet))

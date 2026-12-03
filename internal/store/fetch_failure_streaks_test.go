@@ -76,6 +76,29 @@ func TestRecentFetchRefusals(t *testing.T) {
 		assert.Zero(t, count)
 		require.NoError(t, st.CompleteSync(current, ""))
 	})
+	t.Run("unrelated runs do not break the streak", func(t *testing.T) {
+		for attempt := 0; attempt < 4; attempt++ {
+			if attempt > 0 {
+				for range 100 {
+					id, err := st.StartSync(source.ID, "incremental")
+					require.NoError(t, err)
+					require.NoError(t, st.CompleteSync(id, ""))
+				}
+			}
+			id, err := st.StartSync(source.ID, "incremental")
+			require.NoError(t, err)
+			item := refused
+			item.SyncRunID, item.SourceMessageID = id, "spaced-refusal"
+			require.NoError(t, st.RecordSyncRunItem(item))
+			require.NoError(t, st.CompleteSync(id, ""))
+		}
+		current, err := st.StartSync(source.ID, "incremental")
+		require.NoError(t, err)
+		count, err := st.RecentFetchRefusals(t.Context(), current, 0, "spaced-refusal", refusal, 4, sameMessage, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 4, count)
+		require.NoError(t, st.CompleteSync(current, ""))
+	})
 	t.Run("other source and repeated items", func(t *testing.T) {
 		other, err := st.GetOrCreateSource("gmail", "other@example.com")
 		require.NoError(t, err)

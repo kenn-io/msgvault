@@ -3756,6 +3756,8 @@ EXECUTE FUNCTION advance_operation_history_membership_revision();
 
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_items_message ON sync_run_items(source_message_id, id);
+CREATE INDEX IF NOT EXISTS idx_sync_items_set_aside ON sync_run_items(source_message_id, id) WHERE error_kind = 'set_aside';
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 

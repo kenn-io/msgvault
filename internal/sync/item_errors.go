@@ -34,8 +34,6 @@ const (
 // AcquisitionFailureDescription describes an acquisition error kind for users.
 func AcquisitionFailureDescription(kind string) string {
 	switch kind {
-	case syncItemKindSetAside:
-		return "message set aside"
 	case syncItemKindFetchError, syncItemKindBatchFetchError:
 		return "message download failed"
 	case syncItemKindIngestError:
@@ -195,14 +193,6 @@ func (s *Syncer) setAcquisitionReplay(syncID int64, ids []string) {
 	for _, id := range ids {
 		s.pendingAcquisitions[id] = struct{}{}
 	}
-	for id := range s.setAsideIDs {
-		s.pendingAcquisitions[id] = struct{}{}
-	}
-}
-
-func (s *Syncer) skipRecoverySetAside(messageID string) bool {
-	_, setAside := s.setAsideIDs[messageID]
-	return s.recovering && setAside
 }
 
 func (s *Syncer) acquisitionResolution(messageID string) *store.SyncRunItem {

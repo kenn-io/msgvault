@@ -140,6 +140,25 @@ func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
 	}
 }
 
+func TestSchemaVersionGmailRetryIndexesUpgrade(t *testing.T) {
+	f := storetest.New(t)
+	for _, index := range []string{"idx_sync_items_message", "idx_sync_items_set_aside"} {
+		_, err := f.Store.DB().ExecContext(t.Context(), "DROP INDEX IF EXISTS "+index)
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.Store.InitSchemaContext(t.Context()))
+	for _, index := range []string{"idx_sync_items_message", "idx_sync_items_set_aside"} {
+		query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`
+		if f.Store.IsPostgreSQL() {
+			query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`
+		}
+		var count int
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), query, index).Scan(&count))
+		assert.Equal(t, 1, count, index)
+
+	}
+}
+
 func TestSchemaVersionMeetingDecisionsPreviousUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -453,6 +472,7 @@ var (
 		57: "c04e56628dbe6bbf7358c9127091464444d8451f02b47c741d0e2f37f7c50e6c",
 		58: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
 		59: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
+		60: "aaed911a4fe4210bffc2e6741ada7f8bbd47c68de0008ac2a5293d84104d5594",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -509,6 +529,7 @@ var (
 		57: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
 		58: "02bc7b6ba5adb96d796869cda3dc6c035eea61d24ef38aa4ebc78a460db9c9c1",
 		59: "652d7e38714e9de61c8af73a8b9cdf4e061ed0f088b8752788d86a54254da962",
+		60: "1ec90dafc842c3125ad5c062db3e0de6e1cb3d2715fdfeccc29013c9c588bdff",
 	}
 )
 

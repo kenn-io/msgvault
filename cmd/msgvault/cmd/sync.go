@@ -349,9 +349,6 @@ func runIncrementalSync(ctx context.Context, s *store.Store, getOAuthMgr func(ct
 		fmt.Println()
 	})
 	if err != nil {
-		if summary != nil {
-			printSetAside(summary)
-		}
 		if ctx.Err() != nil {
 			fmt.Println("\nSync interrupted. Run again to resume.")
 			return nil

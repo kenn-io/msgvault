@@ -101,14 +101,6 @@ func acquisitionJSON(id, phase, kind, state string) map[string]string {
 }
 
 func TestDiagnoseAcquisition(t *testing.T) {
-	t.Run("set aside", func(t *testing.T) {
-		a := newAcquisitionArchive(t, false)
-		a.record(a.source, true, acquisitionOutcome("refused", "fetch", "error", "set_aside"))
-		output, err := a.diagnose("")
-		require.NoError(t, err)
-		assert.Equal(t, "refused\tset aside\tmessage set aside\n", output)
-		assert.Equal(t, []map[string]string{acquisitionJSON("refused", "fetch", "set_aside", "set_aside")}, a.diagnoseJSON())
-	})
 	t.Run("still failing", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
