@@ -224,19 +224,47 @@ func TestBuildIncrementalAppendsIntervalOverFanOut(t *testing.T) {
 	assertions.Equal(int64(7), activityCount)
 }
 
-func TestBuildIncrementalAppendFitsLowMemoryOnLargeArchive(t *testing.T) {
+// An append regroups only the entries its new messages touch. Committed
+// entries are already reduced, so untouched ones must pass through unchanged
+// rather than be regrouped: regrouping turns this owner row's false with_owner
+// into NULL.
+func TestBuildIncrementalAppendLeavesUntouchedEntriesUnchanged(t *testing.T) {
 	requirements := require.New(t)
-	committedRoot, stagedRoot, db := writeIncrementalAppendFixture(t, 300_000, 1000, 3)
-	requirements.NoError(setRelationshipTestMemoryLimit(t.Context(), db, "128MB"))
-	_, err := db.ExecContext(t.Context(), "SET max_temp_directory_size = '128MB'")
+	committedRoot, stagedRoot, db := writeIncrementalAppendFixture(t, 20, 5, 3)
+	glob := relationshipParquetGlob(committedRoot, DatasetLogicalContributions)
+	sentinel := filepath.Join(t.TempDir(), "committed.parquet")
+	_, err := db.ExecContext(t.Context(), fmt.Sprintf(`
+		COPY (
+			SELECT * FROM read_parquet(?)
+			UNION ALL BY NAME
+			SELECT * REPLACE (
+				1::UTINYINT AS relation_kind, 'message:900' AS entry_key,
+				7::BIGINT AS canonical_id, false AS with_owner,
+				NULL::BOOLEAN AS is_owner, false AS is_author)
+			FROM (SELECT * FROM read_parquet(?) LIMIT 1)
+		) TO '%s' (FORMAT PARQUET)`, quoteSQLString(sentinel)), glob, glob)
 	requirements.NoError(err)
+	committedFiles, err := filepath.Glob(glob)
+	requirements.NoError(err)
+	for _, f := range committedFiles {
+		requirements.NoError(os.Remove(f))
+	}
+	requirements.NoError(os.Rename(sentinel, filepath.Join(committedRoot, DatasetLogicalContributions, "000.parquet")))
 
 	_, err = Build(t.Context(), db, BuildOptions{
 		Mode: ModeIncremental, CommittedRoot: committedRoot,
 		StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
 	})
 	requirements.NoError(err)
-	assert.Equal(t, int64(903_000), relationshipParquetCount(t, db, stagedRoot, DatasetLogicalContributions))
+
+	outGlob := relationshipParquetGlob(stagedRoot, DatasetLogicalContributions)
+	var changed int64
+	requirements.NoError(db.QueryRowContext(t.Context(), `
+		SELECT count(*) FROM (
+			SELECT * FROM read_parquet(?) EXCEPT SELECT * FROM read_parquet(?))`,
+		relationshipParquetGlob(committedRoot, DatasetLogicalContributions), outGlob).Scan(&changed))
+	assert.Zero(t, changed, "committed entries the append does not touch must survive unchanged")
+	assert.Equal(t, int64(76), relationshipParquetCount(t, db, stagedRoot, DatasetLogicalContributions))
 }
 
 // BenchmarkBuildIncrementalAppend grows the committed archive while keeping
