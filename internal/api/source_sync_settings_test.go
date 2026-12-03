@@ -83,6 +83,41 @@ func TestSourceSyncSettingsRejectsNonMail(t *testing.T) {
 	assert.Contains(t, response.Body.String(), "source_not_mail")
 }
 
+func TestSourceSyncSettingsDisableUnscheduled(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "person@example.test")
+	require.NoError(t, err)
+	srv, path := newSettingsTestServer(t, "# retain\n")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"","enabled":false}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	assert.Equal(t, get.Header().Get("ETag"), put.Header().Get("ETag"))
+	assert.Contains(t, put.Body.String(), `"pending_restart":false`)
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Accounts)
+}
+
+func TestSourceSyncSettingsDisableEmptyExistingSchedule(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "gmail", "person@example.test")
+	require.NoError(t, err)
+	srv, path := newSettingsTestServer(t, "[[accounts]]\nemail = \"person@example.test\"\nenabled = true\n")
+	srv.store = st
+	route := fmt.Sprintf("/api/v1/sources/%d/sync-settings", source.ID)
+	get := performSettingsRequest(t, srv, http.MethodGet, route, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	put := performSettingsRequest(t, srv, http.MethodPut, route, []byte(`{"schedule":"","enabled":false}`), get.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, put.Code, put.Body.String())
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, cfg.Accounts, 1)
+	assert.False(t, cfg.Accounts[0].Enabled)
+}
+
 func TestSourceSyncSettingsThenAddAccountPreservesPendingChanges(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSourceContext(t.Context(), "imap", "imaps://reader@example.test")

@@ -104,14 +104,20 @@ func editMailSchedule(content []byte, label string, update MailAccountSync) ([]b
 	if _, err := toml.Decode(string(content), &cfg); err != nil {
 		return nil, fmt.Errorf("decode accounts: %w", err)
 	}
-	hasActive, hasSchedule := false, false
+	hasActive, hasSchedule, hasAccount := false, false, false
 	for _, account := range cfg.Accounts {
+		if account.Email == label {
+			hasAccount = true
+		}
 		if account.Email == label && account.Schedule != "" {
 			hasSchedule = true
 			if account.Enabled {
 				hasActive = true
 			}
 		}
+	}
+	if !hasAccount && !update.Enabled && update.Schedule == "" {
+		return content, nil
 	}
 	return replaceArrayTableEntryWhere(content, []string{"accounts"}, assignments, func(entry map[string]any) bool {
 		schedule, _ := entry["schedule"].(string)
