@@ -175,7 +175,7 @@ func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	writeMessengerFile(t, dir, "message_1.html", `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`)
-	opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
+	opts := ImportOptions{Me: "user-a@facebook.messenger", RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
