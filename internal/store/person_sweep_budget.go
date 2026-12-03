@@ -1001,6 +1001,11 @@ func (s *Store) FinalizePersonSweepFailure(
 			return errors.New("finalize person sweep failure: lease does not match durable attempt")
 		}
 		if alreadyFinalized && attempt.failureClass != input.Class {
+			// The successor's claim finalized this attempt when it took the
+			// lease over, so the worker lost the lease, whatever stopped it.
+			if attempt.failureClass == peoplesweep.FailureLeaseLost {
+				return peoplesweep.ErrLeaseLost
+			}
 			return errors.New("finalize person sweep failure: terminal failure class mismatch")
 		}
 		if err := s.lockPersonSweepBudgetRun(ctx, tx, attempt.runID); err != nil {
