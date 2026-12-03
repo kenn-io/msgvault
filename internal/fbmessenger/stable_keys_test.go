@@ -404,6 +404,38 @@ func TestMessageKeyAmbiguousLegacySenderless(t *testing.T) {
 	assert.Equal(t, []string{""}, keys)
 }
 
+func TestMessageKeyLegacySenderlessCompetesWithNamed(t *testing.T) {
+	stamp := time.UnixMilli(1000)
+	old := []archivedMessage{{key: "thread__0", stamp: 1000, sender: "Alice", body: "ok", bodyFound: true, legacy: true, names: []string{"photo.jpg"}}}
+	messages := []Message{
+		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
+		{SentAt: stamp, SenderName: "Alice", Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
+		{SentAt: stamp, Body: "ok", IdentityBody: "ok", Attachments: []Attachment{{URI: "photo.jpg"}}},
+	}
+	keys, err := assignMessageKeys(messages, old, "thread__", true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", "", ""}, keys)
+}
+
+func TestImportDYI_MissingTimestampKeepsBothMessages(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	write := func(body string) {
+		t.Helper()
+		writeMessengerFile(t, dir, "message_1.json", messengerJSON(`{"sender_name":"Alice","content":"`+body+`"}`))
+	}
+	write("before")
+	importMessengerFixture(t, st, root, "json")
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	write("after")
+	importMessengerFixture(t, st, root, "json")
+	assert.Equal(t, 2, countMessages(t, st, ""))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "before", body)
+}
+
 func TestImportDYI_HTMLSecondsStayOnOriginalRow(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
