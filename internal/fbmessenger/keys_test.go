@@ -310,6 +310,54 @@ func TestImportDYI_SenderlessCaptionedPhotoKeepsOriginalMessage(t *testing.T) {
 	assert.Equal(t, before, after[:1])
 }
 
+func TestImportDYI_AttachmentSubsetReplay(t *testing.T) {
+	for _, mode := range []string{"keyed", "legacy", "senderless"} {
+		for _, tc := range []struct {
+			name, initial, incoming, deleted  string
+			wantMessages, originalAttachments int
+		}{
+			{"empty", `[{"uri":"a.jpg"}]`, `[{"uri":"a.jpg"}]`, "a.jpg", 1, 1},
+			{"partial", `[{"uri":"a.jpg"},{"uri":"b.jpg"}]`, `[{"uri":"a.jpg"},{"uri":"b.jpg"}]`, "b.jpg", 1, 2},
+			{"reordered", `[{"uri":"a.jpg"},{"uri":"b.jpg"}]`, `[{"uri":"b.jpg"},{"uri":"a.jpg"}]`, "", 1, 2},
+			{"missing path", `[{"uri":"photos/a.jpg"}]`, `[{"uri":"photos/a.jpg"}]`, "", 1, 1},
+			{"replacement", `[{"uri":"a.jpg"}]`, `[{"uri":"b.jpg"}]`, "", 2, 1},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				st, root := testutil.NewTestStore(t), t.TempDir()
+				writeJSON(t, root, jsonMessage(0, "Alice", "ok", `,"photos":`+tc.initial))
+				require.False(t, importFixture(t, st, root).HardErrors)
+				var id int64
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+				if mode == "legacy" {
+					_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'inbox/alice_T__0'`)
+					require.NoError(t, err)
+				}
+				if tc.deleted != "" {
+					_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM attachments WHERE source_attachment_id = ?`), tc.deleted)
+					require.NoError(t, err)
+				}
+				if tc.name == "missing path" {
+					_, err := st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_attachment_id = NULL`)
+					require.NoError(t, err)
+				}
+				sender := "Alice"
+				if mode == "senderless" {
+					sender = ""
+				}
+				writeJSON(t, root, jsonMessage(0, sender, "ok", `,"photos":`+tc.incoming))
+				require.False(t, importFixture(t, st, root).HardErrors)
+				assert.Equal(t, tc.wantMessages, countMessages(t, st, ""))
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), id).Scan(&count))
+				assert.Equal(t, tc.originalAttachments, count)
+				before := messageDetails(t, st)
+				require.False(t, importFixture(t, st, root).HardErrors)
+				assert.Equal(t, before, messageDetails(t, st))
+			})
+		}
+	}
+}
+
 func TestImportDYI_InterruptedReactionRetry(t *testing.T) {
 	st, root := testutil.NewTestStore(t), t.TempDir()
 	like := `,"reactions":[{"reaction":"like","actor":"Bob"}]`

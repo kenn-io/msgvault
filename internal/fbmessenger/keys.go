@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -49,16 +50,17 @@ func identityText(m Message) string {
 }
 
 type archivedMessage struct {
-	id          int64
-	key         string
-	index       uint64
-	stamp       int64
-	sender      string
-	body        string
-	rawBody     string
-	attachments []Attachment
-	missingPath bool
-	legacy      bool
+	id                int64
+	key               string
+	index             uint64
+	stamp             int64
+	sender            string
+	body              string
+	rawBody           string
+	attachments       []Attachment
+	attachmentDetails duplicateDetails
+	missingPath       bool
+	legacy            bool
 }
 
 func archivedMessages(ctx context.Context, st *store.Store, sourceID, convID int64, prefix string, needUnnamed bool) ([]archivedMessage, error) {
@@ -137,7 +139,7 @@ func readLegacyIdentity(ctx context.Context, st *store.Store, message *archivedM
 		return err
 	}
 	details, err := storedDuplicateDetails(ctx, st, message.id)
-	message.missingPath = details.missingPath
+	message.attachmentDetails, message.missingPath = details, details.missingPath
 	for _, path := range details.paths {
 		message.attachments = append(message.attachments, Attachment{Filename: path})
 	}
@@ -185,7 +187,7 @@ func matchSenderlessDetails(ctx context.Context, st *store.Store, archived []arc
 		if err != nil {
 			return "", err
 		}
-		if !slices.Equal(details.paths, incoming.paths) {
+		if !attachmentSubset(details, incoming.paths) {
 			continue
 		}
 		if match != "" {
@@ -201,22 +203,20 @@ func matchSenderlessDetails(ctx context.Context, st *store.Store, archived []arc
 
 // duplicateMessageKeys assigns existing rows only when their stored details match.
 func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, archived []archivedMessage, messages []Message, existing map[string]bool) (map[int]string, error) {
-	oldGroups := make(map[string][]archivedMessage)
-	for _, message := range archived {
-		suffix, ok := strings.CutPrefix(message.key, prefix)
-		if ok && contentKeySuffix(suffix) {
-			oldGroups[suffix[:32]] = append(oldGroups[suffix[:32]], message)
-		}
-	}
-	newGroups := make(map[string][]int)
-	for i, message := range messages {
-		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityText(message))
-		newGroups[key] = append(newGroups[key], i)
-	}
+	oldGroups := groupArchivedKeys(archived, prefix)
+	newGroups := groupIncomingKeys(messages)
 	assigned := make(map[int]string)
 	for key, indexes := range newGroups {
 		old := oldGroups[key]
-		if len(old) == 0 || (len(old) == 1 && len(indexes) == 1) {
+		if len(old) == 0 {
+			continue
+		}
+		if len(old) == 1 && len(indexes) == 1 {
+			id, err := singleMessageKey(ctx, st, old[0], messages[indexes[0]], prefix, key, existing)
+			if err != nil {
+				return nil, err
+			}
+			assigned[indexes[0]] = id
 			continue
 		}
 		type candidate struct {
@@ -262,9 +262,11 @@ func duplicateMessageKeys(ctx context.Context, st *store.Store, prefix string, a
 }
 
 type duplicateDetails struct {
-	body        string
-	paths       []string
-	missingPath bool
+	body         string
+	paths        []string
+	knownPaths   []string
+	missingNames []string
+	missingPath  bool
 }
 
 func storedDuplicateDetails(ctx context.Context, st *store.Store, messageID int64) (duplicateDetails, error) {
@@ -297,11 +299,74 @@ func storedDuplicateDetails(ctx context.Context, st *store.Store, messageID int6
 }
 
 func (details *duplicateDetails) sourcePath(name, path string) string {
+	return details.recordPath(name, path)
+}
+
+func (details *duplicateDetails) recordPath(name, path string) string {
 	if path == "" {
 		details.missingPath = true
+		details.missingNames = append(details.missingNames, name)
 		return name
 	}
+	details.knownPaths = append(details.knownPaths, path)
 	return path
+}
+
+func attachmentSubset(stored duplicateDetails, incoming []string) bool {
+	for _, path := range stored.knownPaths {
+		if !slices.Contains(incoming, path) {
+			return false
+		}
+	}
+	for _, name := range stored.missingNames {
+		found := false
+		for _, path := range incoming {
+			if filepath.Base(path) == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func groupArchivedKeys(archived []archivedMessage, prefix string) map[string][]archivedMessage {
+	groups := make(map[string][]archivedMessage)
+	for _, message := range archived {
+		suffix, ok := strings.CutPrefix(message.key, prefix)
+		if ok && contentKeySuffix(suffix) {
+			groups[suffix[:32]] = append(groups[suffix[:32]], message)
+		}
+	}
+	return groups
+}
+
+func groupIncomingKeys(messages []Message) map[string][]int {
+	groups := make(map[string][]int)
+	for i, message := range messages {
+		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityText(message))
+		groups[key] = append(groups[key], i)
+	}
+	return groups
+}
+
+func singleMessageKey(ctx context.Context, st *store.Store, old archivedMessage, message Message, prefix, key string, existing map[string]bool) (string, error) {
+	details, err := storedDuplicateDetails(ctx, st, old.id)
+	if err != nil {
+		return "", err
+	}
+	if attachmentSubset(details, incomingDuplicateDetails(message).paths) {
+		return old.key, nil
+	}
+	for ordinal := 1; ; ordinal++ {
+		id := fmt.Sprintf("%s%s-%d", prefix, key, ordinal)
+		if !existing[id] {
+			return id, nil
+		}
+	}
 }
 
 func incomingDuplicateDetails(message Message) duplicateDetails {
@@ -319,18 +384,31 @@ type legacyKeyMatches struct {
 	fallback, fallbackExact map[string][]string
 	ordinals, exactOrdinals map[string]int
 	claimed                 map[string]bool
+	subsetGroups            map[string][]archivedMessage
+	incomingCounts          map[string]int
 }
 
-func newLegacyKeyMatches(archived []archivedMessage) *legacyKeyMatches {
+func newLegacyKeyMatches(archived []archivedMessage, incoming []Message) *legacyKeyMatches {
+	return buildLegacyKeyMatches(archived, incoming)
+}
+
+func buildLegacyKeyMatches(archived []archivedMessage, incoming []Message) *legacyKeyMatches {
 	matches := &legacyKeyMatches{
 		keys: make(map[string][]string), exactKeys: make(map[string][]string),
 		fallback: make(map[string][]string), fallbackExact: make(map[string][]string),
 		ordinals: make(map[string]int), exactOrdinals: make(map[string]int), claimed: make(map[string]bool),
+		subsetGroups: make(map[string][]archivedMessage), incomingCounts: make(map[string]int),
 	}
 	for _, message := range archived {
 		if message.legacy {
 			matches.add(message)
+			key := contentKey(message.stamp, message.sender, message.body)
+			matches.subsetGroups[key] = append(matches.subsetGroups[key], message)
 		}
+	}
+	for _, message := range incoming {
+		key := contentKey(messageStamp(message.SentAt), message.SenderName, identityBody(message))
+		matches.incomingCounts[key]++
 	}
 	return matches
 }
@@ -384,7 +462,19 @@ func (matches *legacyKeyMatches) candidate(message Message) string {
 		group.ordinals[group.key]++
 		return oldKey
 	}
-	return ""
+	return matches.subsetCandidate(message)
+}
+
+func (matches *legacyKeyMatches) subsetCandidate(message Message) string {
+	key := contentKey(messageStamp(message.SentAt), message.SenderName, identityBody(message))
+	group := matches.subsetGroups[key]
+	if len(group) != 1 || matches.incomingCounts[key] != 1 || matches.claimed[group[0].key] {
+		return ""
+	}
+	if !attachmentSubset(group[0].attachmentDetails, incomingDuplicateDetails(message).paths) {
+		return ""
+	}
+	return group[0].key
 }
 
 func (matches *legacyKeyMatches) migrate(ctx context.Context, st *store.Store, sourceID, convID int64, srcMsgID string, message Message) error {
