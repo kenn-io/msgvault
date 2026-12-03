@@ -220,7 +220,7 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		paths[i] = slices.Compact(paths[i])
 	}
 	for _, o := range old {
-		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
+		if o.legacy && (!o.bodyFound || o.sender == "" && o.senderFound) && (len(incomingBySender[identity{o.stamp, o.sender}]) > 0 || len(incomingBySender[identity{o.stamp, ""}]) > 0 || o.sender == "" && incomingByStamp[o.stamp]) {
 			return nil, errors.New("incomplete positional message")
 		}
 	}
@@ -238,9 +238,9 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string)
 		}
 		switch mode {
 		case 0:
-			return o.bodyFound && o.body == m.Body && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
+			return o.bodyFound && o.body == m.Body && o.attachmentCount == len(m.Attachments) && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
 		case 1:
-			return !o.legacy && o.bodyFound && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
+			return !o.legacy && o.bodyFound && o.attachmentCount == len(m.Attachments) && len(o.names) == 0 && slices.Equal(o.paths, paths[i])
 		case 2:
 			return matchAttachmentNames(o, paths[i])
 		case 3:
