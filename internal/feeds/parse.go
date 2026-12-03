@@ -35,7 +35,7 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 		markAtomTextContent(original, feed)
 		markAtomTextSummaries(body, feed)
 	case *gofeedjson.Feed:
-		markJSONText(original, feed)
+		normalizeJSONItems(original, feed)
 	}
 	return feed, nil
 }
@@ -168,10 +168,9 @@ func atomTextType(contentType string) bool {
 	}
 }
 
-// markJSONText marks content_text, which JSON Feed defines as plain text,
-// and summary, which it defines as a plain-text sentence or two. A link-only
-// item with an ID uses external_url when it has no url.
-func markJSONText(source *gofeedjson.Feed, feed *gofeed.Feed) {
+// normalizeJSONItems marks plain-text fields and fills a link-only item's
+// missing url from external_url when it has an ID.
+func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 	if len(source.Items) != len(feed.Items) {
 		return
 	}
