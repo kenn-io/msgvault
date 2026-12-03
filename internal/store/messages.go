@@ -5651,6 +5651,38 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 	return adoptedID, nil
 }
 
+// AssociateParticipantIdentifierContext merges an address-free owner into pid
+// and binds the identifier to the survivor in the same identity transaction.
+func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, identifierType, identifierValue string, pid int64) (int64, error) {
+	survivor := pid
+	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+		ctx := withWritableSnapshot(ctx, s.db.DB, tx)
+		previous, exists, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
+		if err != nil {
+			return err
+		}
+		if exists && previous != pid {
+			var bare bool
+			if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, '') IS NULL AND NULLIF(phone_number, '') IS NULL FROM participants WHERE id = ?`, previous).Scan(&bare); err != nil {
+				return err
+			}
+			if bare {
+				if err := s.MergeParticipantsContext(ctx, previous, pid); err != nil {
+					if !errors.Is(err, ErrPersonBindingConflict) {
+						return err
+					}
+					survivor = previous
+				}
+			}
+		}
+		return s.SetParticipantIdentifierContext(ctx, survivor, identifierType, identifierValue)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return survivor, nil
+}
+
 // SetParticipantIdentifier points identifier (type, value) at participantID,
 // creating the row or re-pointing an existing one (idempotent). Importers use
 // it to persist alternate identifiers on an already-resolved participant so

@@ -36,7 +36,7 @@ func (r *participantResolver) resolve(ctx context.Context, id *Identity) (int64,
 	case "aadUser", "onPremiseAadUser":
 		email := r.lookupMail(ctx, id.ID)
 		if email != "" {
-			pid, err = r.byEmail(ctx, email, id.DisplayName)
+			pid, err = r.resolveEmail(ctx, id.ID, email, id.DisplayName)
 		} else {
 			pid, err = r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id.ID, id.DisplayName)
 		}
@@ -48,6 +48,14 @@ func (r *participantResolver) resolve(ctx context.Context, id *Identity) (int64,
 	}
 	r.cache[id.ID] = pid
 	return pid, nil
+}
+
+func (r *participantResolver) resolveEmail(ctx context.Context, objectID, email, displayName string) (int64, error) {
+	pid, err := r.byEmail(ctx, email, displayName)
+	if err != nil || objectID == "" {
+		return pid, err
+	}
+	return r.store.AssociateParticipantIdentifierContext(ctx, "teams", objectID, pid)
 }
 
 func (r *participantResolver) byEmail(ctx context.Context, email, displayName string) (int64, error) {
@@ -91,7 +99,7 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember) (
 	var pid int64
 	var err error
 	if m.Email != "" {
-		pid, err = r.byEmail(ctx, m.Email, m.DisplayName)
+		pid, err = r.resolveEmail(ctx, m.UserID, m.Email, m.DisplayName)
 	} else {
 		pid, err = r.resolve(ctx, &Identity{ID: id, DisplayName: m.DisplayName, UserIdentityType: "aadUser"})
 	}
