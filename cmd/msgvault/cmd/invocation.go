@@ -56,19 +56,18 @@ type invocation struct {
 	logResult *logging.Result
 	sends     *posthog.SendGroup
 
-	syncFailures          *telemetry.SyncFailures
-	imapFolderAccounts    *sync.Once
-	archiveUpgradeWarning *sync.Once
+	liveMailClients    bool
+	syncFailures       *telemetry.SyncFailures
+	imapFolderAccounts *sync.Once
 }
 
 type invocationContextKey struct{}
 
 func newInvocation() *invocation {
 	return &invocation{
-		logger:                slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		sends:                 &posthog.SendGroup{},
-		imapFolderAccounts:    new(sync.Once),
-		archiveUpgradeWarning: new(sync.Once),
+		logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		sends:              &posthog.SendGroup{},
+		imapFolderAccounts: new(sync.Once),
 	}
 }
 
@@ -83,6 +82,15 @@ func invocationBoundJobRun(inv *invocation, run func(context.Context) error) fun
 	return func(ctx context.Context) error {
 		return run(withInvocation(ctx, inv))
 	}
+}
+
+func liveMailInvocation(inv *invocation) *invocation {
+	if inv == nil || !inv.liveMailClients || inv.cfg == nil {
+		return inv
+	}
+	current := *inv
+	current.cfg = inv.cfg.ReloadMailClients()
+	return &current
 }
 
 func invocationFromContext(ctx context.Context) *invocation {

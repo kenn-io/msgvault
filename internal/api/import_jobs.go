@@ -28,6 +28,7 @@ var (
 
 type ImportJobRequest struct {
 	Account  string `json:"account" minLength:"1"`
+	SourceID int64  `json:"source_id,omitzero" minimum:"1"`
 	After    string `json:"after,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Before   string `json:"before,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Limit    int    `json:"limit,omitzero" minimum:"0"`
@@ -98,6 +99,15 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("failed to resolve historical import account", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
 		return
+	}
+	if req.SourceID != 0 {
+		filtered := sources[:0]
+		for _, source := range sources {
+			if source.ID == req.SourceID {
+				filtered = append(filtered, source)
+			}
+		}
+		sources = filtered
 	}
 	source, err := resolveExactImportSource(sources, req.Account)
 	switch {

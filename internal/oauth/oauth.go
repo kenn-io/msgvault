@@ -272,6 +272,8 @@ func (e *TokenMismatchError) Error() string {
 
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
+	authURLHandler        func(context.Context, string) error
+	beforeTokenSave       func() error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
 	config                *oauth2.Config
@@ -292,6 +294,20 @@ type Manager struct {
 	// a real HTTP server and browser. When nil, the real browserFlow
 	// is used.
 	browserFlowFn func(ctx context.Context, email string, launchBrowser bool) (*oauth2.Token, error)
+}
+
+// WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
+func (m *Manager) WithAuthURLHandler(handler func(context.Context, string) error) *Manager {
+	selected := *m
+	selected.authURLHandler = handler
+	return &selected
+}
+
+// WithBeforeTokenSave runs after authorization is verified and before the token is saved.
+func (m *Manager) WithBeforeTokenSave(fn func() error) *Manager {
+	selected := *m
+	selected.beforeTokenSave = fn
+	return &selected
 }
 
 // TokenSource returns a token source for the given email.
@@ -783,7 +799,11 @@ func (m *Manager) browserFlow(
 	}
 	authURL := m.config.AuthCodeURL(state, authOpts...)
 
-	if launchBrowser {
+	if m.authURLHandler != nil {
+		if err := m.authURLHandler(ctx, authURL); err != nil {
+			return nil, err
+		}
+	} else if launchBrowser {
 		fmt.Printf("Opening browser for authorization...\n")
 		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", authURL)
 		if err := openBrowser(ctx, authURL); err != nil {
@@ -1132,7 +1152,7 @@ func (m *Manager) saveTokenComparedContext(
 	if expected != nil {
 		snapshot = &tokenSnapshot{data: expected.snapshot, exists: expected.snapshotExists}
 	}
-	if err := m.tokenStore.replace(ctx, email, data, snapshot); err != nil {
+	if err := m.tokenStore.replace(ctx, email, data, snapshot, m.beforeTokenSave); err != nil {
 		return err
 	}
 	tf.snapshot = data
@@ -1501,6 +1521,25 @@ func findEquivalentTokenEmails(tokensDir, email string) []string {
 		}
 	}
 	return equivalents
+}
+
+// SameClientEquivalentTokenEmails returns equivalent account spellings for this client.
+func (m *Manager) SameClientEquivalentTokenEmails(ctx context.Context, email string) ([]string, error) {
+	equivalents, err := m.EquivalentTokenEmails(ctx, email)
+	if err != nil {
+		return nil, fmt.Errorf("check equivalent Google credentials: %w", err)
+	}
+	var sameClient []string
+	for _, candidate := range equivalents {
+		info, err := m.InspectToken(ctx, candidate)
+		if err != nil && m.CommandTokens() {
+			return nil, err
+		}
+		if !info.DifferentClient {
+			sameClient = append(sameClient, candidate)
+		}
+	}
+	return sameClient, nil
 }
 
 // DeleteToken removes the token file for the given email.

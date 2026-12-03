@@ -96,6 +96,40 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.Equal(rootSourceID, results[0].SourceMessageID)
 }
 
+func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {
+	t.Parallel()
+	for _, zipped := range []bool{false, true} {
+		name := "directory"
+		if zipped {
+			name = "zip"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := copySlackdumpFixture(t)
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "general")))
+			require.NoError(t, os.RemoveAll(filepath.Join(root, "D001")))
+			input := root
+			if zipped {
+				input = zipSlackdumpFixtureReverseOrder(t, root)
+			}
+			st := testutil.NewTestStore(t)
+			for range 2 {
+				summary, err := ImportSlackdump(t.Context(), st, input, SlackdumpImportOptions{Me: "alice@example.com"})
+				require.NoError(t, err)
+				assert.Equal(t, 5, summary.ConversationsProcessed)
+				assert.Zero(t, summary.Errors)
+				assert.Equal(t, []string{"#general", "Bob Test (D001)"}, summary.ConversationsWithoutFolder)
+				run, err := st.GetLatestSync(summary.SourceID)
+				require.NoError(t, err)
+				assert.Equal(t, store.SyncStatusCompleted, run.Status)
+				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusSkipped, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 2)
+				assert.ElementsMatch(t, []string{"C001", "D001"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+			}
+		})
+	}
+}
+
 func TestImportSlackdumpRequiresUniqueExportIdentity(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

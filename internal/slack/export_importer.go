@@ -43,7 +43,8 @@ type SlackdumpImportOptions struct {
 type SlackdumpImportSummary struct {
 	ImportSummary
 
-	AttachmentsMissing int
+	AttachmentsMissing         int
+	ConversationsWithoutFolder []string
 }
 
 // ImportSlackdump imports a Slackdump standard export without contacting
@@ -143,13 +144,14 @@ func ImportSlackdump(
 			return summary, err
 		}
 		conversation := &conversations[index]
+		title := conversationTitle(conversation, importer.res.displayName)
 		var conversationID int64
 		conversationID, err = scopedStore.EnsureConversationWithTypeContext(
 			ctx,
 			source.ID,
 			conversation.ID,
 			conversationType(conversation),
-			conversationTitle(conversation, importer.res.displayName),
+			title,
 		)
 		if err != nil {
 			return summary, err
@@ -182,7 +184,8 @@ func ImportSlackdump(
 			Type:             conversationType(conversation),
 			ParticipantCount: participantCount,
 		}
-		err = export.walkMessages(*conversation, func(message *Message) error {
+		var folderExists bool
+		folderExists, err = export.walkMessages(*conversation, func(message *Message) error {
 			if message.ThreadTS != "" && message.ThreadTS != message.TS {
 				replyLinks = append(replyLinks, [2]string{message.TS, message.ThreadTS})
 			}
@@ -226,6 +229,20 @@ func ImportSlackdump(
 		if err != nil && !errors.Is(err, errSlackdumpMessageLimitReached) {
 			return summary, err
 		}
+		if !folderExists {
+			missingTitle := title
+			if conversation.IsIM {
+				missingTitle = fmt.Sprintf("%s (%s)", title, conversation.ID)
+			}
+			summary.ConversationsWithoutFolder = append(summary.ConversationsWithoutFolder, missingTitle)
+			if err = scopedStore.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+				SyncRunID: syncID, SourceMessageID: conversation.ID, Phase: "fetch",
+				Status: store.SyncRunItemStatusSkipped, ErrorKind: "slackdump_folder_missing",
+				ErrorMessage: title + ": no folder in the export",
+			}); err != nil {
+				return summary, err
+			}
+		}
 		for _, link := range replyLinks {
 			if err = scopedStore.SetReplyToContext(ctx, source.ID, sourceMessageID(conversation.ID, link[0]), sourceMessageID(conversation.ID, link[1])); err != nil {
 				return summary, err
@@ -240,7 +257,7 @@ func ImportSlackdump(
 				"conversation %d/%d (%s): %d messages",
 				index+1,
 				len(conversations),
-				conversationTitle(conversation, importer.res.displayName),
+				title,
 				summary.MessagesProcessed-before,
 			))
 		}

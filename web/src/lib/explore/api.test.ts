@@ -355,22 +355,5 @@ describe('ExploreAPI routing', () => {
     });
   });
 
-  it.each([
-    ['error event', [
-      { type: 'stdout', data: 'started\n' },
-      { type: 'error', error: 'embedding endpoint failed' }
-    ]],
-    ['failed completion', [
-      { type: 'complete', error: 'generation activation failed' }
-    ]]
-  ])('rejects a successful HTTP response containing a streamed %s', async (_name, events) => {
-    const fetchFn = vi.fn<typeof fetch>(async () => new Response(
-      events.map((event) => JSON.stringify(event)).join('\n') + '\n',
-      { headers: { 'Content-Type': 'application/x-ndjson' } }
-    ));
-    const api = createExploreAPI(createAPIClient(fetchFn));
 
-    await expect(api.runCoverageAction('build_index', 'incomplete'))
-      .rejects.toThrow(/failed|activation/i);
-  });
 });

@@ -23,9 +23,9 @@ func TestSkillsToolServesEveryBundledGuide(t *testing.T) {
 		t.Run(map[bool]string{false: "owner", true: "delegated"}[delegated], func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
 			session := task5ConnectClient(t, ServeOptions{DelegatedOnly: delegated}, false)
-			assertions.Contains(session.InitializeResult().Instructions, ToolSkills+" {}")
+			assertions.Contains(session.InitializeResult().Instructions, "msgvault_skills {}")
 
-			listed, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolSkills, Arguments: map[string]any{}})
+			listed, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "msgvault_skills", Arguments: map[string]any{}})
 			requirements.NoError(err)
 			requirements.False(listed.IsError, task5SDKResultText(listed))
 			catalog := task5StructuredAs[mcpskills.Output](t, listed)

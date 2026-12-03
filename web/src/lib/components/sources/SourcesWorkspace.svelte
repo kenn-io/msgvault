@@ -426,7 +426,7 @@
   {#if triggerError}{@render syncErrorNotice()}{/if}
   {#if initialLoading}<p class="muted" role="status">Loading…</p>
   {:else if sources.length === 0 && contacts.length === 0}
-    {#if !loading && !contactsLoading && !statusError && !contactsError}<AddSourceDialog inline onchoose={openAddSource} {onOpenSettings} />{/if}
+    {#if !loading && !contactsLoading && !statusError && !contactsError}<AddSourceDialog {client} inline onchoose={openAddSource} {onOpenSettings} />{/if}
   {:else}
     <Table ariaLabel="Sources" zebra={false} class="source-table" unsorted>
       {#snippet header()}
@@ -564,7 +564,7 @@
 {/if}
 
 {#if adding && (addingKind !== undefined || sources.length > 0 || contacts.length > 0 || statusError || contactsError)}
-  <AddSourceDialog onback={sources.length === 0 && contacts.length === 0 ? () => (adding = false) : undefined} bind:kind={addingKind} onclose={() => (adding = false)} ondone={() => { adding = false; refresh(); }} {onOpenSettings} />
+  <AddSourceDialog {client} onback={sources.length === 0 && contacts.length === 0 ? () => (adding = false) : undefined} bind:kind={addingKind} onclose={() => (adding = false)} ondone={() => { adding = false; refresh(); }} onpartial={() => { refresh(); onStatusChange(); }} onadded={(sourceID) => { onStatusChange(); awaitingSourceID = sourceID; awaitingBaselineRunID = sources.find(source => source.id === sourceID)?.latest_sync?.id; awaitingAttempts = 0; awaitingState = 'awaiting'; refresh(); }} {onOpenSettings} />
 {/if}
 
 <style>

@@ -111,11 +111,13 @@ func (e *TokenMismatchError) Error() string {
 }
 
 type Manager struct {
-	clientID    string
-	tenantID    string
-	redirectURI string
-	tokensDir   string
-	logger      *slog.Logger
+	authURLHandler  func(context.Context, string) error
+	beforeTokenSave func() error
+	clientID        string
+	tenantID        string
+	redirectURI     string
+	tokensDir       string
+	logger          *slog.Logger
 	// deviceCode selects the device-code flow instead of the browser flow.
 	deviceCode bool
 	// signInName is the Microsoft sign-in name when it differs from the mailbox.
@@ -127,6 +129,20 @@ type Manager struct {
 	browserFlowFn func(ctx context.Context, email string, scopes []string) (*oauth2.Token, string, error)
 	// verifyIDTokenFn overrides verifyIDToken for testing (bypasses OIDC validation).
 	verifyIDTokenFn func(ctx context.Context, rawIDToken string) (*idTokenClaims, error)
+}
+
+// WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
+func (m *Manager) WithAuthURLHandler(handler func(context.Context, string) error) *Manager {
+	selected := *m
+	selected.authURLHandler = handler
+	return &selected
+}
+
+// WithBeforeTokenSave runs after authorization is verified and before the token is saved.
+func (m *Manager) WithBeforeTokenSave(fn func() error) *Manager {
+	selected := *m
+	selected.beforeTokenSave = fn
+	return &selected
 }
 
 func NewManager(clientID, tenantID, redirectURI, tokensDir string, logger *slog.Logger) *Manager {
@@ -224,6 +240,11 @@ func (m *Manager) Authorize(ctx context.Context, email string) error {
 	tenantID := ""
 	if claims != nil {
 		tenantID = claims.TenantID
+	}
+	if m.beforeTokenSave != nil {
+		if err := m.beforeTokenSave(); err != nil {
+			return err
+		}
 	}
 	return m.saveToken(email, token, scopes, tenantID)
 }
@@ -580,12 +601,18 @@ func (m *Manager) browserFlow(ctx context.Context, email string, scopes []string
 		oauth2.SetAuthURLParam("nonce", nonce),
 	)
 
-	fmt.Printf("Opening browser for Microsoft authorization...\n")
-	fmt.Printf("If browser doesn't open, visit:\n%s\n\n", redactAuthURL(authURL))
-	// Note: browser will show a self-signed cert warning on https://localhost —
-	// the user must click "Advanced" → "Accept the risk and continue".
-	if err := openBrowser(ctx, authURL); err != nil {
-		m.logger.Warn("failed to open browser", "error", err)
+	if m.authURLHandler != nil {
+		if err := m.authURLHandler(ctx, authURL); err != nil {
+			return nil, "", err
+		}
+	} else {
+		fmt.Printf("Opening browser for Microsoft authorization...\n")
+		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", redactAuthURL(authURL))
+		// Note: browser will show a self-signed cert warning on https://localhost —
+		// the user must click "Advanced" → "Accept the risk and continue".
+		if err := openBrowser(ctx, authURL); err != nil {
+			m.logger.Warn("failed to open browser", "error", err)
+		}
 	}
 
 	select {

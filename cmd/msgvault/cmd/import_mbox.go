@@ -2,18 +2,15 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
@@ -24,12 +21,6 @@ var (
 	importMboxNoAttachments      bool
 	noDefaultIdentityImportMbox  bool
 )
-
-type mboxCheckpoint struct {
-	File   string `json:"file"`
-	Offset int64  `json:"offset"`
-	Seq    int64  `json:"seq,omitzero"`
-}
 
 var importMboxCmd = &cobra.Command{
 	Use:   "import-mbox <identifier> <export-file>",
@@ -132,65 +123,6 @@ Examples:
 			return err
 		}
 
-		// If we're resuming, start from the checkpointed file in a multi-file zip export.
-		// Source creation here is for resume detection only; the post-import
-		// runPostSourceCreateMigrations call below covers both resume and
-		// --no-resume paths.
-		if !importMboxNoResume {
-			src, err := st.GetOrCreateSource(importMboxSourceType, identifier)
-			if err != nil {
-				return fmt.Errorf("get/create source: %w", err)
-			}
-			active, err := st.GetActiveSync(src.ID)
-			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-				return fmt.Errorf("check active sync: %w", err)
-			}
-			if active == nil {
-				active, err = st.GetLatestCheckpointedSyncByType(ctx, src.ID, "import-mbox")
-				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-					return fmt.Errorf("check resumable sync: %w", err)
-				}
-			}
-			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
-				var cp mboxCheckpoint
-				if err := json.Unmarshal([]byte(active.CursorBefore.String), &cp); err == nil && cp.File != "" {
-					cpFile := cp.File
-					if abs, err := filepath.Abs(cpFile); err == nil {
-						cpFile = abs
-					}
-					cpFile = filepath.Clean(cpFile)
-					if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-						cpFile = resolved
-					}
-					cpInfo, cpInfoErr := os.Stat(cpFile)
-
-					startIdx := -1
-					for i, p := range mboxFiles {
-						pp := p
-						if abs, err := filepath.Abs(pp); err == nil {
-							pp = abs
-						}
-						pp = filepath.Clean(pp)
-
-						if pp == cpFile {
-							startIdx = i
-							break
-						}
-						if cpInfoErr == nil {
-							if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-								startIdx = i
-								break
-							}
-						}
-					}
-					if startIdx == -1 {
-						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.File)
-					}
-					mboxFiles = mboxFiles[startIdx:]
-				}
-			}
-		}
-
 		var (
 			totalProcessed     int64
 			totalAdded         int64
@@ -208,12 +140,14 @@ Examples:
 		}
 		processedFiles := make([]processedFile, 0, len(mboxFiles))
 
-		for _, mboxPath := range mboxFiles {
+		for i, mboxPath := range mboxFiles {
 			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
+				Export:             exportPath,
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,
 				NoResume:           importMboxNoResume,
+				MoreFiles:          i+1 < len(mboxFiles),
 				CheckpointInterval: importMboxCheckpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),
@@ -248,10 +182,7 @@ Examples:
 				break
 			}
 
-			// Stop processing subsequent files when the current file had
-			// hard errors. Otherwise resume would advance past this file
-			// based on a later successful file's checkpoint, permanently
-			// skipping the failed file's unprocessed messages.
+			// A later completed run would hide this file's failed checkpoint.
 			if summary.HardErrors {
 				break
 			}

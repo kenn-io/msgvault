@@ -61,13 +61,20 @@ func (s *Server) handleSearchChats(w http.ResponseWriter, r *http.Request) {
 		done := func() {}
 		if s.operationGate != nil {
 			done, ok = beginGateWorkBounded(r.Context(), s.operationGate, "chat membership refresh")
-			if !ok {
+		}
+		if ok {
+			err = reader.RefreshChatMembersContext(r.Context())
+			done()
+		} else {
+			gate, labeled := s.operationGate.(LabeledOperationGate)
+			if r.Context().Err() != nil || !labeled || gate.Draining() {
 				writeOperationGateBusy(w, r, s.operationGate)
 				return
 			}
+			// Another operation holds the gate, so the projection cannot be
+			// refreshed. Read membership from messages instead of waiting.
+			q.LiveMembership = true
 		}
-		err = reader.RefreshChatMembersContext(r.Context())
-		done()
 	}
 	var page *store.ChatDiscoveryPage
 	if err == nil {

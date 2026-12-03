@@ -498,6 +498,35 @@ type UnresolvedMessageReply struct {
 	Metadata        string
 }
 
+// MboxKeyByHash finds the earliest key for a message's raw MIME hash.
+func (s *Store) MboxKeyByHash(ctx context.Context, sourceID int64, hash string) (string, error) {
+	if len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" {
+		return "", fmt.Errorf("invalid mbox hash: %q", hash)
+	}
+	lower := mboxKeyPrefix(hash)
+	last := hash[len(hash)-1] + 1
+	upper := lower[:len(lower)-1] + string(last)
+	// Hex bounds require byte ordering, regardless of the database collation.
+	column := `source_message_id` + s.bytewiseTextCollation()
+	var key string
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT source_message_id FROM messages
+		WHERE source_id = ? AND source_message_id LIKE 'mbox-%' AND `+column+` >= ? AND `+column+` < ? ORDER BY id LIMIT 1`), sourceID, lower, upper).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find mbox key: %w", err)
+	}
+	return key, nil
+}
+
+func mboxKeyPrefix(hash string) string { return "mbox-" + hash }
+
+// MboxMessageKey returns the source key for a message in an MBOX file.
+func MboxMessageKey(hash string, seq int64) string {
+	return fmt.Sprintf("%s-%d", mboxKeyPrefix(hash), seq)
+}
+
 // MessageExistsBatch checks which message IDs already exist in the database.
 // Returns a map of source_message_id -> internal message_id for existing messages.
 func (s *Store) MessageExistsBatch(sourceID int64, sourceMessageIDs []string) (map[string]int64, error) {
@@ -5649,6 +5678,38 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 		return 0, err
 	}
 	return adoptedID, nil
+}
+
+// AssociateParticipantIdentifierContext merges an address-free owner into pid
+// and binds the identifier to the survivor in the same identity transaction.
+func (s *Store) AssociateParticipantIdentifierContext(ctx context.Context, identifierType, identifierValue string, pid int64) (int64, error) {
+	survivor := pid
+	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+		ctx := withWritableSnapshot(ctx, s.db.DB, tx)
+		previous, exists, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
+		if err != nil {
+			return err
+		}
+		if exists && previous != pid {
+			var bare bool
+			if err := tx.QueryRowContext(ctx, `SELECT NULLIF(email_address, '') IS NULL AND NULLIF(phone_number, '') IS NULL FROM participants WHERE id = ?`, previous).Scan(&bare); err != nil {
+				return err
+			}
+			if bare {
+				if err := s.MergeParticipantsContext(ctx, previous, pid); err != nil {
+					if !errors.Is(err, ErrPersonBindingConflict) {
+						return err
+					}
+					survivor = previous
+				}
+			}
+		}
+		return s.SetParticipantIdentifierContext(ctx, survivor, identifierType, identifierValue)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return survivor, nil
 }
 
 // SetParticipantIdentifier points identifier (type, value) at participantID,

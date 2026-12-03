@@ -563,7 +563,7 @@ func operationGateRequest(r *http.Request, auth requestAuthentication) (bool, st
 	}
 	// Provider handlers take the gate only for their local mutations. Device
 	// authorization and synthetic network checks must not block archive work.
-	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/settings/people-inference/codex/login" ||
+	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/mail-sign-in" || r.URL.Path == "/api/v1/settings/people-inference/codex/login" ||
 		(strings.HasPrefix(r.URL.Path, "/api/v1/settings/people-inference/providers/") && strings.HasSuffix(r.URL.Path, "/check"))) {
 		return false, "", nil
 	}

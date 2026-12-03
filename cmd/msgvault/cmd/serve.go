@@ -217,6 +217,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
 	}
+	state.liveMailClients = true
 	cfg := state.cfg
 	logger := state.logger
 	// Resolve the interface before reserving a listener. Credential creation
@@ -2105,16 +2106,17 @@ type storeAPIAdapter struct {
 	lookupEnv              personenrichment.CredentialLookup
 }
 
-// publishedConfig applies a live vector activation without adopting other
-// saved edits that remain pending until their runtime is activated.
+// publishedConfig applies live mail clients and vector activation without adopting
+// other saved edits that remain pending until their runtime is activated.
 func (a *storeAPIAdapter) publishedConfig(ctx context.Context) *config.Config {
+	cfg := a.config.ReloadMailClients()
 	vectorCfg, ok := api.PublishedVectorConfig(ctx)
-	if !ok || a.config == nil {
-		return a.config
+	if !ok || cfg == nil {
+		return cfg
 	}
-	cfg := *a.config
-	cfg.Vector = vectorCfg
-	return &cfg
+	current := *cfg
+	current.Vector = vectorCfg
+	return &current
 }
 
 func (a *storeAPIAdapter) invocationContext(ctx context.Context) context.Context {
@@ -4843,6 +4845,8 @@ func runScheduledIMAPSync(ctx context.Context, src *store.Source, s *store.Store
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return nil, errors.New("configuration is unavailable")
 	}
+	state = liveMailInvocation(state)
+	ctx = withInvocation(ctx, state)
 	cfg := state.cfg
 	logger := state.logger
 	imapOpts := imapFolderStateOptions(s, src, false, cfg, logger)

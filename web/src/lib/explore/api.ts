@@ -1,3 +1,4 @@
+import { requireCompletedCLIRun } from '../api/cli-run';
 import { runCLI as generatedRunCLI } from '../api/generated/api/api';
 import {
   getDomainTimeline,
@@ -144,33 +145,6 @@ export interface ExploreAPI {
   coverage(filters: ExploreFilter[], signal?: AbortSignal): Promise<SearchCoverageValue>;
   matchCounts(predicate: ExplorePredicate, rowKeys: string[], signal?: AbortSignal): Promise<VisibleLexicalCounts>;
   runCoverageAction(action: SearchCoverageAction, status: SearchCoverageStatus, signal?: AbortSignal): Promise<void>;
-}
-export function requireCompletedCLIRun(stream: string): void {
-  let completed = false;
-  for (const line of stream.split('\n')) {
-    if (!line.trim()) continue;
-    let event: {
-      type?: unknown;
-      error?: unknown;
-    };
-    try {
-      event = JSON.parse(line) as {
-        type?: unknown;
-        error?: unknown;
-      };
-    } catch {
-      throw new Error('The operation returned an invalid event stream.');
-    }
-    if (
-      event.type === 'error' ||
-      event.type === 'failed' ||
-      (event.type === 'complete' && typeof event.error === 'string' && event.error)
-    ) {
-      throw new Error(typeof event.error === 'string' && event.error ? event.error : 'The operation failed.');
-    }
-    if (event.type === 'complete') completed = true;
-  }
-  if (!completed) throw new Error('The operation did not complete.');
 }
 export type TimelineScope = { kind: 'person'; id: number } | { kind: 'domain'; domain: string };
 export function createExploreAPI(client: APIClient, scope?: TimelineScope): ExploreAPI {

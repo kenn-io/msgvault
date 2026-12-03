@@ -143,9 +143,10 @@ type fakeSlack struct {
 	convs []*fakeConv
 	// failHistory / failReplies / failMembers make the named channel / root
 	// ts answer a method error (a non-retryable fetch failure).
-	failHistory map[string]bool
-	failReplies map[string]bool
-	failMembers map[string]bool
+	failHistory  map[string]bool
+	notInChannel map[string]bool
+	failReplies  map[string]bool
+	failMembers  map[string]bool
 	// unreadableReplies makes conversations.replies answer
 	// channel_not_found for the named channel while history still reads.
 	unreadableReplies map[string]bool
@@ -213,7 +214,7 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	return &fakeSlack{
 		t: t, pageSize: 3,
 		scopes:      "channels:read,channels:history,groups:read,groups:history,im:read,im:history,mpim:read,mpim:history,users:read,users:read.email,files:read,search:read",
-		failHistory: map[string]bool{}, failReplies: map[string]bool{},
+		failHistory: map[string]bool{}, notInChannel: map[string]bool{}, failReplies: map[string]bool{},
 		failMembers: map[string]bool{}, searchHidden: map[string]bool{},
 		searchTruncateDays:    map[string]bool{},
 		searchSnapshots:       map[string][]searchHit{},
@@ -414,6 +415,10 @@ func (f *fakeSlack) handleHistory(w http.ResponseWriter, r *http.Request) {
 		f.replyErr(w, "channel_not_found")
 		return
 	}
+	if f.notInChannel[c.ID] {
+		f.replyErr(w, "not_in_channel")
+		return
+	}
 	if f.failHistory[c.ID] {
 		f.replyErr(w, "internal_error")
 		return
@@ -449,6 +454,10 @@ func (f *fakeSlack) handleReplies(w http.ResponseWriter, r *http.Request) {
 	c := f.conv(r.FormValue("channel"))
 	if c == nil || f.unreadableReplies[r.FormValue("channel")] {
 		f.replyErr(w, "channel_not_found")
+		return
+	}
+	if f.notInChannel[c.ID] {
+		f.replyErr(w, "not_in_channel")
 		return
 	}
 	rootTS := r.FormValue("ts")

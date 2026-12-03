@@ -262,6 +262,26 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByRole('button', { name: `Sync now ${title}` })).toBeNull();
   });
 
+  it('names Slackdump conversations without a folder in both run summaries', async () => {
+    const fetchFn = api([source({
+      source_type: 'slackdump',
+      latest_sync: run('failed', 4, { skipped_count: 1, errors_count: 1 }),
+      last_successful_sync: run('completed', 4, { id: 8, skipped_count: 2 })
+    }), source({ id: 2, display_name: 'Mail', source_type: 'imap',
+      latest_sync: run('failed', 4, { skipped_count: 1 })
+    })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const panel = screen.getByRole('dialog', { name: 'Archive' });
+    expect(within(panel).getByText('4 processed · 4 added · 1 conversation without a folder · 1 error')).toBeDefined();
+    expect(within(panel).getByText('4 processed · 4 added · 2 conversations without a folder')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Mail' }));
+    const mailPanel = screen.getByRole('dialog', { name: 'Mail' });
+    expect(within(mailPanel).getByText('4 processed · 4 added')).toBeDefined();
+  });
+
   it('shows authoritative schedule, fresh result, and bounded item error details', async () => {
     const latest = run('completed', 10, {
       completed_at: '2026-07-19T11:30:00Z', errors_count: 1,

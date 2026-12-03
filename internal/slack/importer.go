@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const sourceTypeSlack = "slack"
@@ -33,6 +34,7 @@ const (
 // convScope carries per-conversation state through the persist call chain.
 type convScope struct {
 	channelID       string
+	title           string
 	convID          int64
 	sourceID        int64
 	syncID          int64
@@ -49,6 +51,7 @@ type convScope struct {
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
 	channelUnreadable bool
+	refusedRecorded   bool
 }
 
 type messageRecipient struct {
@@ -349,7 +352,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 			return sum, err
 		}
 		before := sum.MessagesProcessed
-		fetchErrors := sum.FetchErrors
+		fetchErrors := sum.FetchErrors - sum.refusedFetches
 		if !opts.NoThreads && (!searchReplies || (opts.ChannelIDs != nil && !strings.HasPrefix(c.ID, "C"))) {
 			cs := state.EnsureConv(c.ID)
 			// Without usable search, revisit old roots for new replies on every
@@ -365,19 +368,23 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		var cc *convScope
 		cc, err = imp.syncConversation(ctx, syncID, src.ID, c, opts, state, sum)
 		if state.HistoryPass != nil {
-			state.HistoryPass.FetchErrors += sum.FetchErrors - fetchErrors
+			state.HistoryPass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
 		}
 		if err != nil {
 			return sum, err
 		}
 		if cc.membershipReady && state.EnsureConv(c.ID).Done {
-			targets[c.ID] = sweepTarget{convID: cc.convID, toRecipients: cc.toRecipients}
+			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
-			// Failed visits still take their turn. Carry their errors until
-			// this pass ends, then retry them in the next pass so one broken
-			// channel cannot prevent healthy channels from refreshing.
-			state.HistoryPass.Visited[c.ID] = true
+			if cc.refusedRecorded {
+				releaseVisitedAfterSkips(state, convs)
+			} else {
+				// Other failed visits still take their turn. Carry their errors until
+				// this pass ends, then retry them in the next pass so one broken
+				// channel cannot prevent healthy channels from refreshing.
+				state.HistoryPass.Visited[c.ID] = true
+			}
 		}
 		sum.ConversationsProcessed++
 		if opts.Progress != nil {
@@ -411,7 +418,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	// among the conversations this run could actually reach.
 	fetchErrors := sum.FetchErrors
 	if state.HistoryPass != nil {
-		fetchErrors = state.HistoryPass.FetchErrors
+		fetchErrors = state.HistoryPass.FetchErrors + sum.refusedFetches
 	}
 	if state.RepairPending && fetchErrors == 0 {
 		eligible := make(map[string]bool, len(convs))
@@ -530,7 +537,8 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	beforeMessages = sum.MessagesProcessed
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
-		channelID: c.ID, convID: convID, sourceID: sourceID, syncID: syncID,
+		channelID: c.ID, title: conversationTitle(c, imp.res.displayName),
+		convID: convID, sourceID: sourceID, syncID: syncID,
 		opts: opts, cs: cs, toRecipients: toRecipients,
 		membershipReady: !c.IsMpim || toRecipients != nil,
 	}
@@ -744,9 +752,7 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 				}
 				return nil
 			}
-			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", err)
-			sum.FetchErrors++
-			sum.Errors++
+			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil
 		}
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
@@ -908,9 +914,7 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 				cs.PendingThreads = cs.PendingThreads[1:]
 				continue
 			}
-			imp.recordItem(ctx, cc.syncID, sourceMessageID(cc.channelID, pt.RootTS), "thread", store.SyncRunItemStatusError, "slack_fetch_error", err)
-			sum.FetchErrors++
-			sum.Errors++
+			imp.recordFetchError(ctx, cc, sourceMessageID(cc.channelID, pt.RootTS), "thread", err, sum)
 			return nil // entry parked at DrainedTo; retried next run
 		}
 		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
@@ -1088,9 +1092,7 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 				}
 				return nil
 			}
-			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", err)
-			sum.FetchErrors++
-			sum.Errors++
+			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil // cursor stays; retried next run
 		}
 		// The page itself is only scanned for roots, but it still charges
@@ -1228,9 +1230,7 @@ func (imp *Importer) rescanHead(ctx context.Context, cc *convScope, sum *ImportS
 				imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusSkipped, "slack_channel_gone", err)
 				return nil
 			}
-			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", err)
-			sum.FetchErrors++
-			sum.Errors++
+			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil
 		}
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
@@ -1280,9 +1280,7 @@ func (imp *Importer) rescanThread(ctx context.Context, cc *convScope, rootTS str
 				imp.recordItem(ctx, cc.syncID, sourceMessageID(cc.channelID, rootTS), "maintenance", store.SyncRunItemStatusSkipped, "slack_thread_gone", err)
 				return nil
 			}
-			imp.recordItem(ctx, cc.syncID, sourceMessageID(cc.channelID, rootTS), "maintenance", store.SyncRunItemStatusError, "slack_fetch_error", err)
-			sum.FetchErrors++
-			sum.Errors++
+			imp.recordFetchError(ctx, cc, sourceMessageID(cc.channelID, rootTS), "maintenance", err, sum)
 			return nil
 		}
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
@@ -1579,6 +1577,18 @@ func (imp *Importer) checkpointNow(ctx context.Context, syncID int64, state *Syn
 	return nil
 }
 
+// releaseVisitedAfterSkips lets completed channels refresh when repeated
+// interruptions keep a pass open on channels that cannot be read.
+func releaseVisitedAfterSkips(state *SyncState, convs []Conversation) {
+	for _, c := range convs {
+		cs := state.EnsureConv(c.ID)
+		if !state.HistoryPass.Visited[c.ID] && !tsLess(cs.Cursor, cs.LastSkippedAt) {
+			return
+		}
+	}
+	clear(state.HistoryPass.Visited)
+}
+
 // failCheckpoint builds the checkpoint persisted alongside a run failure,
 // so resume granularity is the failure instant, not the last throttled
 // flush. Nil when the state cannot marshal (FailSync alone then).
@@ -1594,6 +1604,27 @@ func (imp *Importer) failCheckpoint(state *SyncState, sum *ImportSummary) *store
 		MessagesUpdated:   int64(sum.MessagesUpdated),
 		ErrorsCount:       int64(sum.Errors),
 	}
+}
+
+func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID, phase string, err error, sum *ImportSummary) {
+	if errors.Is(err, ErrNotInChannel) {
+		cc.cs.LastSkippedAt = tsFormat(imp.now())
+		sum.refusedFetches++
+		cc.refusedRecorded = true
+		if !sum.refusedRecorded[cc.channelID] {
+			if sum.refusedRecorded == nil {
+				sum.refusedRecorded = make(map[string]bool)
+			}
+			message := textutil.SanitizeTerminal(cc.title) + ": Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
+			sum.RefusedChannels = append(sum.RefusedChannels, message)
+			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", errors.New(message))
+			sum.refusedRecorded[cc.channelID] = true
+		}
+	} else {
+		imp.recordItem(ctx, cc.syncID, itemID, phase, store.SyncRunItemStatusError, "slack_fetch_error", err)
+	}
+	sum.FetchErrors++
+	sum.Errors++
 }
 
 // recordItem records a per-item outcome on the sync run.

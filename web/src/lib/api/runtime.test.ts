@@ -118,7 +118,7 @@ describe('generated response decoding', () => {
     const response = new Response(new Uint8Array([0, 255, 65]));
     const result = await getFileContent({ id: 1 }, { fetch: async () => response });
 
-    expectTypeOf(result.data).toEqualTypeOf<ReadableStream<Uint8Array> | undefined>();
+    expectTypeOf(result.data).toEqualTypeOf<ReadableStream<Uint8Array<ArrayBuffer>> | undefined>();
     expect(result.data).toBe(response.body);
     expect(response.bodyUsed).toBe(false);
     await result.data!.cancel();

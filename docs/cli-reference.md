@@ -2677,6 +2677,9 @@ msgvault import-mbox <identifier> <export-file>
 The export file can be a plain mbox file with any extension, or a `.zip` archive
 containing one or more `.mbox` or `.mbx` files.
 
+Resuming rereads the entire MBOX or every ZIP member and skips mail already archived.
+If an earlier version's interrupted ZIP import is followed by a changed ZIP, rerun once with `--no-resume`.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--source-type` | `mbox` | Source type recorded in database (e.g., `hey` or `google-groups`) |
@@ -3337,7 +3340,10 @@ The archive keeps a membership index of each chat's senders and recipient
 aliases so searches read chat metadata instead of scanning every message.
 Imports and edits queue the chats they change, and the next search applies those
 queued updates first, so the first search after a large import takes longer. A
-small `--limit` bounds output, not that indexing work. Discovery never reads
+small `--limit` bounds output, not that indexing work. If an import or another
+daemon operation holds the archive for more than 10 seconds, the search skips
+the index, reads membership from messages, and leaves the queued updates for a
+later search. That read is slower on large archives. Discovery never reads
 message bodies. Owner credentials are required, and delegated agent grants
 cannot use discovery. See the [HTTP contract](api-server.md#find-archived-chats)
 for result fields.

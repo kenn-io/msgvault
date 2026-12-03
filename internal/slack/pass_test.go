@@ -254,6 +254,52 @@ func TestInterruptedPublicPassWithFetchFailureStillRefreshesHealthyChannels(t *t
 	}
 }
 
+func TestInterruptedRefusalDoesNotStarveHealthyChannel(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	f.scopes = "channels:read,channels:history,groups:read,groups:history,users:read,users:read.email"
+	f.convs = []*fakeConv{
+		{ID: "C01", Name: "broken", Kind: "private", Msgs: []fakeMsg{{TS: ts(1), User: "UME", Text: "recovered"}}},
+		{ID: "C02", Name: "healthy", Kind: "public", Msgs: []fakeMsg{{TS: ts(1), User: "UME", Text: "hello"}}},
+	}
+	f.notInChannel["C01"] = true
+	imp, opts := testImporter(t, f)
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		opts.Progress = func(string) { cancel() }
+		_, err := imp.Import(ctx, opts)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	var count int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C02:"+ts(1)).Scan(&count))
+	assert.Equal(t, 1, count)
+	f.mu.Lock()
+	f.convs[1].Msgs = append(f.convs[1].Msgs, fakeMsg{TS: ts(1500), User: "UME", Text: "new activity"})
+	f.mu.Unlock()
+	imp.now = func() time.Time { return tsBase.Add(26 * time.Hour) }
+	refusals := 0
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		opts.Progress = func(string) { cancel() }
+		sum, err := imp.Import(ctx, opts)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		refusals += len(sum.RefusedChannels)
+	}
+	assert.Equal(t, 1, refusals)
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C02:"+ts(1500)).Scan(&count))
+	assert.Equal(t, 1, count, "healthy channels must refresh while a refusal persists")
+	f.mu.Lock()
+	delete(f.notInChannel, "C01")
+	f.mu.Unlock()
+	opts.Progress = nil
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "C01:"+ts(1)).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
 func TestFinalCheckpointYieldPreservesEarlierFetchFailure(t *testing.T) {
 	t.Parallel()
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger to cancel the final checkpoint")
