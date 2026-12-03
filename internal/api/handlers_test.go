@@ -5396,8 +5396,7 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 	_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
 	require.NoError(t, err)
 	assert.Equal(t, []config.AccountSchedule{
-		{Email: "filtered@example.com", GmailSkipSpamTrash: true},
-		{Email: "filtered@example.com", Schedule: "0 3 * * *", Enabled: true},
+		{Email: "filtered@example.com", Schedule: "0 3 * * *", Enabled: true, GmailSkipSpamTrash: true},
 	}, saved.Accounts)
 }
 

@@ -128,6 +128,8 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 	label := source.Identifier
 	var shared []string
 	var ruleLabels []string
+	var fallback *config.AccountSchedule
+	var fallbackMatches []*store.Source
 	sharedNames := func(matches []*store.Source) {
 		shared = nil
 		for _, match := range matches {
@@ -159,6 +161,10 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 			account.GmailSkipSpamTrash = true
 			ruleLabels = append(ruleLabels, entry.Email)
 		}
+		if fallback == nil || entry.Schedule != "" || fallback.Schedule == "" {
+			fallback = &entry
+			fallbackMatches = matches
+		}
 		if entry.Enabled && entry.Schedule != "" {
 			label = entry.Email
 			account.Schedule, account.Enabled = entry.Schedule, entry.Enabled
@@ -166,12 +172,18 @@ func (s *Server) handleSourceSyncSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if account.Schedule == "" {
-		matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), label)
-		if lookupErr != nil {
-			writeError(w, 500, "internal_error", "Failed to resolve schedule")
-			return
+		if fallback != nil {
+			label = fallback.Email
+			account.Schedule, account.Enabled = fallback.Schedule, fallback.Enabled
+			sharedNames(fallbackMatches)
+		} else {
+			matches, lookupErr := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), label)
+			if lookupErr != nil {
+				writeError(w, 500, "internal_error", "Failed to resolve schedule")
+				return
+			}
+			sharedNames(matches)
 		}
-		sharedNames(matches)
 	}
 	if r.Method == http.MethodPut {
 		schedule, enabled := account.Schedule, account.Enabled

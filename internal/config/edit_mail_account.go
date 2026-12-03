@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -23,12 +22,6 @@ type MailAccountSync struct {
 // sourceIdentifier identifies the account to update.
 func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAccountSync) (ConfigFile, error) {
 	return editConfigWithMatch(path, ifMatch, nil, true, func(content []byte) ([]byte, error) {
-		var existing struct {
-			Accounts []AccountSchedule `toml:"accounts"`
-		}
-		if _, err := toml.Decode(string(content), &existing); err != nil {
-			return nil, fmt.Errorf("decode account settings: %w", err)
-		}
 		label := update.ScheduleLabel
 		if label == "" {
 			label = sourceIdentifier
@@ -76,7 +69,7 @@ func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAcco
 			} else {
 				folders[sourceIdentifier] = *update.SkipFolders
 			}
-			encoded, err := encodeInlineTOML(reflect.ValueOf(folders))
+			encoded, err := encodeInlineTOML(folders)
 			if err != nil {
 				return nil, err
 			}
@@ -105,39 +98,40 @@ func EditMailAccountSync(path, ifMatch, sourceIdentifier string, update MailAcco
 
 func editMailSchedule(content []byte, label string, update MailAccountSync) ([]byte, error) {
 	assignments := []providerAssignment{{"email", label}, {"schedule", update.Schedule}, {"enabled", update.Enabled}}
+	var cfg struct {
+		Accounts []AccountSchedule `toml:"accounts"`
+	}
+	if _, err := toml.Decode(string(content), &cfg); err != nil {
+		return nil, fmt.Errorf("decode accounts: %w", err)
+	}
+	hasActive, hasSchedule := false, false
+	for _, account := range cfg.Accounts {
+		if account.Email == label && account.Schedule != "" {
+			hasSchedule = true
+			if account.Enabled {
+				hasActive = true
+			}
+		}
+	}
 	return replaceArrayTableEntryWhere(content, []string{"accounts"}, assignments, func(entry map[string]any) bool {
-		return entry["email"] == label && entry["enabled"] == true && entry["schedule"] != ""
+		schedule, _ := entry["schedule"].(string)
+		return entry["email"] == label && (!hasSchedule || schedule != "") && (!hasActive || entry["enabled"] == true)
 	}, "email", false)
 }
 
-func encodeInlineTOML(value reflect.Value) (string, error) {
-	if value.Kind() == reflect.Interface {
-		return encodeInlineTOML(value.Elem())
+func encodeInlineTOML(value map[string][]string) (string, error) {
+	keys := make([]string, 0, len(value))
+	for key := range value {
+		keys = append(keys, key)
 	}
-	switch value.Kind() {
-	case reflect.Map:
-		keys := value.MapKeys()
-		sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
-		parts := make([]string, 0, len(keys))
-		for _, key := range keys {
-			encoded, err := encodeInlineTOML(value.MapIndex(key))
-			if err != nil {
-				return "", err
-			}
-			parts = append(parts, encodeTOMLPathSuffix([]string{key.String()})+" = "+encoded)
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		encoded, err := encodeTOMLValue(value[key])
+		if err != nil {
+			return "", err
 		}
-		return "{ " + strings.Join(parts, ", ") + " }", nil
-	case reflect.Slice, reflect.Array:
-		parts := make([]string, value.Len())
-		for i := range parts {
-			encoded, err := encodeInlineTOML(value.Index(i))
-			if err != nil {
-				return "", err
-			}
-			parts[i] = encoded
-		}
-		return "[" + strings.Join(parts, ", ") + "]", nil
-	default:
-		return encodeTOMLValue(value.Interface())
+		parts = append(parts, encodeTOMLPathSuffix([]string{key})+" = "+encoded)
 	}
+	return "{ " + strings.Join(parts, ", ") + " }", nil
 }
