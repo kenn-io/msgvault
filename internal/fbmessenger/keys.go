@@ -283,19 +283,16 @@ func assignMessageKeys(messages []Message, old []archivedMessage, prefix string,
 					o := old[matches[0]]
 					var reverse []int
 					if o.legacy {
-						reverse = append([]int(nil), incomingByBody[identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}]...)
-						if senderless == 1 {
-							reverse = append(reverse, unnamedByBody[identity{o.stamp, o.body}]...)
-							slices.Sort(reverse)
-							reverse = slices.Compact(reverse)
-						}
+						reverse = append(reverse, incomingByBody[identity{o.stamp, contentKey(o.stamp, o.sender, o.body)}]...)
 					} else {
 						suffix := strings.TrimPrefix(o.key, prefix)
-						reverse = append([]int(nil), incomingByIdentity[identity{o.stamp, strings.TrimPrefix(suffix, contentKeyVersion)[:32]}]...)
-						reverse = append(reverse, unnamedByBody[identity{o.stamp, o.body}]...)
-						slices.Sort(reverse)
-						reverse = slices.Compact(reverse)
+						reverse = append(reverse, incomingByIdentity[identity{o.stamp, strings.TrimPrefix(suffix, contentKeyVersion)[:32]}]...)
 					}
+					if !o.legacy || senderless == 1 {
+						reverse = append(reverse, unnamedByBody[identity{o.stamp, o.body}]...)
+					}
+					slices.Sort(reverse)
+					reverse = slices.Compact(reverse)
 					for _, k := range reverse {
 						if keys[k] == "" && (senderless == 1 || messages[k].SenderName != "") && candidate(k, matches[0], mode) {
 							count++
