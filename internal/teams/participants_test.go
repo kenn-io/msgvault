@@ -111,6 +111,44 @@ func TestResolveParticipantLookupRecovers(t *testing.T) {
 	assert.Equal(t, emailID, resolved)
 }
 
+func TestResolveParticipantRepairsOtherSourceCounts(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	identity := &Identity{ID: "obj-1", DisplayName: "Bob", UserIdentityType: "aadUser"}
+	fallback, err := newParticipantResolver(st, nil).resolve(ctx, identity)
+	require.NoError(t, err)
+	emailID, err := st.EnsureParticipantContext(ctx, "bob@example.com", "Bob", "example.com")
+	require.NoError(t, err)
+	first, err := st.GetOrCreateSource("teams", "first@example.com")
+	require.NoError(t, err)
+	second, err := st.GetOrCreateSource("teams", "second@example.com")
+	require.NoError(t, err)
+	var conversations []int64
+	for _, src := range []int64{first.ID, second.ID} {
+		conv, err := st.EnsureConversationWithType(src, "chat", "group", "Chat")
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceConversationParticipants(conv, []store.ConversationParticipantRef{{ParticipantID: fallback}, {ParticipantID: emailID}}))
+		require.NoError(t, st.RecomputeConversationStatsContext(ctx, src))
+		conversations = append(conversations, conv)
+	}
+	partial, err := st.EnsureConversationWithType(first.ID, "partial", "group", "Partial roster")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceConversationParticipants(partial, []store.ConversationParticipantRef{{ParticipantID: fallback}, {ParticipantID: emailID}}))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE conversations SET participant_count = 10 WHERE id = ?`), partial)
+	require.NoError(t, err)
+	_, err = newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{"obj-1": "bob@example.com"}}).resolve(ctx, identity)
+	require.NoError(t, err)
+	require.NoError(t, st.RecomputeConversationStatsContext(ctx, second.ID))
+	for _, conv := range conversations {
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT participant_count FROM conversations WHERE id = ?`), conv).Scan(&count))
+		assert.Equal(t, 1, count)
+	}
+	var partialCount int
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT participant_count FROM conversations WHERE id = ?`), partial).Scan(&partialCount))
+	assert.Equal(t, 10, partialCount)
+}
+
 func TestResolveMemberReconcilesCachedFallback(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()

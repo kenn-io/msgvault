@@ -5403,6 +5403,9 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		if _, err := tx.ExecContext(ctx, `UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?`, newID, oldID); err != nil {
 			return err
 		}
+		if err := repairMergedParticipantCounts(ctx, tx, oldID, newID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM conversation_participants WHERE participant_id = ? AND EXISTS (
 				SELECT 1 FROM conversation_participants c2 WHERE c2.conversation_id = conversation_participants.conversation_id
@@ -5514,6 +5517,20 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		}
 		return nil
 	})
+}
+
+// Repair only counts known to match the archived roster. A larger count may
+// include members whose identities have not been archived.
+func repairMergedParticipantCounts(ctx context.Context, tx *loggedTx, oldID, newID int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE conversations SET participant_count = participant_count - 1
+		WHERE id IN (SELECT old.conversation_id FROM conversation_participants old
+			WHERE old.participant_id = ? AND EXISTS (SELECT 1 FROM conversation_participants current
+				WHERE current.conversation_id = old.conversation_id AND current.participant_id = ?))
+		AND participant_count = (SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = conversations.id)`, oldID, newID)
+	if err != nil {
+		return fmt.Errorf("repair merged participant counts: %w", err)
+	}
+	return nil
 }
 
 // ParticipantByIdentifier returns the participant an identifier points at,
