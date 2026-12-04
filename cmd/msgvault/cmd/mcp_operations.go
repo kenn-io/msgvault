@@ -79,6 +79,24 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	return backend
 }
 
+func hasRoute(capabilities *apiprotocol.MCPCapabilities, id, method, path string, query ...string) bool {
+	if capabilities == nil {
+		return false
+	}
+	for _, route := range capabilities.Routes {
+		if route.OperationID != id || route.Method != method || route.Path != path {
+			continue
+		}
+		for _, name := range query {
+			if !slices.Contains(route.QueryParameters, name) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (b *daemonMCPOperations) capabilities() []string { return slices.Clone(b.supported) }
 
 func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string, args map[string]any) (*mcpserver.OperationResult, error) {
@@ -99,6 +117,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 	default:
 		if result, handled := b.executePeopleSweep(ctx, name, args); handled {
 			return result, nil
+		}
+		if result, handled, err := b.executeCardDAVOperation(ctx, name, args); handled {
+			return result, err
 		}
 		if result, handled, err := b.executePersonRecord(ctx, name, args); handled {
 			return result, err
@@ -137,6 +158,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name string, args map[string]any) (string, error) {
 	if slices.Contains(b.supported, name) {
 		if disclosure, handled, err := b.peopleSweepDisclosure(ctx, name, args); handled {
+			return disclosure, err
+		}
+		if disclosure, handled, err := b.cardDAVOperationDisclosure(ctx, name, args); handled {
 			return disclosure, err
 		}
 		if disclosure, handled, err := importJobDisclosure(name, args); handled {
@@ -238,17 +262,21 @@ func readMCPOperationJSON[T any](ctx context.Context, client *daemonclient.Clien
 }
 
 func readMCPOperationJSONWithClassifier[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, success ...int) (*mcpserver.OperationResult, error) {
-	return readMCPOperationResponse[T](ctx, client, method, path, options, classify, false, false, success...)
+	return readMCPOperationJSONWithUncertainCodes[T](ctx, client, method, path, options, classify, nil, success...)
+}
+
+func readMCPOperationJSONWithUncertainCodes[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, uncertainCodes []string, success ...int) (*mcpserver.OperationResult, error) {
+	return readMCPOperationResponse[T](ctx, client, method, path, options, classify, uncertainCodes, false, false, success...)
 }
 
 // readMCPArchivePageJSON reads a successful archive page without the 1 MiB
 // cap. One stored message can exceed it, and a capped read would leave the
 // caller unable to page past that message. Error responses stay capped.
 func readMCPArchivePageJSON[T any](ctx context.Context, client *daemonclient.Client, path string, options runtime.RequestOptions, classify func(string) bool) (*mcpserver.OperationResult, error) {
-	return readMCPOperationResponse[T](ctx, client, http.MethodGet, path, options, classify, true, false, http.StatusOK)
+	return readMCPOperationResponse[T](ctx, client, http.MethodGet, path, options, classify, nil, true, false, http.StatusOK)
 }
 
-func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, uncappedSuccess, attributeWrite bool, success ...int) (*mcpserver.OperationResult, error) {
+func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, uncertainCodes []string, uncappedSuccess, attributeWrite bool, success ...int) (*mcpserver.OperationResult, error) {
 	writes := method != http.MethodGet
 	request := client.DoGeneratedRequestWithContext
 	if attributeWrite {
@@ -286,6 +314,9 @@ func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.C
 		}
 		_ = json.Unmarshal(data, &failure)
 		code := failure.Error
+		if slices.Contains(uncertainCodes, code) {
+			return operationFailure(code, true), nil
+		}
 		if classify != nil && classify(code) {
 			return operationFailure(code, false), nil
 		}

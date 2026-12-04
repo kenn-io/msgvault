@@ -1,13 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -15,13 +19,14 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func cardDAVOperationFixture(t *testing.T) (*daemonMCPOperations, int64, *store.Store) {
+func cardDAVOperationFixture(t *testing.T, observe ...func(*http.Request, []byte)) (*daemonMCPOperations, int64, *store.Store) {
 	t.Helper()
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
@@ -40,7 +45,28 @@ func cardDAVOperationFixture(t *testing.T) (*daemonMCPOperations, int64, *store.
 	require.NoError(t, err)
 	controller, err := api.NewCardDAVController(cfg, st, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
-	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, CardDAV: controller, Logger: slog.New(slog.DiscardHandler)}))
+	fixture := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, CardDAV: controller, Logger: slog.New(slog.DiscardHandler)})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(observe) > 0 {
+			body, readErr := io.ReadAll(r.Body)
+			if readErr == nil {
+				observe[0](r, body)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		fixture.Router().ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fixture.Shutdown(ctx))
+	})
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+	require.NoError(t, err)
+	caps, err := client.MCPCapabilities(t.Context())
+	require.NoError(t, err)
+	backend := newDaemonMCPOperations(client, caps)
 	return backend, books[0].ID, st
 }
 
@@ -192,7 +218,18 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	backend, bookID, _ := cardDAVOperationFixture(t)
+	var syncRequests []generated.SyncCardDAVBody
+	backend, bookID, _ := cardDAVOperationFixture(t, func(r *http.Request, body []byte) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/carddav/sync" {
+			return
+		}
+		var request generated.SyncCardDAVBody
+		if err := json.Unmarshal(body, &request); err != nil {
+			t.Errorf("decode CardDAV sync request: %v", err)
+			return
+		}
+		syncRequests = append(syncRequests, request)
+	})
 	for _, name := range []string{"list_carddav_connections", "list_carddav_books", "list_carddav_runs", "list_carddav_conflicts", "get_carddav_conflict", "update_carddav_book_roles", "resolve_carddav_conflict", "unpublish_carddav_person"} {
 		assert.Contains(backend.capabilities(), name)
 	}
@@ -239,6 +276,10 @@ func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {
 	_, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "sync_carddav", Arguments: map[string]any{}})
 	require.NoError(err)
 	require.Len(prompts, 2)
+	require.Len(syncRequests, 2)
+	require.NotNil(syncRequests[0].Connection)
+	assert.Equal("work", *syncRequests[0].Connection)
+	assert.Nil(syncRequests[1].Connection)
 	assert.Contains(prompts[0], `connection "work"`)
 	assert.Contains(prompts[1], "Account details unavailable.")
 	assert.NotContains(prompts[1], "private-app")
