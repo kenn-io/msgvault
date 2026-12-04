@@ -223,7 +223,7 @@ func TestImportDYI_NarrowedTwinsKeepDetails(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	first := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`
-	second := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
+	second := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
 	writeMessengerFile(t, dir, messengerJSON(first+","+second))
 	importFixture(t, st, root)
 	type details struct {
@@ -250,10 +250,69 @@ func TestImportDYI_NarrowedTwinsKeepDetails(t *testing.T) {
 	before := snapshot()
 	require.Len(t, before, 2)
 	assert.Equal(t, details{id: before[0].id, sender: "Alice", photo: "a.jpg", reaction: "x", actor: Address("Alice").Email}, before[0])
-	assert.Equal(t, details{id: before[1].id, sender: "Bob", photo: "b.jpg", reaction: "y", actor: Address("Bob").Email}, before[1])
-	survivor := `{"timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"b.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
+	assert.Equal(t, details{id: before[1].id, sender: "Bob", photo: "a.jpg", reaction: "y", actor: Address("Bob").Email}, before[1])
+	survivor := `{"timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
 	writeMessengerFile(t, dir, messengerJSON(survivor))
 	importFixture(t, st, root)
 	assert.Equal(t, 2, countMessages(t, st, ""))
 	assert.Equal(t, before, snapshot())
+}
+
+func TestReimportWidenedExportKeepsMissingPhotoOnItsMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	for _, folder := range []string{"a", "b"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, folder), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, folder, "photo.jpg"), []byte(folder), 0o644))
+	}
+	message := func(folder, reaction string) string {
+		return fmt.Sprintf(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"your_activity_across_facebook/messages/inbox/alice_TEST/%s/photo.jpg"}],"reactions":[{"reaction":"%s","actor":"Alice"}]}`, folder, reaction)
+	}
+	writeMessengerFile(t, dir, messengerJSON(message("b", "y")))
+	opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()}
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	var originalID int64
+	var originalHash, originalPath string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_id, content_hash, storage_path FROM attachments`).Scan(&originalID, &originalHash, &originalPath))
+	require.NotEmpty(t, originalHash)
+	require.NotEmpty(t, originalPath)
+	require.NoError(t, os.Remove(filepath.Join(dir, "b", "photo.jpg")))
+	writeMessengerFile(t, dir, messengerJSON(message("a", "x")+","+message("b", "y")))
+	check := func() {
+		t.Helper()
+		assert.Equal(t, 2, countMessages(t, st, ""))
+		rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, a.source_attachment_id, a.content_hash, a.storage_path, r.reaction_value FROM messages m JOIN attachments a ON a.message_id=m.id JOIN reactions r ON r.message_id=m.id ORDER BY a.source_attachment_id`)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		type details struct {
+			id                            int64
+			path, hash, storage, reaction string
+		}
+		var got []details
+		for rows.Next() {
+			var d details
+			require.NoError(t, rows.Scan(&d.id, &d.path, &d.hash, &d.storage, &d.reaction))
+			got = append(got, d)
+		}
+		require.NoError(t, rows.Err())
+		require.Len(t, got, 2)
+		assert.Contains(t, got[0].path, "/a/photo.jpg")
+		assert.Equal(t, "x", got[0].reaction)
+		assert.Contains(t, got[1].path, "/b/photo.jpg")
+		assert.Equal(t, originalID, got[1].id)
+		assert.Equal(t, originalHash, got[1].hash)
+		assert.Equal(t, originalPath, got[1].storage)
+		assert.Equal(t, "y", got[1].reaction)
+		assert.NotContains(t, got[1].hash, fbSyntheticAttachmentKeyPrefix)
+		data, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, originalPath))
+		require.NoError(t, err)
+		assert.Equal(t, "b", string(data))
+	}
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	check()
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	check()
 }
