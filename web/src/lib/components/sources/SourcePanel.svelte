@@ -81,7 +81,7 @@
     if (named < 0 && !item.error_message.startsWith(`${id}: `, prefix.length)) return;
     const [, status, code] = [...item.error_message.matchAll(/HTTP (\d+)(?: \(Discord code (\d+)\))?/g)].at(-1) ?? [];
     const cause = code ? ` Discord error code ${code}.` : status ? ` Discord returned HTTP ${status}.` : '';
-    return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Its messages were skipped this sync and will be retried on the next sync.${cause}`];
+    return [`Discord channel ${name ? `${name} ` : ''}(ID ${id})`, `Some of its content couldn't be fetched this sync. The next sync will try again.${cause}`];
   }
 </script>
 
