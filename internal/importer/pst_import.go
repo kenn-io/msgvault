@@ -485,9 +485,6 @@ func importPstWithBatchSize(
 				}
 			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
-			if !exists {
-				archivedNames = nil
-			}
 			remaining, archived := reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], archivedNames)
 			for _, key := range archived {
 				_ = resolve(key)
@@ -883,11 +880,9 @@ func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived m
 	}
 	counts, unwarned := make(map[string]int), make(map[string]int)
 	for _, n := range notes {
-		if n.kind != "pst_attachments_unreadable" {
-			counts[n.filename]++
-			if _, ok := previous[n.key]; !ok {
-				unwarned[n.filename]++
-			}
+		counts[n.filename]++
+		if _, ok := previous[n.key]; !ok {
+			unwarned[n.filename]++
 		}
 	}
 	knownArchived := make(map[string]bool)
@@ -899,7 +894,7 @@ func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived m
 	for _, n := range notes {
 		old, wasWarned := previous[n.key]
 		unique := counts[n.filename] == 1
-		if n.kind != "pst_attachments_unreadable" && archived[n.filename] > 0 && (unique || (!wasWarned && knownArchived[n.filename])) {
+		if archived[n.filename] > 0 && (unique || (!wasWarned && knownArchived[n.filename])) {
 			archived[n.filename]--
 			resolved = append(resolved, n.key)
 			continue
