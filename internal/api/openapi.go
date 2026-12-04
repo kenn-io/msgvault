@@ -455,7 +455,8 @@ import (
 // 5.40.0 adds mail account sync settings.
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds provider Inbox and read filters to Explore and saved views.
-const APISchemaVersion = "5.42.0"
+// 5.43.0 adds mailbox-view provider context and cache refresh status.
+const APISchemaVersion = "5.43.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
