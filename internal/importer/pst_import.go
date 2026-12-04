@@ -909,12 +909,18 @@ func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64
 		return nil, false, false, err
 	}
 	archived, err := mime.Parse(archivedRaw)
-	if err != nil || archived.Incomplete {
-		return nil, false, false, fmt.Errorf("parse archived message: %v", err)
+	if err != nil {
+		return nil, false, false, fmt.Errorf("parse archived message: %w", err)
+	}
+	if archived.Incomplete {
+		return nil, false, false, errors.New("archived message is incomplete")
 	}
 	incoming, err := mime.Parse(raw)
-	if err != nil || incoming.Incomplete {
-		return nil, false, false, fmt.Errorf("parse incoming message: %v", err)
+	if err != nil {
+		return nil, false, false, fmt.Errorf("parse incoming message: %w", err)
+	}
+	if incoming.Incomplete {
+		return nil, false, false, errors.New("incoming message is incomplete")
 	}
 	type attachmentKey struct{ name, hash string }
 	counts := make(map[attachmentKey]int, len(archived.Attachments))
