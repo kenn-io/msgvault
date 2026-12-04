@@ -52,7 +52,7 @@ func TestPersonBriefEventDetailsPreserveQuestionStateAndEvidence(t *testing.T) {
 	brief, err = engine.GetPersonBrief(t.Context(), 51)
 	require.NoError(err)
 	require.Len(brief.Items, 1)
-	assert.Equal("You may want to ask: How did the interview go?", brief.Items[0].Text, "fallback renders the saved event state")
+	assert.Equal("You may want to ask about their interview: How did the interview go?", brief.Items[0].Text, "fallback renders the saved event state")
 	assert.Empty(brief.Items[0].Evidence, "missing sentence ordinals do not invent citations")
 }
 
