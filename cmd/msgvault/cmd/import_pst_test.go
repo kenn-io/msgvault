@@ -229,10 +229,10 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			require.NoError(t, err)
 			syncID, err := st.StartSync(source.ID, "import-pst")
 			require.NoError(t, err)
-			const recordKey = "4207c2fa04ed104f963c71d91da319d8" // support.pst's message store
-			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + recordKey + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
+			const archiveID = "e892af7026d8" // support.pst's header fingerprint
+			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + archiveID + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
 			if !tc.ledgerFailure {
-				item.SourceMessageID = "pst-" + recordKey + "-missing#1"
+				item.SourceMessageID = "pst-" + archiveID + "-missing#1"
 				item.ErrorKind = "pst_attachment_omitted"
 				item.ErrorMessage = "Attachment report.pdf was left out"
 				importPstSkipFolders = []string{"Drafts"}

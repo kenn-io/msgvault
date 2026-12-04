@@ -262,7 +262,7 @@ func TestBuildRFC5322_HeaderInjection(t *testing.T) {
 	assert.NotContains(t, string(raw), "\r\nBcc:", "header injection: Bcc header was injected via SenderEmail")
 }
 
-func TestSanitizeFilename(t *testing.T) {
+func TestAttachmentFilename(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"report.pdf", "report.pdf"},
 		{"../../etc/passwd", "passwd"},
@@ -273,7 +273,7 @@ func TestSanitizeFilename(t *testing.T) {
 	}
 	for _, tt := range tests {
 		got := AttachmentFilename(tt.in)
-		assert.Equal(t, tt.want, got, "sanitizeFilename(%q)", tt.in)
+		assert.Equal(t, tt.want, got, "AttachmentFilename(%q)", tt.in)
 	}
 }
 
