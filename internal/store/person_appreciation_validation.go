@@ -80,20 +80,6 @@ func (s *Store) revalidateAppreciationMemoryTx(ctx context.Context, tx *loggedTx
 	return current, nil
 }
 
-func recordAppreciationProofsTx(ctx context.Context, tx *loggedTx, briefID int64, memories []peoplesweep.BriefAppreciationMemory) error {
-	for _, memory := range memories {
-		if memory.Suggestion.State != "already_thanked" || memory.OwnerRef == nil || memory.Suggestion.Thanked == nil {
-			continue
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO person_appreciation_state (contribution_key, thanks_brief_id)
- VALUES (?, ?) ON CONFLICT (contribution_key) DO UPDATE SET thanks_brief_id = excluded.thanks_brief_id`, memory.Suggestion.Key, briefID)
-		if err != nil {
-			return fmt.Errorf("record appreciation proof: %w", err)
-		}
-	}
-	return nil
-}
-
 // appreciationPeerCurrentTx checks the exact native message again at the point
 // at which a result is committed or projected. It deliberately fetches the
 // body by primary key, separately from the metadata query.

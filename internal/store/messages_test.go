@@ -1755,7 +1755,7 @@ func TestMigrateSourceMessageIDRepointsRepliesBeforeDeletingDuplicate(t *testing
 	)
 	require.NoError(err, "seed reply")
 
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "channel:team-1:channel-1:m1")
+	err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "channel:team-1:channel-1:m1")
 	require.NoError(err, "MigrateSourceMessageID")
 
 	var replyTo sql.NullInt64
@@ -1798,7 +1798,7 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 	if !st.IsPostgreSQL() {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
 	}
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1")
+	err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1")
 	require.NoError(err)
 	if !st.IsPostgreSQL() {
 		var count int
@@ -1924,9 +1924,9 @@ func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
 				_ = insertStoreTestMessage(t, st, source.ID, convID, tc.seedID)
 				require.NoError(t, st.MarkMessageDeleted(source.ID, tc.seedID))
 			}
-			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID)
+			err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID)
 			require.NoError(t, err)
-			assert.Equal(t, tc.exists, existed)
+			assert.NoError(t, err)
 			if tc.exists {
 				assertSourceMessageIDNotDeleted(t, st, source.ID, scopedID)
 			}
