@@ -158,6 +158,10 @@ func importPstWithBatchSize(
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint pst: %w", err)
 	}
+	warningID, err := pstWarningFingerprint(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
+	}
 
 	// Build skip-folder set (case-insensitive).
 	skipFolders := make(map[string]bool, len(opts.SkipFolders))
@@ -328,7 +332,17 @@ func importPstWithBatchSize(
 		return nil, fmt.Errorf("open pst: %w", err)
 	}
 	defer func() { _ = pstFile.Close() }()
-	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+archiveID+"-", "pst-folder-"+archiveID+"-", "pst-folder-messages-"+archiveID+"-"
+	scope := archiveID + "-" + warningID + "-"
+	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+scope, "pst-folder-"+scope, "pst-folder-messages-"+scope
+	foreignWarning := false
+	for _, item := range unresolvedItems {
+		for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
+			key := item.SourceMessageID
+			if strings.HasPrefix(key, prefix+archiveID+"-") && !strings.HasPrefix(key, prefix+scope) {
+				foreignWarning = true
+			}
+		}
+	}
 	seen := make(map[string]bool)
 	incomplete := summary.WasResumed && resume.FolderIndex > 0
 
@@ -429,9 +443,9 @@ func importPstWithBatchSize(
 			return false
 		}
 
-		ids := make([]string, len(pending))
-		for i, p := range pending {
-			ids[i] = p.SourceMsgID
+		ids := make([]string, 0, len(pending)*2)
+		for _, p := range pending {
+			ids = append(ids, p.SourceMsgID, p.ItemKey)
 		}
 
 		existingWithRaw, errWithRaw := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
@@ -461,6 +475,15 @@ func importPstWithBatchSize(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 
+			if errAny != nil {
+				_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: check archived message: %v", p.Description, errAny))
+				checkpointBlocked, hardErrors = true, true
+				continue
+			}
+			// Keep a colliding archive's messages under its full fingerprint.
+			if _, exists := existingAny[p.ItemKey]; exists || foreignWarning && existingAny[p.SourceMsgID] != 0 {
+				p.SourceMsgID = p.ItemKey
+			}
 			// Re-import repairs header facts while preserving archived content.
 			existingID, exists := existingWithRaw[p.SourceMsgID]
 			if errWithRaw != nil {
@@ -696,13 +719,15 @@ func importPstWithBatchSize(
 			}
 
 			if opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
-				existing, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{sourceMsgID})
+				existing, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{sourceMsgID, itemKey})
 				if err != nil {
 					checkpointBlocked, hardErrors = true, true
 					ledgerErr = errors.Join(ledgerErr, fmt.Errorf("check archived PST message: %w", err))
 					continue
 				}
-				if _, ok := existing[sourceMsgID]; !ok {
+				_, legacyExists := existing[sourceMsgID]
+				_, scopedExists := existing[itemKey]
+				if !scopedExists && (!legacyExists || foreignWarning) {
 					_ = recordItem(itemKey, "pst_message_oversized", fmt.Sprintf("Message %q in %s (%s): size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
 					log.Warn("message exceeds size limit; skipping", "entry_id", entry.EntryID, "size", len(raw), "limit", opts.MaxMessageBytes)
 					continue
@@ -961,6 +986,19 @@ func pstArchiveFingerprint(path string) (string, error) {
 
 	sum := sha256.Sum256(buf[:n])
 	return hex.EncodeToString(sum[:6]), nil
+}
+
+func pstWarningFingerprint(path string) (string, error) {
+	f, err := os.Open(path) // #nosec G703 -- The local CLI caller selects the PST file to fingerprint.
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func savePstCheckpoint(st *store.Store, syncID int64, file, archiveID string, folderIndex int, folderPath string, msgIndex int64, cp *store.Checkpoint) error {
