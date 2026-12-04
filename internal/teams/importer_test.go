@@ -3500,12 +3500,14 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		failMark    bool
 		failRoot    bool
 		failPrime   bool
+		refuseDelta bool
 		deletedRoot bool
 		primeOnly   bool
 		wantLink    string
 		deletedIDs  []string
 	}{
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
+		{name: "refused delta", refuseDelta: true, wantLink: "/deltaA"},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3516,6 +3518,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
+			var rereadCalls, retryCalls atomic.Int32
 			serverURL := ""
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
@@ -3530,6 +3533,15 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/channels"):
 					_, _ = w.Write([]byte(`{"value":[{"id":"chanA","displayName":"A"},{"id":"chanB","displayName":"B"}]}`))
 				case r.URL.Path == "/deltaA":
+					if tc.refuseDelta {
+						if stage == 1 {
+							http.Error(w, "delta refused", http.StatusForbidden)
+							return
+						}
+						retryCalls.Add(1)
+						_, _ = w.Write([]byte(`{"value":[],"@odata.deltaLink":"` + serverURL + `/deltaA"}`))
+						return
+					}
 					http.Error(w, "expired", http.StatusGone)
 				case r.URL.Path == "/deltaB":
 					_, _ = w.Write([]byte(`{"value":[],"@odata.deltaLink":"` + serverURL + `/deltaB"}`))
@@ -3552,6 +3564,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					}
 					_, _ = w.Write([]byte(`{"value":[` + messages + `],"@odata.deltaLink":"` + serverURL + link + `"}`))
 				case strings.HasSuffix(r.URL.Path, "/replies"):
+					if stage == 1 && strings.Contains(r.URL.Path, "chanA") {
+						rereadCalls.Add(1)
+					}
 					if stage == 0 && tc.noLink && strings.Contains(r.URL.Path, "/c2/replies") {
 						http.Error(w, "refused", http.StatusBadRequest)
 						return
@@ -3566,6 +3581,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						_, _ = w.Write([]byte(`{"value":[]}`))
 					}
 				case strings.HasSuffix(r.URL.Path, "/messages"):
+					if stage == 1 && strings.Contains(r.URL.Path, "chanA") {
+						rereadCalls.Add(1)
+					}
 					if stage == 1 && tc.failRoot && strings.Contains(r.URL.Path, "chanA") {
 						http.Error(w, "root refused", http.StatusBadRequest)
 						return
@@ -3604,6 +3622,12 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			opts.Progress = func(line string) { progress = append(progress, line) }
 			sum, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
+			if tc.refuseDelta {
+				assert.Zero(t, rereadCalls.Load(), "a refused saved place must not reread messages or replies")
+				assert.EqualValues(t, 1, sum.Errors)
+				assert.EqualValues(t, 1, sum.ChannelsProcessed, "the other channel still syncs")
+				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta:")
+			}
 			if tc.refuseReply {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read replies:")
 				assert.Contains(t, strings.Join(progress, "\n"), "refused")
@@ -3634,13 +3658,24 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			require.NoError(t, err)
 			state, err := LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
-			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark {
+			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark || tc.refuseDelta {
 				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
 				require.NotEmpty(t, items)
 				assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
+				if tc.refuseDelta {
+					require.Len(t, items, 1)
+					assert.Contains(t, items[0].ErrorMessage, "read delta:")
+					assert.Contains(t, items[0].ErrorMessage, "forbidden")
+				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
+			if tc.refuseDelta {
+				stage = 2
+				_, err = imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, retryCalls.Load(), "the next sync requests the same saved place")
+			}
 			if tc.failMark {
 				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
 					if st.IsPostgreSQL() {
