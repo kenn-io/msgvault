@@ -47,6 +47,7 @@ const (
 	OperationFamilyImports    OperationFamily = "imports"
 	OperationFamilyCurated    OperationFamily = "curated"
 	OperationFamilyAttributes OperationFamily = "attributes"
+	OperationFamilyCardDAV    OperationFamily = "carddav"
 )
 
 type operationalDefinition struct {
@@ -85,7 +86,7 @@ func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefini
 
 func newOperationalDefinition(name, description string, family OperationFamily, input, output *jsonschema.Schema, writes bool) operationalDefinition {
 	definition := toolDefinition{name: name, description: description, inputSchema: input, outputSchema: operationalOutputSchema(output), annotations: toolAnnotations(!writes)}
-	openWorld := writes && (family == OperationFamilySources || family == OperationFamilyImports)
+	openWorld := writes && (family == OperationFamilySources || family == OperationFamilyImports || (family == OperationFamilyCardDAV && name != "update_carddav_book_roles"))
 	definition.annotations.OpenWorldHint = &openWorld
 	return operationalDefinition{definition: definition, family: family, writes: writes}
 }
