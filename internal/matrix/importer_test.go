@@ -1737,3 +1737,78 @@ func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+		full   bool
+	}{
+		{"M_FORBIDDEN", http.StatusForbidden, false},
+		{"M_FORBIDDEN", http.StatusForbidden, true},
+		{"M_UNKNOWN", http.StatusForbidden, false},
+		{"M_UNKNOWN_TOKEN", http.StatusUnauthorized, false},
+	} {
+		t.Run(fmt.Sprintf("%s/full=%t", tc.code, tc.full), func(t *testing.T) {
+			phase := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+				switch phase {
+				case 0:
+					_, _ = w.Write([]byte(`{"next_batch":"one","rooms":{"join":{"!a:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$original","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}},{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}]}}}}}`))
+				case 1:
+					_, _ = w.Write([]byte(`{"next_batch":"two","rooms":{"join":{"!a:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","content":{}}}},{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.text","body":"missed"}}]}},"!b:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$other","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"other"}}]}}}}}`))
+				default:
+					_, _ = w.Write([]byte(`{"next_batch":"three"}`))
+				}
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v1/rooms/{room}/relations/{event}/m.replace", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 1 {
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprintf(w, `{"errcode":%q,"error":"room denied"}`, tc.code)
+					return
+				}
+				_, _ = w.Write([]byte(`{"chunk":[]}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("from") != "two" || r.URL.Query().Get("to") == "two" {
+					_, _ = w.Write([]byte(`{"chunk":[]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.text","body":"missed"}},{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","content":{}}}}]}`))
+			})
+			st, source, client := newRefusalServer(t, mux)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			phase = 1
+			opts.Full = tc.full
+			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			if tc.status == http.StatusUnauthorized {
+				require.ErrorContains(t, err, "M_UNKNOWN_TOKEN")
+				return
+			}
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.ErrorsCount)
+			require.Len(t, sum.RefusedRooms, 1)
+			assert.Contains(t, sum.RefusedRooms[0], "!a:example.org")
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$other"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$other")
+			phase = 2
+			opts.Full = false
+			sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.ErrorsCount)
+			ids, err = st.MessageExistsBatch(source.ID, []string{"$original", "$other", "$missed"})
+			require.NoError(t, err)
+			assert.Len(t, ids, 3)
+			body, err := st.GetMessageBodyText(t.Context(), ids["$original"])
+			require.NoError(t, err)
+			assert.Equal(t, "original", body)
+		})
+	}
+}
