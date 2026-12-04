@@ -524,6 +524,23 @@ func unresolvedPstItems(t *testing.T, st *store.Store, sourceID int64) []store.S
 	return items
 }
 
+func pstTestWarningKey(t *testing.T, path, messageKey string) string {
+	t.Helper()
+	id, err := pstWarningFingerprint(path)
+	require.NoError(t, err)
+	parts := strings.SplitN(messageKey, "-", 3)
+	require.Len(t, parts, 3)
+	return parts[0] + "-" + parts[1] + "-" + id + "-" + parts[2]
+}
+
+func pstTestMessageKey(t *testing.T, warningKey string) string {
+	t.Helper()
+	messageKey, _, _ := strings.Cut(warningKey, "#")
+	parts := strings.SplitN(messageKey, "-", 4)
+	require.Len(t, parts, 4)
+	return parts[0] + "-" + parts[1] + "-" + parts[3]
+}
+
 // failedPstRun leaves an interrupted import run with one unresolved item per key.
 func failedPstRun(t *testing.T, st *store.Store, sourceID int64, kinds map[string]string) {
 	t.Helper()
@@ -604,9 +621,44 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		}
 		assert.ElementsMatch(t, expectedKeys, remainingKeys)
 	})
+	t.Run("same header preserves warnings and archived message", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		otherPath := filepath.Join(t.TempDir(), "other.pst")
+		require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
+		require.NoError(t, err)
+		require.Contains(t, ids, messageKey)
+		before, err := st.GetMessageRaw(ids[messageKey])
+		require.NoError(t, err)
+		opts.MaxMessageBytes = 20000
+		retry, err := ImportPst(t.Context(), st, otherPath, opts)
+		require.NoError(t, err)
+		assert.Zero(t, retry.MessagesUpdated)
+		after, err := st.GetMessageRaw(ids[messageKey])
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
+		remaining := unresolvedPstItems(t, st, summary.SourceID)
+		var keys []string
+		for _, item := range remaining {
+			keys = append(keys, item.SourceMessageID)
+		}
+		for _, warning := range warnings {
+			assert.Contains(t, keys, warning.SourceMessageID)
+		}
+		_, err = ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
+		again, err := ImportPst(t.Context(), st, otherPath, opts)
+		require.NoError(t, err)
+		assert.Zero(t, again.MessagesAdded)
+		assert.Zero(t, again.MessagesUpdated)
+	})
 	t.Run("oversized retry preserves warnings", func(t *testing.T) {
 		path, st, opts, summary, warnings := setup(t)
-		messageKey, _, _ := strings.Cut(warnings[0].SourceMessageID, "#")
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
 		baseline := testutil.NewTestStore(t)
 		var fullSize int
 		_, err := ImportPst(t.Context(), baseline, path, PstImportOptions{
@@ -628,7 +680,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	})
 	t.Run("recovery preserves labels and clears stale warnings", func(t *testing.T) {
 		path, st, opts, summary, warnings := setup(t)
-		messageKey, _, _ := strings.Cut(warnings[0].SourceMessageID, "#")
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
 		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
 		require.NoError(t, err)
 		require.Contains(t, ids, messageKey)
@@ -919,7 +971,7 @@ func TestImportPst_RetryKeepsWarningForRemovedAttachment(t *testing.T) {
 	require.NoError(t, err)
 	var messageKey string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`, first.SourceID).Scan(&messageKey))
-	warningKey := messageKey + "#999"
+	warningKey := pstTestWarningKey(t, path, messageKey) + "#999"
 	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachment_unreadable"})
 	_, err = ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
@@ -977,7 +1029,7 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	require.NoError(t, err)
 	items := unresolvedPstItems(t, st, first.SourceID)
 	require.Len(t, items, 1)
-	assert.Equal(t, message.key+"#1", items[0].SourceMessageID)
+	assert.Equal(t, pstTestWarningKey(t, path, message.key)+"#1", items[0].SourceMessageID)
 	assert.Len(t, retry.FailedItems, 1)
 
 	opts.MaxMessageBytes = 20000

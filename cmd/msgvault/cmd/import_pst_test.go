@@ -3,9 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -233,7 +235,10 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			syncID, err := st.StartSync(source.ID, "import-pst")
 			require.NoError(t, err)
 			const archiveID = "e892af7026d8" // support.pst's header fingerprint
-			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + archiveID + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			scope := fmt.Sprintf("%s-%x", archiveID, sha256.Sum256(data))
+			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + scope + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
 			if !tc.ledgerFailure {
 				file, err := pstreader.Open(path)
 				require.NoError(t, err)
@@ -257,7 +262,7 @@ func TestImportPstPrintsErrors(t *testing.T) {
 							return err
 						}
 						if len(attachments) > 0 {
-							key = fmt.Sprintf("pst-%s-%s#%d", archiveID, message.EntryID, attachments[0].Index)
+							key = fmt.Sprintf("pst-%s-%s#%d", scope, message.EntryID, attachments[0].Index)
 							skippedFolder = folder.Name
 							break
 						}
