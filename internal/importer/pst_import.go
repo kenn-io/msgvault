@@ -289,6 +289,7 @@ func importPstWithBatchSize(
 	}
 	var checkpointBlocked, hardErrors bool
 	var ledgerErr error
+	legacyKeys := make(map[string][]string)
 	reported := make(map[string]bool)
 	resolved := make(map[string]bool)
 	recordItem := func(key, kind, message string) error {
@@ -300,6 +301,13 @@ func importPstWithBatchSize(
 			SyncRunID: syncID, SourceMessageID: key, Phase: "ingest",
 			Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: message,
 		})
+		if err == nil {
+			for _, oldKey := range legacyKeys[key] {
+				if err = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: oldKey, Phase: "ingest", Status: store.SyncRunItemStatusResolved}); err != nil {
+					break
+				}
+			}
+		}
 		if err != nil {
 			checkpointBlocked, hardErrors = true, true
 			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("record import item %s: %w", key, err))
@@ -315,6 +323,13 @@ func importPstWithBatchSize(
 			checkpointBlocked, hardErrors = true, true
 			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("resolve import item %s: %w", key, err))
 		} else {
+			for _, oldKey := range legacyKeys[key] {
+				if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: oldKey, Phase: "ingest", Status: store.SyncRunItemStatusResolved}); err != nil {
+					checkpointBlocked, hardErrors = true, true
+					ledgerErr = errors.Join(ledgerErr, fmt.Errorf("resolve import item %s: %w", oldKey, err))
+					return err
+				}
+			}
 			resolved[key] = true
 		}
 		return err
@@ -336,6 +351,23 @@ func importPstWithBatchSize(
 	if err != nil {
 		log.Warn("read pst record key; scoping warnings to the header fingerprint", "error", err)
 		storeID = archiveID
+	}
+	if storeID != archiveID {
+		for i := range unresolvedItems {
+			oldKey := unresolvedItems[i].SourceMessageID
+			for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
+				if suffix, ok := strings.CutPrefix(oldKey, prefix+archiveID+"-"); ok {
+					key := prefix + storeID + "-" + suffix
+					legacyKeys[key] = append(legacyKeys[key], oldKey)
+					unresolved[key] = true
+					unresolvedItems[i].SourceMessageID = key
+					if messageID, _, ok := strings.Cut(key, "#"); ok {
+						heldAttachments[messageID] = append(heldAttachments[messageID], unresolvedItems[i])
+					}
+					break
+				}
+			}
+		}
 	}
 	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+storeID+"-", "pst-folder-"+storeID+"-", "pst-folder-messages-"+storeID+"-"
 	seen := make(map[string]bool)
@@ -401,7 +433,7 @@ func importPstWithBatchSize(
 	// Batching constants (same as MBOX/EMLX importers).
 	const batchBytes = 32 << 20 // 32 MiB
 
-	type note struct{ key, kind, text string }
+	type note struct{ key, kind, text, filename string }
 	type pendingPstMessage struct {
 		Raw          []byte
 		RawHash      string
@@ -478,16 +510,25 @@ func importPstWithBatchSize(
 					existingID, exists = one[p.SourceMsgID]
 				}
 			}
-			// Warnings may outlive the content they describe. Replace an
-			// archived copy only when every attachment was read and the
-			// resulting message fits the limit.
-			if exists && len(heldAttachments[p.ItemKey]) > 0 && len(p.Notes) == 0 && int64(len(p.Raw)) <= opts.MaxMessageBytes {
-				exists = false
+			var archivedNames map[string]int
+			var sameAttachments bool
+			if exists {
+				var canRecover bool
+				archivedNames, canRecover, sameAttachments, err = pstCompareAttachments(ctx, st, existingID, p.Raw)
+				if err != nil {
+					_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: compare archived attachments: %v", p.Description, err))
+					checkpointBlocked, hardErrors = true, true
+					continue
+				}
+				if canRecover && len(p.Notes) == 0 && int64(len(p.Raw)) <= opts.MaxMessageBytes {
+					exists = false
+				}
 			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
 			for _, n := range p.Notes {
-				if exists {
-					break
+				if exists && n.filename != "" && archivedNames[n.filename] > 0 {
+					archivedNames[n.filename]--
+					continue
 				}
 				omittedKeys[n.key] = true
 				if recordItem(n.key, n.kind, n.text) != nil {
@@ -509,6 +550,13 @@ func importPstWithBatchSize(
 				}
 				if ledgerErr != nil || resolve(p.ItemKey) != nil {
 					continue
+				}
+				if sameAttachments && len(p.Notes) == 0 {
+					for _, item := range heldAttachments[p.ItemKey] {
+						if resolve(item.SourceMessageID) != nil {
+							break
+						}
+					}
 				}
 				summary.MessagesSkipped++
 				if p.LabelID != 0 {
@@ -667,9 +715,9 @@ func importPstWithBatchSize(
 				}
 				key := fmt.Sprintf("%s#%d", itemKey, attachment.Index)
 				if attachment.Error != nil {
-					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error)})
+					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error), filename: attachment.Filename})
 				} else {
-					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (attachment budget of %s exhausted)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes)))}) //nolint:gosec // The default above makes this limit positive.
+					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (attachment budget of %s exhausted)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes))), filename: attachment.Filename}) //nolint:gosec // The default above makes this limit positive.
 				}
 			}
 			if err != nil {
@@ -851,6 +899,41 @@ func listPstUnresolved(ctx context.Context, st *store.Store, sourceID int64) ([]
 	}
 	slices.Reverse(items)
 	return items, nil
+}
+
+// pstCompareAttachments reports archived attachments absent from the new read
+// and whether a complete read contains all archived attachments and more.
+func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64, raw []byte) (map[string]int, bool, bool, error) {
+	archivedRaw, err := st.GetMessageRawContext(ctx, messageID)
+	if err != nil {
+		return nil, false, false, err
+	}
+	archived, err := mime.Parse(archivedRaw)
+	if err != nil || archived.Incomplete {
+		return nil, false, false, fmt.Errorf("parse archived message: %v", err)
+	}
+	incoming, err := mime.Parse(raw)
+	if err != nil || incoming.Incomplete {
+		return nil, false, false, fmt.Errorf("parse incoming message: %v", err)
+	}
+	type attachmentKey struct{ name, hash string }
+	counts := make(map[attachmentKey]int, len(archived.Attachments))
+	names := make(map[string]int, len(archived.Attachments))
+	for _, attachment := range archived.Attachments {
+		counts[attachmentKey{attachment.Filename, attachment.ContentHash}]++
+		names[attachment.Filename]++
+	}
+	matched := 0
+	for _, attachment := range incoming.Attachments {
+		key := attachmentKey{attachment.Filename, attachment.ContentHash}
+		if counts[key] > 0 {
+			counts[key]--
+			names[attachment.Filename]--
+			matched++
+		}
+	}
+	allMatched := matched == len(archived.Attachments)
+	return names, allMatched && len(incoming.Attachments) > matched, allMatched && len(incoming.Attachments) == matched, nil
 }
 
 // pstArchiveFingerprint returns a short stable identifier for a PST file,

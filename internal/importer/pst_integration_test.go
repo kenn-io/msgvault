@@ -904,3 +904,96 @@ func TestImportPst_PartialRetryPreservesArchivedAttachments(t *testing.T) {
 		assert.Equal(t, raws[id], sha256.Sum256(raw))
 	}
 }
+
+func TestImportPst_RecoversPreviouslyUnreportedOmissions(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	data = bytes.ReplaceAll(data, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...), pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...))
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 4600}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	warnings := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, warnings, 2)
+	syncID, err := st.StartSync(first.SourceID, "import-pst")
+	require.NoError(t, err)
+	for _, warning := range warnings {
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: warning.SourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusResolved}))
+	}
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	require.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Len(t, retry.FailedItems, 2)
+	assert.Len(t, unresolvedPstItems(t, st, first.SourceID), 2)
+	opts.MaxMessageBytes = 20000
+	recovered, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), recovered.MessagesUpdated)
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+
+	st = testutil.NewTestStore(t)
+	opts.MaxMessageBytes = 4600
+	first, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	warnings = unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, warnings, 2)
+	syncID, err = st.StartSync(first.SourceID, "import-pst")
+	require.NoError(t, err)
+	for _, warning := range warnings {
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: warning.SourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusResolved}))
+	}
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	opts.MaxMessageBytes = 20000
+	recovered, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), recovered.MessagesUpdated)
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+}
+
+func TestImportPst_ClearsFingerprintWarningsOnlyForSameArchive(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	data = bytes.ReplaceAll(data, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...), pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...))
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	archiveID, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	file, err := pstreader.Open(path)
+	require.NoError(t, err)
+	storeID, err := file.RecordKey()
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	require.NotEqual(t, archiveID, storeID)
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 4600}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	warnings := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, warnings, 2)
+	syncID, err := st.StartSync(first.SourceID, "import-pst")
+	require.NoError(t, err)
+	legacy := make(map[string]string)
+	var otherKey string
+	for _, warning := range warnings {
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: warning.SourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusResolved}))
+		suffix, ok := strings.CutPrefix(warning.SourceMessageID, "pst-"+storeID+"-")
+		require.True(t, ok)
+		legacy["pst-"+archiveID+"-"+suffix] = warning.ErrorKind
+		otherKey = "pst-other-" + suffix
+	}
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+	legacy[otherKey] = "pst_attachment_omitted"
+	failedPstRun(t, st, first.SourceID, legacy)
+
+	opts.MaxMessageBytes = 20000
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), retry.MessagesUpdated)
+	remaining := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, remaining, 1)
+	assert.Equal(t, otherKey, remaining[0].SourceMessageID)
+}
