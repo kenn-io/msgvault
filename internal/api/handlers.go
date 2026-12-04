@@ -1210,6 +1210,7 @@ func (s *Server) handleAutoSearch(
 	}
 
 	var hybridFilter vector.Filter
+	var scopeErr error
 	if fallbackReason == "" {
 		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
@@ -1224,7 +1225,7 @@ func (s *Server) handleAutoSearch(
 		// A message-type-scoped index cannot answer this query; word search
 		// covers every message type. Checked before the ranking window so every
 		// page falls back the same way.
-		if hybridEngine.ValidateBuildScope(hybridFilter) != nil {
+		if scopeErr = hybrid.ValidateBuildScope(vectorCfg.Embed.Scope.BuildScope(), hybridFilter); scopeErr != nil {
 			fallbackReason = "index_scope_mismatch"
 		}
 	}
@@ -1275,8 +1276,7 @@ func (s *Server) handleAutoSearch(
 	}
 
 	if param, ok := firstPresentQueryParam(r, autoFallbackRejectedFilterParamNames); ok {
-		writeError(w, http.StatusBadRequest, "unsupported_filter_mode",
-			fmt.Sprintf("query parameter %q is only supported when mode=vector or mode=hybrid", param))
+		writeError(w, http.StatusBadRequest, "unsupported_filter_mode", autoFallbackFilterMessage(param, fallbackReason, scopeErr))
 		return
 	}
 
@@ -1408,6 +1408,24 @@ func firstPresentQueryParam(r *http.Request, names []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// autoFallbackFilterMessage tells a mode=auto caller why a filter that only
+// hybrid search applies cannot run, and what change lets the request succeed.
+func autoFallbackFilterMessage(param, fallbackReason string, scopeErr error) string {
+	prefix := fmt.Sprintf("query parameter %q needs hybrid search, but mode=auto fell back to word search (%s)", param, fallbackReason)
+	switch fallbackReason {
+	case "index_scope_mismatch":
+		return fmt.Sprintf("%s: %v", prefix, scopeErr)
+	case "or_query_lexical_only":
+		return prefix + `; remove "|" from q or remove the parameter`
+	case "missing_free_text":
+		return prefix + "; add free-text search terms to q or remove the parameter"
+	case "include_cold_lexical_only":
+		return prefix + "; remove include:cold from q or remove the parameter"
+	default:
+		return prefix + "; retry when vector search is ready or remove the parameter"
+	}
 }
 
 // autoFallbackRejectedFilterParamNames lists filters that mode=auto honors when

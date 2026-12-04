@@ -970,6 +970,58 @@ func TestHandleSearch_AutoOrQueryUsesWordSearch(t *testing.T) {
 	assert.Len(st.searchMessagesQueryLast.Alternatives, 2, "word search must receive both OR branches")
 }
 
+// A filter only hybrid search applies cannot ride a word-search fallback. The
+// 400 must name the fallback and the change that works, since mode=hybrid
+// would fail the same way.
+func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
+	t.Parallel()
+	vectorCfg := vector.Config{
+		Enabled:    true,
+		Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		Embed:      vector.EmbedConfig{Scope: vector.EmbedScopeConfig{MessageTypes: []string{"email"}}},
+	}
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{
+			name:  "index_scope_mismatch",
+			query: "q=budget&sender=alice%40example.com",
+			want:  []string{`"sender"`, "index_scope_mismatch", "message_type=email"},
+		},
+		{
+			name:  "or_query",
+			query: "message_type=email&sender=alice%40example.com&q=" + url.QueryEscape("budget | invoice"),
+			want:  []string{`"sender"`, "or_query_lexical_only", `remove "|"`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
+			backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
+			srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				"/api/v1/search?mode=auto&"+tc.query, nil)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+
+			require.Equal(http.StatusBadRequest, w.Code, w.Body.String())
+			var resp ErrorResponse
+			require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal("unsupported_filter_mode", resp.Error)
+			for _, want := range tc.want {
+				assert.Contains(resp.Message, want)
+			}
+			assert.NotContains(resp.Message, "mode=hybrid")
+			assert.Zero(backend.fusedRuns)
+			assert.Zero(st.searchMessagesCalls.Load())
+		})
+	}
+}
+
 func TestHandleSearch_AutoScopeMismatchUsesWordSearch(t *testing.T) {
 	t.Parallel()
 	vectorCfg := vector.Config{

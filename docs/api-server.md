@@ -2546,13 +2546,16 @@ never widens the result set, and returns the FTS response shape with
   the request does not filter to them
 
 Explicit `mode=fts` (or omitted `mode`) omits `mode` and `fallback_reason` from
-the response. In `mode=auto`, every fallback check runs before the hybrid
-ranking window check, so every page of a query falls back the same way. When
-the query runs hybrid, an effective `offset` at or above
-`[vector].search.max_page_size_hybrid` returns `400 pagination_limit`. The
-hybrid attempt gets at most half of the remaining request deadline (or the
+the response. In `mode=auto`, every fallback check except `embedding_timeout`
+runs before the hybrid ranking window check, so every page of such a query
+falls back the same way. When the query runs hybrid, an effective `offset` at
+or above `[vector].search.max_page_size_hybrid` returns `400 pagination_limit`.
+The hybrid attempt gets at most half of the remaining request deadline (or the
 embedding timeout, if shorter), leaving time for the FTS fallback after
-`embedding_timeout`. A `page` value whose offset overflows returns
+`embedding_timeout`. Because that timeout happens during the hybrid attempt,
+pages past the hybrid ranking window still return `400 pagination_limit`
+after an `embedding_timeout` fallback. A `page` value whose offset overflows
+returns
 `400 invalid_page`. When `mode=auto` falls back to FTS with `offset > 0`, the
 store runs with that offset and reports `page = offset / page_size + 1`.
 Internal errors and invalid queries still return error responses.
