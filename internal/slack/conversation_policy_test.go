@@ -304,10 +304,13 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 		requirements.NoError(fenceErr)
 	}
 	idleCtx, cancelIdle := context.WithTimeout(t.Context(), 5*time.Second)
-	_, err = imp.Import(idleCtx, opts)
+	sum, err = imp.Import(idleCtx, opts)
 	cancelIdle()
 	releaseFence()
 	requirements.NoError(err)
+	assertions.Equal(1, sum.MessagesProcessed, "the overlap window re-fetches the recent message")
+	assertions.Zero(sum.MessagesAdded)
+	assertions.Zero(sum.Errors)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
 
 	// A later own message must still trigger the post-fetch refresh and promote the room.

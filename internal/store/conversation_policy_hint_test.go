@@ -1,0 +1,303 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func activityHint(t *testing.T, s *store.Store, room int64) string {
+	t.Helper()
+	var value string
+	err := s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`),
+		"conversation_policy_activity_dirty:"+strconv.FormatInt(room, 10)).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ""
+	}
+	require.NoError(t, err)
+	return value
+}
+
+func setActivityHint(t *testing.T, s *store.Store, room int64, value string) {
+	t.Helper()
+	_, err := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO archive_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`),
+		"conversation_policy_activity_dirty:"+strconv.FormatInt(room, 10), value)
+	require.NoError(t, err)
+}
+
+// holdSharedConversationPolicyFence makes any exclusive policy refresh block
+// until the returned release runs.
+func holdSharedConversationPolicyFence(t *testing.T, s *store.Store) func() {
+	t.Helper()
+	if s.IsPostgreSQL() {
+		tx, err := s.DB().BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		require.NoError(t, s.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+		return func() { _ = tx.Rollback() }
+	}
+	release, err := s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	require.NoError(t, err)
+	return release
+}
+
+// Merging a participant into the account owner makes its messages the
+// owner's, so the room's stored activity must catch up.
+func TestConversationPolicyMergeIntoSelfRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	at := activityNow.Add(-time.Hour)
+	_, err := f.s.UpsertMessage(&store.Message{SourceID: f.source, ConversationID: f.room, SourceMessageID: "alt-handle",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: f.other, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true}})
+	requirements.NoError(err)
+	_, err = f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	requirements.True(f.stored(t).IsZero())
+	requirements.Equal(conversationpolicy.Cold, f.tier(t))
+
+	requirements.NoError(f.s.MergeParticipants(f.other, f.self))
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+
+	assert.Equal(t, at, f.stored(t))
+	assert.Equal(t, conversationpolicy.Full, f.tier(t))
+}
+
+// Deleting an own Matrix placeholder must withdraw the activity it gave.
+func TestConversationPolicyMatrixPlaceholderDeleteRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct-placeholder")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Room")
+	requirements.NoError(err)
+	at := activityNow.Add(-time.Hour)
+	id, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "$placeholder",
+		MessageType: "matrix", SentAt: sql.NullTime{Time: at, Valid: true}, IsFromMe: true})
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	f := activityFixture{s: s, source: src.ID, room: room}
+	requirements.Equal(at, f.stored(t))
+
+	requirements.NoError(s.DeleteMatrixPlaceholder(t.Context(), src.ID, id))
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	assert.True(t, f.stored(t).IsZero())
+}
+
+// A Beeper self proof whose provider type stops mismatching the room becomes
+// valid, so the self participant's message starts to count.
+func TestConversationPolicyBeeperProofChangeRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct-proof")
+	requirements.NoError(err)
+	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	other, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Room")
+	requirements.NoError(err)
+	proof := store.MessagingRouteEvidence{
+		ChatID: "!r:example.test", AccountID: "acct-proof", Network: "signal",
+		ProviderType: "single", ObservedAt: activityNow.Add(-2 * time.Minute), MembershipComplete: true,
+		ParticipantIDs: []int64{self, other}, SelfParticipantIDs: []int64{self},
+	}
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
+	at := activityNow.Add(-time.Hour)
+	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "$m1",
+		MessageType: "matrix", SenderID: sql.NullInt64{Int64: self, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true}})
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	f := activityFixture{s: s, source: src.ID, room: room}
+	requirements.True(f.stored(t).IsZero(), "a direct-chat proof does not bind a group room")
+
+	proof.ProviderType = "group"
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
+	assert.Equal(t, "full", activityHint(t, s, room))
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	assert.Equal(t, at, f.stored(t))
+}
+
+// Removing a mention from an existing message can lower the room's activity.
+// An incremental hint only raises activity, so the room must be rescanned in
+// full even when that hint already covers the message, as it does when a
+// concurrent insert with a lower ID commits late.
+func TestConversationPolicyRecipientWithdrawalRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	at := activityNow.Add(-time.Hour)
+	id := f.message(t, "mention", at, false)
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, []string{"Self"}))
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	requirements.Equal(at, f.stored(t))
+
+	setActivityHint(t, f.s, f.room, "since:"+strconv.FormatInt(id, 10))
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", nil, nil))
+	assert.Equal(t, "full", activityHint(t, f.s, f.room))
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+
+	assert.True(t, f.stored(t).IsZero())
+	assert.Equal(t, conversationpolicy.Cold, f.tier(t))
+}
+
+// After the account owner's identities change, one refresh reconfigures the
+// archive and records the new fingerprint. Later idle refreshes skip the
+// exclusive lock again.
+func TestRefreshConversationPolicyIfNeededSettlesSelfDrift(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	at := activityNow.Add(-time.Hour)
+	f.message(t, "own", at, true)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	alias := f.message(t, "alias", activityNow.Add(-30*time.Minute), false)
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), alias, "from", []int64{f.other}, []string{"Other"}))
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	requirements.Equal(at, f.stored(t))
+
+	requirements.NoError(f.s.AddAccountIdentity(f.source, "other@example.test", "manual"))
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assert.Equal(t, activityNow.Add(-30*time.Minute), f.stored(t), "the new identity's message counts")
+
+	// On PostgreSQL the fence holds a connection; the refresh needs another.
+	f.s.DB().SetMaxOpenConns(2)
+	release := holdSharedConversationPolicyFence(t, f.s)
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = f.s.RefreshConversationPolicyIfNeeded(ctx, []int64{f.room}, activityNow)
+	assert.NoError(t, err, "a settled fingerprint skips the exclusive lock")
+}
+
+// Stored activity later than now means the clock moved backward. The refresh
+// must rescan so an earlier message can keep the room active.
+func TestRefreshConversationPolicyIfNeededRescansAfterClockRollback(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	f.message(t, "earlier", activityNow.Add(-time.Hour), true)
+	f.message(t, "latest", activityNow, true)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	requirements.Equal(activityNow, f.stored(t))
+
+	rolledBack := activityNow.Add(-30 * time.Minute)
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, rolledBack)
+	requirements.NoError(err)
+
+	assert.Equal(t, activityNow.Add(-time.Hour), f.stored(t))
+	assert.Equal(t, conversationpolicy.Full, f.tier(t))
+}
+
+// The background check finds a room whose stored activity a write changed
+// without a hint, marks it, and the next refresh repairs it.
+func TestReconcileConversationPolicyActivityMarksStaleRooms(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	first := f.room
+	second, err := f.s.EnsureConversation(t.Context(), f.source, "second", "Second room")
+	requirements.NoError(err)
+	at := activityNow.Add(-time.Hour)
+	f.message(t, "first-own", at, true)
+	f.room = second
+	f.message(t, "second-own", at, true)
+	_, err = f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	requirements.Equal(at, f.stored(t))
+
+	// Simulate a write that lowered the second room's activity without a hint.
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM messages WHERE conversation_id=?`), second)
+	requirements.NoError(err)
+
+	drifted, err := f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 1)
+	requirements.NoError(err)
+	assert.Empty(t, drifted, "the first pass checks only the first room")
+	assert.Empty(t, activityHint(t, f.s, first))
+
+	drifted, err = f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 1)
+	requirements.NoError(err)
+	assert.Equal(t, []int64{second}, drifted)
+	assert.Equal(t, "full", activityHint(t, f.s, second))
+
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{second}, activityNow)
+	requirements.NoError(err)
+	assert.True(t, f.stored(t).IsZero())
+
+	drifted, err = f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 1)
+	requirements.NoError(err)
+	assert.Empty(t, drifted, "the pass after the last room finds nothing and wraps")
+	drifted, err = f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 1)
+	requirements.NoError(err)
+	assert.Empty(t, drifted, "the wrapped pass rechecks the first room")
+}
+
+// Hints only grow stronger until a refresh claims them, on both databases.
+func TestConversationPolicyActivityHintTransitions(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	f := newActivityFixture(t)
+	old := f.message(t, "old", activityNow.Add(-3*time.Hour), false)
+	f.refresh(t)
+	requirements.Empty(activityHint(t, f.s, f.room))
+
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 7))
+	assertions.Equal("tier", activityHint(t, f.s, f.room), "a roster change needs only a tier check")
+	first := f.message(t, "n1", activityNow.Add(-2*time.Hour), false)
+	assertions.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room), "a new message upgrades a tier hint")
+	f.message(t, "n2", activityNow.Add(-90*time.Minute), false)
+	assertions.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room), "the incremental hint keeps the lowest ID")
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 8))
+	assertions.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room), "a roster change keeps an incremental hint")
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), old, "mention", []int64{f.self}, []string{"Self"}))
+	assertions.Equal("full", activityHint(t, f.s, f.room), "a change to an existing message needs a full rescan")
+	f.message(t, "n3", activityNow.Add(-time.Hour), false)
+	assertions.Equal("full", activityHint(t, f.s, f.room), "a new message keeps a full hint")
+
+	for _, legacy := range []string{"1", "tier"} {
+		setActivityHint(t, f.s, f.room, legacy)
+		next := f.message(t, "after-"+legacy, activityNow.Add(-time.Minute), false)
+		want := "full"
+		if legacy == "tier" {
+			want = "since:" + strconv.FormatInt(next, 10)
+		}
+		assertions.Equal(want, activityHint(t, f.s, f.room), "new message after a %q hint", legacy)
+	}
+}
+
+// Replaying a message whose timestamp has digits below the microsecond
+// PostgreSQL keeps must not look like a change.
+func TestConversationPolicyReplayWithSubMicrosecondTimestampLeavesNoHint(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	at := activityNow.Add(-time.Hour).Add(123456789 * time.Nanosecond)
+	f.message(t, "fractional", at, false)
+	f.refresh(t)
+	requirements.Empty(activityHint(t, f.s, f.room))
+
+	f.message(t, "fractional", at, false)
+
+	assert.Empty(t, activityHint(t, f.s, f.room))
+}

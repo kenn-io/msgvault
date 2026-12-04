@@ -119,7 +119,28 @@ func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source f
 			if !ok {
 				return
 			}
-			afterRefresh(refreshConversationPolicyFromSource(ctx, st, source, now))
+			afterRefresh(errors.Join(
+				reconcileConversationPolicyActivity(ctx, st, now),
+				refreshConversationPolicyFromSource(ctx, st, source, now),
+			))
 		}
 	}
+}
+
+// conversationPolicyReconcileRooms bounds each tick's background rescan, so a
+// full pass over N managed rooms takes about N/16 minutes.
+const conversationPolicyReconcileRooms = 16
+
+// reconcileConversationPolicyActivity marks rooms whose stored activity no
+// longer matches their messages, so the refresh in the same tick repairs them.
+// A marked room means some write path changed activity without a hint.
+func reconcileConversationPolicyActivity(ctx context.Context, st *store.Store, now time.Time) error {
+	drifted, err := st.ReconcileConversationPolicyActivity(ctx, now, conversationPolicyReconcileRooms)
+	if err != nil {
+		return fmt.Errorf("reconcile conversation policy activity: %w", err)
+	}
+	if len(drifted) > 0 {
+		loggerFromContext(ctx).Warn("conversation policy activity was stale; scheduled a full rescan", "conversation_ids", drifted)
+	}
+	return nil
 }

@@ -392,6 +392,10 @@ func (s *Store) DeleteMatrixPlaceholder(ctx context.Context, sourceID, messageID
 				return err
 			}
 		}
+		// The deleted message and any reply to it may have counted as activity.
+		if err := markMessageConversationPolicyActivityDirtyWith(q, messageID); err != nil {
+			return err
+		}
 		if _, err := q.Exec(`UPDATE messages SET reply_to_message_id = NULL WHERE reply_to_message_id = ?`, messageID); err != nil {
 			return err
 		}

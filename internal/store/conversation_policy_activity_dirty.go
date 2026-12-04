@@ -49,23 +49,17 @@ func parseConversationPolicyActivityDirtyValue(raw string) activityDirtyState {
 	}
 }
 
+// merge keeps the stronger hint. Kinds are ordered None < Tier < Since <
+// Full, and two incremental hints keep the lower starting message ID.
 func (a activityDirtyState) merge(b activityDirtyState) activityDirtyState {
-	if a.kind == activityDirtyFull || b.kind == activityDirtyFull {
-		return activityDirtyState{kind: activityDirtyFull}
-	}
 	if a.kind == activityDirtySince && b.kind == activityDirtySince {
-		return activityDirtyState{kind: activityDirtySince, sinceID: min(a.sinceID, b.sinceID)}
-	}
-	if a.kind == activityDirtySince {
+		a.sinceID = min(a.sinceID, b.sinceID)
 		return a
 	}
-	if b.kind == activityDirtySince {
+	if b.kind > a.kind {
 		return b
 	}
-	if a.kind == activityDirtyTier || b.kind == activityDirtyTier {
-		return activityDirtyState{kind: activityDirtyTier}
-	}
-	return activityDirtyState{}
+	return a
 }
 
 // markConversationPolicyActivityDirtyWith runs in the metadata mutation's
@@ -135,18 +129,17 @@ func markConversationPolicyActivitySinceWith(q querier, conversationID, messageI
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
    WHEN archive_metadata.value=? THEN excluded.value
-   WHEN archive_metadata.value LIKE 'since:%'
-    AND CAST(SUBSTR(archive_metadata.value, 7) AS BIGINT) <= ?
-   THEN archive_metadata.value
-   WHEN archive_metadata.value LIKE 'since:%'
-   THEN excluded.value
+   WHEN archive_metadata.value LIKE 'since:%' THEN CASE
+     WHEN CAST(SUBSTR(archive_metadata.value, 7) AS BIGINT) <= ? THEN archive_metadata.value
+     ELSE excluded.value
+   END
    ELSE ?
  END`, conversationPolicyActivityDirtyPrefix, sinceVal, conversationID, conversationPolicyActivityDirtyTier, messageID, conversationPolicyActivityDirtyFull)
 	return err
 }
 
-// markConversationPolicyMessageMutationDirtyWith records an additive recipient
-// or initial reply link on messageID. If the room already has an active
+// markConversationPolicyMessageMutationDirtyWith records a first reply link on
+// messageID, which can only add activity. If the room already has an active
 // 'since:K' hint with K <= messageID, the delta scan covers messageID;
 // otherwise the room is marked for a full recompute.
 func markConversationPolicyMessageMutationDirtyWith(q querier, conversationID, messageID int64) error {
@@ -160,15 +153,18 @@ func markConversationPolicyMessageMutationDirtyWith(q querier, conversationID, m
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
-   WHEN archive_metadata.value LIKE 'since:%'
-    AND CAST(SUBSTR(archive_metadata.value, 7) AS BIGINT) <= ?
-   THEN archive_metadata.value
+   WHEN archive_metadata.value LIKE 'since:%' THEN CASE
+     WHEN CAST(SUBSTR(archive_metadata.value, 7) AS BIGINT) <= ? THEN archive_metadata.value
+     ELSE excluded.value
+   END
    ELSE excluded.value
  END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyFull, conversationID, messageID)
 	return err
 }
 
-func markMessageConversationPolicyMutationDirtyWith(q querier, messageID int64) error {
+// markMessageConversationPolicyActivityDirtyWith requests a full rescan of
+// messageID's room, for changes that can lower its last activity.
+func markMessageConversationPolicyActivityDirtyWith(q querier, messageID int64) error {
 	var room sql.NullInt64
 	err := q.QueryRow(`SELECT conversation_id FROM messages WHERE id=?`, messageID).Scan(&room)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -177,7 +173,7 @@ func markMessageConversationPolicyMutationDirtyWith(q querier, messageID int64) 
 	if err != nil {
 		return err
 	}
-	return markConversationPolicyMessageMutationDirtyWith(q, room.Int64, messageID)
+	return markConversationPolicyActivityDirtyWith(q, room.Int64)
 }
 
 func decodeRouteActivityProof(raw string) *MessagingRouteEvidence {
@@ -192,74 +188,65 @@ func decodeRouteActivityProof(raw string) *MessagingRouteEvidence {
 }
 
 func routeHasSelfProof(e *MessagingRouteEvidence) bool {
-	if e == nil {
-		return false
-	}
-	for _, id := range e.SelfParticipantIDs {
-		if id > 0 {
-			return true
-		}
-	}
-	return false
+	return e != nil && slices.ContainsFunc(e.SelfParticipantIDs, func(id int64) bool { return id > 0 })
 }
 
-func normalizedRouteSelfIDs(ids []int64) []int64 {
-	var out []int64
-	for _, id := range ids {
-		if id > 0 {
-			out = append(out, id)
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
-
-// conversationMetadataPolicyChanged classifies whether a conversation metadata
-// write changed roster/tier inputs, Beeper activity self-proof inputs, or
-// neither (for example, advancing ObservedAt on an unchanged valid proof).
-func conversationMetadataPolicyChanged(oldRaw, newRaw string) (tierChanged, proofChanged bool) {
-	tierChanged = decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw)
+// markConversationPolicyMetadataDirtyWith leaves a hint only when a metadata
+// write changes a policy input. A roster size change needs a tier check. A
+// Beeper self proof feeds activity attribution, so the room's attributed self
+// IDs are derived from the old and new metadata with the same rules the
+// activity scan uses; any difference needs a full rescan.
+func markConversationPolicyMetadataDirtyWith(q querier, conversationID int64, oldRaw, newRaw string) error {
 	oldRoute := decodeRouteActivityProof(oldRaw)
 	newRoute := decodeRouteActivityProof(newRaw)
-	oldSelf := routeHasSelfProof(oldRoute)
-	newSelf := routeHasSelfProof(newRoute)
-	if !oldSelf && !newSelf {
-		return tierChanged, false
+	if routeHasSelfProof(oldRoute) || routeHasSelfProof(newRoute) {
+		room := conversationPolicyActivityRoom{id: conversationID}
+		err := q.QueryRow(`SELECT c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(srf.failure,'')
+ FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id WHERE c.id=?`,
+			conversationID).Scan(&room.sourceID, &room.sourceType, &room.identifier, &room.providerID, &room.conversationType, &room.failure)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		oldRoom, newRoom := room, room
+		oldRoom.metadata, newRoom.metadata = oldRaw, newRaw
+		if !slices.Equal(roomSelfProofIDs(oldRoom, now), roomSelfProofIDs(newRoom, now)) {
+			return markConversationPolicyActivityDirtyWith(q, conversationID)
+		}
+		// A proof observed ahead of the clock is rejected until the clock
+		// reaches it. Revisit the room then, even if no later write arrives.
+		if newRoute != nil && newRoute.ObservedAt.After(now.Add(time.Minute)) {
+			if err := recordConversationPolicyFutureActivityWith(q, conversationID, newRoute.ObservedAt.Add(-time.Minute)); err != nil {
+				return err
+			}
+		}
 	}
-	if oldRoute == nil || newRoute == nil {
-		return tierChanged, true
-	}
-	if oldRoute.AccountID != newRoute.AccountID ||
-		oldRoute.ChatID != newRoute.ChatID ||
-		oldRoute.Network != newRoute.Network ||
-		oldRoute.Failure != newRoute.Failure ||
-		oldRoute.Merged != newRoute.Merged ||
-		oldRoute.SelfParticipantIDsComplete != newRoute.SelfParticipantIDsComplete ||
-		oldRoute.Truncated != newRoute.Truncated ||
-		!slices.Equal(normalizedRouteSelfIDs(oldRoute.SelfParticipantIDs), normalizedRouteSelfIDs(newRoute.SelfParticipantIDs)) {
-		return tierChanged, true
-	}
-	if oldRoute.ObservedAt.IsZero() != newRoute.ObservedAt.IsZero() {
-		return tierChanged, true
-	}
-	if oldRoute.ObservedAt.IsZero() {
-		return tierChanged, false
-	}
-	if newRoute.ObservedAt.Before(oldRoute.ObservedAt) || newRoute.ObservedAt.After(time.Now().Add(time.Minute)) {
-		return tierChanged, true
-	}
-	return tierChanged, false
-}
-
-func markConversationPolicyMetadataDirtyWith(q querier, conversationID int64, oldRaw, newRaw string) error {
-	tierChanged, proofChanged := conversationMetadataPolicyChanged(oldRaw, newRaw)
-	if proofChanged {
-		return markConversationPolicyActivityDirtyWith(q, conversationID)
-	}
-	if tierChanged {
+	if decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw) {
 		return markConversationPolicyTierDirtyWith(q, conversationID)
 	}
 	return nil
+}
+
+// recordConversationPolicyFutureActivityWith keeps the earliest time at which a
+// room's activity inputs become eligible.
+func recordConversationPolicyFutureActivityWith(q querier, conversationID int64, at time.Time) error {
+	key := conversationPolicyFutureActivityPrefix + strconv.FormatInt(conversationID, 10)
+	var existing string
+	err := q.QueryRow(`SELECT value FROM archive_metadata WHERE key=?`, key).Scan(&existing)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if prev, parseErr := parseConversationPolicyFutureActivityTime(existing); parseErr == nil && !prev.After(at) {
+			return nil
+		}
+	}
+	_, err = q.Exec(`INSERT INTO archive_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		key, at.UTC().Format(time.RFC3339Nano))
+	return err
 }
 
 func (s *Store) markSourceConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx, sourceID int64) error {

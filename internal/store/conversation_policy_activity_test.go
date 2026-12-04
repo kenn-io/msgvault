@@ -52,6 +52,20 @@ func (f activityFixture) activity(t *testing.T, at time.Time) time.Time {
 	require.NoError(t, err)
 	return got
 }
+
+// stored reads the room's persisted last activity, which refreshes write.
+func (f activityFixture) stored(t *testing.T) time.Time {
+	t.Helper()
+	rows, err := f.s.ListConversationPolicies(t.Context())
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.ConversationID == f.room {
+			return row.LastActivity.UTC()
+		}
+	}
+	require.FailNow(t, "room has no policy row")
+	return time.Time{}
+}
 func (f activityFixture) refresh(t *testing.T) {
 	t.Helper()
 	_, err := f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, activityNow)
@@ -624,16 +638,16 @@ func TestConversationPolicyRefreshDue(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, f.tier(t))
 	assertions.False(due(later.Add(time.Second)))
 
-	// A roster repair hides the room's size until it finishes. Clearing the
-	// marker must leave a refresh request, so a failed final refresh is
-	// retried by the minute loop even with no activity or identity change.
+	// A roster change leaves a tier hint. The minute loop runs for it only
+	// when the room's tier would change, so a failed importer refresh is
+	// still retried, and a roster change that keeps the tier costs nothing.
 	requirements.NoError(f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, true))
-	assertions.True(due(later.Add(time.Second)), "starting a roster repair is due")
-	refresh(later.Add(time.Second))
-	assertions.False(due(later.Add(2 * time.Second)))
+	assertions.False(due(later.Add(time.Second)), "a roster repair that keeps the room cold is not due")
 	requirements.NoError(f.s.SetConversationRosterRepairPendingContext(t.Context(), f.room, false))
-	assertions.True(due(later.Add(2*time.Second)), "finishing a roster repair is due")
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 2))
+	assertions.True(due(later.Add(2*time.Second)), "a roster change that makes the room full is due")
 	refresh(later.Add(2 * time.Second))
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
 	assertions.False(due(later.Add(3 * time.Second)))
 
 	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES (?, 'unclassified', 'group_chat', 'Unclassified')`), f.source)
@@ -1271,7 +1285,7 @@ func TestRefreshConversationPolicyIfNeededSurvivesUnrelatedIdentityAndNoiseWrite
 	beeperRoom, err := s.EnsureConversationWithType(beeperSrc.ID, "!room:example.test", "group_chat", "Beeper Room")
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), beeperRoom, 25))
-	proofAt := time.Now().UTC().Add(-2 * time.Minute)
+	proofAt := activityNow.Add(-2 * time.Minute)
 	proof := store.MessagingRouteEvidence{
 		ChatID: "!room:example.test", AccountID: "acct-beeper", Network: "signal",
 		ProviderType: "group", ObservedAt: proofAt, MembershipComplete: true,
@@ -1388,7 +1402,7 @@ func TestRefreshConversationPolicyDeltaSinceIDIncrementalAndWithdrawal(t *testin
 	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Full, f.tier(t))
-	assertions.Equal(replyAt, f.activity(t, activityNow))
+	assertions.Equal(replyAt, f.stored(t))
 	assertions.Empty(readDirty())
 
 	// A later non-own message keeps 'since:<id>' and preserves the monotonic
@@ -1398,7 +1412,7 @@ func TestRefreshConversationPolicyDeltaSinceIDIncrementalAndWithdrawal(t *testin
 	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Full, f.tier(t))
-	assertions.Equal(replyAt, f.activity(t, activityNow))
+	assertions.Equal(replyAt, f.stored(t))
 
 	// Clearing the reply upgrades to 'full' and demotes the room back to Cold.
 	requirements.NoError(f.s.ClearMessageRepliesContext(t.Context(), f.source, []int64{replyID}))
@@ -1406,7 +1420,7 @@ func TestRefreshConversationPolicyDeltaSinceIDIncrementalAndWithdrawal(t *testin
 	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Cold, f.tier(t))
-	assertions.Equal(oldOwnAt, f.activity(t, activityNow))
+	assertions.Equal(oldOwnAt, f.stored(t))
 }
 
 // RefreshConversationPolicyIfNeeded must revisit rooms whose previously
@@ -1455,7 +1469,7 @@ func TestRefreshConversationPolicyIfNeededRevisitsFutureActivity(t *testing.T) {
 			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, future.Add(time.Second))
 			requirements.NoError(err)
 			assertions.Equal(conversationpolicy.Full, f.tier(t))
-			assertions.Equal(future, f.activity(t, future.Add(time.Second)))
+			assertions.Equal(future, f.stored(t))
 		})
 	}
 }

@@ -83,7 +83,7 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 	var err error
 	refresh := !state.checkSelfOnly
 	if state.checkSelfOnly {
-		current, err := s.conversationPolicySelfFingerprintTx(ctx, tx)
+		current, err := s.conversationPolicySelfFingerprintWith(ctx, tx)
 		if err != nil {
 			return err
 		}

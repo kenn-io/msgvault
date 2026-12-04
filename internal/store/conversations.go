@@ -533,8 +533,10 @@ func (s *Store) SetConversationMetadataContext(ctx context.Context, conversation
 		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
 			return err
 		}
+		// Lock the row so the hint below compares against the value this
+		// write replaces, not one a concurrent writer already changed.
 		var previous sql.NullString
-		if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`, conversationID).Scan(&previous); err != nil {
+		if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID).Scan(&previous); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
@@ -673,7 +675,7 @@ func (s *Store) updateConversationMetadataWith(
 	if checkSyncSource && s.syncGeneration != nil {
 		var sourceID int64
 		if err := q.QueryRow(
-			`SELECT source_id, metadata FROM conversations WHERE id = ?`, conversationID,
+			`SELECT source_id, metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID,
 		).Scan(&sourceID, &stored); err != nil {
 			return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
 		}
@@ -682,7 +684,7 @@ func (s *Store) updateConversationMetadataWith(
 		}
 	} else {
 		if err := q.QueryRow(
-			`SELECT metadata FROM conversations WHERE id = ?`, conversationID,
+			`SELECT metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID,
 		).Scan(&stored); err != nil {
 			return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
 		}

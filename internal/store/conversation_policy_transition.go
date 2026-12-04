@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,7 +141,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
 		COUNT(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN 1 END) > 0,
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
-		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' THEN 1 END) > 0,
+		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' AND value<>'`+conversationPolicyActivityDirtyTier+`' THEN 1 END) > 0,
 		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
 		EXISTS(SELECT 1 FROM conversation_policy)
 		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &hasSupportedSources, &hasPolicyRows)
@@ -149,6 +150,23 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	}
 	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
 		return true, nil
+	}
+	// A roster change leaves a tier hint. It is due only if the tier would
+	// change; otherwise the hint waits for the next full pass.
+	tierRooms, err := s.conversationPolicyTierHintRoomsTx(ctx, tx)
+	if err != nil {
+		return true, err
+	}
+	if len(tierRooms) > 0 {
+		candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, tierRooms, nil)
+		if err != nil {
+			return true, err
+		}
+		for _, c := range candidates {
+			if _, changed, err := evaluateConversationPolicyCandidate(c, settings, now); err != nil || changed {
+				return true, err
+			}
+		}
 	}
 	window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
 	since, err := parseConversationPolicyActivityExpiryCheckpoint(expiryRaw)
@@ -229,6 +247,27 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	return len(ids) > 0, err
 }
 
+func (s *Store) conversationPolicyTierHintRoomsTx(ctx context.Context, tx *loggedTx) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, s.Rebind(`SELECT key FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' AND value=?`), conversationPolicyActivityDirtyTier)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid activity dirty key: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time, result *ConversationPolicyRefresh, forceSelfCheck bool) error {
 	_, old, err := s.conversationPolicySettingsTx(ctx, tx)
 	if err != nil {
@@ -252,7 +291,7 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	}
 	fingerprint := previousFingerprint
 	if forceSelfCheck || previous != attribution || previousFingerprint == "" || old != raw {
-		fingerprint, err = s.conversationPolicySelfFingerprintTx(ctx, tx)
+		fingerprint, err = s.conversationPolicySelfFingerprintWith(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -263,7 +302,7 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	if err != nil {
 		return err
 	}
-	dirty := sortedActivityDirtyIDs(dirtyStates)
+	dirty := slices.Sorted(maps.Keys(dirtyStates))
 	if selfChanged {
 		if err = s.refreshConversationActivityTx(ctx, tx, nil, nil, now); err != nil {
 			return err
@@ -321,14 +360,15 @@ func (s *Store) RefreshConversationPolicy(ctx context.Context, ids []int64, now 
 		revision, err := s.ConversationPolicyRevision(ctx)
 		return ConversationPolicyRefresh{Revision: revision}, err
 	}
-	return s.refreshConversationPolicy(ctx, ids, now, false)
+	return s.refreshConversationPolicy(ctx, ids, now, false, nil)
 }
 
 // RefreshConversationPolicyIfNeeded refreshes only those rooms in ids whose
-// policy row is missing, whose activity dirty hint is set, whose previously
-// future-dated activity has become eligible, whose self attribution fingerprint
-// has drifted, or whose evaluated tier at now differs from the stored
-// effective_tier. Steady-state rooms return from one read-only snapshot without
+// policy row is missing, whose activity hint is set, whose future-dated
+// activity has become eligible, whose stored activity is later than now, or
+// whose evaluated tier at now differs from the stored effective_tier. A changed
+// account-owner fingerprint reconfigures the whole archive once and records
+// the new fingerprint. Steady-state rooms return from one read snapshot without
 // taking the exclusive conversation policy lock, writing archive_metadata, or
 // scanning messages.
 func (s *Store) RefreshConversationPolicyIfNeeded(ctx context.Context, ids []int64, now time.Time) (ConversationPolicyRefresh, error) {
@@ -339,29 +379,40 @@ func (s *Store) RefreshConversationPolicyIfNeeded(ctx context.Context, ids []int
 	if now.IsZero() {
 		return ConversationPolicyRefresh{}, errors.New("policy time must be set")
 	}
+	if wtx := writableSnapshot(ctx, s.db.DB); wtx != nil && wtx.conversationPolicyShared {
+		return ConversationPolicyRefresh{}, errors.New("refresh conversation policy outside a shared source write transaction")
+	}
 	roomIDs := slices.Clone(ids)
 	slices.Sort(roomIDs)
 	roomIDs = slices.Compact(roomIDs)
 
-	var q accountIdentityQuerier = s.db
-	wtx := writableSnapshot(ctx, s.db.DB)
-	if wtx != nil {
-		q = wtx
-	}
-	needed, revision, err := s.conversationPolicyRefreshNeededWith(ctx, q, roomIDs, now)
-	if err != nil {
+	var need conversationPolicyRefreshNeed
+	if err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var err error
+		need, err = s.conversationPolicyRefreshNeededWith(ctx, tx, roomIDs, now)
+		return err
+	}); err != nil {
 		return ConversationPolicyRefresh{}, err
 	}
-	if len(needed) == 0 {
-		return ConversationPolicyRefresh{Revision: revision}, nil
+	if need.selfDrifted {
+		return s.ConfigureConversationPolicy(ctx, need.settings, now)
 	}
-	if wtx != nil && wtx.conversationPolicyShared {
-		return ConversationPolicyRefresh{}, errors.New("refresh conversation policy outside a shared source write transaction")
+	if len(need.ids) == 0 {
+		return ConversationPolicyRefresh{Revision: need.revision}, nil
 	}
-	return s.refreshConversationPolicy(ctx, needed, now, true)
+	return s.refreshConversationPolicy(ctx, need.ids, now, true, need.fullScan)
 }
 
-func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accountIdentityQuerier, roomIDs []int64, now time.Time) ([]int64, int64, error) {
+type conversationPolicyRefreshNeed struct {
+	ids         []int64
+	fullScan    map[int64]bool
+	selfDrifted bool
+	settings    conversationpolicy.Settings
+	revision    int64
+}
+
+func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accountIdentityQuerier, roomIDs []int64, now time.Time) (conversationPolicyRefreshNeed, error) {
+	var need conversationPolicyRefreshNeed
 	var raw, attribution, recorded, previousFingerprint string
 	var revision int64
 	var singleDirtyVal, singleFutureVal string
@@ -380,7 +431,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			conversationPolicyFutureActivityPrefix+idStr,
 		).Scan(&raw, &attribution, &recorded, &previousFingerprint, &revision, &singleDirtyVal, &singleFutureVal)
 		if err != nil {
-			return nil, 0, err
+			return need, err
 		}
 	} else {
 		err := q.QueryRowContext(ctx, `SELECT
@@ -391,37 +442,26 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			COALESCE(MAX(CASE WHEN key='`+conversationPolicyRevisionKey+`' THEN CAST(value AS BIGINT) END),0)
 			FROM archive_metadata`).Scan(&raw, &attribution, &recorded, &previousFingerprint, &revision)
 		if err != nil {
-			return nil, 0, err
+			return need, err
 		}
 	}
 	settings := conversationpolicy.DefaultSettings()
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &settings); err != nil {
-			return nil, 0, err
+			return need, err
 		}
 		if err := settings.Validate(); err != nil {
-			return nil, 0, err
+			return need, err
 		}
 	}
-	if previousFingerprint == "" {
-		currentFingerprint, fpErr := s.conversationPolicySelfFingerprintWith(ctx, q)
-		if fpErr != nil {
-			return nil, 0, fpErr
-		}
-		if currentFingerprint != emptyConversationPolicySelfFingerprint {
-			return roomIDs, revision, nil
-		}
-	} else if attribution != recorded {
-		// Unrelated person merges, participant links, or roster matches bump
-		// identity_revision. Compare the actual chat-source self fingerprint so
-		// unrelated identity churn never collapses steady-state skipping.
-		currentFingerprint, fpErr := s.conversationPolicySelfFingerprintWith(ctx, q)
-		if fpErr != nil {
-			return nil, 0, fpErr
-		}
-		if currentFingerprint != previousFingerprint {
-			return roomIDs, revision, nil
-		}
+	need.settings, need.revision = settings, revision
+	drifted, err := s.conversationPolicySelfDriftedWith(ctx, q, attribution, recorded, previousFingerprint)
+	if err != nil {
+		return need, err
+	}
+	if drifted {
+		need.selfDrifted = true
+		return need, nil
 	}
 
 	dirty := make(map[int64]activityDirtyState)
@@ -466,46 +506,60 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			}
 			return nil
 		}); err != nil {
-			return nil, 0, err
+			return need, err
 		}
 	}
 
 	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, roomIDs, nil)
 	if err != nil {
-		return nil, 0, err
+		return need, err
 	}
-	var needed []int64
+	need.fullScan = make(map[int64]bool)
 	for _, c := range candidates {
 		id := c.row.ConversationID
-		st := dirty[id]
-		if st.kind == activityDirtyFull || st.kind == activityDirtySince || futureDue[id] {
-			needed = append(needed, id)
+		// Activity later than now means the clock moved backward. Only a full
+		// rescan can lower it to what is eligible now.
+		if futureDue[id] || c.row.LastActivity.After(now) {
+			need.fullScan[id] = true
+			need.ids = append(need.ids, id)
+			continue
+		}
+		if st := dirty[id]; st.kind == activityDirtyFull || st.kind == activityDirtySince {
+			need.ids = append(need.ids, id)
 			continue
 		}
 		_, changed, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
 		if evalErr != nil {
-			return nil, 0, evalErr
+			return need, evalErr
 		}
 		if changed {
-			needed = append(needed, id)
+			need.ids = append(need.ids, id)
 		}
 	}
-	return needed, revision, nil
+	return need, nil
+}
+
+// conversationPolicySelfDriftedWith reports whether the account-owner
+// fingerprint differs from the recorded one. Identity revisions also move for
+// unrelated people and links, so a moved revision only triggers the
+// fingerprint comparison.
+func (s *Store) conversationPolicySelfDriftedWith(ctx context.Context, q accountIdentityQuerier, attribution, recorded, previousFingerprint string) (bool, error) {
+	if previousFingerprint != "" && attribution == recorded {
+		return false, nil
+	}
+	current, err := s.conversationPolicySelfFingerprintWith(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	if previousFingerprint == "" {
+		return current != emptyConversationPolicySelfFingerprint, nil
+	}
+	return current != previousFingerprint, nil
 }
 
 type conversationPolicyCandidate struct {
 	row ConversationPolicy
 	old string
-}
-
-func (s *Store) loadConversationPolicyCandidatesTx(
-	ctx context.Context,
-	tx *loggedTx,
-	settings conversationpolicy.Settings,
-	ids []int64,
-	selected map[int64]bool,
-) ([]conversationPolicyCandidate, error) {
-	return s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids, selected)
 }
 
 func (s *Store) loadConversationPolicyCandidatesWith(
@@ -631,9 +685,14 @@ func evaluateConversationPolicyCandidate(
 }
 
 func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
-	return s.refreshConversationPolicy(ctx, nil, now, false)
+	return s.refreshConversationPolicy(ctx, nil, now, false, nil)
 }
-func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now time.Time, respectDirtyStates bool) (ConversationPolicyRefresh, error) {
+
+// refreshConversationPolicy recomputes ids, or the whole archive when ids is
+// nil. With respectDirtyStates, rooms follow their claimed hints: incremental
+// hints scan new messages only, and rooms without an activity hint keep their
+// stored activity unless fullScan names them.
+func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now time.Time, respectDirtyStates bool, fullScan map[int64]bool) (ConversationPolicyRefresh, error) {
 	var result ConversationPolicyRefresh
 	err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
 		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
@@ -658,7 +717,7 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 			for _, id := range intervalIDs {
 				dirtyStates[id] = activityDirtyState{kind: activityDirtyFull}
 			}
-			dirtyActivityIDs = sortedActivityDirtyIDs(dirtyStates)
+			dirtyActivityIDs = slices.Sorted(maps.Keys(dirtyStates))
 			if len(dirtyActivityIDs) > 0 {
 				if err = s.refreshConversationActivityTx(ctx, tx, dirtyActivityIDs, dirtyStates, now); err != nil {
 					return err
@@ -672,54 +731,8 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 			var activityStates map[int64]activityDirtyState
 			if respectDirtyStates {
 				activityStates = dirtyStates
-				// If self attribution drifted or previously future-dated
-				// activity became eligible, promote those rooms to full scan.
-				var attribution, recorded, previousFingerprint string
-				if err = tx.QueryRowContext(ctx, `SELECT
-					COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
-					COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
-					COALESCE(MAX(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN value END),'')
-					FROM archive_metadata`).Scan(&attribution, &recorded, &previousFingerprint); err != nil {
-					return err
-				}
-				selfDrifted := false
-				if previousFingerprint == "" {
-					currentFingerprint, fpErr := s.conversationPolicySelfFingerprintTx(ctx, tx)
-					if fpErr != nil {
-						return fpErr
-					}
-					selfDrifted = currentFingerprint != emptyConversationPolicySelfFingerprint
-				} else if attribution != recorded {
-					currentFingerprint, fpErr := s.conversationPolicySelfFingerprintTx(ctx, tx)
-					if fpErr != nil {
-						return fpErr
-					}
-					selfDrifted = currentFingerprint != previousFingerprint
-				}
-				if selfDrifted {
-					activityStates = nil
-				} else {
-					futureKeys := make([]string, len(ids))
-					for i, id := range ids {
-						futureKeys[i] = conversationPolicyFutureActivityPrefix + strconv.FormatInt(id, 10)
-					}
-					if err = queryInChunksContext(ctx, tx, futureKeys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, func(rows *loggedRows) error {
-						var key, value string
-						if scanErr := rows.Scan(&key, &value); scanErr != nil {
-							return scanErr
-						}
-						id, parseErr := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyFutureActivityPrefix), 10, 64)
-						if parseErr != nil {
-							return fmt.Errorf("invalid future activity key: %w", parseErr)
-						}
-						ts, tsErr := parseConversationPolicyFutureActivityTime(value)
-						if tsErr != nil || !now.Before(ts) {
-							activityStates[id] = activityDirtyState{kind: activityDirtyFull}
-						}
-						return nil
-					}); err != nil {
-						return err
-					}
+				for id := range fullScan {
+					activityStates[id] = activityDirtyState{kind: activityDirtyFull}
 				}
 			}
 			if err = s.refreshConversationActivityTx(ctx, tx, ids, activityStates, now); err != nil {
@@ -758,7 +771,7 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 	if ids != nil {
 		filterSelected = selected
 	}
-	candidates, err := s.loadConversationPolicyCandidatesTx(ctx, tx, settings, ids, filterSelected)
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids, filterSelected)
 	if err != nil {
 		return result, err
 	}
