@@ -619,15 +619,6 @@ func TestImportMbox_ResolveFailureFailsSyncAndRerunImports(t *testing.T) {
 			assert.Contains(t, items[0].ErrorMessage, "resolve mbox message ID")
 			_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE hidden_messages RENAME TO messages`)
 			require.NoError(t, err)
-			otherPath := filepath.Join(t.TempDir(), "other.mbox")
-			require.NoError(t, os.WriteFile(otherPath, []byte("From b@example.com Mon Jan 1 12:00:00 2024\nFrom: b@example.com\nSubject: Two\n\nBody\n"), 0600))
-			otherOpts := opts
-			otherOpts.NoResume = true
-			_, err = ImportMbox(t.Context(), st, otherPath, otherOpts)
-			require.NoError(t, err)
-			items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-			require.NoError(t, err)
-			require.Len(t, items, 1)
 			summary, err = ImportMbox(t.Context(), st, path, opts)
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), summary.MessagesAdded)

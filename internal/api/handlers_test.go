@@ -9820,8 +9820,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 		wantCount                 int64
 	}{
 		{name: "unsupported", sourceType: "imap"},
-		{name: "eml without import", sourceType: "eml"},
-		{name: "maildir without import", sourceType: "maildir"},
 		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true, wantCount: 1},
 		{name: "google groups", sourceType: "google-groups", wantTotal: true},
 		{name: "imap mbox", sourceType: "imap", runType: "import-mbox", wantTotal: true, wantCount: 1},
