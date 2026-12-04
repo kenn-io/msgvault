@@ -3,16 +3,19 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
 	"sync"
 	"testing"
 
+	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer"
+	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -232,10 +235,42 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			const archiveID = "e892af7026d8" // support.pst's header fingerprint
 			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + archiveID + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
 			if !tc.ledgerFailure {
-				item.SourceMessageID = "pst-" + archiveID + "-missing#1"
+				file, err := pstreader.Open(path)
+				require.NoError(t, err)
+				var key, skippedFolder string
+				err = file.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+					if key != "" {
+						return nil
+					}
+					iter, err := folder.GetMessageIterator()
+					if err != nil {
+						return nil //nolint:nilerr // Empty folders have no message iterator.
+					}
+					for iter.Next() {
+						msg := iter.Value()
+						message := pstreader.ExtractMessage(msg, entry.Path)
+						if message == nil {
+							continue
+						}
+						attachments, _, err := pstreader.ReadAttachments(msg, 128<<20)
+						if err != nil {
+							return err
+						}
+						if len(attachments) > 0 {
+							key = fmt.Sprintf("pst-%s-%s#%d", archiveID, message.EntryID, attachments[0].Index)
+							skippedFolder = folder.Name
+							break
+						}
+					}
+					return iter.Err()
+				}, nil)
+				require.NoError(t, err)
+				require.NoError(t, file.Close())
+				require.NotEmpty(t, key)
+				item.SourceMessageID = key
 				item.ErrorKind = "pst_attachment_omitted"
 				item.ErrorMessage = "Attachment report.pdf was left out"
-				importPstSkipFolders = []string{"Drafts"}
+				importPstSkipFolders = []string{skippedFolder}
 			}
 			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), item))
 			require.NoError(t, st.FailSync(syncID, "interrupted"))
