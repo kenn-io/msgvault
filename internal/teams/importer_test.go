@@ -3576,7 +3576,7 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, sum.Errors)
 			assert.EqualValues(t, 2, sum.MessagesAdded)
-			assert.Contains(t, strings.Join(progress, "\n"), "Project")
+			assert.Contains(t, progress, "chat 1/2 (Project): stopped after 1 message, a page failed to load")
 			var body string
 			err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), chatSourceMessageID("chat-a", "m1")).Scan(&body)
 			require.NoError(t, err)
