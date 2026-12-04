@@ -561,7 +561,7 @@ func importPstWithBatchSize(
 						scopedKey = strings.Replace(scopedKey, "-~-", "-"+id+"-", 1)
 					}
 					if p.SourceMsgID == scopedKey {
-						_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: archived message content differs", p.Description))
+						_ = recordItem(p.ItemKey, "pst_ingest_failed", p.Description+": archived message content differs")
 						checkpointBlocked, hardErrors = true, true
 						continue
 					}
@@ -576,7 +576,7 @@ func importPstWithBatchSize(
 						existingID = scopedID
 						archivedNames, missingAttachments, canRecover, sameMessage, err = pstCompareAttachments(ctx, st, existingID, p.Raw, p.Attachments)
 						if err != nil || !sameMessage {
-							_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: archived message content differs", p.Description))
+							_ = recordItem(p.ItemKey, "pst_ingest_failed", p.Description+": archived message content differs")
 							checkpointBlocked, hardErrors = true, true
 							continue
 						}
