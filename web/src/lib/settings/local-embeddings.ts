@@ -24,9 +24,9 @@ export function localSearchLabels(status: LocalEmbeddingsStatus): Partial<Search
 }
 
 // serverName shortens a named server's host and route, such as
-// 127.0.0.1:4600/api/v1/servers/alpha, to its name, and keeps any other server's host.
+// 127.0.0.1:4600/api/v1/servers/alpha, to its name, and keeps any other server's host and path.
 function serverName(server: string): string {
-  return /\/servers\/([^/]+)\/?$/.exec(server)?.[1] ?? server.split('/')[0];
+  return /\/servers\/([^/]+)\/?$/.exec(server)?.[1] ?? server.replace(/\/$/, '');
 }
 
 export function sentence(message: string): string {
