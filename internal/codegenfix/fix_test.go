@@ -285,17 +285,17 @@ func loopCounterpartyEmptyStringValidatorFixture() string {
 }
 
 func messageSummaryEmptyStringValidatorFixture() string {
-	fixture := ""
+	var fixture strings.Builder
 	for _, target := range [][2]string{{"HybridSearchItem", "h"}, {"MessageSummary", "m"}} {
 		typeName, receiver := target[0], target[1]
-		fixture += "type " + typeName + " struct {\n\tFrom string\n\tLabels []string\n\tSnippet string\n\tSubject string\n}\n" +
-			"func (" + receiver + " " + typeName + ") Validate() error {\n\tvar errors runtime.ValidationErrors\n"
+		fixture.WriteString("type " + typeName + " struct {\n\tFrom string\n\tLabels []string\n\tSnippet string\n\tSubject string\n}\n" +
+			"func (" + receiver + " " + typeName + ") Validate() error {\n\tvar errors runtime.ValidationErrors\n")
 		for _, field := range []string{"From", "Labels", "Snippet", "Subject"} {
-			fixture += "\tif err := typesValidator.Var(" + receiver + "." + field + ", \"required\"); err != nil {\n\t\terrors = errors.Append(\"" + field + "\", err)\n\t}\n"
+			fixture.WriteString("\tif err := typesValidator.Var(" + receiver + "." + field + ", \"required\"); err != nil {\n\t\terrors = errors.Append(\"" + field + "\", err)\n\t}\n")
 		}
-		fixture += "\tif len(errors) == 0 {\n\t\treturn nil\n\t}\n\treturn errors\n}\n"
+		fixture.WriteString("\tif len(errors) == 0 {\n\t\treturn nil\n\t}\n\treturn errors\n}\n")
 	}
-	return fixture
+	return fixture.String()
 }
 
 func exploreCacheRecoveryActionRequiredValidatorBlock() string {
