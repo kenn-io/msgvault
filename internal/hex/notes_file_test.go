@@ -139,6 +139,10 @@ func TestReaderNotesFileBoundaries(t *testing.T) {
 	scan, err := reader.ListMeetings(t.Context())
 	must.NoError(err)
 	check.Equal(warnings, scan.Warnings, "unreadable notes files warn; a removed or deleted one does not")
+	for _, issue := range scan.Issues {
+		check.Equal(ProblemNotesFileUnreadable, issue.Problem, issue.Meeting)
+	}
+	check.Len(scan.Issues, int(warnings))
 	notes := map[string]string{}
 	for _, m := range scan.Meetings {
 		notes[m.Manifest.ID] = m.NotesFile

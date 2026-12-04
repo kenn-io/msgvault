@@ -40,6 +40,7 @@ type ImportSummary struct {
 	SkippedInProgress int64
 	Errors            int64
 	Warnings          int64
+	Issues            []Issue
 	RecordingsStored  int64
 	RecordingsSkipped int64
 	Duration          time.Duration
@@ -88,7 +89,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	sum.Warnings = scan.Warnings
+	sum.Warnings, sum.Issues = scan.Warnings, scan.Issues
 	sum.SkippedInProgress = scan.Deferred
 	var failures []error
 	for _, m := range scan.Meetings {
@@ -107,7 +108,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			result := meetingarchive.Result{MessageID: retained}
 			var writeErr error
 			if retained != 0 {
-				sum.Warnings++
+				sum.keptArchivedCopy(m.Manifest.ID)
 			} else {
 				result, writeErr = meetingarchive.New(scoped).Upsert(ctx, snapshot, meetingarchive.UpsertOptions{Force: opts.Full})
 			}

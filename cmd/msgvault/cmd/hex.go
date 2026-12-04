@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -160,8 +161,38 @@ Examples:
 
 func writeHexSummary(out io.Writer, summary *hex.ImportSummary) {
 	writeRecorderSummary(out, "Hex", summary.Duration, summary.MeetingsProcessed, summary.MeetingsAdded, summary.MeetingsUpdated, summary.RecordingsStored, summary.RecordingsSkipped, summary.SkippedInProgress)
-	if summary.Warnings > 0 {
-		_, _ = fmt.Fprintf(out, "  Source warnings: %d\n", summary.Warnings)
+	writeHexIssues(out, summary)
+}
+
+// maxHexIssueLines keeps a sync over a damaged folder readable.
+const maxHexIssueLines = 20
+
+// writeHexIssues names each meeting a sync could not archive in full, by its
+// Hex folder and reason, so the user can keep the originals before Hex
+// deletes them. It never prints transcript, notes or attendee content.
+func writeHexIssues(out io.Writer, summary *hex.ImportSummary) {
+	if len(summary.Issues) == 0 {
+		if summary.Warnings > 0 {
+			_, _ = fmt.Fprintf(out, "  Source warnings: %d\n", summary.Warnings)
+		}
+		return
+	}
+	skipped := 0
+	for _, issue := range summary.Issues {
+		if issue.Problem.Skipped() {
+			skipped++
+		}
+	}
+	_, _ = fmt.Fprintf(out, "  Meetings not archived in full: %d\n", len(summary.Issues))
+	for i, issue := range summary.Issues {
+		if i == maxHexIssueLines {
+			_, _ = fmt.Fprintf(out, "    ... and %d more\n", len(summary.Issues)-i)
+			break
+		}
+		_, _ = fmt.Fprintf(out, "    %s: %s\n", strconv.QuoteToGraphic(issue.Meeting), issue.Problem.Describe())
+	}
+	if skipped > 0 {
+		_, _ = fmt.Fprintf(out, "  %d skipped this run; the archive has at most an older copy of each. Keep their Hex folders, or raise Hex's Keep meetings, until a sync captures them.\n", skipped)
 	}
 }
 

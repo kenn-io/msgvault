@@ -1260,6 +1260,12 @@ Scans revisit stopped meetings so edits update the archive:
 - First imports keep complete readable entries from incomplete input and mark
   them partial. Clean shorter or empty final transcripts can replace old text.
 - Final NDJSON alone counts as publication, including while Markdown is pending.
+
+When a sync cannot archive a meeting in full, its summary lists each meeting's
+Hex folder name with the reason, such as an unreadable transcript or notes file,
+and counts the meetings skipped that run. Keep those folders, or raise **Keep
+meetings**, until a later sync captures them. The list never shows transcript,
+notes, or attendee text.
   Rolling NDJSON is retained when the final file is absent. A final archived
   transcript never regresses to rolling evidence.
 - Held or unreadable `active.lock` files defer the folder. Folders with

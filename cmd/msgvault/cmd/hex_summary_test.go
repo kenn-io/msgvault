@@ -1,0 +1,43 @@
+package cmd
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"go.kenn.io/msgvault/internal/hex"
+)
+
+func TestHexSummaryNamesMeetingsNotArchivedInFull(t *testing.T) {
+	check := assert.New(t)
+	var out bytes.Buffer
+	writeHexIssues(&out, &hex.ImportSummary{Warnings: 4, Issues: []hex.Issue{
+		{Meeting: "2026-10-15-a", Problem: hex.ProblemTranscriptUnreadable},
+		{Meeting: "2026-10-15-b", Problem: hex.ProblemTranscriptPartial},
+		{Meeting: "2026-10-15-c", Problem: hex.ProblemKeptArchivedCopy},
+		{Meeting: "bad\x1bname", Problem: hex.ProblemNotesFileUnreadable},
+	}})
+	check.Equal(`  Meetings not archived in full: 4
+    "2026-10-15-a": transcript unreadable; skipped this run
+    "2026-10-15-b": some transcript lines unreadable; the rest archived
+    "2026-10-15-c": Hex's copy is incomplete; the earlier archived copy is kept
+    "bad\x1bname": notes file unreadable; archived without its current text
+  1 skipped this run; the archive has at most an older copy of each. Keep their Hex folders, or raise Hex's Keep meetings, until a sync captures them.
+`, out.String())
+
+	out.Reset()
+	writeHexIssues(&out, &hex.ImportSummary{})
+	check.Empty(out.String(), "a clean sync prints nothing extra")
+
+	out.Reset()
+	many := &hex.ImportSummary{}
+	for i := range 25 {
+		many.Issues = append(many.Issues, hex.Issue{Meeting: fmt.Sprintf("m%02d", i), Problem: hex.ProblemTranscriptPartial})
+	}
+	writeHexIssues(&out, many)
+	check.Contains(out.String(), `"m19"`)
+	check.NotContains(out.String(), `"m20"`)
+	check.Contains(out.String(), "    ... and 5 more\n")
+	check.NotContains(out.String(), "skipped this run;")
+}

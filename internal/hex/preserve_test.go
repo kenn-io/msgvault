@@ -52,6 +52,8 @@ func TestPreserveSnapshotUntilReadableFinalReplacement(t *testing.T) {
 			must.NoError(err)
 			assertRetained := func(sum *ImportSummary) {
 				check.Positive(sum.Warnings)
+				check.Contains(sum.Issues, Issue{"preserve-all", ProblemKeptArchivedCopy})
+				check.NotContains(sum.Issues, Issue{"preserve-all", ProblemTranscriptPartial}, "the kept copy, not the partial one, is what the archive holds")
 				after, err := st.GetMessageRaw(id)
 				must.NoError(err)
 				check.Equal(string(raw), string(after))

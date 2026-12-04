@@ -48,7 +48,7 @@ func ScanRemote(ctx context.Context, opts ImportOptions, send RemoteSender) (sum
 	if err != nil {
 		return sum, err
 	}
-	sum.Warnings = scan.Warnings
+	sum.Warnings, sum.Issues = scan.Warnings, scan.Issues
 	sum.SkippedInProgress = scan.Deferred
 	var failures []error
 	for _, m := range scan.Meetings {
@@ -118,7 +118,9 @@ func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send Remote
 		return errors.Join(failures...)
 	}
 	result, err := send(ctx, request)
-	sum.Warnings += result.Warnings
+	if result.Warnings > 0 {
+		sum.keptArchivedCopy(m.Manifest.ID)
+	}
 	if result.SourceID != 0 {
 		sum.SourceID = result.SourceID
 	}

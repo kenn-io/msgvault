@@ -55,6 +55,12 @@ func TestReaderRecoveryAndWarnings(t *testing.T) {
 	must.NoError(err)
 	must.Len(scan.Meetings, 4)
 	check.Equal(int64(5), scan.Warnings)
+	check.Equal([]Issue{
+		{"d-bad", ProblemMetadataUnreadable},
+		{"e-mismatch", ProblemMetadataUnreadable},
+		{"f-partial", ProblemTranscriptPartial},
+		{"unreadable-transcript", ProblemTranscriptUnreadable},
+	}, scan.Issues, "each warning names its meeting folder once per problem")
 	check.Equal("complete", scan.Meetings[0].Manifest.Status)
 	check.Equal("final", scan.Meetings[0].TranscriptState)
 	check.False(scan.Meetings[0].TranscriptPartial)

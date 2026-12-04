@@ -43,6 +43,8 @@ type Scan struct {
 	Meetings []Meeting
 	Deferred int64
 	Warnings int64
+	// Issues names each meeting a warning touched, at most once per problem.
+	Issues []Issue
 }
 
 // ListMeetings ignores bad folders and reports their count. Held and unreadable
@@ -102,11 +104,13 @@ func (r *Reader) ListMeetings(ctx context.Context) (Scan, error) {
 				}
 			}
 			out.Warnings++
+			out.Issues = append(out.Issues, Issue{id, ProblemMetadataUnreadable})
 			continue
 		}
 		var manifest Manifest
 		if json.Unmarshal(data, &manifest) != nil || manifest.ID != id {
 			out.Warnings++
+			out.Issues = append(out.Issues, Issue{id, ProblemMetadataUnreadable})
 			continue
 		}
 		inferred := manifest.TitleSource == ""
@@ -116,6 +120,7 @@ func (r *Reader) ListMeetings(ctx context.Context) (Scan, error) {
 		m.NotesFile, notesErr = readNotesFile(data)
 		if notesErr != nil {
 			out.Warnings++
+			out.Issues = append(out.Issues, Issue{id, ProblemNotesFileUnreadable})
 		}
 		data, err = r.read(filepath.Join(id, "transcript.ndjson"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -128,11 +133,15 @@ func (r *Reader) ListMeetings(ctx context.Context) (Scan, error) {
 			m.TranscriptState = "missing"
 		} else if err != nil {
 			out.Warnings++
+			out.Issues = append(out.Issues, Issue{id, ProblemTranscriptUnreadable})
 			continue
 		} else {
 			var warnings int64
 			m.Entries, m.TranscriptPartial, warnings = decodeTranscript(data, m.TranscriptState == "rolling")
 			out.Warnings += warnings
+			if warnings > 0 {
+				out.Issues = append(out.Issues, Issue{id, ProblemTranscriptPartial})
+			}
 			if m.TranscriptState == "rolling" && len(m.Entries) == 0 {
 				m.TranscriptState = "missing"
 			}
@@ -151,6 +160,7 @@ func (r *Reader) ListMeetings(ctx context.Context) (Scan, error) {
 		}
 		if err := evidence.Meeting(m).Validate(); err != nil {
 			out.Warnings++
+			out.Issues = append(out.Issues, Issue{id, ProblemMetadataUnreadable})
 			continue
 		}
 		slices.SortStableFunc(m.Entries, func(a, b Entry) int {
