@@ -1111,3 +1111,38 @@ func TestImportRecoversRecordedErrorWithoutRetryCursor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, total)
 }
+
+func TestImportGoneRecordedErrorWithoutRetryCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stored bool
+		remove func(*fakeGraph)
+	}{
+		{name: "lookup stored", stored: true, remove: func(f *fakeGraph) { f.remove("m1") }},
+		{name: "lookup unstored", remove: func(f *fakeGraph) { f.remove("m1") }},
+		{name: "download", stored: true, remove: func(f *fakeGraph) { f.goneOnValue["m1"] = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			if tc.stored {
+				f.put("m1", "inbox")
+			}
+			sum, err := f.sync(t, st)
+			require.NoError(t, err)
+			if !tc.stored {
+				f.put("m1", "inbox")
+			}
+			run, err := st.StartSync(sum.SourceID, SourceType)
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download", ErrorMessage: "interrupted"}))
+			require.NoError(t, st.FailSync(run, "interrupted before checkpoint"))
+			tc.remove(f)
+			_, err = f.sync(t, st)
+			require.NoError(t, err)
+			total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100, false)
+			require.NoError(t, err)
+			assert.Zero(t, total)
+		})
+	}
+}

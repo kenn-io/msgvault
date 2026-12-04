@@ -123,7 +123,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, openErrors: openErrors}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, openErrors: openErrors, retryAttempted: map[string]bool{}}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -257,8 +257,9 @@ func mergeCursors(dst map[string]string, blob string) {
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
 	// retryPrefix + message ID -> folder ID for messages to download again.
-	cursors    map[string]string
-	openErrors map[string]bool
+	cursors        map[string]string
+	openErrors     map[string]bool
+	retryAttempted map[string]bool
 
 	st       *store.Store
 	c        *Client
@@ -361,12 +362,19 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 				return err
 			}
 		}
+		// A failed retry stays queued for the next sync, not this page.
+		retryFailed := s.retryAttempted[m.ID] && s.cursors[retryPrefix+m.ID] != ""
 		if !ok {
-			todo = append(todo, m)
+			if !retryFailed {
+				todo = append(todo, m)
+			}
 			continue
 		}
 		if err := s.setFolder(ctx, id, folderLabel, m.Categories); err != nil {
 			return err
+		}
+		if retryFailed {
+			continue
 		}
 		if seen == nil || s.openErrors[m.ID] || (s.drafts != "" && folderID == s.drafts) {
 			m.archiveID = id
@@ -449,15 +457,18 @@ func (s *syncer) attachmentsStored(ctx context.Context, messageID int64, atts []
 
 // retryMessages retries failed message downloads and incomplete attachments. A message that is gone is marked deleted.
 func (s *syncer) retryMessages(ctx context.Context) error {
-	var ids []string
+	ids := make(map[string]bool, len(s.openErrors))
+	for id := range s.openErrors {
+		ids[id] = true
+	}
 	for key := range s.cursors {
 		if id, ok := strings.CutPrefix(key, retryPrefix); ok {
-			ids = append(ids, id)
+			ids[id] = true
 		}
 	}
 	// A marker is removed only when its retry is done, so every error path
 	// leaves it in the checkpoint for the next sync.
-	for _, id := range ids {
+	for id := range ids {
 		key := retryPrefix + id
 		known, err := s.st.MessageExistsBatchContext(ctx, s.sourceID, []string{id})
 		if err != nil {
@@ -476,6 +487,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 				return fmt.Errorf("record deleted message: %w", err)
 			}
 			delete(s.cursors, key)
+			delete(s.openErrors, id)
 			continue
 		}
 		if err != nil {
@@ -496,6 +508,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			}
 		}
 		// download clears the marker only after the message is stored.
+		s.retryAttempted[id] = true
 		if err := s.download(ctx, parent, []DeltaMessage{{ID: id, ReceivedDateTime: info.ReceivedDateTime, Categories: info.Categories, archiveID: known[id]}}); err != nil {
 			s.cursors[key] = parent
 			return err
@@ -635,7 +648,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		if errors.Is(r.err, msgraph.ErrNotFound) {
-			if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
+			if s.openErrors[r.msg.ID] || s.cursors[retryPrefix+r.msg.ID] != "" {
 				if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusSkipped, ErrorKind: "message_gone"}); err != nil {
 					storeErr = fmt.Errorf("record deleted message: %w", err)
 					cancel()
@@ -643,6 +656,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 				}
 			}
 			delete(s.cursors, retryPrefix+r.msg.ID)
+			delete(s.openErrors, r.msg.ID)
 			if r.msg.archiveID != 0 {
 				vanished[r.msg.ID] = r.msg.archiveID
 			}

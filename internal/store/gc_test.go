@@ -527,7 +527,7 @@ func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
 	run, err := f.Store.StartSync(f.Source.ID, "import-mbox")
 	require.NoError(t, err)
 	for _, id := range []string{purged, retained, shared} {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "ingest_error"}))
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest"}))
 	}
 	require.NoError(t, f.Store.CompleteSync(run, ""))
 	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
@@ -538,4 +538,9 @@ func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	assert.ElementsMatch(t, []string{retained, shared}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+	total, listed, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	require.Len(t, listed, 2)
+	assert.ElementsMatch(t, []string{retained, shared}, []string{listed[0].SourceMessageID, listed[1].SourceMessageID})
 }
