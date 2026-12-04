@@ -429,7 +429,7 @@ func TestGCRetiresMicrosoftUnresolvedItems(t *testing.T) {
 			}
 		}
 	}
-	total, _, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
+	total, _, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), total)
 	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
@@ -437,7 +437,7 @@ func TestGCRetiresMicrosoftUnresolvedItems(t *testing.T) {
 	deleted, err := f.Store.ExecuteGCContext(t.Context(), plan)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), deleted)
-	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100)
+	total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
 	require.Len(t, items, 2)

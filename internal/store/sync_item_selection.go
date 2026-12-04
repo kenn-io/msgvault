@@ -10,7 +10,7 @@ package store
 // sourceMessageID, sourceID, "incremental") and reads its boundary in the
 // caller's transaction. Restrict the identity before selecting the latest item;
 // do not compute all of a source's latest outcomes for each image.
-func latestSyncItemIDsQuery(forMessage, separateUnknown bool) string {
+func latestSyncItemIDsQuery(forMessage, separateUnknown bool, runFilter string) string {
 	selection := "SELECT MAX(i.id)"
 	identity := ""
 	lowerBound := "?"
@@ -28,6 +28,6 @@ func latestSyncItemIDsQuery(forMessage, separateUnknown bool) string {
 	return selection + `
 		FROM sync_run_items i
 		JOIN sync_runs r ON r.id = i.sync_run_id
-		WHERE r.source_id = ?` + identity + ` AND i.phase IN ('fetch', 'ingest')
+		WHERE r.source_id = ?` + identity + runFilter + ` AND i.phase IN ('fetch', 'ingest')
 		AND r.id >= ` + lowerBound + latest
 }

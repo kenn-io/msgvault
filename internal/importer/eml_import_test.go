@@ -235,7 +235,7 @@ func TestImportEMLDirRejectsConcurrentSourceExecution(t *testing.T) {
 	runID, err := execution.StartSyncContext(t.Context(), "import-eml", "")
 	requirements.NoError(err)
 	requirements.NoError(saveEMLCheckpoint(
-		st, runID, absRoot, 0, mailbox, "", nil, &store.Checkpoint{},
+		st, runID, absRoot, 0, mailbox, "", 0, &store.Checkpoint{},
 	))
 
 	_, err = ImportEMLDir(t.Context(), st, root, EMLImportOptions{
@@ -416,16 +416,17 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				require.True(t, first.HardErrors)
 				require.NoError(t, os.RemoveAll(mailbox))
 				opts.MaxMessageBytes, opts.IngestFunc = 0, nil
-				for range 2 {
-					resumed, err := importDir(t.Context(), st, root, opts)
-					require.NoError(t, err)
-					assert.True(t, resumed.WasResumed)
-					assert.True(t, resumed.HardErrors)
-					assert.Equal(t, int64(1), resumed.Errors)
-					latest, err := st.GetLatestSync(resumed.SourceID)
-					require.NoError(t, err)
-					assert.Equal(t, store.SyncStatusFailed, latest.Status)
-				}
+				resumed, err := importDir(t.Context(), st, root, opts)
+				require.NoError(t, err)
+				assert.True(t, resumed.WasResumed)
+				assert.False(t, resumed.HardErrors)
+				assert.Zero(t, resumed.Errors)
+				items, err := st.ListUnresolvedSyncItemErrors(t.Context(), resumed.SourceID)
+				require.NoError(t, err)
+				assert.Empty(t, items)
+				latest, err := st.GetLatestSync(resumed.SourceID)
+				require.NoError(t, err)
+				assert.Equal(t, store.SyncStatusCompleted, latest.Status)
 				if format == "maildir" {
 					email.Maildir(t, mailbox)
 				} else {
@@ -434,9 +435,12 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				writeTestEML(t, message, "One")
 				recovered, err := importDir(t.Context(), st, root, opts)
 				require.NoError(t, err)
-				assert.True(t, recovered.WasResumed)
+				assert.False(t, recovered.WasResumed)
 				assert.False(t, recovered.HardErrors)
 				assert.Equal(t, int64(1), recovered.MessagesAdded)
+				items, err = st.ListUnresolvedSyncItemErrors(t.Context(), resumed.SourceID)
+				require.NoError(t, err)
+				assert.Empty(t, items)
 			})
 		}
 	}
@@ -457,7 +461,7 @@ func TestImportEMLDirRejectsCheckpointForDifferentRoot(t *testing.T) {
 	syncID, err := st.StartSync(source.ID, "import-eml")
 	require.NoError(err)
 	require.NoError(saveEMLCheckpoint(
-		st, syncID, otherRoot, 0, "", "", nil, &store.Checkpoint{},
+		st, syncID, otherRoot, 0, "", "", 0, &store.Checkpoint{},
 	))
 	require.NoError(st.FailSync(syncID, "interrupted test import"))
 
