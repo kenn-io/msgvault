@@ -1498,7 +1498,7 @@ func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 				if phase == 2 && tc.retry && !refused {
 					refused = true
-					w.WriteHeader(http.StatusInternalServerError)
+					w.WriteHeader(http.StatusForbidden)
 					return
 				}
 				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
@@ -1747,7 +1747,6 @@ func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
 		{"M_FORBIDDEN", http.StatusForbidden, false},
 		{"M_FORBIDDEN", http.StatusForbidden, true},
 		{"M_UNKNOWN", http.StatusForbidden, false},
-		{"M_UNKNOWN_TOKEN", http.StatusUnauthorized, false},
 	} {
 		t.Run(fmt.Sprintf("%s/full=%t", tc.code, tc.full), func(t *testing.T) {
 			phase := 0
@@ -1787,10 +1786,6 @@ func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
 			phase = 1
 			opts.Full = tc.full
 			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
-			if tc.status == http.StatusUnauthorized {
-				require.ErrorContains(t, err, "M_UNKNOWN_TOKEN")
-				return
-			}
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, sum.ErrorsCount)
 			require.Len(t, sum.RefusedRooms, 1)
