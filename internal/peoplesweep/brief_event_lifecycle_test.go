@@ -82,7 +82,7 @@ func TestBriefEventLifecycleCarriesEvidenceAndRetiresQuestion(t *testing.T) {
 	// and a provider omission cannot erase its question after the date passes.
 	window = eventWindow(t, archive, &upcoming.Boundary, "2026-08-16T00:00:00Z")
 	due := eventResult(t, window, eventCandidate(t))
-	assert.Contains(due.Rendered.Text, highlight.LifeEvent.Question)
+	assert.Contains(due.Rendered.Text, "You may want to ask about their move: "+highlight.LifeEvent.Question)
 	assert.Nil(due.Boundary.NextEventAt)
 	require.Len(due.Evidence, 1)
 	require.Len(due.Boundary.EventMemory, 1)

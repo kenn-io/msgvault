@@ -129,7 +129,7 @@ func briefHighlightSentence(highlight BriefHighlight) string {
 	if event := highlight.LifeEvent; event != nil {
 		switch event.State {
 		case BriefEventFollowUp:
-			return briefSentence("You may want to ask: " + event.Question)
+			return briefSentence("You may want to ask about " + highlight.Text + ": " + event.Question)
 		case BriefEventUpcoming:
 			return briefSentence("Upcoming: " + highlight.Text)
 		case BriefEventResolved:
