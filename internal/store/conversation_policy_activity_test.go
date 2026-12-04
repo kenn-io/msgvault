@@ -1984,3 +1984,44 @@ func TestConversationPolicyTypeChangeRecomputesBeeperRoom(t *testing.T) {
 	requirements.NoError(err)
 	assertions.False(due, "a title change must not queue a recompute")
 }
+
+func TestConversationPolicyClearedMetadataDropsBeeperSelfProofActivity(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "room", "group_chat", "Room")
+	requirements.NoError(err)
+	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{
+		ChatID: "room", AccountID: "acct", Network: "slack", ProviderType: "group",
+		ObservedAt: activityNow.Add(-2 * time.Hour), SelfParticipantIDs: []int64{self},
+	}))
+	mentionAt := activityNow.Add(-time.Hour)
+	id, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "m1", MessageType: "beeper", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{self}, nil))
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	stored, err := s.GetConversationMetadataContext(t.Context(), room)
+	requirements.NoError(err)
+	requirements.True(stored.Valid)
+
+	// An invalid NullString clears the column even when it still carries the
+	// old text, so the cleared proof must no longer count the mention.
+	requirements.NoError(s.SetConversationMetadataContext(t.Context(), room, sql.NullString{String: stored.String}))
+	cleared, err := s.GetConversationMetadataContext(t.Context(), room)
+	requirements.NoError(err)
+	requirements.False(cleared.Valid)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.True(rows[0].LastActivity.IsZero(), "saved activity %s", rows[0].LastActivity)
+}
