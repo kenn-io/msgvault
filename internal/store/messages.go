@@ -5230,6 +5230,27 @@ func ensureConversationWithTypePolicy(
 		}
 		return id, nil
 	}
+	// A Beeper room's self proof binds to its conversation type, so a type
+	// change invalidates the room's saved activity.
+	var oldType sql.NullString
+	if err := q.QueryRow(`SELECT conversation_type FROM conversations WHERE source_id = ? AND source_conversation_id = ?`,
+		sourceID, sourceConversationID).Scan(&oldType); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read conversation type %d/%q: %w", sourceID, sourceConversationID, err)
+	}
+	id, err := upsertConversationWithType(q, now, sourceID, sourceConversationID, conversationType, title)
+	if err != nil {
+		return 0, err
+	}
+	if oldType.Valid && oldType.String != conversationType {
+		if err := markConversationPolicyActivitiesDirtyWith(q, []int64{id}); err != nil {
+			return 0, fmt.Errorf("mark conversation %d for policy recompute: %w", id, err)
+		}
+	}
+	return id, nil
+}
+
+func upsertConversationWithType(q querier, now string, sourceID int64, sourceConversationID, conversationType, title string) (int64, error) {
+	var id int64
 	// The conflict UPDATE only fires when it would change something. The
 	// SQLite activity conversation trigger requeues every message in the
 	// conversation on ANY conversations UPDATE, so an unconditional upsert
@@ -5384,10 +5405,10 @@ func (s *Store) ensureParticipantByPhoneTx(
 				if err != nil {
 					return fmt.Errorf("check participant identifier change: %w", err)
 				}
-				if err := s.bumpParticipantIdentifierRevisionIfChanged(ctx, tx, result); err != nil {
-					return err
-				}
 				if written > 0 {
+					if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
+						return err
+					}
 					// Owner attribution matches identifier values, so a new
 					// phone identifier can make this participant's messages
 					// own activity in a chat source confirmed for the number.
@@ -6104,9 +6125,6 @@ func (s *Store) RepairParticipantEmailAddresses(ctx context.Context, repairs []P
 					return err
 				}
 			}
-			// An email repair never changes a Slack owner mapping, so the
-			// stored self-attribution fingerprint is left for configure.
-			policyChange.slack = false
 			if err := s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange); err != nil {
 				return err
 			}

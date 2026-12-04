@@ -283,6 +283,9 @@ func (s *Store) advanceConversationPolicySelfFingerprintTx(ctx context.Context, 
 // before the write.
 type conversationPolicyOwnerChange struct {
 	sourceIDs []int64
+	// roomIDs are rooms whose own room-scoped self proof names an affected
+	// participant; they need a full recompute even when their source does not.
+	roomIDs []int64
 	// slack reports that a Slack owner mapping changed, which lets the write
 	// advance the stored self-attribution fingerprint when it was current.
 	slack              bool
@@ -354,6 +357,9 @@ func (s *Store) finishConversationPolicyOwnerChangeTx(
 			return err
 		}
 	}
+	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, change.roomIDs); err != nil {
+		return err
+	}
 	return s.advanceConversationPolicySelfFingerprintTx(ctx, tx, change.slack && change.fingerprintCurrent)
 }
 
@@ -422,12 +428,44 @@ func (s *Store) beginConversationPolicyParticipantMergeTx(
 			return change, err
 		}
 	}
+	rooms, err := s.beeperSelfProofRoomsTx(ctx, tx, oldID, newID)
+	if err != nil {
+		return change, err
+	}
+	change.roomIDs = rooms
 	current, err := s.conversationPolicySelfFingerprintCurrentTx(ctx, tx)
 	if err != nil {
 		return change, err
 	}
 	change.fingerprintCurrent = current
 	return change, nil
+}
+
+// beeperSelfProofRoomsTx returns the Beeper rooms whose route evidence names
+// either participant as the archive owner. A merge moves mentions between
+// those IDs, which changes the room's own activity without touching its
+// source's owner attribution.
+func (s *Store) beeperSelfProofRoomsTx(ctx context.Context, tx *loggedTx, a, b int64) ([]int64, error) {
+	names := `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.metadata) THEN c.metadata ELSE '{}' END, '$.messaging_route.self_participant_ids') self WHERE self.value IN (?, ?))`
+	if s.IsPostgreSQL() {
+		names = `(c.metadata->'messaging_route'->'self_participant_ids' @> jsonb_build_array(CAST(? AS BIGINT))
+		  OR c.metadata->'messaging_route'->'self_participant_ids' @> jsonb_build_array(CAST(? AS BIGINT)))`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.id FROM conversations c JOIN sources src ON src.id = c.source_id
+		WHERE src.source_type = 'beeper' AND `+names, a, b)
+	if err != nil {
+		return nil, fmt.Errorf("find beeper rooms with self proof for merged participants: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // finishConversationPolicyParticipantMergeTx adds the survivor's sources after

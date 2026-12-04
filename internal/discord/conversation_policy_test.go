@@ -158,8 +158,7 @@ func TestImporterIdleSyncSkipsExclusiveFenceAndGuildShrinkPromotesRoom(t *testin
 	requirements.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, "301"))
 
 	// Hold the shared policy fence during an idle repeat sync.
-	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
-	requirements.NoError(err)
+	release := testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	sum, err := imp.Import(ctx, ImportOptions{GuildID: "200"})
 	cancel()

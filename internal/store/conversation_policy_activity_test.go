@@ -1253,10 +1253,15 @@ func TestRefreshConversationPolicyBackwardClockAndFutureRecovery(t *testing.T) {
 
 	f := newActivityFixture(t)
 	settings := conversationpolicy.RecommendedSettings()
+	// Apply the fixture's identity first: a pending self-attribution change
+	// would make every refresh below a full recompute and hide the
+	// next-eligible scheduling under test.
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
 	ownAt := activityNow.Add(-time.Hour)
 	f.message(t, "own", ownAt, true)
 
-	_, err := f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, activityNow)
+	_, err = f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, activityNow)
 	requirements.NoError(err)
 	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
 	requirements.NoError(err)
@@ -1281,6 +1286,8 @@ func TestRefreshConversationPolicyBackwardClockAndFutureRecovery(t *testing.T) {
 	// Future-dated message becoming eligible must also promote on explicit refresh
 	// without an intervening ExpireConversationPolicy call.
 	f2 := newActivityFixture(t)
+	_, err = f2.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
 	futureAt := activityNow.Add(time.Minute)
 	f2.message(t, "future-own", futureAt, true)
 	_, err = f2.s.RefreshConversationPolicy(t.Context(), []int64{f2.room}, activityNow)
@@ -1669,6 +1676,11 @@ func TestRefreshConversationPolicyIncrementalAppendAndReplyResolution(t *testing
 	assertions := assert.New(t)
 
 	f := newActivityFixture(t)
+	// Apply the fixture's identity before the writes under test, so the
+	// refreshes below rely on incremental hints rather than a pending
+	// self-attribution change.
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
 	f.message(t, "old-own", activityNow.AddDate(-3, 0, 0), true)
 	f.refresh(t)
 	requirements.Equal(conversationpolicy.Cold, f.tier(t))
@@ -1717,10 +1729,21 @@ func TestUpdateSourceIdentifierKeepsSelfFingerprintFreshForUnrelatedSources(t *t
 	requirements.NoError(err)
 	_, err = s.EnsureConversationWithType(discordSrc.ID, "d-chan", "channel", "Discord")
 	requirements.NoError(err)
+	// Unrelated identity edits move the identity revision, so each configure
+	// below re-checks the self-attribution fingerprint instead of trusting
+	// an unchanged revision.
+	unrelatedA, err := s.EnsureParticipant("unrelated-a@example.test", "A", "example.test")
+	requirements.NoError(err)
+	unrelatedB, err := s.EnsureParticipant("unrelated-b@example.test", "B", "example.test")
+	requirements.NoError(err)
+	_, err = s.LinkParticipants(unrelatedA, unrelatedB)
+	requirements.NoError(err)
 	_, err = s.ConfigureConversationPolicy(t.Context(), settings, now)
 	requirements.NoError(err)
 
 	requirements.NoError(s.UpdateSourceIdentifier(t.Context(), slackSrc.ID, "T0FP:UBOB"))
+	_, err = s.UnlinkParticipants(unrelatedA, unrelatedB)
+	requirements.NoError(err)
 
 	// Hide messages: the Slack source's own rooms were already refreshed by
 	// UpdateSourceIdentifier, and the self-attribution fingerprint must already
@@ -1845,4 +1868,119 @@ func TestConversationPolicyFutureBeeperSelfProofIsReadAgainWhenCurrent(t *testin
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
 	assertions.True(mentionAt.Equal(rows[0].LastActivity))
+}
+
+// A Beeper room's route evidence can name the archive owner's participant for
+// that room. Merging two participants changes which mentions that evidence
+// makes own activity, so the room's saved activity must follow the merge.
+func TestConversationPolicyParticipantMergeRecomputesBeeperSelfProofRooms(t *testing.T) {
+	mentionAt := activityNow.Add(-time.Hour)
+	for _, tc := range []struct {
+		name         string
+		proofNames   string
+		wantTier     conversationpolicy.Tier
+		wantActivity time.Time
+	}{
+		// The absorbed duplicate's mention becomes the owner's once it merges
+		// into the participant the evidence names.
+		{name: "proof names survivor", proofNames: "survivor", wantTier: conversationpolicy.Full, wantActivity: mentionAt},
+		// The evidence still names the absorbed ID, which no longer has the
+		// mention.
+		{name: "proof names absorbed", proofNames: "absorbed", wantTier: conversationpolicy.Cold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			s := testutil.NewTestStore(t)
+			settings := conversationpolicy.RecommendedSettings()
+			_, err := s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+			requirements.NoError(err)
+			src, err := s.GetOrCreateSource("beeper", "acct")
+			requirements.NoError(err)
+			room, err := s.EnsureConversationWithType(src.ID, "room", "group_chat", "Room")
+			requirements.NoError(err)
+			absorbed, err := s.EnsureParticipant("dup-a@example.test", "A", "example.test")
+			requirements.NoError(err)
+			survivor, err := s.EnsureParticipant("dup-b@example.test", "B", "example.test")
+			requirements.NoError(err)
+			proof := survivor
+			if tc.proofNames == "absorbed" {
+				proof = absorbed
+			}
+			requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{
+				ChatID: "room", AccountID: "acct", Network: "slack", ProviderType: "group",
+				ObservedAt: activityNow.Add(-2 * time.Hour), SelfParticipantIDs: []int64{proof},
+			}))
+			id, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "m1", MessageType: "beeper", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+			requirements.NoError(err)
+			requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{absorbed}, nil))
+			_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+			requirements.NoError(err)
+
+			requirements.NoError(s.MergeParticipantsContext(t.Context(), absorbed, survivor))
+			_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+			requirements.NoError(err)
+
+			var got store.ConversationPolicy
+			rows, err := s.ListConversationPolicies(t.Context())
+			requirements.NoError(err)
+			for _, row := range rows {
+				if row.ConversationID == room {
+					got = row
+				}
+			}
+			assertions.Equal(tc.wantTier, got.EffectiveTier)
+			assertions.True(tc.wantActivity.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
+		})
+	}
+}
+
+// A Beeper room's self proof binds to its conversation type, so switching a
+// classified room between group and direct chat must recompute its activity.
+func TestConversationPolicyTypeChangeRecomputesBeeperRoom(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "room", "group_chat", "Room")
+	requirements.NoError(err)
+	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{
+		ChatID: "room", AccountID: "acct", Network: "slack", ProviderType: "group",
+		ObservedAt: activityNow.Add(-2 * time.Hour), SelfParticipantIDs: []int64{self},
+	}))
+	mentionAt := activityNow.Add(-time.Hour)
+	id, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "m1", MessageType: "beeper", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{self}, nil))
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	requirements.True(mentionAt.Equal(rows[0].LastActivity), "group proof counts the mention")
+
+	// The group proof no longer binds once the room is a direct chat.
+	got, err := s.EnsureConversationWithType(src.ID, "room", "direct_chat", "Room")
+	requirements.NoError(err)
+	requirements.Equal(room, got)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	rows, err = s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.True(rows[0].LastActivity.IsZero(), "saved activity %s", rows[0].LastActivity)
+
+	// A title-only update keeps the room's saved state and leaves it clean.
+	_, err = s.EnsureConversationWithType(src.ID, "room", "direct_chat", "Renamed")
+	requirements.NoError(err)
+	due, err := s.ConversationPolicyRefreshDue(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	assertions.False(due, "a title change must not queue a recompute")
 }

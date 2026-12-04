@@ -86,11 +86,15 @@ func TestEnsureConversationClassifiesExistingRoomWithoutReadingHistory(t *testin
 	assertions := assert.New(t)
 
 	f := newActivityFixture(t)
+	// Apply the fixture's identity first, so the refresh below recomputes the
+	// room only because classification marked it.
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
 	ownAt := activityNow.Add(-time.Hour)
 	f.message(t, "own", ownAt, true)
 	f.refresh(t)
 	requirements.Equal(conversationpolicy.Full, f.tier(t))
-	_, err := f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), f.room)
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), f.room)
 	requirements.NoError(err)
 	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`)
 	requirements.NoError(err)
@@ -149,11 +153,16 @@ func TestConversationPolicyBackfillKeepsFullRecomputeForContendedRoom(t *testing
 
 	_, err = f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, upgradedAt)
 	requirements.NoError(err)
+	// The refresh alone must restore the room; a later expiry could repair a
+	// lost full recompute and hide it.
+	got := f.policyOf(t)
+	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
+	assertions.True(futureAt.Equal(got.LastActivity), "saved activity after refresh %s", got.LastActivity)
 	next := upgradedAt.Add(time.Minute)
 	_, err = f.s.ExpireConversationPolicy(t.Context(), next)
 	requirements.NoError(err)
 
-	got := f.policyOf(t)
+	got = f.policyOf(t)
 	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
 	assertions.True(futureAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
 }
@@ -227,4 +236,49 @@ func TestRefreshConversationPolicyAfterBatchIdentityConfirmation(t *testing.T) {
 	got := f.policyOf(t)
 	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
 	assertions.True(mentionAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
+}
+
+// Configure recomputes every room after a self-attribution change. If a sync
+// promotes a room and claims its dirty hint between configure's snapshot and
+// its commit, the snapshot's older activity must not replace the newer saved
+// activity: the room keeps its tier and is recomputed again.
+func TestConversationPolicyConfigureKeepsNewerSavedActivity(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newActivityFixture(t)
+	f.s.DB().SetMaxOpenConns(4)
+	settings := conversationpolicy.RecommendedSettings()
+	f.message(t, "old-own", activityNow.AddDate(-3, 0, 0), true)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	f.refresh(t)
+	requirements.Equal(conversationpolicy.Cold, f.tier(t))
+
+	_, err = f.s.RemoveAccountIdentity(f.source, "self@example.test")
+	requirements.NoError(err)
+	// A revision-bumping writer that marks no rooms: configure plans a full
+	// recompute of a room that carries no dirty hint.
+	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`)
+	requirements.NoError(err)
+
+	snapCtx, release, err := f.s.BeginReadSnapshotContext(t.Context())
+	requirements.NoError(err)
+	defer release()
+	_, err = f.s.ConversationPolicySettingsContext(snapCtx)
+	requirements.NoError(err)
+	recentAt := activityNow.Add(-10 * time.Minute)
+	f.message(t, "recent-own", recentAt, true)
+	f.refresh(t)
+	requirements.Equal(conversationpolicy.Full, f.tier(t))
+	_, err = f.s.ConfigureConversationPolicy(snapCtx, settings, activityNow)
+	requirements.NoError(err)
+	release()
+
+	got := f.policyOf(t)
+	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
+	assertions.True(recentAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
+	due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	assertions.True(due, "the skipped room must stay due for a recompute")
 }

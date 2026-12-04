@@ -755,7 +755,12 @@ type policyRefreshSnapshot struct {
 	actions     map[int64]candidateActivityAction
 	precomputed map[int64]conversationPolicyActivityResult
 	rooms       map[int64]conversationPolicyActivityRoom
-	hasWork     bool
+	// saved is each computed room's policy row as the snapshot read it. A
+	// refresh that commits in between can publish newer activity and claim
+	// the room's hint, leaving the hint unchanged; the commit compares this
+	// instead.
+	saved   map[int64]policySavedActivity
+	hasWork bool
 	// workIDs are the rooms a whole-archive pass must touch: rooms it
 	// recomputes, rooms whose tier changes, rooms with a pending hint, and
 	// rooms whose next key outlived them. Rooms outside it need no write, and
@@ -810,6 +815,7 @@ func (s *Store) planPolicySnapshotRoomsWith(
 	}
 	snap.actions = make(map[int64]candidateActivityAction, len(candidates))
 	snap.rooms = make(map[int64]conversationPolicyActivityRoom)
+	snap.saved = make(map[int64]policySavedActivity)
 	var activityRooms []conversationPolicyActivityRoom
 	candidateByID := make(map[int64]conversationPolicyCandidate, len(candidates))
 	snap.hasWork = len(snap.dirtyHints) > 0 || settingsChanged
@@ -825,6 +831,7 @@ func (s *Store) planPolicySnapshotRoomsWith(
 			snap.hasWork = true
 			room := c.activityRoom()
 			snap.rooms[id] = room
+			snap.saved[id] = c.savedPolicy()
 			if action == candidateActivityIncremental {
 				room.messageIDs = snap.dirtyHints[id].messageIDs
 			}
@@ -853,7 +860,7 @@ func (s *Store) planPolicySnapshotRoomsWith(
 			}
 		}
 		slices.Sort(work)
-		snap.workIDs = append(make([]int64, 0, len(work)), slices.Compact(work)...)
+		snap.workIDs = slices.Compact(work)
 	}
 	return activityRooms, candidateByID, nil
 }
@@ -981,6 +988,7 @@ func (s *Store) commitPolicySnapshotTx(
 			if ok && !invalidate && !drifted &&
 				sameActivityRoom(snap.rooms[id], c.activityRoom(), now) &&
 				curNext[id].Equal(snap.nextEligible[id]) &&
+				c.savedPolicy().equal(snap.saved[id]) &&
 				(snapAction == action || snapAction == candidateActivityFull) {
 				valid[id] = pre
 				if curHint.raw != "" {
@@ -1051,6 +1059,21 @@ type conversationPolicyCandidate struct {
 	metadata         string
 	routeFailure     string
 	savedActivity    nullableTimestamp
+}
+
+// policySavedActivity is the part of a room's policy row that a concurrent
+// refresh changes when it publishes activity.
+type policySavedActivity struct {
+	classified bool
+	activity   time.Time
+}
+
+func (c conversationPolicyCandidate) savedPolicy() policySavedActivity {
+	return policySavedActivity{classified: c.old != "", activity: c.row.LastActivity}
+}
+
+func (a policySavedActivity) equal(b policySavedActivity) bool {
+	return a.classified == b.classified && a.activity.Equal(b.activity)
 }
 
 func (c conversationPolicyCandidate) activityRoom() conversationPolicyActivityRoom {

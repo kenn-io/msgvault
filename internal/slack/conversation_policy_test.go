@@ -291,8 +291,7 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 
 	// An idle incremental sync with no new messages must preserve the cold tier,
 	// leave zero dirty hints, and avoid taking the exclusive policy fence.
-	release, err := imp.store.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
-	requirements.NoError(err)
+	release := testutil.HoldConversationPolicyFence(t, imp.store, store.ConversationPolicyShared)
 	idleCtx, cancelIdle := context.WithTimeout(t.Context(), 5*time.Second)
 	sum, err = imp.Import(idleCtx, opts)
 	cancelIdle()

@@ -36,6 +36,25 @@ func NewTestStore(t *testing.T) *store.Store {
 	return NewSQLiteTestStore(t)
 }
 
+// HoldConversationPolicyFence holds the archive's conversation policy fence in
+// mode until the returned release runs or the test ends. On PostgreSQL the
+// advisory lock lives in an open transaction on its own pooled connection.
+func HoldConversationPolicyFence(t *testing.T, st *store.Store, mode store.ConversationPolicyLockMode) func() {
+	t.Helper()
+	if !st.IsPostgreSQL() {
+		release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), mode)
+		require.NoError(t, err, "acquire conversation policy fence")
+		t.Cleanup(release)
+		return release
+	}
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err, "begin conversation policy fence transaction")
+	release := func() { _ = tx.Rollback() }
+	t.Cleanup(release)
+	require.NoError(t, st.LockPostgresConversationPolicyTx(t.Context(), tx, mode), "acquire conversation policy fence")
+	return release
+}
+
 // NewSQLiteTestStore creates a temporary SQLite store, ALWAYS, ignoring
 // MSGVAULT_TEST_DB. Use it for tests that are intrinsically tied to a SQLite
 // main DB regardless of the configured backend — e.g. the sqlitevec vectors

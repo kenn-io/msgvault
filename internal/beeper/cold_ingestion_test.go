@@ -270,9 +270,7 @@ func TestImporterQuietRepeatSyncSkipsActivityDirtyAndExclusiveFence(t *testing.T
 
 	// Hold the shared policy fence during a quiet repeat sync so any exclusive
 	// policy lock acquisition would block and time out.
-	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
-	requirements.NoError(err)
-	defer release()
+	testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
