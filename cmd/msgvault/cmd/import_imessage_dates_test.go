@@ -174,6 +174,12 @@ func TestPrintImessageSummaryReportsCountersAndClearedDates(t *testing.T) {
 	assert.NotContains(done(), "Dates cleared")
 }
 
+func TestPrintImessageSummaryUsesSingularError(t *testing.T) {
+	done := captureStdout(t)
+	printImessageSummary(&imessage.ImportSummary{BodiesUndecoded: 1}, time.Now())
+	assert.Contains(t, done(), "  Unreadable text:  1 error\n")
+}
+
 func TestPrintImessageSummaryPointsAtMessagesRootForCustomDatabase(t *testing.T) {
 	assert := assert.New(t)
 	previousDB, previousRoot := importImessageDBPath, importImessageMessagesRoot
