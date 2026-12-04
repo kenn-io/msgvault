@@ -457,15 +457,7 @@ func (s *Store) beeperSelfProofRoomsTx(ctx context.Context, tx *loggedTx, a, b i
 		return nil, fmt.Errorf("find beeper rooms with self proof for merged participants: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	return scanInt64Rows(rows)
 }
 
 // finishConversationPolicyParticipantMergeTx adds the survivor's sources after

@@ -559,11 +559,7 @@ func (s *Store) SetConversationMetadataContext(ctx context.Context, conversation
 				return err
 			}
 			// An invalid NullString stores NULL whatever text it still carries.
-			next := ""
-			if metadata.Valid {
-				next = metadata.String
-			}
-			kind := conversationMetadataDirtyKind(prior.String, next, time.Now().UTC())
+			kind := conversationMetadataDirtyKind(prior.String, nullStringValue(metadata), time.Now().UTC())
 			return markConversationPolicyDirtyForKindWith(q, conversationID, kind)
 		})
 	})
