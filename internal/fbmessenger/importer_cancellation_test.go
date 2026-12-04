@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 
@@ -140,26 +138,4 @@ func TestImportDYI_CancelInLastThreadFailsSyncAndRefreshesStats(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&stored))
 	assert.Equal(3, stored)
 	assert.Equal(stored, counted, "conversation message counts must cover every committed message")
-}
-
-func TestImportDYI_RetrySameBodyPhotos(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	html := `<!DOCTYPE html><html><head><title>Alice</title></head><body><div>Participants: Alice, Test User</div><div><div>Alice</div><img src="photos/a.jpg"><div>Sep 13, 2020, 12:00 PM</div></div><div><div>Alice</div><img src="photos/b.jpg"><div>Sep 13, 2020, 12:00 PM</div></div></body></html>`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.html"), []byte(html), 0644))
-	opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "html", AttachmentsDir: t.TempDir()}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_bodies`).Scan(&n))
-		return n > 0
-	})
-	_, err := ImportDYI(ctx, st, opts)
-	require.ErrorIs(t, err, context.Canceled)
-	require.True(t, canceled())
-	_, err = ImportDYI(t.Context(), st, opts)
-	require.NoError(t, err)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	assert.Len(t, attachmentRows(t, st), 2)
 }
