@@ -857,7 +857,6 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 				assert.Contains(t, ids, pstTestWarningKey(t, otherPath, messageKey))
 			})
 		}
-
 	})
 }
 
@@ -1040,9 +1039,10 @@ func TestPstCompareAttachments(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, ids, "pst-example")
 	withThreading := append([]byte("Message-ID: <example@example.com>\r\nIn-Reply-To: <parent@example.com>\r\nReferences: <parent@example.com>\r\n"), raw...)
-	_, _, _, sameMessage, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withThreading, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	_, missing, _, sameMessage, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withThreading, []pstAttachment{{key: "#1"}, {key: "#2"}})
 	require.NoError(t, err)
 	assert.True(t, sameMessage, "new threading headers should repair the existing message")
+	assert.Empty(t, missing)
 
 	// A readable second attachment cannot replace the archive while its first
 	// attachment is absent from the read.
