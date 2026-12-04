@@ -13,9 +13,12 @@ import (
 )
 
 const (
-	conversationPolicyActivityDirtyPrefix    = "conversation_policy_activity_dirty:"
-	conversationPolicyActivityNextPrefix     = "conversation_policy_activity_next:"
-	conversationPolicyActivityDeferredPrefix = "conversation_policy_activity_deferred:"
+	conversationPolicyActivityDirtyPrefix = "conversation_policy_activity_dirty:"
+	conversationPolicyActivityNextPrefix  = "conversation_policy_activity_next:"
+	// conversationPolicyActivityNextBackfillKey records that every classified
+	// room's future-dated activity has been captured in a next key. Archives
+	// classified before next keys existed scan once for such rooms.
+	conversationPolicyActivityNextBackfillKey = "conversation_policy_activity_next_backfilled"
 	// maxDirtyIncrementalValueLen caps serialized incremental hints
 	// ("i:<36-char-uuid>:<comma-separated-ids>") before promoting to a full scan.
 	maxDirtyIncrementalValueLen = 512
@@ -116,19 +119,25 @@ func markConversationPolicyActivitiesDirtyWith(q querier, ids []int64) error {
 
 // markConversationPolicyTierDirtyWith records a roster/membership change that
 // can affect effective_tier without changing last_activity_at. It never
-// downgrades a pending incremental or full activity hint.
+// downgrades a pending incremental or full activity hint, but it always
+// rotates the token: a refresh that loaded the room's roster before this
+// write commits must fail its token-matched claim and leave the hint pending.
 func markConversationPolicyTierDirtyWith(q querier, conversationID int64) error {
 	if conversationID <= 0 {
 		return nil
 	}
-	value := conversationPolicyDirtyHintValue(conversationPolicyDirtyTier, 0)
+	token := uuid.New().String()
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value = CASE
   WHEN archive_metadata.value LIKE 't:%' THEN excluded.value
-  ELSE archive_metadata.value
- END`, conversationPolicyActivityDirtyPrefix, value, conversationID)
+  WHEN archive_metadata.value LIKE 'i:%'
+    AND LENGTH(archive_metadata.value) >= 40
+    AND SUBSTR(archive_metadata.value, 39, 1) = ':'
+    THEN 'i:' || ? || SUBSTR(archive_metadata.value, 39)
+  ELSE 'a:' || ?
+ END`, conversationPolicyActivityDirtyPrefix, "t:"+token, conversationID, token, token)
 	return err
 }
 
@@ -363,6 +372,56 @@ func (s *Store) markConversationPolicyDirtyForParticipantTx(ctx context.Context,
 	}
 	if hasSlack {
 		if err := s.refreshConversationPolicySelfFingerprintIfPresentTx(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropDeletedConversationPolicyKeysTx removes the dirty and next keys of rooms
+// that no longer exist. A leaked next key would keep refreshes due forever,
+// and SQLite can reuse a deleted room's ID for a new room.
+func (s *Store) dropDeletedConversationPolicyKeysTx(ctx context.Context, tx *loggedTx, rooms []int64) error {
+	rooms = slices.Clone(rooms)
+	slices.Sort(rooms)
+	rooms = slices.Compact(rooms)
+	for start := 0; start < len(rooms); start += 250 {
+		chunk := rooms[start:min(start+250, len(rooms))]
+		existing := make(map[int64]bool, len(chunk))
+		marks, args := sortedIDPlaceholders(chunk)
+		if len(args) == 0 {
+			continue
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM conversations WHERE id IN (`+marks+`)`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err = rows.Scan(&id); err != nil {
+				break
+			}
+			existing[id] = true
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+		var keys []any
+		for _, id := range chunk {
+			if existing[id] {
+				continue
+			}
+			suffix := strconv.FormatInt(id, 10)
+			keys = append(keys, conversationPolicyActivityDirtyPrefix+suffix, conversationPolicyActivityNextPrefix+suffix)
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key IN (`+sqlPlaceholders(len(keys))+`)`, keys...); err != nil {
 			return err
 		}
 	}

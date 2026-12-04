@@ -80,6 +80,9 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, state.activityRooms); err != nil {
 		return err
 	}
+	if err := s.dropDeletedConversationPolicyKeysTx(ctx, tx, state.activityRooms); err != nil {
+		return err
+	}
 	var err error
 	refresh := !state.checkSelfOnly
 	if state.checkSelfOnly {

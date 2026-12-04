@@ -1361,109 +1361,195 @@ func TestRefreshConversationPolicyOwnerMappingAndIdentityInvalidation(t *testing
 	})
 }
 
-// Rooms whose tier cannot depend on activity (MaxParticipants == 0, known-small
-// rosters, or overrides) must skip message history scans and defer activity
-// computation until a later configuration, growth, or override reset makes
-// their tier activity-dependent.
-func TestRefreshConversationPolicySkipsActivityScanWhenTierIndependent(t *testing.T) {
-	t.Run("default disabled limit defers until enabled", func(t *testing.T) {
-		requirements := require.New(t)
-		assertions := assert.New(t)
+// Setting an override decides the tier without reading history. A room that
+// was never classified has no saved activity, so clearing the override must
+// compute it rather than demote an active room.
+func TestConversationPolicyOverrideOnUnclassifiedRoom(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
 
-		s := testutil.NewTestStore(t)
-		_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.DefaultSettings(), activityNow)
-		requirements.NoError(err)
-		_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
-		requirements.NoError(err)
-		src, err := s.GetOrCreateSource("slack", "T0DEF:U1")
-		requirements.NoError(err)
-		activeRoom, err := s.EnsureConversationWithType(src.ID, "active", "channel", "Active")
-		requirements.NoError(err)
-		quietRoom, err := s.EnsureConversationWithType(src.ID, "quiet", "channel", "Quiet")
-		requirements.NoError(err)
-		ownAt := activityNow.Add(-time.Hour)
-		_, err = s.UpsertMessage(&store.Message{
-			SourceID: src.ID, ConversationID: activeRoom, SourceMessageID: "own-1",
-			MessageType: "slack", SentAt: sql.NullTime{Time: ownAt, Valid: true}, IsFromMe: true,
-		})
-		requirements.NoError(err)
+	f := newActivityFixture(t)
+	room, err := f.s.EnsureConversation(t.Context(), f.source, "override-room", "Override room")
+	requirements.NoError(err)
+	ownAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	_, err = f.s.UpsertMessage(&store.Message{
+		SourceID: f.source, ConversationID: room, SourceMessageID: "own-override",
+		MessageType: "slack", SentAt: sql.NullTime{Time: ownAt, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	// Never classified, with no pending hint.
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), room)
+	requirements.NoError(err)
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM archive_metadata WHERE key=?`), "conversation_policy_activity_dirty:"+strconv.FormatInt(room, 10))
+	requirements.NoError(err)
 
-		// Hide messages: refreshing under MaxParticipants == 0 must not scan history.
-		_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
-		requirements.NoError(err)
-		_, err = s.RefreshConversationPolicy(t.Context(), []int64{activeRoom, quietRoom}, activityNow)
-		requirements.NoError(err, "disabled participant limit must skip activity scans")
-		due, err := s.ConversationPolicyRefreshDue(t.Context(), conversationpolicy.DefaultSettings(), activityNow.Add(time.Minute))
-		requirements.NoError(err)
-		assertions.False(due)
-		_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE activity_hidden_messages RENAME TO messages`)
-		requirements.NoError(err)
+	_, err = f.s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME COLUMN source_is_from_me TO activity_hidden_own_signal`)
+	requirements.NoError(err)
+	requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "override-room", conversationpolicy.Full), "setting an override must not read history")
+	_, err = f.s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME COLUMN activity_hidden_own_signal TO source_is_from_me`)
+	requirements.NoError(err)
 
-		// Enabling automatic classification must compute deferred activity.
-		_, err = s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "override-room", ""))
+	rows, err := f.s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	var found bool
+	for _, r := range rows {
+		if r.ConversationID == room {
+			found = true
+			assertions.Equal(conversationpolicy.Full, r.EffectiveTier)
+			assertions.True(ownAt.Equal(r.LastActivity), "last activity %s", r.LastActivity)
+		}
+	}
+	assertions.True(found)
+}
+
+// A deleted room's saved next-eligible time must go with it; otherwise every
+// later due-check reports work that no refresh can clear.
+func TestConversationPolicyDeletedRoomDoesNotStayDue(t *testing.T) {
+	settings := conversationpolicy.RecommendedSettings()
+	setup := func(t *testing.T) (activityFixture, time.Time) {
+		t.Helper()
+		f := newActivityFixture(t)
+		// Channel purge holds a connection while taking sync execution locks.
+		f.s.DB().SetMaxOpenConns(0)
+		future := activityNow.Add(time.Hour)
+		f.message(t, "future-own", future, true)
+		keeper, err := f.s.EnsureConversation(t.Context(), f.source, "keeper", "Keeper")
+		require.NoError(t, err)
+		_, err = f.s.RefreshConversationPolicy(t.Context(), []int64{f.room, keeper}, activityNow)
+		require.NoError(t, err)
+		_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+		require.NoError(t, err)
+		_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+		require.NoError(t, err)
+		return f, future.Add(time.Minute)
+	}
+
+	t.Run("channel purge", func(t *testing.T) {
+		f, later := setup(t)
+		require.NoError(t, f.s.PurgeChannelContext(t.Context(), f.source, "room"))
+		due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, later)
+		require.NoError(t, err)
+		assert.False(t, due)
+	})
+
+	t.Run("expiry drops keys a deletion left behind", func(t *testing.T) {
+		f, later := setup(t)
+		_, err := f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM messages WHERE conversation_id=?`), f.room)
+		require.NoError(t, err)
+		_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM conversations WHERE id=?`), f.room)
+		require.NoError(t, err)
+		_, err = f.s.ExpireConversationPolicy(t.Context(), later)
+		require.NoError(t, err)
+		due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, later)
+		require.NoError(t, err)
+		assert.False(t, due)
+	})
+}
+
+// A refresh whose read snapshot is older than a room's newest message must not
+// publish that stale activity or compute the room under the exclusive lock. The
+// room keeps its tier and pending hint until a later refresh reads it again.
+func TestConversationPolicyContendedRoomKeepsTierUntilReadAgain(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	_, err := s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("slack", "T0R:UR")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "busy", "channel", "Busy")
+	requirements.NoError(err)
+	own := func(key string, at time.Time) {
+		_, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: key, MessageType: "slack", SentAt: sql.NullTime{Time: at, Valid: true}, IsFromMe: true})
 		requirements.NoError(err)
+	}
+	policy := func() store.ConversationPolicy {
 		rows, err := s.ListConversationPolicies(t.Context())
 		requirements.NoError(err)
-		byRoom := make(map[int64]store.ConversationPolicy, len(rows))
 		for _, r := range rows {
-			byRoom[r.ConversationID] = r
-		}
-		assertions.Equal(conversationpolicy.Full, byRoom[activeRoom].EffectiveTier)
-		assertions.True(ownAt.Equal(byRoom[activeRoom].LastActivity))
-		assertions.Equal(conversationpolicy.Cold, byRoom[quietRoom].EffectiveTier)
-	})
-
-	t.Run("small room growth and override reset compute deferred activity", func(t *testing.T) {
-		requirements := require.New(t)
-		assertions := assert.New(t)
-
-		f := newActivityFixture(t)
-		requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 5))
-		f.refresh(t)
-		requirements.Equal(conversationpolicy.Full, f.tier(t))
-		ownAt := activityNow.Add(-time.Hour)
-		f.message(t, "own-small", ownAt, true)
-
-		_, err := f.s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO activity_hidden_messages`)
-		requirements.NoError(err)
-		f.refresh(t)
-		assertions.Equal(conversationpolicy.Full, f.tier(t))
-		_, err = f.s.DB().ExecContext(t.Context(), `ALTER TABLE activity_hidden_messages RENAME TO messages`)
-		requirements.NoError(err)
-
-		// Growing past the limit must recompute deferred activity and keep the room Full.
-		requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 25))
-		f.refresh(t)
-		assertions.Equal(conversationpolicy.Full, f.tier(t))
-
-		// Setting an override on an unclassified room with a recent own message
-		// must claim dirty hints without scanning activity history, and clearing
-		// the override must compute activity so the room stays Full.
-		room2, err := f.s.EnsureConversation(t.Context(), f.source, "override-room", "Override room")
-		requirements.NoError(err)
-		_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), room2)
-		requirements.NoError(err)
-		_, err = f.s.UpsertMessage(&store.Message{
-			SourceID: f.source, ConversationID: room2, SourceMessageID: "own-override",
-			MessageType: "slack", SentAt: sql.NullTime{Time: time.Now().UTC().Add(-time.Hour), Valid: true}, IsFromMe: true,
-		})
-		requirements.NoError(err)
-		_, err = f.s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME COLUMN source_is_from_me TO activity_hidden_own_signal`)
-		requirements.NoError(err)
-		requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "override-room", conversationpolicy.Full))
-		_, err = f.s.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME COLUMN activity_hidden_own_signal TO source_is_from_me`)
-		requirements.NoError(err)
-
-		requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "override-room", ""))
-		rows, err := f.s.ListConversationPolicies(t.Context())
-		requirements.NoError(err)
-		for _, r := range rows {
-			if r.ConversationID == room2 {
-				assertions.Equal(conversationpolicy.Full, r.EffectiveTier)
-				assertions.False(r.LastActivity.IsZero())
+			if r.ConversationID == room {
+				return r
 			}
 		}
-	})
+		requirements.FailNow("missing conversation policy")
+		return store.ConversationPolicy{}
+	}
+	window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
+	oldAt := activityNow.Add(-window).Add(time.Hour)
+	own("old", oldAt)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Full, policy().EffectiveTier)
+
+	// By later, the saved activity alone is outside the window.
+	later := activityNow.Add(2 * time.Hour)
+	own("recent-1", activityNow.Add(time.Hour))
+	snapCtx, release, err := s.BeginReadSnapshotContext(t.Context())
+	requirements.NoError(err)
+	defer release()
+	_, err = s.ConversationPolicySettingsContext(snapCtx)
+	requirements.NoError(err)
+	recentAt := activityNow.Add(90 * time.Minute)
+	own("recent-2", recentAt)
+
+	_, err = s.RefreshConversationPolicy(snapCtx, []int64{room}, later)
+	requirements.NoError(err)
+	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, later)
+	requirements.NoError(err)
+	assertions.True(due, "the room's hint must stay pending")
+	_, err = s.ExpireConversationPolicy(snapCtx, later)
+	requirements.NoError(err)
+	got := policy()
+	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
+	assertions.True(oldAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
+	release()
+
+	_, err = s.ExpireConversationPolicy(t.Context(), later)
+	requirements.NoError(err)
+	got = policy()
+	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
+	assertions.True(recentAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
+}
+
+// Archives classified before next-eligible times were recorded must still
+// notice future-dated activity once it enters the present.
+func TestConversationPolicyExpiryBackfillsFutureActivityRecord(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newActivityFixture(t)
+	settings := conversationpolicy.RecommendedSettings()
+	futureAt := activityNow.Add(time.Hour)
+	f.message(t, "future-own", futureAt, true)
+	f.refresh(t)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, f.tier(t))
+
+	// State written by an earlier version: no next-eligible keys or marker.
+	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_next%'`)
+	requirements.NoError(err)
+	due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	assertions.True(due)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+	requirements.NoError(err)
+	due, err = f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	assertions.False(due)
+
+	eligible := futureAt.Add(time.Second)
+	due, err = f.s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
+	requirements.NoError(err)
+	assertions.True(due)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), eligible)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
 }
 
 // Metadata-only writes (member count shifts, no-op SetConversationMetadata,
@@ -1539,30 +1625,22 @@ func TestRefreshConversationPolicyMetadataOnlyAndNoopWritesSkipHistoryScan(t *te
 	requirements.NoError(err, "ExpireConversationPolicy must not scan messages when no room is activity-dirty or next-due")
 }
 
-// Additive message appends, mentions, and reply links must stay on the
-// incremental dirty hint path and evaluate accurately, including replies to
-// old own parents, without requiring a full-history room scan.
+// Additive message appends, mentions, and reply links must advance activity,
+// including replies to old own parents, which the incremental path resolves
+// by looking up the parent directly.
 func TestRefreshConversationPolicyIncrementalAppendAndReplyResolution(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
 	f := newActivityFixture(t)
-	oldOwn := f.message(t, "old-own", activityNow.AddDate(-3, 0, 0), true)
+	f.message(t, "old-own", activityNow.AddDate(-3, 0, 0), true)
 	f.refresh(t)
 	requirements.Equal(conversationpolicy.Cold, f.tier(t))
 
-	// Append a new reply to the 3-year-old own parent and verify the dirty hint
-	// stays incremental ("i:...") rather than promoting to full ("a:...").
+	// A new reply to the 3-year-old own parent.
 	replyAt := activityNow.Add(-30 * time.Minute)
-	child := f.message(t, "reply-child", replyAt, false)
+	f.message(t, "reply-child", replyAt, false)
 	requirements.NoError(f.s.SetReplyToContext(t.Context(), f.source, "reply-child", "old-own"))
-
-	var rawHint string
-	requirements.NoError(f.s.DB().QueryRowContext(t.Context(), f.s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`),
-		"conversation_policy_activity_dirty:"+strconv.FormatInt(f.room, 10)).Scan(&rawHint))
-	assertions.True(len(rawHint) > 40 && rawHint[:2] == "i:", "expected incremental hint, got %q", rawHint)
-	_ = oldOwn
-	_ = child
 
 	f.refresh(t)
 	assertions.Equal(conversationpolicy.Full, f.tier(t))
@@ -1575,9 +1653,6 @@ func TestRefreshConversationPolicyIncrementalAppendAndReplyResolution(t *testing
 	mentionAt := activityNow.Add(-10 * time.Minute)
 	mentionMsg := f.message(t, "mention-new", mentionAt, false)
 	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), mentionMsg, "mention", []int64{f.self}, []string{"Self"}))
-	requirements.NoError(f.s.DB().QueryRowContext(t.Context(), f.s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`),
-		"conversation_policy_activity_dirty:"+strconv.FormatInt(f.room, 10)).Scan(&rawHint))
-	assertions.True(len(rawHint) > 40 && rawHint[:2] == "i:", "expected incremental hint after additive mention, got %q", rawHint)
 
 	f.refresh(t)
 	rows, err = f.s.ListConversationPolicies(t.Context())

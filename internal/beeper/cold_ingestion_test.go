@@ -249,8 +249,8 @@ func assertColdPolicyAccountScope(t *testing.T, st *store.Store, sourceType, pro
 }
 
 // A quiet repeat Beeper sync refreshes ObservedAt on unchanged route evidence
-// without marking activity dirty, scanning messages, or taking the exclusive
-// conversation policy fence.
+// without marking activity dirty or taking the exclusive conversation policy
+// fence.
 func TestImporterQuietRepeatSyncSkipsActivityDirtyAndExclusiveFence(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

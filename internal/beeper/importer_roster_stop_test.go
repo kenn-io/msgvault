@@ -415,8 +415,8 @@ func TestRosterMatchingProgressSurvivesFreshImporters(t *testing.T) {
 				handler.operations = 0
 				imp = NewImporter(st, imp.client)
 				// A visit refreshes room policy once after its roster work, so the
-				// quota allows that one transaction.
-				sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true, ShouldStop: func() bool { return handler.operations >= 21 }})
+				// quota allows that refresh's read snapshot and write transaction.
+				sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true, ShouldStop: func() bool { return handler.operations >= 22 }})
 				require.NoError(err)
 				require.Zero(sum.Errors)
 				stopped = stopped || sum.Stopped

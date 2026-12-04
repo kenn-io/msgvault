@@ -100,15 +100,15 @@ func (s *Store) configureConversationPolicyTwoPhase(
 	ctx context.Context, settings conversationpolicy.Settings, raw string, now time.Time,
 ) (ConversationPolicyRefresh, error) {
 	for attempt := range maxPolicySnapshotAttempts {
+		final := attempt == maxPolicySnapshotAttempts-1
 		var snap policyRefreshSnapshot
-		var oldSettings conversationpolicy.Settings
 		var oldRaw, previousAttr, previousFingerprint, fingerprint string
 		var selfChanged, changed bool
 		var fastReturn bool
 		var fastRevision int64
 		err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 			var err error
-			oldSettings, oldRaw, err = s.conversationPolicySettingsTx(ctx, tx)
+			_, oldRaw, err = s.conversationPolicySettingsTx(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -142,8 +142,6 @@ func (s *Store) configureConversationPolicyTwoPhase(
 			}
 			snap.settings = settings
 			snap.settingsRaw = raw
-			snap.oldSettings = oldSettings
-			snap.hasOldSettings = oldRaw != raw
 			return s.preparePolicySnapshotWith(ctx, tx, targetIDs, settings, now, changed, selfChanged, &snap)
 		})
 		if err != nil {
@@ -154,6 +152,7 @@ func (s *Store) configureConversationPolicyTwoPhase(
 		}
 
 		var result ConversationPolicyRefresh
+		var skipped []int64
 		err = s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
 			_, curOldRaw, err := s.conversationPolicySettingsTx(ctx, tx)
 			if err != nil {
@@ -163,75 +162,74 @@ func (s *Store) configureConversationPolicyTwoPhase(
 			if err != nil {
 				return err
 			}
-			if attempt < maxPolicySnapshotAttempts-1 &&
-				(curOldRaw != oldRaw || curAttr != snap.attribution || curPrevAttr != previousAttr || curPrevFP != previousFingerprint) {
+			stale := curOldRaw != oldRaw || curAttr != snap.attribution || curPrevAttr != previousAttr || curPrevFP != previousFingerprint
+			if stale && !final {
 				return errPolicySnapshotStale
 			}
-			if curOldRaw != oldRaw || curAttr != snap.attribution || curPrevAttr != previousAttr || curPrevFP != previousFingerprint {
-				// Final attempt fallback inside tx if attribution/settings raced repeatedly.
-				return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
+			curFingerprint, curSelfChanged, curChanged := fingerprint, selfChanged, changed
+			if stale {
+				// Settings or identities kept moving. Decide again from this
+				// transaction's state, which needs no message scan; rooms whose
+				// activity the snapshot cannot vouch for stay dirty.
+				curFingerprint = curPrevFP
+				if curPrevAttr != curAttr || curPrevFP == "" {
+					if curFingerprint, err = s.conversationPolicySelfFingerprintTx(ctx, tx); err != nil {
+						return err
+					}
+				}
+				curSelfChanged = curPrevFP != curFingerprint
+				curChanged = curOldRaw != raw || curSelfChanged
 			}
-			if !changed && len(snap.dirtyHints) == 0 {
-				// Only attribution revision moved with identical self fingerprint.
+			var targetIDs []int64
+			if !curChanged {
 				curDirty, err := s.loadConversationPolicyDirtyHintsWith(ctx, tx, nil)
 				if err != nil {
 					return err
 				}
-				if len(curDirty) > 0 {
-					if attempt < maxPolicySnapshotAttempts-1 {
-						return errPolicySnapshotStale
-					}
-					return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
-				}
-				if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", curAttr); err != nil {
-					return err
-				}
-				if selfChanged {
-					if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_self_attribution_fingerprint", fingerprint); err != nil {
+				if len(curDirty) == 0 {
+					// Only the attribution revision moved, with an identical
+					// self fingerprint.
+					if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", curAttr); err != nil {
 						return err
 					}
+					return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&result.Revision)
 				}
-				return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&result.Revision)
+				targetIDs = sortedMapKeys(curDirty)
 			}
-
-			var targetIDs []int64
-			if !changed {
-				targetIDs = sortedMapKeys(snap.dirtyHints)
-			}
-			res, err := s.commitPolicySnapshotTx(ctx, tx, targetIDs, settings, now, changed, selfChanged, &snap, attempt < maxPolicySnapshotAttempts-1, false)
+			result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, targetIDs, settings, now, curChanged, curSelfChanged, &snap, stale)
 			if err != nil {
 				return err
 			}
 			if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", curAttr); err != nil {
 				return err
 			}
-			if selfChanged {
-				if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_self_attribution_fingerprint", fingerprint); err != nil {
+			if curSelfChanged {
+				if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_self_attribution_fingerprint", curFingerprint); err != nil {
 					return err
 				}
 			}
-			if changed {
-				if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicySettingsKey, raw); err != nil {
-					return err
-				}
-				if selfChanged {
-					if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_activity_dirty_revision", curAttr); err != nil {
-						return err
-					}
-					if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
-						return err
-					}
-				} else if err = s.rewindConversationPolicyExpiryCheckpointTx(ctx, tx, now); err != nil {
-					return err
-				}
+			if !curChanged {
+				return nil
 			}
-			result = res
-			return nil
+			if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicySettingsKey, raw); err != nil {
+				return err
+			}
+			if !curSelfChanged {
+				return s.rewindConversationPolicyExpiryCheckpointTx(ctx, tx, now)
+			}
+			if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_activity_dirty_revision", curAttr); err != nil {
+				return err
+			}
+			return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 		})
 		if errors.Is(err, errPolicySnapshotStale) {
 			continue
 		}
-		return result, err
+		if err != nil || len(skipped) == 0 {
+			return result, err
+		}
+		more, err := s.refreshConversationPolicy(ctx, skipped, now)
+		return mergeConversationPolicyRefresh(result, more), err
 	}
 	return ConversationPolicyRefresh{}, errors.New("configure conversation policy: exhausted snapshot retries")
 }
@@ -278,7 +276,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	// Read all archive_metadata gates together with source/policy presence so
 	// archives with no managed chat rooms avoid scanning conversations.
 	var stored, attribution, recorded, expiryRaw string
-	var fingerprinted, hasDirty, hasSupportedSources, hasPolicyRows bool
+	var fingerprinted, hasDirty, backfilled, hasSupportedSources, hasPolicyRows bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
 		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
@@ -286,13 +284,17 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		COUNT(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN 1 END) > 0,
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
 		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' THEN 1 END) > 0,
+		COUNT(CASE WHEN key='`+conversationPolicyActivityNextBackfillKey+`' THEN 1 END) > 0,
 		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
 		EXISTS(SELECT 1 FROM conversation_policy)
-		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &hasSupportedSources, &hasPolicyRows)
+		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &hasSupportedSources, &hasPolicyRows)
 	if err != nil {
 		return true, err
 	}
 	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
+		return true, nil
+	}
+	if hasSupportedSources && hasPolicyRows && !backfilled {
 		return true, nil
 	}
 	window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
@@ -412,7 +414,7 @@ func (s *Store) rewindConversationPolicyExpiryCheckpointTx(ctx context.Context, 
 }
 
 func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time, result *ConversationPolicyRefresh, forceSelfCheck bool) error {
-	oldSettings, old, err := s.conversationPolicySettingsTx(ctx, tx)
+	_, old, err := s.conversationPolicySettingsTx(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -462,8 +464,6 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
 		settingsChanged: true,
 		recomputeAll:    selfChanged,
-		oldSettings:     oldSettings,
-		hasOldSettings:  old != raw,
 		dirtyHints:      dirty,
 	})
 	if err != nil {
@@ -515,146 +515,188 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 			if err != nil {
 				return err
 			}
-			result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
-				ids:        ids,
-				dirtyHints: dirty,
-			})
-			if err != nil {
+			plan := conversationPolicyRefreshPlan{ids: ids, dirtyHints: dirty}
+			var backfill bool
+			if ids == nil {
+				if plan.fullIDs, backfill, err = s.conversationPolicyNextBackfillWith(ctx, tx, now); err != nil {
+					return err
+				}
+			}
+			result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, plan)
+			if err != nil || ids != nil {
 				return err
 			}
-			if ids == nil {
-				return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
+			if backfill {
+				if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityNextBackfillKey, "1"); err != nil {
+					return err
+				}
 			}
-			return nil
+			return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 		})
 		return result, err
 	}
 
-	for attempt := range maxPolicySnapshotAttempts {
-		var snap policyRefreshSnapshot
+	// Each pass computes activity outside the exclusive lock. Rooms that a
+	// concurrent writer changed after that read keep their dirty hints, and
+	// the next pass reads only them again.
+	var total ConversationPolicyRefresh
+	for range maxPolicySnapshotAttempts {
+		result, skipped, err := s.refreshConversationPolicyPass(ctx, ids, now)
+		total = mergeConversationPolicyRefresh(total, result)
+		if err != nil || len(skipped) == 0 {
+			return total, err
+		}
+		ids = skipped
+	}
+	// Rooms still contended keep their hints for the next refresh.
+	return total, nil
+}
+
+func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, now time.Time) (ConversationPolicyRefresh, []int64, error) {
+	var snap policyRefreshSnapshot
+	readSnapshot := true
+	if ids != nil {
+		// Inspect a scoped refresh without opening a transaction: clean rooms
+		// return with no transaction, and tier-only work goes straight to the
+		// write transaction.
+		var err error
+		snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsWith(ctx, s.db)
+		if err != nil {
+			return ConversationPolicyRefresh{}, nil, err
+		}
+		snap.attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, s.db)
+		if err != nil {
+			return ConversationPolicyRefresh{}, nil, err
+		}
+		snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, s.db, ids)
+		if err != nil {
+			return ConversationPolicyRefresh{}, nil, err
+		}
+		needsActivityScan, err := s.planPolicySnapshotWith(ctx, s.db, ids, snap.settings, now, &snap)
+		if err != nil {
+			return ConversationPolicyRefresh{}, nil, err
+		}
+		if !snap.hasWork {
+			var revision int64
+			err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision)
+			return ConversationPolicyRefresh{Revision: revision}, nil, err
+		}
+		readSnapshot = needsActivityScan
+	}
+
+	if readSnapshot {
+		snap = policyRefreshSnapshot{}
 		var fastReturn bool
 		var fastRevision int64
-		var skipReadSnapshot bool
-
-		// On the first attempt of a scoped refresh, inspect without opening a
-		// transaction: clean refreshes return with zero transactions, and
-		// tier-only or exempt refreshes go straight to a single write
-		// transaction without paying an extra read-snapshot transaction.
-		if attempt == 0 && ids != nil {
+		err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 			var err error
-			snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsWith(ctx, s.db)
-			if err != nil {
-				return ConversationPolicyRefresh{}, err
-			}
-			snap.attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, s.db)
-			if err != nil {
-				return ConversationPolicyRefresh{}, err
-			}
-			snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, s.db, ids)
-			if err != nil {
-				return ConversationPolicyRefresh{}, err
-			}
-			needsActivityScan, err := s.planPolicySnapshotWith(ctx, s.db, ids, snap.settings, now, false, false, &snap)
-			if err != nil {
-				return ConversationPolicyRefresh{}, err
-			}
-			if !snap.hasWork {
-				if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&fastRevision); err != nil {
-					return ConversationPolicyRefresh{}, err
-				}
-				return ConversationPolicyRefresh{Revision: fastRevision}, nil
-			}
-			skipReadSnapshot = !needsActivityScan
-		}
-
-		if !skipReadSnapshot {
-			snap = policyRefreshSnapshot{}
-			err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-				var err error
-				snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsTx(ctx, tx)
-				if err != nil {
-					return err
-				}
-				snap.attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, tx)
-				if err != nil {
-					return err
-				}
-				snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, tx, ids)
-				if err != nil {
-					return err
-				}
-				if err = s.preparePolicySnapshotWith(ctx, tx, ids, snap.settings, now, false, false, &snap); err != nil {
-					return err
-				}
-				if ids != nil && !snap.hasWork {
-					fastReturn = true
-					return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&fastRevision)
-				}
-				return nil
-			})
-			if err != nil {
-				return ConversationPolicyRefresh{}, err
-			}
-			if fastReturn {
-				return ConversationPolicyRefresh{Revision: fastRevision}, nil
-			}
-		}
-
-		var result ConversationPolicyRefresh
-		err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
-			curSettings, curRaw, err := s.conversationPolicySettingsTx(ctx, tx)
+			snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsTx(ctx, tx)
 			if err != nil {
 				return err
 			}
-			curAttr, _, _, err := s.readPolicyAttributionMetaWith(ctx, tx)
+			snap.attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, tx)
 			if err != nil {
 				return err
 			}
-			if attempt < maxPolicySnapshotAttempts-1 && (curRaw != snap.settingsRaw || curAttr != snap.attribution) {
-				return errPolicySnapshotStale
-			}
-			res, err := s.commitPolicySnapshotTx(ctx, tx, ids, curSettings, now, false, false, &snap, attempt < maxPolicySnapshotAttempts-1, ids == nil)
+			snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, tx, ids)
 			if err != nil {
 				return err
 			}
 			if ids == nil {
-				if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
+				if snap.fullIDs, snap.backfill, err = s.conversationPolicyNextBackfillWith(ctx, tx, now); err != nil {
 					return err
 				}
 			}
-			result = res
+			if err = s.preparePolicySnapshotWith(ctx, tx, ids, snap.settings, now, false, false, &snap); err != nil {
+				return err
+			}
+			if ids != nil && !snap.hasWork {
+				fastReturn = true
+				return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&fastRevision)
+			}
 			return nil
 		})
-		if errors.Is(err, errPolicySnapshotStale) {
-			continue
+		if err != nil || fastReturn {
+			return ConversationPolicyRefresh{Revision: fastRevision}, nil, err
 		}
-		return result, err
 	}
-	return ConversationPolicyRefresh{}, errors.New("refresh conversation policy: exhausted snapshot retries")
+
+	var result ConversationPolicyRefresh
+	var skipped []int64
+	err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		attribution, _, _, err := s.readPolicyAttributionMetaWith(ctx, tx)
+		if err != nil {
+			return err
+		}
+		// Settings do not change activity. A self-attribution change can, so
+		// then no precomputed room is trusted.
+		result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, ids, settings, now, false, false, &snap, attribution != snap.attribution)
+		if err != nil || ids != nil {
+			return err
+		}
+		if snap.backfill && !slices.ContainsFunc(skipped, func(id int64) bool { return snap.fullIDs[id] }) {
+			if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityNextBackfillKey, "1"); err != nil {
+				return err
+			}
+		}
+		return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
+	})
+	return result, skipped, err
+}
+
+// conversationPolicyNextBackfillWith returns the rooms the one-time next-key
+// backfill must recompute, and whether the backfill is still pending.
+func (s *Store) conversationPolicyNextBackfillWith(ctx context.Context, q accountIdentityQuerier, now time.Time) (map[int64]bool, bool, error) {
+	var done bool
+	if err := q.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key=?)`), conversationPolicyActivityNextBackfillKey).Scan(&done); err != nil {
+		return nil, false, err
+	}
+	if done {
+		return nil, false, nil
+	}
+	ids, err := s.conversationPolicyNextBackfillIDsWith(ctx, q, now)
+	if err != nil {
+		return nil, false, err
+	}
+	full := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		full[id] = true
+	}
+	return full, true, nil
+}
+
+func mergeConversationPolicyRefresh(a, b ConversationPolicyRefresh) ConversationPolicyRefresh {
+	changed := append(slices.Clone(a.ChangedConversationIDs), b.ChangedConversationIDs...)
+	slices.Sort(changed)
+	return ConversationPolicyRefresh{Revision: max(a.Revision, b.Revision), ChangedConversationIDs: slices.Compact(changed)}
 }
 
 type candidateActivityAction uint8
 
 const (
 	candidateActivityKeep candidateActivityAction = iota
-	candidateActivityDefer
 	candidateActivityIncremental
 	candidateActivityFull
 )
 
 type policyRefreshSnapshot struct {
-	settings       conversationpolicy.Settings
-	settingsRaw    string
-	oldSettings    conversationpolicy.Settings
-	hasOldSettings bool
-	attribution    string
-	dirtyHints     map[int64]conversationPolicyDirtyHint
-	nextEligible   map[int64]time.Time
-	deferred       map[int64]bool
-	actions        map[int64]candidateActivityAction
-	precomputed    map[int64]conversationPolicyActivityResult
-	rooms          map[int64]conversationPolicyActivityRoom
-	hasWork        bool
+	settings     conversationpolicy.Settings
+	settingsRaw  string
+	attribution  string
+	dirtyHints   map[int64]conversationPolicyDirtyHint
+	nextEligible map[int64]time.Time
+	// fullIDs are rooms the one-time next-key backfill recomputes; backfill
+	// reports that the backfill is pending.
+	fullIDs     map[int64]bool
+	backfill    bool
+	actions     map[int64]candidateActivityAction
+	precomputed map[int64]conversationPolicyActivityResult
+	rooms       map[int64]conversationPolicyActivityRoom
+	hasWork     bool
 }
 
 func (s *Store) planPolicySnapshotWith(
@@ -663,10 +705,9 @@ func (s *Store) planPolicySnapshotWith(
 	ids []int64,
 	settings conversationpolicy.Settings,
 	now time.Time,
-	settingsChanged, recomputeAll bool,
 	snap *policyRefreshSnapshot,
 ) (bool, error) {
-	_, _, err := s.planPolicySnapshotRoomsWith(ctx, q, ids, settings, now, settingsChanged, recomputeAll, snap)
+	_, _, err := s.planPolicySnapshotRoomsWith(ctx, q, ids, settings, now, false, false, snap)
 	if err != nil {
 		return false, err
 	}
@@ -687,10 +728,6 @@ func (s *Store) planPolicySnapshotRoomsWith(
 	if err != nil {
 		return nil, nil, err
 	}
-	snap.deferred, err = s.loadConversationPolicyActivityDeferredWith(ctx, q, ids)
-	if err != nil {
-		return nil, nil, err
-	}
 	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, ids)
 	if err != nil {
 		return nil, nil, err
@@ -699,11 +736,9 @@ func (s *Store) planPolicySnapshotRoomsWith(
 		ids:             ids,
 		settingsChanged: settingsChanged,
 		recomputeAll:    recomputeAll,
-		oldSettings:     snap.oldSettings,
-		hasOldSettings:  snap.hasOldSettings,
 		dirtyHints:      snap.dirtyHints,
 		nextEligible:    snap.nextEligible,
-		deferred:        snap.deferred,
+		fullIDs:         snap.fullIDs,
 	}
 	snap.actions = make(map[int64]candidateActivityAction, len(candidates))
 	snap.rooms = make(map[int64]conversationPolicyActivityRoom)
@@ -713,23 +748,18 @@ func (s *Store) planPolicySnapshotRoomsWith(
 	for _, c := range candidates {
 		id := c.row.ConversationID
 		candidateByID[id] = c
-		action := planCandidateActivity(c, settings, now, plan)
+		action := planCandidateActivity(c, now, plan)
 		snap.actions[id] = action
 		switch action {
-		case candidateActivityDefer:
-			snap.hasWork = true
-		case candidateActivityFull:
+		case candidateActivityFull, candidateActivityIncremental:
 			snap.hasWork = true
 			room := c.activityRoom()
 			snap.rooms[id] = room
+			if action == candidateActivityIncremental {
+				room.messageIDs = snap.dirtyHints[id].messageIDs
+			}
 			activityRooms = append(activityRooms, room)
-		case candidateActivityIncremental:
-			snap.hasWork = true
-			room := c.activityRoom()
-			room.messageIDs = snap.dirtyHints[id].messageIDs
-			snap.rooms[id] = c.activityRoom()
-			activityRooms = append(activityRooms, room)
-		default:
+		case candidateActivityKeep:
 			if !snap.hasWork {
 				tier, override, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
 				if evalErr != nil {
@@ -777,6 +807,13 @@ func (s *Store) preparePolicySnapshotWith(
 	return nil
 }
 
+// commitPolicySnapshotTx publishes activity computed in snap under the
+// exclusive policy lock and never reads room history itself. A room whose
+// precomputed activity no longer matches its dirty hint, its activity inputs,
+// or the action the current state requires is skipped: it keeps its tier,
+// saved activity, and dirty hint (or gains a full hint), and its ID is
+// returned so the caller can read it again outside the lock. invalidate
+// distrusts every precomputed room.
 func (s *Store) commitPolicySnapshotTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -785,101 +822,70 @@ func (s *Store) commitPolicySnapshotTx(
 	now time.Time,
 	settingsChanged, recomputeAll bool,
 	snap *policyRefreshSnapshot,
-	allowRetry, skipContendedRooms bool,
-) (ConversationPolicyRefresh, error) {
+	invalidate bool,
+) (ConversationPolicyRefresh, []int64, error) {
 	curDirty, err := s.loadConversationPolicyDirtyHintsWith(ctx, tx, ids)
 	if err != nil {
-		return ConversationPolicyRefresh{}, err
+		return ConversationPolicyRefresh{}, nil, err
 	}
 	curNext, err := s.loadConversationPolicyActivityNextWith(ctx, tx, ids)
 	if err != nil {
-		return ConversationPolicyRefresh{}, err
-	}
-	curDeferred, err := s.loadConversationPolicyActivityDeferredWith(ctx, tx, ids)
-	if err != nil {
-		return ConversationPolicyRefresh{}, err
+		return ConversationPolicyRefresh{}, nil, err
 	}
 	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids)
 	if err != nil {
-		return ConversationPolicyRefresh{}, err
+		return ConversationPolicyRefresh{}, nil, err
 	}
-	curPlan := conversationPolicyRefreshPlan{
+	plan := conversationPolicyRefreshPlan{
 		ids:             ids,
 		settingsChanged: settingsChanged,
 		recomputeAll:    recomputeAll,
-		oldSettings:     snap.oldSettings,
-		hasOldSettings:  snap.hasOldSettings,
 		dirtyHints:      curDirty,
 		nextEligible:    curNext,
-		deferred:        curDeferred,
+		fullIDs:         snap.fullIDs,
 	}
 
-	// Verify which rooms have valid precomputed Phase 1 activity and which dirty
-	// hints match our snapshot.
 	expectedTokens := make(map[int64]string, len(curDirty))
-	validPrecomputed := make(map[int64]conversationPolicyActivityResult, len(snap.precomputed))
-	skippedActivity := make(map[int64]bool)
-	var fallbackRooms []conversationPolicyActivityRoom
-	fallbackActions := make(map[int64]candidateActivityAction)
+	valid := make(map[int64]conversationPolicyActivityResult, len(snap.precomputed))
+	skipped := make(map[int64]bool)
+	var unhinted []int64
 	candidateByID := make(map[int64]conversationPolicyCandidate, len(candidates))
-
 	for _, c := range candidates {
 		id := c.row.ConversationID
 		candidateByID[id] = c
 		curHint := curDirty[id]
-		snapHint := snap.dirtyHints[id]
-		hintDrifted := curHint.raw != snapHint.raw
-		curAction := planCandidateActivity(c, settings, now, curPlan)
-
-		if curAction == candidateActivityFull || curAction == candidateActivityIncremental {
+		drifted := curHint.raw != snap.dirtyHints[id].raw
+		action := planCandidateActivity(c, now, plan)
+		if action == candidateActivityFull || action == candidateActivityIncremental {
+			pre, ok := snap.precomputed[id]
 			snapAction := snap.actions[id]
-			_, hasPre := snap.precomputed[id]
-			roomSame := sameActivityRoom(snap.rooms[id], c.activityRoom())
-			metaSame := !hintDrifted && curNext[id].Equal(snap.nextEligible[id]) && curDeferred[id] == snap.deferred[id]
-			actionCompatible := snapAction == curAction || snapAction == candidateActivityFull
-			if hasPre && roomSame && metaSame && actionCompatible {
-				validPrecomputed[id] = snap.precomputed[id]
+			if ok && !invalidate && !drifted &&
+				sameActivityRoom(snap.rooms[id], c.activityRoom(), now) &&
+				curNext[id].Equal(snap.nextEligible[id]) &&
+				(snapAction == action || snapAction == candidateActivityFull) {
+				valid[id] = pre
 				if curHint.raw != "" {
 					expectedTokens[id] = curHint.raw
 				}
 				continue
 			}
-			if allowRetry {
-				return ConversationPolicyRefresh{}, errPolicySnapshotStale
-			}
-			if skipContendedRooms && hintDrifted && curHint.raw != "" {
-				// Leave the fresh dirty key for the next refresh rather than
-				// holding the exclusive lock across a contended room scan.
-				skippedActivity[id] = true
-				continue
-			}
-			room := c.activityRoom()
-			if curAction == candidateActivityIncremental {
-				room.messageIDs = curHint.messageIDs
-			}
-			fallbackRooms = append(fallbackRooms, room)
-			fallbackActions[id] = curAction
-			if curHint.raw != "" {
-				expectedTokens[id] = curHint.raw
+			// Computing the room here would read its history under the
+			// exclusive lock. Leave it dirty for a later pass instead.
+			skipped[id] = true
+			if curHint.raw == "" {
+				unhinted = append(unhinted, id)
 			}
 			continue
 		}
-
-		if hintDrifted && curHint.raw != "" {
-			if allowRetry {
-				return ConversationPolicyRefresh{}, errPolicySnapshotStale
-			}
-			if skipContendedRooms {
-				skippedActivity[id] = true
-				continue
-			}
+		if drifted && curHint.raw != "" {
+			skipped[id] = true
+			continue
 		}
 		if curHint.raw != "" {
 			expectedTokens[id] = curHint.raw
 		}
 	}
-
-	// Claim any dirty keys whose conversation row was deleted before commit.
+	// Claim dirty keys whose room was deleted before commit.
 	for id, hint := range curDirty {
 		if _, exists := candidateByID[id]; !exists {
 			expectedTokens[id] = hint.raw
@@ -888,57 +894,32 @@ func (s *Store) commitPolicySnapshotTx(
 
 	claimed, err := s.claimConversationPolicyDirtyTokensTx(ctx, tx, expectedTokens)
 	if err != nil {
-		return ConversationPolicyRefresh{}, err
+		return ConversationPolicyRefresh{}, nil, err
 	}
 	for id := range expectedTokens {
-		if !claimed[id] {
-			// An unfenced concurrent writer rotated this room's dirty token
-			// between SELECT and DELETE. Its newer token survived in
-			// archive_metadata; skip publishing stale activity for this room.
-			skippedActivity[id] = true
-			delete(validPrecomputed, id)
+		if _, exists := candidateByID[id]; exists && !claimed[id] {
+			// A writer outside the policy fence rotated this room's token
+			// between the read and the delete. Its newer hint survives.
+			skipped[id] = true
+			delete(valid, id)
 		}
 	}
-
-	if len(fallbackRooms) > 0 {
-		// Drop any fallback room whose dirty token was concurrently rotated.
-		filtered := fallbackRooms[:0]
-		for _, room := range fallbackRooms {
-			if !skippedActivity[room.id] {
-				filtered = append(filtered, room)
-			}
-		}
-		if len(filtered) > 0 {
-			computed, err := s.computeConversationActivitiesWith(ctx, tx, filtered, now)
-			if err != nil {
-				return ConversationPolicyRefresh{}, err
-			}
-			for _, room := range filtered {
-				res := computed[room.id]
-				if fallbackActions[room.id] == candidateActivityIncremental {
-					base := conversationPolicyActivityResult{
-						latest:       candidateByID[room.id].row.LastActivity,
-						nextEligible: curNext[room.id],
-					}
-					res = mergeActivityResult(base, res)
-				}
-				validPrecomputed[room.id] = res
-			}
-		}
+	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, unhinted); err != nil {
+		return ConversationPolicyRefresh{}, nil, err
 	}
-
-	return s.applyConversationPolicyCandidatesTx(ctx, tx, settings, now, candidates, curPlan, validPrecomputed, skippedActivity)
+	result, err := s.applyConversationPolicyCandidatesTx(ctx, tx, settings, now, candidates, plan, valid, skipped)
+	return result, sortedMapKeys(skipped), err
 }
 
 type conversationPolicyRefreshPlan struct {
 	ids             []int64
 	settingsChanged bool
 	recomputeAll    bool
-	oldSettings     conversationpolicy.Settings
-	hasOldSettings  bool
-	dirtyHints      map[int64]conversationPolicyDirtyHint
-	nextEligible    map[int64]time.Time
-	deferred        map[int64]bool
+	// tierOnly re-evaluates tiers from saved activity and never reads history.
+	tierOnly     bool
+	dirtyHints   map[int64]conversationPolicyDirtyHint
+	nextEligible map[int64]time.Time
+	fullIDs      map[int64]bool
 }
 
 type conversationPolicyCandidate struct {
@@ -975,29 +956,15 @@ func conversationPolicyOverrideFor(c conversationPolicyCandidate, settings conve
 	return ""
 }
 
-// conversationPolicyTierDependsOnActivity reports whether last_activity_at can
-// change a room's effective tier under settings.
-func conversationPolicyTierDependsOnActivity(c conversationPolicyCandidate, settings conversationpolicy.Settings) bool {
-	if !conversationpolicy.Supported(c.row.SourceType) {
-		return false
-	}
-	if conversationPolicyOverrideFor(c, settings) != "" {
-		return false
-	}
-	limit := settings.MaxParticipants[c.row.SourceType]
-	if limit == 0 {
-		return false
-	}
-	return !c.row.KnownSize || c.row.Participants > limit
-}
-
+// planCandidateActivity decides how much of a room's history a refresh reads.
+// Every automatically classified room keeps current activity whatever its
+// tier, so a later settings, roster, or override change needs no history scan.
 func planCandidateActivity(
 	c conversationPolicyCandidate,
-	settings conversationpolicy.Settings,
 	now time.Time,
 	plan conversationPolicyRefreshPlan,
 ) candidateActivityAction {
-	if !conversationpolicy.Supported(c.row.SourceType) {
+	if !conversationpolicy.Supported(c.row.SourceType) || plan.tierOnly {
 		return candidateActivityKeep
 	}
 	id := c.row.ConversationID
@@ -1005,29 +972,10 @@ func planCandidateActivity(
 	next := plan.nextEligible[id]
 	nextDue := !next.IsZero() && !next.After(now)
 	clockBackward := c.old != "" && !c.row.LastActivity.IsZero() && c.row.LastActivity.After(now)
-	deferred := plan.deferred[id]
-
-	if !conversationPolicyTierDependsOnActivity(c, settings) {
-		if plan.recomputeAll ||
-			hint.kind >= conversationPolicyDirtyIncremental ||
-			c.old == "" ||
-			nextDue ||
-			clockBackward ||
-			!c.row.LastActivity.IsZero() ||
-			!next.IsZero() {
-			return candidateActivityDefer
-		}
-		return candidateActivityKeep
-	}
-
-	newlyDependent := plan.hasOldSettings && !conversationPolicyTierDependsOnActivity(c, plan.oldSettings)
-	if plan.recomputeAll ||
-		hint.kind == conversationPolicyDirtyFull ||
-		deferred ||
-		newlyDependent ||
-		(c.old == "" && (plan.settingsChanged || plan.ids != nil || hint.kind >= conversationPolicyDirtyIncremental)) ||
-		clockBackward ||
-		nextDue {
+	// Expiry still classifies a quiet room that has no policy row as cold
+	// without reading its history; an explicit or settings refresh reads it.
+	unclassified := c.old == "" && (plan.settingsChanged || plan.ids != nil || hint.kind >= conversationPolicyDirtyIncremental)
+	if plan.recomputeAll || hint.kind == conversationPolicyDirtyFull || plan.fullIDs[id] || unclassified || clockBackward || nextDue {
 		return candidateActivityFull
 	}
 	if hint.kind == conversationPolicyDirtyIncremental {
@@ -1153,12 +1101,6 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 			return ConversationPolicyRefresh{}, err
 		}
 	}
-	if plan.deferred == nil {
-		plan.deferred, err = s.loadConversationPolicyActivityDeferredWith(ctx, tx, plan.ids)
-		if err != nil {
-			return ConversationPolicyRefresh{}, err
-		}
-	}
 	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, plan.ids)
 	if err != nil {
 		return ConversationPolicyRefresh{}, err
@@ -1169,10 +1111,10 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 	for _, c := range candidates {
 		id := c.row.ConversationID
 		candidateByID[id] = c
-		action := planCandidateActivity(c, settings, now, plan)
+		action := planCandidateActivity(c, now, plan)
 		actions[id] = action
 		switch action {
-		case candidateActivityKeep, candidateActivityDefer:
+		case candidateActivityKeep:
 		case candidateActivityFull:
 			activityRooms = append(activityRooms, c.activityRoom())
 		case candidateActivityIncremental:
@@ -1215,43 +1157,23 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	skippedActivity map[int64]bool,
 ) (ConversationPolicyRefresh, error) {
 	result := ConversationPolicyRefresh{}
+	present := make(map[int64]bool, len(candidates))
 	for _, c := range candidates {
 		id := c.row.ConversationID
-		action := planCandidateActivity(c, settings, now, plan)
+		present[id] = true
+		// A skipped room's saved activity is stale by definition: its pending
+		// hint has not been applied. Re-evaluating it could demote an active
+		// room, so only a settings or override change re-evaluates it.
+		if skippedActivity[id] && !plan.settingsChanged {
+			continue
+		}
 		activityChanged := false
-
-		if !skippedActivity[id] {
-			switch action {
-			case candidateActivityKeep:
-			case candidateActivityDefer:
-				if !plan.deferred[id] {
-					if err := s.setConversationPolicyActivityDeferredTx(ctx, tx, id, true); err != nil {
-						return result, err
-					}
-				}
-				if !plan.nextEligible[id].IsZero() {
-					if err := s.setConversationPolicyActivityNextTx(ctx, tx, id, time.Time{}); err != nil {
-						return result, err
-					}
-				}
-				if !c.row.LastActivity.IsZero() {
-					c.row.LastActivity = time.Time{}
-					activityChanged = true
-				}
-			case candidateActivityFull, candidateActivityIncremental:
-				if res, ok := activityResults[id]; ok {
-					activityChanged = !conversationActivityUnchanged(c.savedActivity, res.latest)
-					c.row.LastActivity = res.latest
-					if plan.deferred[id] {
-						if err := s.setConversationPolicyActivityDeferredTx(ctx, tx, id, false); err != nil {
-							return result, err
-						}
-					}
-					if !plan.nextEligible[id].Equal(res.nextEligible) {
-						if err := s.setConversationPolicyActivityNextTx(ctx, tx, id, res.nextEligible); err != nil {
-							return result, err
-						}
-					}
+		if res, ok := activityResults[id]; ok && !skippedActivity[id] {
+			activityChanged = !conversationActivityUnchanged(c.savedActivity, res.latest)
+			c.row.LastActivity = res.latest
+			if !plan.nextEligible[id].Equal(res.nextEligible) {
+				if err := s.setConversationPolicyActivityNextTx(ctx, tx, id, res.nextEligible); err != nil {
+					return result, err
 				}
 			}
 		}
@@ -1291,6 +1213,17 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		}
 		result.ChangedConversationIDs = append(result.ChangedConversationIDs, id)
 	}
+	if plan.ids == nil {
+		// Whole-archive candidates include every automatically classified room,
+		// so a next key outside them belongs to a deleted room.
+		for _, id := range sortedMapKeys(plan.nextEligible) {
+			if !present[id] {
+				if err := s.setConversationPolicyActivityNextTx(ctx, tx, id, time.Time{}); err != nil {
+					return result, err
+				}
+			}
+		}
+	}
 	if plan.settingsChanged || len(result.ChangedConversationIDs) > 0 {
 		if err := s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return result, err
@@ -1316,15 +1249,19 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	return result, err
 }
 
-func sameActivityRoom(a, b conversationPolicyActivityRoom) bool {
+// sameActivityRoom reports whether a room's activity inputs match: its
+// identity and the room-scoped self proof derived from its metadata. Other
+// metadata, such as a refreshed Beeper observation time, does not change the
+// computed activity.
+func sameActivityRoom(a, b conversationPolicyActivityRoom, now time.Time) bool {
 	return a.id == b.id &&
 		a.sourceID == b.sourceID &&
 		a.sourceType == b.sourceType &&
 		a.identifier == b.identifier &&
 		a.providerID == b.providerID &&
 		a.conversationType == b.conversationType &&
-		a.metadata == b.metadata &&
-		a.failure == b.failure
+		a.failure == b.failure &&
+		slices.Equal(roomSelfParticipantIDs(a, nil, now), roomSelfParticipantIDs(b, nil, now))
 }
 
 func sortedMapKeys[V any](m map[int64]V) []int64 {

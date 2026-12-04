@@ -139,8 +139,8 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 }
 
 // An idle Discord sync must leave zero dirty hints and skip the exclusive
-// policy fence; a guild member-count shift must not scan message history.
-func TestImporterIdleSyncSkipsExclusiveFenceAndFloorShiftSkipsHistoryScan(t *testing.T) {
+// policy fence; a later guild member-count shift keeps the cold tier.
+func TestImporterIdleSyncSkipsExclusiveFenceAndFloorShiftKeepsColdTier(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -170,11 +170,8 @@ func TestImporterIdleSyncSkipsExclusiveFenceAndFloorShiftSkipsHistoryScan(t *tes
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
 	assertions.Zero(dirtyCount)
 
-	// Shift guild member count from 50 -> 51 (still Cold): must not scan messages.
 	api.guildMembers = 51
 	_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, "301"))
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
-	assertions.Zero(dirtyCount)
 }

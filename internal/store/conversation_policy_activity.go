@@ -490,48 +490,6 @@ func (s *Store) loadConversationPolicyActivityNextWith(
 	return nextMap, nil
 }
 
-func (s *Store) loadConversationPolicyActivityDeferredWith(
-	ctx context.Context, q accountIdentityQuerier, ids []int64,
-) (map[int64]bool, error) {
-	deferred := make(map[int64]bool)
-	scanRow := func(rows *loggedRows) error {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return err
-		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDeferredPrefix), 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid activity deferred key: %w", err)
-		}
-		deferred[id] = true
-		return nil
-	}
-	if ids == nil {
-		rows, err := q.QueryContext(ctx, `SELECT key FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_deferred:%'`)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			if err := scanRow(rows); err != nil {
-				return nil, err
-			}
-		}
-		return deferred, rows.Err()
-	}
-	if len(ids) == 0 {
-		return deferred, nil
-	}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = conversationPolicyActivityDeferredPrefix + strconv.FormatInt(id, 10)
-	}
-	if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key FROM archive_metadata WHERE key IN (%s)`, scanRow); err != nil {
-		return nil, err
-	}
-	return deferred, nil
-}
-
 // claimConversationPolicyDirtyTokensTx conditionally deletes only dirty keys
 // whose stored token still matches expected[id]. A concurrent writer that
 // rotated the token survives untouched and is excluded from the returned map.
@@ -642,13 +600,36 @@ func (s *Store) setConversationPolicyActivityNextTx(ctx context.Context, tx *log
 	return s.setConversationPolicyMetadataTx(ctx, tx, key, next.UTC().Format(time.RFC3339Nano))
 }
 
-func (s *Store) setConversationPolicyActivityDeferredTx(ctx context.Context, tx *loggedTx, roomID int64, deferred bool) error {
-	key := conversationPolicyActivityDeferredPrefix + strconv.FormatInt(roomID, 10)
-	if !deferred {
-		_, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key=?`, key)
-		return err
+// conversationPolicyNextBackfillIDsWith lists classified chat rooms with
+// activity dated after now. Archives classified before next keys existed have
+// no record of that activity; a full recompute of these rooms records it. The
+// scan runs once per archive, outside the exclusive policy lock. Widening the
+// bound by a second can only add rooms, never miss one.
+func (s *Store) conversationPolicyNextBackfillIDsWith(ctx context.Context, q accountIdentityQuerier, now time.Time) ([]int64, error) {
+	const timestamp = "COALESCE(m.sent_at,m.received_at,m.internal_date)"
+	future := timestamp + " > ?"
+	if !s.IsPostgreSQL() {
+		future = "julianday(" + timestamp + ") > julianday(?)"
 	}
-	return s.setConversationPolicyMetadataTx(ctx, tx, key, "1")
+	rows, err := q.QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c
+		JOIN sources src ON src.id=c.source_id
+		JOIN conversation_policy policy ON policy.conversation_id=c.id
+		WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
+		  AND EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND `+future+`)
+		ORDER BY c.id`), now.Add(-time.Second).UTC())
+	if err != nil {
+		return nil, fmt.Errorf("find future conversation activity: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *Store) computeConversationActivitiesWith(
