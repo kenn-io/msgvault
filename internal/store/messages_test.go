@@ -1903,47 +1903,19 @@ func TestListUnresolvedMessageRepliesAfterUsesBoundedConversationKeysetPages(t *
 	assert.Equal(ids[0], filtered[0].MessageID)
 }
 
-func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
+func TestMigrateSourceMessageIDDeletion(t *testing.T) {
 	const scopedID = "chat:19:x@thread.v2:m1"
 	for _, tc := range []struct {
-		name   string
-		seedID string
-		exists bool
+		name                                                string
+		legacy, scoped, deleteLegacy, deleteScoped, deleted bool
 	}{
-		{name: "legacy row", seedID: "m1", exists: true},
-		{name: "scoped row", seedID: scopedID, exists: true},
-		{name: "missing row"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource("teams", "user@example.com")
-			require.NoError(t, err)
-			convID, err := st.EnsureConversationWithType(source.ID, "19:x@thread.v2", "direct_chat", "DM")
-			require.NoError(t, err)
-			if tc.seedID != "" {
-				_ = insertStoreTestMessage(t, st, source.ID, convID, tc.seedID)
-				require.NoError(t, st.MarkMessageDeleted(source.ID, tc.seedID))
-			}
-			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID, false)
-			require.NoError(t, err)
-			assert.Equal(t, tc.exists, existed)
-			if tc.exists {
-				assertSourceMessageIDNotDeleted(t, st, source.ID, scopedID)
-			}
-		})
-	}
-}
-
-func TestMigrateSourceMessageIDKeepsDeletion(t *testing.T) {
-	const scopedID = "chat:19:x@thread.v2:m1"
-	for _, tc := range []struct {
-		name                                       string
-		legacy, scoped, deleteLegacy, deleteScoped bool
-	}{
-		{name: "legacy only", legacy: true, deleteLegacy: true},
-		{name: "scoped only", scoped: true, deleteScoped: true},
-		{name: "legacy marked", legacy: true, scoped: true, deleteLegacy: true},
-		{name: "scoped marked", legacy: true, scoped: true, deleteScoped: true},
+		{name: "clear legacy", legacy: true, deleteLegacy: true},
+		{name: "clear scoped", scoped: true, deleteScoped: true},
+		{name: "missing"},
+		{name: "keep legacy only", legacy: true, deleteLegacy: true, deleted: true},
+		{name: "keep scoped only", scoped: true, deleteScoped: true, deleted: true},
+		{name: "keep legacy mark", legacy: true, scoped: true, deleteLegacy: true, deleted: true},
+		{name: "keep scoped mark", legacy: true, scoped: true, deleteScoped: true, deleted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
@@ -1963,11 +1935,25 @@ func TestMigrateSourceMessageIDKeepsDeletion(t *testing.T) {
 			if tc.deleteScoped {
 				require.NoError(t, st.MarkMessageDeleted(source.ID, scopedID))
 			}
-			_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID, true)
+			var legacyMark sql.NullTime
+			if tc.deleted && tc.legacy && tc.scoped && tc.deleteLegacy {
+				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "m1").Scan(&legacyMark)
+				require.NoError(t, err)
+				require.True(t, legacyMark.Valid)
+			}
+			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID, tc.deleted)
 			require.NoError(t, err)
-			var deleted sql.NullTime
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, scopedID).Scan(&deleted))
-			assert.True(t, deleted.Valid)
+			assert.Equal(t, tc.legacy || tc.scoped, existed)
+			if existed {
+				assertMessageDeletedFromSource(t, st, source.ID, scopedID, tc.deleted)
+			}
+			if legacyMark.Valid {
+				var scopedMark sql.NullTime
+				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, scopedID).Scan(&scopedMark)
+				require.NoError(t, err)
+				require.True(t, scopedMark.Valid)
+				assert.True(t, legacyMark.Time.Equal(scopedMark.Time))
+			}
 		})
 	}
 }

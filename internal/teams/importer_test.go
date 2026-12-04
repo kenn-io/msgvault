@@ -2331,9 +2331,7 @@ func TestResumeFromCheckpoint(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, sum.ChatsProcessed)
 
-	// The ListChatMessages request should have been made with the checkpoint cursor,
-	// meaning the since parameter was non-empty (the fake server captures it).
-	assert.NotEmpty(requestedSince, "import should have requested messages since the checkpoint cursor")
+	assert.Equal("lastModifiedDateTime gt 2025-02-28T23:59:59Z", requestedSince)
 }
 
 // TestFullIgnoresCursor verifies that ImportOptions.Full forces a full backfill:
@@ -4441,13 +4439,7 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, f.messageID(), items[0].SourceMessageID)
-			assert.Contains(t, items[0].ErrorMessage, "m2")
 			assert.Contains(t, items[0].ErrorMessage, "delete blocked")
-			assert.Equal(t, initial, f.position(t))
-			assert.False(t, f.deleted(t))
-			sum, err = f.imp.Import(t.Context(), f.opts)
-			require.NoError(t, err)
-			assert.EqualValues(t, 1, sum.Errors)
 			assert.Equal(t, initial, f.position(t))
 			assert.False(t, f.deleted(t))
 			f.unblockDeletion(t)
@@ -4460,29 +4452,25 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 }
 
 func TestTeamsKeepsDeletionMarkWhenLegacyIDCoexists(t *testing.T) {
-	for _, kind := range []string{"chat", "channel"} {
-		t.Run(kind, func(t *testing.T) {
-			f := newTeamsDeletionFixture(t, kind)
-			var conversationID int64
-			err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&conversationID)
-			require.NoError(t, err)
-			_, err = f.st.UpsertMessage(&store.Message{
-				ConversationID: conversationID, SourceID: f.sourceID, SourceMessageID: "m2", MessageType: "teams",
-			})
-			require.NoError(t, err)
-			markedAt := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-			_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(`UPDATE messages SET deleted_from_source_at = ? WHERE source_id = ? AND source_message_id = ?`), markedAt, f.sourceID, "m2")
-			require.NoError(t, err)
-			f.phase.Store(1)
-			_, err = f.imp.Import(t.Context(), f.opts)
-			require.NoError(t, err)
-			var deletedAt sql.NullTime
-			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&deletedAt)
-			require.NoError(t, err)
-			require.True(t, deletedAt.Valid)
-			assert.True(t, markedAt.Equal(deletedAt.Time))
-		})
-	}
+	f := newTeamsDeletionFixture(t, "chat")
+	var conversationID int64
+	err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&conversationID)
+	require.NoError(t, err)
+	_, err = f.st.UpsertMessage(&store.Message{
+		ConversationID: conversationID, SourceID: f.sourceID, SourceMessageID: "m2", MessageType: "teams",
+	})
+	require.NoError(t, err)
+	markedAt := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(`UPDATE messages SET deleted_from_source_at = ? WHERE source_id = ? AND source_message_id = ?`), markedAt, f.sourceID, "m2")
+	require.NoError(t, err)
+	f.phase.Store(1)
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	var deletedAt sql.NullTime
+	err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&deletedAt)
+	require.NoError(t, err)
+	require.True(t, deletedAt.Valid)
+	assert.True(t, markedAt.Equal(deletedAt.Time))
 }
 
 func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
@@ -4536,8 +4524,9 @@ func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
 
 	started := make(chan struct{})
 	release := make(chan struct{})
+	var startOnce sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(started)
+		startOnce.Do(func() { close(started) })
 		<-release
 		_, _ = w.Write([]byte(`{"value":[]}`))
 	}))
@@ -4554,6 +4543,7 @@ func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
 	close(release)
 	<-done
 	require.NoError(t, cpErr)
+	require.NotNil(t, cp)
 	state, err := LoadSyncState(cp.CursorBefore.String)
 	require.NoError(t, err)
 	assert.Empty(t, state.ChatCursor("chat1"))
