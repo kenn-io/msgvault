@@ -2272,7 +2272,7 @@ func TestCheckpointFlushedAfterEachConversation(t *testing.T) {
 }
 
 // TestResumeFromCheckpoint verifies that after a failed sync (simulated by writing a
-// checkpoint without completing), a fresh Import merges the checkpoint cursor so
+// checkpoint without completing), a fresh Import uses the checkpoint cursor so
 // conversations already covered by the checkpoint start from their advanced cursor.
 func TestResumeFromCheckpoint(t *testing.T) {
 	require := require.New(t)
@@ -4292,4 +4292,236 @@ func installFailingTeamsDeletionTrigger(t *testing.T, st *store.Store) {
 	}
 	_, err := st.DB().ExecContext(t.Context(), query)
 	require.NoError(t, err)
+}
+
+type teamsDeletionFixture struct {
+	st        *store.Store
+	imp       *Importer
+	opts      ImportOptions
+	kind      string
+	sourceID  int64
+	serverURL string
+	phase     atomic.Int32
+	filters   graphFilterFake
+}
+
+func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
+	t.Helper()
+	f := &teamsDeletionFixture{kind: kind}
+	serverURL := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			if kind == "chat" {
+				_, _ = w.Write([]byte(`{"value":[{"id":"chat1","chatType":"group"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"value":[]}`))
+			}
+		case r.URL.Path == "/me/joinedTeams":
+			_, _ = w.Write([]byte(`{"value":[{"id":"team1","displayName":"Team"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/channels"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"chan1","displayName":"Channel","membershipType":"standard"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"), strings.HasSuffix(r.URL.Path, "/replies"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		case strings.Contains(r.URL.Path, "/messages"), r.URL.Path == "/delta":
+			if kind == "channel" && strings.HasSuffix(r.URL.Path, "/messages") {
+				_, _ = w.Write([]byte(`{"value":[]}`))
+				return
+			}
+			cutoff, ok := f.filters.cutoff(w, r.URL.Query().Get("$filter"))
+			if !ok {
+				return
+			}
+			stamp := "2025-01-01T00:00:00Z"
+			deleted := ""
+			if f.phase.Load() > 0 {
+				stamp = "2025-01-02T00:00:00Z"
+				deleted = `,"deletedDateTime":"2025-01-02T00:00:00Z"`
+			}
+			modified, _ := time.Parse(time.RFC3339, stamp)
+			var messages []string
+			// A delta token describes changes since that snapshot. Token 1
+			// already includes the deletion; token 0 predates it.
+			if (kind != "channel" || r.URL.Query().Get("token") != "1") && (cutoff == nil || modified.After(*cutoff)) {
+				messages = append(messages, `{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"`+stamp+`","body":{"contentType":"text","content":"hello"}`+deleted+`}`)
+			}
+			later := time.Date(2025, 1, 2, 0, 0, 10, 0, time.UTC)
+			if f.phase.Load() > 0 && (kind != "channel" || r.URL.Query().Get("token") != "1") && (cutoff == nil || later.After(*cutoff)) {
+				messages = append(messages, `{"id":"later","createdDateTime":"2025-01-02T00:00:10Z","lastModifiedDateTime":"2025-01-02T00:00:10Z","body":{"contentType":"text","content":"later"}}`)
+			}
+			link := ""
+			if kind == "channel" {
+				link = fmt.Sprintf(`,"@odata.deltaLink":"%s/delta?token=%d"`, serverURL, f.phase.Load())
+			}
+			_, _ = w.Write([]byte(`{"value":[` + strings.Join(messages, ",") + `]` + link + `}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	serverURL = srv.URL
+	f.serverURL = srv.URL
+	t.Cleanup(srv.Close)
+	f.st = testutil.NewTestStore(t)
+	f.imp = NewImporter(f.st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	f.opts = ImportOptions{Email: "me@example.com", IncludeChannels: kind == "channel"}
+	sum, err := f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	f.sourceID = sum.SourceID
+	t.Cleanup(func() { f.filters.check(t) })
+	return f
+}
+
+func (f *teamsDeletionFixture) position(t *testing.T) string {
+	t.Helper()
+	run, err := f.st.GetLastSuccessfulSync(f.sourceID)
+	require.NoError(t, err)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	require.NoError(t, err)
+	if f.kind == "chat" {
+		return state.ChatCursor("chat1")
+	}
+	return state.ChannelDelta("team1/chan1")
+}
+
+func (f *teamsDeletionFixture) messageID(id string) string {
+	if f.kind == "chat" {
+		return chatSourceMessageID("chat1", id)
+	}
+	return channelSourceMessageID("team1", "chan1", id)
+}
+
+func (f *teamsDeletionFixture) deleted(t *testing.T, id string) bool {
+	t.Helper()
+	var deleted sql.NullTime
+	err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), f.messageID(id)).Scan(&deleted)
+	require.NoError(t, err)
+	return deleted.Valid
+}
+
+func (f *teamsDeletionFixture) blockDeletion(t *testing.T, id string) {
+	t.Helper()
+	var query string
+	if f.st.IsPostgreSQL() {
+		query = `CREATE OR REPLACE FUNCTION fail_teams_delete() RETURNS trigger AS $$ BEGIN IF NEW.deleted_from_source_at IS NOT NULL AND NEW.source_message_id LIKE '%:` + id + `' THEN RAISE EXCEPTION 'delete blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_delete BEFORE UPDATE OF deleted_from_source_at ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_delete()`
+	} else {
+		query = `CREATE TRIGGER fail_teams_delete BEFORE UPDATE OF deleted_from_source_at ON messages WHEN NEW.deleted_from_source_at IS NOT NULL AND NEW.source_message_id LIKE '%:` + id + `' BEGIN SELECT RAISE(ABORT, 'delete blocked'); END`
+	}
+	_, err := f.st.DB().ExecContext(t.Context(), query)
+	require.NoError(t, err)
+}
+
+func (f *teamsDeletionFixture) unblockDeletion(t *testing.T) {
+	t.Helper()
+	query := `DROP TRIGGER fail_teams_delete`
+	if f.st.IsPostgreSQL() {
+		query += ` ON messages`
+	}
+	_, err := f.st.DB().ExecContext(t.Context(), query)
+	require.NoError(t, err)
+}
+
+func TestTeamsRetriesFailedDeletion(t *testing.T) {
+	for _, kind := range []string{"chat", "channel"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newTeamsDeletionFixture(t, kind)
+			initial := f.position(t)
+			require.NotEmpty(t, initial)
+			f.blockDeletion(t, "m2")
+			f.phase.Store(1)
+			sum, err := f.imp.Import(t.Context(), f.opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.Errors)
+			run, err := f.st.GetLatestSync(f.sourceID)
+			require.NoError(t, err)
+			items, err := f.st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 100)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, f.messageID("m2"), items[0].SourceMessageID)
+			assert.Contains(t, items[0].ErrorMessage, "m2")
+			assert.Contains(t, items[0].ErrorMessage, "delete blocked")
+			assert.Equal(t, initial, f.position(t))
+			assert.False(t, f.deleted(t, "m2"))
+			sum, err = f.imp.Import(t.Context(), f.opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.Errors)
+			assert.Equal(t, initial, f.position(t))
+			assert.False(t, f.deleted(t, "m2"))
+			f.unblockDeletion(t)
+			_, err = f.imp.Import(t.Context(), f.opts)
+			require.NoError(t, err)
+			assert.NotEqual(t, initial, f.position(t))
+			assert.True(t, f.deleted(t, "m2"))
+		})
+	}
+}
+
+func TestTeamsKeepsDeletionMarkWhenLegacyIDCoexists(t *testing.T) {
+	for _, kind := range []string{"chat", "channel"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newTeamsDeletionFixture(t, kind)
+			var conversationID int64
+			err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID("m2")).Scan(&conversationID)
+			require.NoError(t, err)
+			_, err = f.st.UpsertMessage(&store.Message{
+				ConversationID: conversationID, SourceID: f.sourceID, SourceMessageID: "m2", MessageType: "teams",
+			})
+			require.NoError(t, err)
+			markedAt := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+			_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(`UPDATE messages SET deleted_from_source_at = ? WHERE source_id = ? AND source_message_id = ?`), markedAt, f.sourceID, "m2")
+			require.NoError(t, err)
+			f.phase.Store(1)
+			sum, err := f.imp.Import(t.Context(), f.opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.Errors)
+			var deletedAt sql.NullTime
+			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID("m2")).Scan(&deletedAt)
+			require.NoError(t, err)
+			require.True(t, deletedAt.Valid)
+			assert.True(t, markedAt.Equal(deletedAt.Time))
+			var legacyCount int
+			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, "m2").Scan(&legacyCount)
+			require.NoError(t, err)
+			assert.Zero(t, legacyCount)
+		})
+	}
+}
+
+func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
+	for _, kind := range []string{"chat", "channel"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newTeamsDeletionFixture(t, kind)
+			f.phase.Store(1)
+			// A previous version advanced its cursor past the failed deletion.
+			// Seed that completed run, then exercise a full sync to repair it.
+			baseline := NewSyncState()
+			baseline.SetChatCursor("chat1", "2025-01-02T00:00:10Z")
+			baseline.SetChannelDelta("team1/chan1", f.serverURL+"/delta?token=1")
+			blob, err := baseline.Marshal()
+			require.NoError(t, err)
+			syncID, err := f.st.StartSync(f.sourceID, "teams")
+			require.NoError(t, err)
+			require.NoError(t, f.st.CompleteSync(syncID, blob))
+			f.blockDeletion(t, "m2")
+			full := f.opts
+			full.Full = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			full.Progress = func(message string) {
+				if strings.HasPrefix(message, "chat 1/") || strings.HasPrefix(message, "channel ") {
+					cancel()
+				}
+			}
+			sum, err := f.imp.Import(ctx, full)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.EqualValues(t, 1, sum.Errors)
+			f.unblockDeletion(t)
+			_, err = f.imp.Import(t.Context(), f.opts)
+			require.NoError(t, err)
+			assert.True(t, f.deleted(t, "m2"), "an interrupted full sync must retry the missed deletion")
+		})
+	}
 }
