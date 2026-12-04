@@ -1057,7 +1057,7 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 		Logger: testLogger(),
 	})
 	defer srv.agentGrants.Close()
-	_, token, _, err := srv.agentGrants.Issue("agent", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+	_, token, grant, err := srv.agentGrants.Issue("agent", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	requirements.NoError(err)
 
 	// While deferred FTS backfill is pending, a delegated CLI search uses the
@@ -1077,10 +1077,59 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 	requirements.Len(fallbackResp.Results, 1, "agent CLI search must find subject via fallback while messages_fts is empty")
 	assertions.Equal(msgID, fallbackResp.Results[0].ID)
 
-	// After deferred backfill finishes, body-only terms become searchable.
+	// Start both a delegated agent CLI search and a caller-scoped CLI search
+	// before deferred FTS backfill finishes, pinning their SQLite WAL read
+	// snapshots to the pre-backfill state where messages_fts is still empty.
+	spanningAgentReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentFallbackSubject", nil)
+	releaseAgentSpanning, apiErr := srv.beginAgentRead(spanningAgentReq, "searchCLI", &grant, agentgrant.PermissionSearchRead)
+	requirements.Nil(apiErr)
+	defer releaseAgentSpanning()
+
+	spanningCallerReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentFallbackSubject", nil)
+	releaseCallerSpanning, apiErr := srv.beginCallerRead(spanningCallerReq)
+	requirements.Nil(apiErr)
+	defer releaseCallerSpanning()
+	// Execute one read to pin the deferred SQLite WAL read snapshot before finish runs.
+	_, err = st.ListSourcesContext(spanningCallerReq.Context(), "")
+	requirements.NoError(err)
+
+	// Finish deferred backfill while both snapshots remain open.
 	requirements.NoError(finish(ctx))
 	requirements.True(st.FTSSearchReady())
 
+	// Both in-flight requests must keep using fallback search against their
+	// pre-backfill snapshots instead of querying empty messages_fts.
+	wAgentSpanning := httptest.NewRecorder()
+	srv.handleCLISearch(wAgentSpanning, spanningAgentReq)
+	requirements.Equal(http.StatusOK, wAgentSpanning.Code, wAgentSpanning.Body.String())
+	var spanningAgentResp struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	requirements.NoError(json.Unmarshal(wAgentSpanning.Body.Bytes(), &spanningAgentResp))
+	requirements.Len(spanningAgentResp.Results, 1, "in-flight agent CLI search spanning FTS completion must keep fallback search")
+	assertions.Equal(msgID, spanningAgentResp.Results[0].ID)
+	storeSpanningMatches, _, err := st.SearchMessagesContext(spanningAgentReq.Context(), "AgentFallbackSubject", 0, 10)
+	requirements.NoError(err)
+	requirements.Len(storeSpanningMatches, 1, "store search inside a pre-backfill read snapshot must keep fallback search")
+	assertions.Equal(msgID, storeSpanningMatches[0].ID)
+	releaseAgentSpanning()
+
+	wCallerSpanning := httptest.NewRecorder()
+	srv.handleCLISearch(wCallerSpanning, spanningCallerReq)
+	releaseCallerSpanning()
+	requirements.Equal(http.StatusOK, wCallerSpanning.Code, wCallerSpanning.Body.String())
+	var spanningCallerResp struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	requirements.NoError(json.Unmarshal(wCallerSpanning.Body.Bytes(), &spanningCallerResp))
+	requirements.Len(spanningCallerResp.Results, 1, "in-flight caller-scoped CLI search spanning FTS completion must keep fallback search")
+	assertions.Equal(msgID, spanningCallerResp.Results[0].ID)
+
+	// Subsequent requests opened after backfill finishes use FTS5 and match body-only terms.
 	req2 := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentBodyOnlyNeedle", nil)
 	req2.Header.Set(apiprotocol.AgentTokenHeader, token)
 	w2 := httptest.NewRecorder()

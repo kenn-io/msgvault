@@ -20,13 +20,22 @@ type ftsSearchReadinessChecker interface {
 	FTSSearchReady() bool
 }
 
-func newScopedSQLEngine(st scopedSQLEngineStore) query.Engine {
+func captureFTSSearchReady(st scopedSQLEngineStore) func() bool {
+	checker, ok := st.(ftsSearchReadinessChecker)
+	if !ok {
+		return nil
+	}
+	ready := checker.FTSSearchReady()
+	return func() bool { return ready }
+}
+
+func newScopedSQLEngine(st scopedSQLEngineStore, ftsSearchReady func() bool) query.Engine {
 	if st.IsPostgreSQL() {
 		return query.NewEngine(st.DB(), true)
 	}
 	engine := query.NewSQLiteEngine(st.DB())
-	if checker, ok := st.(ftsSearchReadinessChecker); ok {
-		engine.SetFTSSearchReady(checker.FTSSearchReady)
+	if ftsSearchReady != nil {
+		engine.SetFTSSearchReady(ftsSearchReady)
 	}
 	return engine
 }
@@ -64,6 +73,7 @@ func (s *Server) beginCallerRead(r *http.Request) (func(), *apiHTTPError) {
 	case <-r.Context().Done():
 		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_busy", "Scoped reads are at capacity; retry later")
 	}
+	ftsSearchReady := captureFTSSearchReady(reader)
 	ctx, releaseSnapshot, err := reader.BeginReadSnapshotContext(r.Context())
 	if err != nil {
 		<-s.readSnapshotSlots
@@ -80,7 +90,7 @@ func (s *Server) beginCallerRead(r *http.Request) (func(), *apiHTTPError) {
 		boundary.release = release
 	}
 	if s.queryEngineForContext(ctx) != nil {
-		engine := newScopedSQLEngine(reader)
+		engine := newScopedSQLEngine(reader, ftsSearchReady)
 		ctx = context.WithValue(ctx, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*r = *r.WithContext(ctx)
