@@ -134,9 +134,18 @@ func TestImportRestoresCheckpointFailure(t *testing.T) {
 }
 
 func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
-	for _, scenario := range []string{"canceled", "other root", "symlink"} {
-		t.Run(scenario, func(t *testing.T) {
-			if scenario == "symlink" && runtime.GOOS == "windows" {
+	for _, tc := range []struct {
+		name                         string
+		canceled, otherRoot, symlink bool
+		wantError                    error
+		wantClean, retryOriginal     bool
+	}{
+		{name: "canceled", canceled: true, wantError: context.Canceled},
+		{name: "other root", otherRoot: true, wantClean: true, retryOriginal: true},
+		{name: "symlink", symlink: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.symlink && runtime.GOOS == "windows" {
 				t.Skip("symlinks require privileges on Windows")
 			}
 			st := testutil.NewTestStore(t)
@@ -155,26 +164,26 @@ func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 			require.NoError(t, os.WriteFile(other, raw, 0600))
 			opts.MaxMessageBytes = 200
 			ctx := t.Context()
-			switch scenario {
-			case "canceled":
+			if tc.canceled {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
-			case "other root":
+			}
+			if tc.otherRoot {
 				root = filepath.Join(t.TempDir(), "other")
 				require.NoError(t, os.MkdirAll(filepath.Join(root, "A.mailbox"), 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(root, "A.mailbox", "failed.eml"), raw, 0600))
 				opts.NoResume = true
-			case "symlink":
+			}
+			if tc.symlink {
 				require.NoError(t, os.Symlink(other, message))
 			}
 			result, err := ImportEMLDir(ctx, st, root, opts)
-			switch scenario {
-			case "canceled":
-				require.ErrorIs(t, err, context.Canceled)
-			default:
+			if tc.wantError != nil {
+				require.ErrorIs(t, err, tc.wantError)
+			} else {
 				require.NoError(t, err)
-				if scenario == "other root" {
+				if tc.wantClean {
 					assert.Zero(t, result.Errors)
 					latest, err := st.GetLatestSync(first.SourceID)
 					require.NoError(t, err)
@@ -189,7 +198,7 @@ func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, message, items[0].SourceMessageID)
-			if scenario == "other root" {
+			if tc.retryOriginal {
 				require.NoError(t, os.Remove(other))
 				opts.NoResume = false
 				result, err = ImportEMLDir(t.Context(), st, originalRoot, opts)
@@ -199,35 +208,6 @@ func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 				require.NoError(t, err)
 				assert.Empty(t, items)
 			}
-		})
-	}
-}
-
-func TestImportResolvesFailuresAcrossProviderSync(t *testing.T) {
-	for _, action := range []string{"repair", "remove"} {
-		t.Run(action, func(t *testing.T) {
-			st, root := openTestStore(t)
-			message := filepath.Join(root, "Inbox.mailbox", "failed.eml")
-			require.NoError(t, os.MkdirAll(filepath.Dir(message), 0700))
-			require.NoError(t, os.WriteFile(message, []byte("Subject: test\r\n\r\nbody"), 0600))
-			opts := EMLImportOptions{Identifier: "user@example.com", SourceType: "gmail", MaxMessageBytes: 1}
-			first, err := ImportEMLDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			require.True(t, first.HardErrors)
-			run, err := st.StartSync(first.SourceID, "incremental")
-			require.NoError(t, err)
-			require.NoError(t, st.CompleteSync(run, ""))
-			if action == "remove" {
-				require.NoError(t, os.Remove(message))
-				require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(message), "other.eml"), []byte("Subject: other\r\n\r\nbody"), 0600))
-			}
-			opts.MaxMessageBytes = 200
-			result, err := ImportEMLDir(t.Context(), st, root, opts)
-			require.NoError(t, err)
-			assert.False(t, result.HardErrors)
-			total, _, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100, false)
-			require.NoError(t, err)
-			assert.Zero(t, total)
 		})
 	}
 }

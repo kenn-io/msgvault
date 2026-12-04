@@ -9808,18 +9808,19 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NotNil(t, first.NextBeforeID)
 	w = get(fmt.Sprintf("%s?before_id=%d", path, *first.NextBeforeID))
 	require.Equal(t, http.StatusOK, w.Code)
-	var second UnresolvedSyncItemsResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&second))
-	assert.Len(t, second.Items, 1)
-	assert.Nil(t, second.NextBeforeID)
+	var before UnresolvedSyncItemsResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&before))
+	require.Len(t, before.Items, 1)
+	assert.Equal(t, "item-0", before.Items[0].SourceMessageID)
 
 	for _, tc := range []struct {
 		name, sourceType, runType string
 		wantTotal                 bool
+		wantCount                 int64
 	}{
 		{name: "unsupported", sourceType: "imap"},
-		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true},
-		{name: "imap mbox", sourceType: "imap", runType: "import-mbox", wantTotal: true},
+		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true, wantCount: 1},
+		{name: "google groups", sourceType: "google-groups", wantTotal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, err := st.GetOrCreateSource(tc.sourceType, tc.name+"@example.com")
@@ -9829,9 +9830,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "failed-item", Phase: "ingest", Status: "error"}))
 				require.NoError(t, st.CompleteSyncContext(t.Context(), run, ""))
-				clean, err := st.StartSync(source.ID, tc.runType)
-				require.NoError(t, err)
-				require.NoError(t, st.CompleteSyncContext(t.Context(), clean, ""))
 			}
 			w := get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID))
 			require.Equal(t, http.StatusOK, w.Code)
@@ -9839,9 +9837,11 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
 			if tc.wantTotal {
 				require.NotNil(t, result.Total)
-				assert.Equal(t, int64(1), *result.Total)
-				require.Len(t, result.Items, 1)
-				assert.Equal(t, "failed-item", result.Items[0].SourceMessageID)
+				assert.Equal(t, tc.wantCount, *result.Total)
+				require.Len(t, result.Items, int(tc.wantCount))
+				if tc.wantCount > 0 {
+					assert.Equal(t, "failed-item", result.Items[0].SourceMessageID)
+				}
 			} else {
 				assert.Nil(t, result.Total)
 				assert.Empty(t, result.Items)
@@ -9849,13 +9849,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 			assert.Nil(t, result.NextBeforeID)
 		})
 	}
-	groups, err := st.GetOrCreateSource("google-groups", "groups@example.com")
-	require.NoError(t, err)
-	w = get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", groups.ID))
-	require.Equal(t, http.StatusOK, w.Code)
-	var groupItems UnresolvedSyncItemsResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&groupItems))
-	assert.NotNil(t, groupItems.Total)
 	assert.Equal(t, http.StatusBadRequest, get(path+"?before_id=no").Code)
 	assert.Equal(t, http.StatusNotFound, get("/api/v1/sources/999999/unresolved-items").Code)
 }

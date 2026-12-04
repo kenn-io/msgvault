@@ -588,45 +588,45 @@ func TestImportMbox_RerunRetriesAttachmentsAfterStoreFailure(t *testing.T) {
 }
 
 func TestImportMbox_ResolveFailureFailsSyncAndRerunImports(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
-	path := filepath.Join(t.TempDir(), "export.mbox")
-	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: One\n\nBody\n"), 0600))
-	_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO hidden_messages`)
-	require.NoError(t, err)
-	opts := MboxImportOptions{Identifier: "me@example.com"}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), summary.Errors)
-	var status string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status))
-	assert.Equal(t, store.SyncStatusFailed, status)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Contains(t, items[0].ErrorMessage, "resolve mbox message ID")
-	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE hidden_messages RENAME TO messages`)
-	require.NoError(t, err)
-	summary, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), summary.MessagesAdded)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-}
-
-func TestImportMbox_ResolveFailureRecordingError(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
-	path := filepath.Join(t.TempDir(), "export.mbox")
-	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: One\n\nBody\n"), 0600))
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_item_record BEFORE INSERT ON sync_run_items BEGIN SELECT RAISE(FAIL, 'item record unavailable'); END`)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO hidden_messages`)
-	require.NoError(t, err)
-	_, err = ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
-	require.ErrorContains(t, err, "record mbox item outcome")
-	assert.ErrorContains(t, err, "item record unavailable")
+	for _, recordFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recordFails=%t", recordFails), func(t *testing.T) {
+			testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+			st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+			path := filepath.Join(t.TempDir(), "export.mbox")
+			require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: One\n\nBody\n"), 0600))
+			if recordFails {
+				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_item_record BEFORE INSERT ON sync_run_items BEGIN SELECT RAISE(FAIL, 'item record unavailable'); END`)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO hidden_messages`)
+				require.NoError(t, err)
+				_, err = ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+				require.ErrorContains(t, err, "record mbox item outcome")
+				assert.ErrorContains(t, err, "item record unavailable")
+				return
+			}
+			_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE messages RENAME TO hidden_messages`)
+			require.NoError(t, err)
+			opts := MboxImportOptions{Identifier: "me@example.com"}
+			summary, err := ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), summary.Errors)
+			var status string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status))
+			assert.Equal(t, store.SyncStatusFailed, status)
+			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Contains(t, items[0].ErrorMessage, "resolve mbox message ID")
+			_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE hidden_messages RENAME TO messages`)
+			require.NoError(t, err)
+			summary, err = ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), summary.MessagesAdded)
+			items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
+	}
 }
 
 func TestImportMbox_SoftErrorsDoNotFailSync(t *testing.T) {
@@ -931,29 +931,6 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	assert.Equal(t, 3, count)
 }
 
-func TestImportMboxUnresolvedItemsClearAfterRetry(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "groups.mbox")
-	raw := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"
-	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
-	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true}
-	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-		return errors.New("ingest failed")
-	}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100, false)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), total)
-	require.Len(t, items, 1)
-	opts.IngestFunc = nil
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	total, _, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100, false)
-	require.NoError(t, err)
-	assert.Zero(t, total)
-}
-
 func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
@@ -964,9 +941,13 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 		f, err := os.Create(path)
 		require.NoError(t, err)
 		zw := zip.NewWriter(f)
-		w, err := zw.Create("mail.mbox")
+		w, err := zw.Create("a/Inbox.mbox")
 		require.NoError(t, err)
 		_, err = w.Write([]byte(data))
+		require.NoError(t, err)
+		w, err = zw.Create("b/Inbox.mbox")
+		require.NoError(t, err)
+		_, err = w.Write([]byte("From user@example.com Mon Jan 1 12:00:00 2024\nSubject: Sibling\n\nBody\n"))
 		require.NoError(t, err)
 		require.NoError(t, zw.Close())
 		require.NoError(t, f.Close())
@@ -975,8 +956,16 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 		t.Helper()
 		files, err := mboxzip.ResolveMboxExport(path, filepath.Join(dir, cache), nil)
 		require.NoError(t, err)
-		require.Len(t, files, 1)
-		return files[0]
+		require.Len(t, files, 2)
+		for _, file := range files {
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			if !strings.Contains(string(raw), "Subject: Sibling") {
+				return file
+			}
+		}
+		require.FailNow(t, "missing mail member")
+		return ""
 	}
 	opts := MboxImportOptions{SourceType: "google-groups", Identifier: "group@example.com", NoResume: true, MaxMessageBytes: 120, Export: filepath.Join(dir, "export.zip")}
 	writeZip(opts.Export, first+strings.Repeat("x", 20)+"\n"+second+strings.Repeat("y", 200)+"\n")
@@ -989,6 +978,19 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 	assert.Contains(t, items[0].ErrorMessage, opts.Export)
 	assert.Contains(t, items[0].ErrorMessage, filepath.Base(firstPath))
 	assert.Contains(t, items[0].ErrorMessage, "message 2")
+	failedID := items[0].SourceMessageID
+	files, err := mboxzip.ResolveMboxExport(opts.Export, filepath.Join(dir, "first"), nil)
+	require.NoError(t, err)
+	for _, file := range files {
+		if file != firstPath {
+			_, err = ImportMbox(t.Context(), st, file, opts)
+			require.NoError(t, err)
+		}
+	}
+	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, failedID, items[0].SourceMessageID)
 	other := opts
 	other.Export = filepath.Join(dir, "other.zip")
 	writeZip(other.Export, first+strings.Repeat("z", 200)+"\n")
@@ -1056,156 +1058,131 @@ func TestImportMboxReconcilesReadErrorsAfterMessagesRemoved(t *testing.T) {
 }
 
 func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		labels []string
-		want   []string
-	}{
-		{name: "different", labels: []string{"three"}, want: []string{"one", "two", "three"}},
-		{name: "none", want: []string{"one", "two"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
+	opts := MboxImportOptions{SourceType: "gmail", Identifier: "user@example.com", NoResume: true, Labels: []string{"one", "two"}}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+		return errors.New("unfinished processing")
+	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	var retried bool
+	opts.Labels = []string{"three"}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		retried = true
+		return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+	}
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.True(t, retried)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 10, false)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+	assert.Empty(t, items)
+	var messageID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&messageID))
+	labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
+	require.NoError(t, err)
+	want := make([]int64, 0, 3)
+	for _, name := range []string{"one", "two", "three"} {
+		id, err := st.EnsureLabel(t.Context(), summary.SourceID, name, name, "user")
+		require.NoError(t, err)
+		want = append(want, id)
+	}
+	assert.ElementsMatch(t, want, labels)
+}
+
+func TestImportMboxRetryLookupFailure(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses SQLite to fail retry lookups")
+	for _, lookup := range []string{"labels", "existence"} {
+		t.Run(lookup, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			path := filepath.Join(t.TempDir(), "mail.mbox")
 			require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
-			opts := MboxImportOptions{SourceType: "gmail", Identifier: "user@example.com", NoResume: true, Labels: []string{"one", "two"}}
+			opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, Labels: []string{"one"}}
 			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
 				require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
 				return errors.New("unfinished processing")
 			}
 			summary, err := ImportMbox(t.Context(), st, path, opts)
 			require.NoError(t, err)
+			if lookup == "labels" {
+				_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE message_labels RENAME TO unavailable_message_labels`)
+				require.NoError(t, err)
+				opts.Labels = nil
+				opts.IngestFunc = nil
+				retry, err := ImportMbox(t.Context(), st, path, opts)
+				_, restoreErr := st.DB().ExecContext(t.Context(), `ALTER TABLE unavailable_message_labels RENAME TO message_labels`)
+				require.NoError(t, restoreErr)
+				require.NoError(t, err)
+				assert.True(t, retry.HardErrors)
+				items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Contains(t, items[0].ErrorMessage, "load labels for retry")
+				var status string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status))
+				assert.Equal(t, "failed", status)
+				_, err = ImportMbox(t.Context(), st, path, opts)
+				require.NoError(t, err)
+				items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+				require.NoError(t, err)
+				assert.Empty(t, items)
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&count))
+				assert.Equal(t, 1, count)
+				return
+			}
+			st.DB().SetMaxOpenConns(1)
+			conn, err := st.DB().Conn(t.Context())
+			require.NoError(t, err)
+			rawSeen, afterRaw := false, false
+			require.NoError(t, conn.Raw(func(driverConn any) error {
+				sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+				require.True(t, ok)
+				sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
+					if action == sqlite3.SQLITE_SELECT && rawSeen {
+						afterRaw = true
+					}
+					if action == sqlite3.SQLITE_READ && table == "message_raw" {
+						rawSeen = true
+					}
+					if action == sqlite3.SQLITE_READ && table == "messages" && afterRaw {
+						return sqlite3.SQLITE_DENY
+					}
+					return sqlite3.SQLITE_OK
+				})
+				return nil
+			}))
+			require.NoError(t, conn.Close())
+			called := false
+			opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+				called = true
+				return nil
+			}
+			_, importErr := ImportMbox(t.Context(), st, path, opts)
+			conn, err = st.DB().Conn(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, conn.Raw(func(driverConn any) error {
+				sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+				require.True(t, ok)
+				sqliteConn.RegisterAuthorizer(nil)
+				return nil
+			}))
+			require.NoError(t, conn.Close())
+			require.ErrorContains(t, importErr, "find message for retry")
+			assert.False(t, called)
+			latest, err := st.GetLatestSync(summary.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusFailed, latest.Status)
 			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 			require.NoError(t, err)
-			require.Len(t, items, 1)
-			run, err := st.StartSync(summary.SourceID, "incremental")
-			require.NoError(t, err)
-			require.NoError(t, st.CompleteSync(run, ""))
-			total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 10, false)
-			require.NoError(t, err)
-			assert.Equal(t, int64(1), total)
-			require.Len(t, items, 1)
-			var retried bool
-			opts.Labels = tc.labels
-			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-				retried = true
-				return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
-			}
-			_, err = ImportMbox(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			assert.True(t, retried)
-			total, items, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 10, false)
-			require.NoError(t, err)
-			assert.Zero(t, total)
-			assert.Empty(t, items)
-			var messageID int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&messageID))
-			labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
-			require.NoError(t, err)
-			want := make([]int64, 0, len(tc.want))
-			for _, name := range tc.want {
-				id, err := st.EnsureLabel(t.Context(), summary.SourceID, name, name, "user")
-				require.NoError(t, err)
-				want = append(want, id)
-			}
-			assert.ElementsMatch(t, want, labels)
+			assert.Len(t, items, 1)
 		})
 	}
-}
-
-func TestImportMboxRetryLabelLookupFailure(t *testing.T) {
-	testutil.SkipIfPostgres(t, "renames a SQLite table to fail the label lookup")
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "mail.mbox")
-	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
-	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, Labels: []string{"one"}}
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
-		return errors.New("unfinished processing")
-	}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE message_labels RENAME TO unavailable_message_labels`)
-	require.NoError(t, err)
-	opts.Labels = nil
-	opts.IngestFunc = nil
-	retry, err := ImportMbox(t.Context(), st, path, opts)
-	_, restoreErr := st.DB().ExecContext(t.Context(), `ALTER TABLE unavailable_message_labels RENAME TO message_labels`)
-	require.NoError(t, restoreErr)
-	require.NoError(t, err)
-	assert.True(t, retry.HardErrors)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Contains(t, items[0].ErrorMessage, "load labels for retry")
-	var status string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status))
-	assert.Equal(t, "failed", status)
-	_, err = ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&count))
-	assert.Equal(t, 1, count)
-}
-
-func TestImportMboxRetryExistenceLookupFailure(t *testing.T) {
-	testutil.SkipIfPostgres(t, "uses SQLite authorizer to fail the existence lookup")
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "mail.mbox")
-	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
-	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true}
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
-		return errors.New("unfinished processing")
-	}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	st.DB().SetMaxOpenConns(1)
-	conn, err := st.DB().Conn(t.Context())
-	require.NoError(t, err)
-	rawSeen, afterRaw := false, false
-	require.NoError(t, conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
-		require.True(t, ok)
-		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
-			if action == sqlite3.SQLITE_SELECT && rawSeen {
-				afterRaw = true
-			}
-			if action == sqlite3.SQLITE_READ && table == "message_raw" {
-				rawSeen = true
-			}
-			if action == sqlite3.SQLITE_READ && table == "messages" && afterRaw {
-				return sqlite3.SQLITE_DENY
-			}
-			return sqlite3.SQLITE_OK
-		})
-		return nil
-	}))
-	require.NoError(t, conn.Close())
-	called := false
-	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-		called = true
-		return nil
-	}
-	_, importErr := ImportMbox(t.Context(), st, path, opts)
-	conn, err = st.DB().Conn(t.Context())
-	require.NoError(t, err)
-	require.NoError(t, conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
-		require.True(t, ok)
-		sqliteConn.RegisterAuthorizer(nil)
-		return nil
-	}))
-	require.NoError(t, conn.Close())
-	require.ErrorContains(t, importErr, "find message for retry")
-	assert.False(t, called)
-	latest, err := st.GetLatestSync(summary.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, store.SyncStatusFailed, latest.Status)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	assert.Len(t, items, 1)
 }

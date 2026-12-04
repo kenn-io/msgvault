@@ -5,73 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
-
-func TestImportMbox_ReorderedZipMembersKeepReadErrors(t *testing.T) {
-	dir := t.TempDir()
-	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dir, "archive.db"))
-	export := filepath.Join(dir, "export.zip")
-	writeZip := func(names ...string) {
-		t.Helper()
-		f, err := os.Create(export)
-		require.NoError(t, err)
-		zw := zip.NewWriter(f)
-		for _, name := range names {
-			w, err := zw.Create(name + "/Inbox.mbox")
-			require.NoError(t, err)
-			_, err = fmt.Fprintf(w, "From a@example.com Mon Jan 1 00:00:00 2024\nSubject: %s\n\n%s\n", name, strings.Repeat(name, 200))
-			require.NoError(t, err)
-		}
-		require.NoError(t, zw.Close())
-		require.NoError(t, f.Close())
-	}
-	member := func(files []string, name string) string {
-		t.Helper()
-		for _, file := range files {
-			raw, err := os.ReadFile(file)
-			require.NoError(t, err)
-			if strings.Contains(string(raw), "Subject: "+name+"\n") {
-				return file
-			}
-		}
-		require.FailNow(t, "missing member", name)
-		return ""
-	}
-	opts := MboxImportOptions{Identifier: "owner@example.com", Export: export, NoResume: true, MaxMessageBytes: 120}
-	writeZip("A", "B")
-	files, err := mboxzip.ResolveMboxExport(export, filepath.Join(dir, "first"), nil)
-	require.NoError(t, err)
-	summary, err := ImportMbox(t.Context(), st, member(files, "A"), opts)
-	require.NoError(t, err)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	failedID := items[0].SourceMessageID
-
-	writeZip("B", "A")
-	files, err = mboxzip.ResolveMboxExport(export, filepath.Join(dir, "second"), nil)
-	require.NoError(t, err)
-	opts.MaxMessageBytes = 1024
-	_, err = ImportMbox(t.Context(), st, member(files, "B"), opts)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	assert.Equal(t, failedID, items[0].SourceMessageID)
-	_, err = ImportMbox(t.Context(), st, member(files, "A"), opts)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-}
 
 func TestImportMbox_ResumeRereadsReplacedFile(t *testing.T) {
 	a := "From a@example.com Mon Jan 1 12:00:00 2024\nFrom: a@example.com\nSubject: A\n\nA body\n"

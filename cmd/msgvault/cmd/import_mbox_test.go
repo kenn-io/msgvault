@@ -360,7 +360,7 @@ func TestExtractMboxFromZip_DisambiguatesCollidingBaseNames(t *testing.T) {
 	assert.NotEqual(t, b0, b1, "expected disambiguated output names, got %q", b0)
 }
 
-func TestExtractMboxFromZip_DoesNotOverwriteOnCraftedNameCollision(t *testing.T) {
+func TestExtractMboxFromZip_DoesNotOverwriteDuplicateMemberNames(t *testing.T) {
 	require := require.New(t)
 	tmp := t.TempDir()
 
