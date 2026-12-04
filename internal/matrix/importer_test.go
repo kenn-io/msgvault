@@ -1597,7 +1597,7 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 		case 0:
 			_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!b:example.org":{"timeline":{"events":[]}}}}}`))
 		case 1:
-			_, _ = w.Write([]byte(`{"next_batch":"second","rooms":{"join":{"!a:example.org":{"timeline":{"prev_batch":"a-history"}},"!b:example.org":{"timeline":{"limited":true,"prev_batch":"b-history"}},"!c:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$c","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
+			_, _ = w.Write([]byte(`{"next_batch":"second","rooms":{"join":{"!a:example.org":{"timeline":{"prev_batch":"a-history","events":[{"type":"m.room.message","event_id":"$initial","sender":"@member:example.org","origin_server_ts":2500,"content":{"msgtype":"m.text","body":"initial"}}]}},"!b:example.org":{"timeline":{"limited":true,"prev_batch":"b-history"}},"!c:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$c","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
 		case 5:
 			_, _ = w.Write([]byte(`{"next_batch":"phase-5","rooms":{"join":{"!b:example.org":{"timeline":{"limited":true,"prev_batch":"gap"}}}}}`))
 		default:
@@ -1625,6 +1625,10 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$window","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"missed"}}]}`))
 			return
 		}
+		if room == "!a:example.org" && r.URL.Query().Get("from") == "second" {
+			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$initial","sender":"@member:example.org","origin_server_ts":2500,"content":{"msgtype":"m.text","body":"initial"}},{"type":"m.room.message","event_id":"$!a","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+			return
+		}
 		eventID := "$!b"
 		if room == "!a:example.org" {
 			eventID = "$!a"
@@ -1640,6 +1644,10 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 		require.NoError(t, err)
 		if phase == 1 {
 			assert.EqualValues(t, 2, sum.ErrorsCount)
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$initial", "$c"})
+			require.NoError(t, err)
+			assert.NotContains(t, ids, "$initial")
+			assert.Contains(t, ids, "$c")
 			assert.Contains(t, strings.Join(sum.RefusedRooms, " "), "!a:example.org")
 			assert.Contains(t, strings.Join(sum.RefusedRooms, " "), "!b:example.org")
 			run, err := st.GetLastSuccessfulSyncByType(t.Context(), source.ID, SourceType)
@@ -1651,6 +1659,9 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 			assert.ElementsMatch(t, []string{"!a:example.org", "!b:example.org"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
 		} else {
 			assert.Zero(t, sum.ErrorsCount)
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$initial"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$initial")
 		}
 	}
 	ids, err := st.MessageExistsBatch(source.ID, []string{"$c", "$!a", "$!b"})
