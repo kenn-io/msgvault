@@ -1078,6 +1078,10 @@ func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
 			run, err := st.StartSync(summary.SourceID, "incremental")
 			require.NoError(t, err)
 			require.NoError(t, st.CompleteSync(run, ""))
+			total, items, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 10, false)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), total)
+			require.Len(t, items, 1)
 			var retried bool
 			opts.Labels = tc.labels
 			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
@@ -1087,8 +1091,9 @@ func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
 			_, err = ImportMbox(t.Context(), st, path, opts)
 			require.NoError(t, err)
 			assert.True(t, retried)
-			items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+			total, items, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 10, false)
 			require.NoError(t, err)
+			assert.Zero(t, total)
 			assert.Empty(t, items)
 			var messageID int64
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&messageID))
