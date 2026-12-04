@@ -20,6 +20,7 @@ type LocalEmbeddingsStatus struct {
 	Host          string `json:"host"`
 	Enabled       bool   `json:"enabled"`
 	Provider      string `json:"provider"`
+	Server        string `json:"server,omitempty"`
 	DownloadBytes int64  `json:"download_bytes"`
 	Phase         string `json:"phase" enum:"idle,downloading,indexing"`
 	DoneBytes     int64  `json:"done_bytes"`

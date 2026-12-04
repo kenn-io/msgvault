@@ -253,6 +253,7 @@ func (r ollamaProbeResult) hasModel(name string) bool {
 // and which vector backend the archive selects.
 type setupDetection struct {
 	localEmbeddings     bool
+	server              *embedlocal.Server
 	embeddingEndpoint   string
 	embeddingError      error
 	configKeys          toml.MetaData
@@ -596,6 +597,16 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			Values: map[string]any{
 				"api_format": "openai", "endpoint": setupOpenAIEndpoint,
 				"api_key_env": setupOpenAIKeyEnv, "model": setupOpenAITextModel, "dimension": setupOpenAITextDim,
+			},
+		}}, setupScheduleEdits(detection.configKeys, "embed")...)
+	case detection.server != nil:
+		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
+		lane.Reason = "the embedding server named in the shared choice"
+		lane.edits = append([]config.TableEdit{vectorEdit, {
+			Path: []string{tomlTableVector, "embeddings"},
+			Values: map[string]any{
+				"api_format": "openai", "local_only": false, "endpoint": detection.server.URL,
+				"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
 			},
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:

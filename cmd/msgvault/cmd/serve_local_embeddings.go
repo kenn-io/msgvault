@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -32,6 +33,23 @@ type localEmbeddingsController struct {
 	inspect   func(context.Context, embedlocal.Options) (embedlocal.Status, error)
 	install   func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error)
 	choice    func() (bool, error)
+	serverFor func(app string) (embedlocal.Server, bool, error)
+}
+
+// sharedServerApp is msgvault's name in the shared choice's app list.
+const sharedServerApp = "msgvault"
+
+// namedServer returns the server the shared choice names for msgvault. A read
+// error leaves that server off, as embedlocal asks.
+func (c *localEmbeddingsController) namedServer(ctx context.Context) *embedlocal.Server {
+	server, ok, err := c.serverFor(sharedServerApp)
+	if err != nil {
+		loggerFromContext(ctx).Warn("Shared embedding server unavailable", "error", err)
+	}
+	if err != nil || !ok {
+		return nil
+	}
+	return &server
 }
 
 type localEmbeddingsConflictError struct{ cause error }
@@ -78,11 +96,13 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
-	provider := ""
+	provider, server := "", ""
 	if configured {
 		switch {
 		case cfg.Embeddings.LocalOnly:
 			provider = "builtin"
+		case c.followsNamedServer(ctx, cfg):
+			provider, server = "server", embeddingServerHost(cfg.Embeddings.Endpoint)
 		case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
 			provider = "ollama"
 		default:
@@ -92,8 +112,25 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
-	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider,
+	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
 		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
+}
+
+// followsNamedServer reports whether the live text settings came from the
+// named server rather than msgvault's saved provider.
+func (c *localEmbeddingsController) followsNamedServer(ctx context.Context, cfg vector.Config) bool {
+	if !cfg.Enabled || textProviderConfigured(c.state.cfg.Vector) {
+		return false
+	}
+	named := c.namedServer(ctx)
+	return named != nil && cfg.Embeddings.Endpoint == named.URL && cfg.Embeddings.Model == named.Model
+}
+
+func embeddingServerHost(endpoint string) string {
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return endpoint
 }
 
 func textProviderConfigured(cfg vector.Config) bool {
@@ -106,7 +143,7 @@ func isOllamaEmbeddingEndpoint(ctx context.Context, endpoint string) bool {
 }
 
 func (c *localEmbeddingsController) Enable(ctx context.Context, report func(api.LocalEmbeddingsStatus)) (result error) {
-	return c.enable(ctx, report, false)
+	return c.enable(ctx, report, false, nil)
 }
 
 func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
@@ -116,9 +153,13 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
 	}
-	chosen, err := c.choice()
-	if err != nil || !chosen {
-		return err
+	// msgvault's own provider wins, then the named server, then the built-in choice.
+	named := c.namedServer(ctx)
+	if named == nil {
+		chosen, err := c.choice()
+		if err != nil || !chosen {
+			return err
+		}
 	}
 	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
 	if err != nil {
@@ -131,6 +172,9 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if textProviderConfigured(loaded.Vector) {
 		return nil
 	}
+	if named != nil {
+		return c.enable(ctx, report, true, named)
+	}
 	dir, err := localEmbeddingsDir()
 	if err != nil {
 		return err
@@ -139,10 +183,10 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil || status.DownloadBytes != 0 {
 		return err
 	}
-	return c.enable(ctx, report, true)
+	return c.enable(ctx, report, true, nil)
 }
 
-func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool) (result error) {
+func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
 	// Bound accepted setup work independently of the HTTP request.
 	runtimeCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
@@ -181,7 +225,13 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	deps := defaultSetupProvidersDeps(ctx)
 	deps.lookupEnv = func(string) (string, bool) { return "", false }
 	deps.localEndpoint = localEmbeddingEndpoint
-	detection := detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+	var detection setupDetection
+	if named != nil {
+		detection.server = named
+		detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+	} else {
+		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+	}
 	detection.configKeys = configKeys
 	lane := planTextSearch(loaded, detection)
 	if lane.Action == planActionKeep {
@@ -275,7 +325,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil {
 		return err
 	}
-	var activeExists, buildingExists bool
+	var activeExists, buildingExists, otherModel bool
 	if startup {
 		closeNew := func() {
 			if live == nil {
@@ -294,7 +344,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 		activeExists, buildingExists = activeErr == nil, building != nil
 		fingerprint := vf.Cfg.GenerationFingerprint()
-		if (activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint) {
+		otherModel = (activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint)
+		// The named server's model changes without the user here, so rebuild for it.
+		if otherModel && named == nil {
 			closeNew()
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
@@ -339,7 +391,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
 		return fmt.Errorf("read active index: %w", err)
 	}
-	if (startup && !activeExists && !buildingExists) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)) {
+	if (startup && (otherModel || (!activeExists && !buildingExists))) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)) {
 		args = append(args, "--full-rebuild")
 	}
 	return run(args...)

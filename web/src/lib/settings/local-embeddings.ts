@@ -18,6 +18,7 @@ export function localSearchLabels(status: LocalEmbeddingsStatus): Partial<Search
   return {
     ...(status.running && status.phase === 'idle' ? { downloading: 'Preparing' } : {}),
     ...(!status.enabled && downloaded ? { downloaded } : {}),
+    ...(status.provider === 'server' && status.server ? { on: `On · ${status.server}` } : {}),
     keepsIndex: '',
   };
 }

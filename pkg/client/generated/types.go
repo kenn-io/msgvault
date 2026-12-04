@@ -7386,6 +7386,7 @@ type LocalEmbeddingsStatus struct {
 	Phase         LocalEmbeddingsStatusPhase `json:"phase" validate:"required"`
 	Provider      string                     `json:"provider" validate:"required"`
 	Running       *bool                      `json:"running,omitempty"`
+	Server        *string                    `json:"server,omitzero"`
 	TotalBytes    int64                      `json:"total_bytes"`
 }
 
