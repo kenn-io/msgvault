@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -38,8 +40,10 @@ func requireTemplate(t *testing.T, dbURL string) *pgTemplate {
 		t.Skip("template cloning is switched off")
 	}
 	tmpl := templateFor(dbURL)
-	if err := tmpl.ensure(); err != nil {
+	if err := tmpl.ensure(); errors.Is(err, errTemplateUnavailable) {
 		t.Skipf("template cloning unavailable on this server: %v", err)
+	} else {
+		require.NoError(t, err, "build PostgreSQL test template")
 	}
 	return tmpl
 }
@@ -272,6 +276,49 @@ func TestNewTestStoreFallsBackWhenTemplatesDisabled(t *testing.T) {
 	_, err := st.GetOrCreateSource("gmail", "fallback@example.com")
 	require.NoError(err, "write through the fallback fixture")
 	assert.Equal(1, countSources(t, st), "fallback fixture is writable")
+}
+
+// A server that is still starting up fails one template build. The next
+// fixture must build the template again instead of sending every later fixture
+// down the per-schema path, which replays the whole schema per test and made a
+// filtered store run outlast its 45-minute timeout.
+func TestTemplateBuildRetriesAfterServerStartupFailure(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	startingUp := &pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}
+	builds := 0
+	tmpl := &pgTemplate{dbURL: "postgres://unused", build: func(string) (string, string, *sql.Conn, error) {
+		builds++
+		if builds == 1 {
+			return "", "", nil, fmt.Errorf("configured database name: %w", startingUp)
+		}
+		return "0123abcd", "0123456789abcdef", nil, nil
+	}}
+
+	err := tmpl.ensure()
+	require.ErrorIs(err, startingUp, "the fixture that met the starting server reports why")
+	require.NotErrorIs(err, errTemplateUnavailable, "a starting server says nothing about CREATEDB")
+
+	require.NoError(tmpl.ensure(), "the next fixture builds the template")
+	assert.Equal(2, builds)
+	assert.Equal("msgvault_tt_0123abcd_0123456789abcdef", tmpl.name())
+}
+
+// A role without CREATEDB cannot build a template at all, so that answer is
+// kept: later fixtures go straight to the per-schema path without asking again.
+func TestTemplateBuildRemembersMissingCreateDatabasePrivilege(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	denied := &pgconn.PgError{Code: "42501", Message: "permission denied to create database"}
+	builds := 0
+	tmpl := &pgTemplate{dbURL: "postgres://unused", build: func(string) (string, string, *sql.Conn, error) {
+		builds++
+		return "", "", nil, fmt.Errorf("create template database: %w", denied)
+	}}
+
+	require.ErrorIs(tmpl.ensure(), errTemplateUnavailable)
+	require.ErrorIs(tmpl.ensure(), errTemplateUnavailable)
+	assert.Equal(1, builds, "the server is asked once")
 }
 
 // createOwnedDatabaseForTest creates a database shaped like one of ours and
