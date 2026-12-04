@@ -584,13 +584,67 @@ func TestImportPst_OversizedDistinctMessage(t *testing.T) {
 func TestImportPst_OmittedAttachmentInAnotherArchive(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	path := filepath.Join(pstTestdataDir, "support.pst")
+	attachmentContent := func(path string) (string, pstreader.AttachmentEntry) {
+		f, err := pstreader.Open(path)
+		require.NoError(t, err)
+		defer func() { _ = f.Close() }()
+		var messageID string
+		var found pstreader.AttachmentEntry
+		err = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+			iter, err := folder.GetMessageIterator()
+			if err != nil {
+				return nil
+			}
+			for iter.Next() {
+				msg := iter.Value()
+				attachments, _, err := pstreader.ReadAttachments(msg, 0)
+				require.NoError(t, err)
+				for _, attachment := range attachments {
+					if (attachment.Size == 3287 || attachment.Size == 6000) && len(found.Content) == 0 {
+						messageID = fmt.Sprint(msg.Identifier)
+						found = attachment
+					}
+				}
+			}
+			return iter.Err()
+		}, nil)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(found.Content), 32)
+		return messageID, found
+	}
+	messageID, original := attachmentContent(path)
+	otherPath := inflatedPstFixture(t, 6000)
+	data, err := os.ReadFile(otherPath)
+	require.NoError(t, err)
+	encoded := pstEncrypt(bytes.Clone(original.Content[:32])...)
+	offset := bytes.Index(data, encoded)
+	require.GreaterOrEqual(t, offset, 4096)
+	require.Equal(t, 1, bytes.Count(data, encoded))
+	data[offset] = pstEncrypt(original.Content[0] ^ 0xff)[0]
+	require.NoError(t, os.WriteFile(otherPath, data, 0600))
+	otherMessageID, changed := attachmentContent(otherPath)
+	assert.Equal(t, messageID, otherMessageID)
+	assert.Equal(t, original.Filename, changed.Filename)
+	assert.NotEqual(t, original.Content, changed.Content)
+	firstID, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	otherID, err := pstArchiveFingerprint(otherPath)
+	require.NoError(t, err)
+	assert.Equal(t, firstID, otherID)
 	opts := PstImportOptions{Identifier: "pst@example.com", NoResume: true, MaxMessageBytes: 20000}
-	_, err := ImportPst(t.Context(), st, path, opts)
+	_, err = ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	opts.MaxMessageBytes = 4600
-	summary, err := ImportPst(t.Context(), st, inflatedPstFixture(t, 6000), opts)
+	summary, err := ImportPst(t.Context(), st, otherPath, opts)
 	require.NoError(t, err)
-	assert.NotEmpty(t, unresolvedPstItems(t, st, summary.SourceID))
+	items := unresolvedPstItems(t, st, summary.SourceID)
+	var reported bool
+	for _, item := range items {
+		if strings.HasSuffix(item.SourceMessageID, fmt.Sprintf("-%s#%d", messageID, original.Index)) && item.ErrorKind == "pst_attachment_omitted" {
+			reported = true
+		}
+	}
+	assert.True(t, reported, "the changed attachment must be reported as omitted")
 }
 
 func TestImportPst_OmittedAttachments(t *testing.T) {
