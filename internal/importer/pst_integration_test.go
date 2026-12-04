@@ -841,25 +841,23 @@ func TestPstCompareAttachments(t *testing.T) {
 	incoming := []pstreader.AttachmentEntry{{Filename: "new.txt", Content: []byte("new")}}
 	partial, err := pstreader.BuildRFC5322(entry, incoming)
 	require.NoError(t, err)
-	names, missing, canRecover, same, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], partial, []pstAttachment{{key: "#3"}})
+	names, missing, canRecover, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], partial, []pstAttachment{{key: "#3"}})
 	require.NoError(t, err)
 	assert.Equal(t, 1, names["report.pdf"])
 	assert.Equal(t, 1, names[""])
 	require.Len(t, missing, 1)
 	assert.Equal(t, "#3", missing[0].key)
 	assert.False(t, canRecover)
-	assert.False(t, same)
 
 	// A complete retry detects the unnamed inline part as new content.
 	withoutInline, err := pstreader.BuildRFC5322(entry, archived[:1])
 	require.NoError(t, err)
 	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-example", "hash2", withoutInline, time.Time{}, slog.Default()))
-	_, missing, canRecover, same, err = pstCompareAttachments(t.Context(), st, ids["pst-example"], raw, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	_, missing, canRecover, err = pstCompareAttachments(t.Context(), st, ids["pst-example"], raw, []pstAttachment{{key: "#1"}, {key: "#2"}})
 	require.NoError(t, err)
 	require.Len(t, missing, 1)
 	assert.Equal(t, "#2", missing[0].key)
 	assert.True(t, canRecover)
-	assert.False(t, same)
 }
 
 func TestReconcilePstOmissionsDuplicateNames(t *testing.T) {
@@ -911,6 +909,23 @@ func TestPstHeldWarningsAfterIngest(t *testing.T) {
 	assert.Len(t, unresolvedPstItems(t, st, src.ID), 1)
 	resolvePstHeldAttachments("message", held, nil, resolve)
 	assert.Empty(t, unresolvedPstItems(t, st, src.ID))
+}
+
+func TestImportPst_RetryKeepsWarningForRemovedAttachment(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	var messageKey string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`, first.SourceID).Scan(&messageKey))
+	warningKey := messageKey + "#999"
+	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachment_unreadable"})
+	_, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	warnings := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, warnings, 1)
+	assert.Equal(t, warningKey, warnings[0].SourceMessageID)
 }
 
 func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
