@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	stdmime "mime"
@@ -130,7 +131,7 @@ func ParseAttachmentParts(raw []byte) ([]Attachment, error) {
 		return nil, err
 	}
 	if msg.Incomplete {
-		return nil, fmt.Errorf("message is incomplete")
+		return nil, errors.New("message is incomplete")
 	}
 	return parts, nil
 }
