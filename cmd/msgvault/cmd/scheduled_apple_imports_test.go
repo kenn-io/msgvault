@@ -31,7 +31,7 @@ func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
 	cfg.IMessage.DBPath = path
 	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-INSERT INTO chat VALUES (NULL, 'Example group', 'peer@example.test');
+INSERT INTO chat VALUES ('any;-;peer', 'Example group', 'peer@example.test');
 INSERT INTO message (guid, date, attributedBody) VALUES ('old-message', 725853600, ?);
 INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	require.NoError(err)

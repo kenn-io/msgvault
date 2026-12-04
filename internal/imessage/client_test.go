@@ -149,12 +149,14 @@ func TestImportAdvancesPastAFullPageOfFailures(t *testing.T) {
 func TestImportRecordsUnreadableMessages(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite trigger injection")
 	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test')`)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test'), (NULL, 'Example group', 'group@example.test')`)
 	require.NoError(t, err)
 	for i := 1; i <= 12; i++ {
 		_, err = db.ExecContext(t.Context(), `INSERT INTO message (date, attributedBody) VALUES (725760000, ?); INSERT INTO chat_message_join VALUES (1, ?)`, []byte("invalid"), i)
 		require.NoError(t, err)
 	}
+	_, err = db.ExecContext(t.Context(), `UPDATE chat_message_join SET chat_id = 2 WHERE message_id = 2`)
+	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("apple_messages", "local")
 	require.NoError(t, err)
@@ -172,6 +174,7 @@ func TestImportRecordsUnreadableMessages(t *testing.T) {
 	assert.Equal(t, int64(1), summary.Unreadable[0].RowID)
 	assert.Equal(t, int64(10), summary.Unreadable[9].RowID)
 	assert.Equal(t, "peer@example.test", summary.Unreadable[0].ChatName)
+	assert.Equal(t, "Example group", summary.Unreadable[1].ChatName)
 	assert.Equal(t, appleTimestampToTime(725760000), summary.Unreadable[0].Date)
 }
 
