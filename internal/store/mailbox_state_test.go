@@ -67,6 +67,22 @@ func TestProviderMailboxGmailFollowsSystemLabels(t *testing.T) {
 	check("unknown", "unknown")
 }
 
+func TestProviderMailboxGmailIncludesLegacyEmptyMessageType(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, src, id := tagFixture(t, "gmail", "legacy-empty-type")
+	inbox, err := st.EnsureLabel(t.Context(), src.ID, "INBOX", "Inbox", "system")
+	require.NoError(err)
+	unread, err := st.EnsureLabel(t.Context(), src.ID, "UNREAD", "Unread", "system")
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(t.Context(), id, []int64{inbox, unread}))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET message_type = '' WHERE id = ?`), id)
+	require.NoError(err)
+	gotInbox, gotRead := providerMailboxState(t, st, id)
+	assert.Equal("inbox", gotInbox)
+	assert.Equal("unread", gotRead)
+}
+
 func TestProviderMailboxIMAPReadsTheInboxCopy(t *testing.T) {
 	seen, unseen := []string{`\Seen`}, []string{}
 	for _, tc := range []struct {

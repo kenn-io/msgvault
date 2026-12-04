@@ -36,7 +36,7 @@ FROM %[1]smessages m
 JOIN %[1]ssources s ON s.id = m.source_id
 LEFT JOIN %[1]smessage_labels ml ON ml.message_id = m.id
 LEFT JOIN %[1]slabels l ON l.id = ml.label_id AND l.source_id = m.source_id AND l.source_label_id <> ''
-WHERE s.source_type = 'gmail' AND m.message_type = 'email' AND m.deleted_from_source_at IS NULL
+WHERE s.source_type = 'gmail' AND (m.message_type IS NULL OR m.message_type = '' OR m.message_type = 'email') AND m.deleted_from_source_at IS NULL
 	AND NOT EXISTS (SELECT 1 FROM %[1]ssource_merge_archive_only_messages a WHERE a.message_id = m.id)
 GROUP BY m.id
 UNION ALL

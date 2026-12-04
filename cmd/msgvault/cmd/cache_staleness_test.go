@@ -483,6 +483,47 @@ func TestCacheNeedsBuild_MeetingMutation(t *testing.T) {
 	}
 }
 
+func TestCacheNeedsBuildSeesCoveredMailboxChangeWithUndatedAppend(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "archive.db")
+	analyticsDir := filepath.Join(tmp, "analytics")
+
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("gmail", "mailbox@example.test")
+	require.NoError(err)
+	conversation, err := st.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Mailbox fixture")
+	require.NoError(err)
+	messageID, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversation, SourceMessageID: "message-1",
+		MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(err)
+	inbox, err := st.EnsureLabel(t.Context(), source.ID, "INBOX", "Inbox", "system")
+	require.NoError(err)
+	unread, err := st.EnsureLabel(t.Context(), source.ID, "UNREAD", "Unread", "system")
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(t.Context(), messageID, []int64{inbox, unread}))
+	require.NoError(st.Close())
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(err)
+
+	st, err = store.Open(dbPath)
+	require.NoError(err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversation, SourceMessageID: "undated",
+		MessageType: "email",
+	})
+	require.NoError(err)
+	require.NoError(st.RemoveMessageLabels(t.Context(), messageID, []int64{unread}))
+	require.NoError(st.Close())
+
+	got := cacheNeedsBuild(dbPath, analyticsDir)
+	assert.True(got.NeedsBuild, "a covered mailbox change must remain visible with an undated append: %+v", got)
+	assert.True(got.HasRelatedRowDrift, "the cached mailbox row changed: %+v", got)
+}
+
 func TestCacheNeedsBuildMixedNewMessagesAndRelationshipDrift(t *testing.T) {
 	tests := []struct {
 		name   string

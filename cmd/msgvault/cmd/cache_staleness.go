@@ -457,12 +457,13 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 				return cacheStalenessFailure(ctx, "cannot inspect pending related messages")
 			}
 			var coveredChanges, messageFactsChanged bool
-			if !hasMessagesBeyondBoundary {
-				err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
-					state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
-				if err != nil {
-					return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
-				}
+			// Check cached messages even when an undated row lies beyond the
+			// committed boundary. That row cannot be appended to the cache, but
+			// a covered mailbox change still needs a bounded child-data repair.
+			err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
+				state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
+			if err != nil {
+				return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
 			}
 			if coveredChanges {
 				result.HasRelatedRowDrift = true
