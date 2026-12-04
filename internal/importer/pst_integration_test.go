@@ -821,6 +821,7 @@ func TestImportPst_RecoveryPreservesSizeLimitAndLabels(t *testing.T) {
 	require.NoError(t, err)
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_id = ?`, first.SourceID)
 	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
@@ -828,7 +829,6 @@ func TestImportPst_RecoveryPreservesSizeLimitAndLabels(t *testing.T) {
 		ids = append(ids, id)
 	}
 	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
 	for _, id := range ids {
 		require.NoError(t, st.AddMessageLabels(t.Context(), id, []int64{labelID}))
 	}
@@ -880,6 +880,7 @@ func TestImportPst_PartialRetryPreservesArchivedAttachments(t *testing.T) {
 
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_id = ?`, first.SourceID)
 	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
@@ -887,7 +888,6 @@ func TestImportPst_PartialRetryPreservesArchivedAttachments(t *testing.T) {
 		ids = append(ids, id)
 	}
 	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
 	raws := make(map[int64][32]byte, len(ids))
 	for _, id := range ids {
 		raw, err := st.GetMessageRaw(id)
