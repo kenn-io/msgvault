@@ -136,6 +136,13 @@ func RewriteGeneratedValidators(source []byte) ([]byte, error) {
 		{"ExploreCacheUnavailableResponse", "RecoveryAction", "e"},
 		{"Evidence", "Excerpt", "e"},
 		{"ContactCandidate", "DisplayName", "c"},
+		// Chat messages have no subject, and a sender can lack an address or name.
+		{"HybridSearchItem", "From", "h"},
+		{"HybridSearchItem", "Snippet", "h"},
+		{"HybridSearchItem", "Subject", "h"},
+		{"MessageSummary", "From", "m"},
+		{"MessageSummary", "Snippet", "m"},
+		{"MessageSummary", "Subject", "m"},
 		{"CardDAVBinding", "RemoteUID", "c"},
 		{"MessageDetail", "TabTitle", "m"},
 		{"MessagingRoute", "MergedIntoChatID", "m"},
