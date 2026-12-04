@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -287,74 +286,32 @@ func importPstWithBatchSize(
 	}
 	unresolved := make(map[string]bool, len(unresolvedItems))
 	heldAttachments := make(map[string][]store.SyncRunItem)
-	needsFingerprint := false
 	for _, item := range unresolvedItems {
 		unresolved[item.SourceMessageID] = true
-		for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
-			if strings.HasPrefix(item.SourceMessageID, prefix+archiveID+"-") {
-				needsFingerprint = true
-			}
-		}
 		if messageID, _, ok := strings.Cut(item.SourceMessageID, "#"); ok {
 			heldAttachments[messageID] = append(heldAttachments[messageID], item)
 		}
 	}
-	if !needsFingerprint {
-		needsFingerprint, err = st.HasPstScopedMessages(ctx, src.ID, archiveID)
-		if err != nil {
-			if ctx.Err() != nil {
-				summary.Duration = time.Since(start)
-				return summary, nil
-			}
-			failSync(err.Error())
-			return nil, err
+	warningID, err := pstWarningFingerprint(ctx, absPath)
+	if err != nil {
+		if ctx.Err() != nil {
+			summary.Duration = time.Since(start)
+			return summary, nil
 		}
-	}
-	var fingerprint string
-	var fingerprintErr error
-	getFingerprint := func() (string, error) {
-		if fingerprint == "" && fingerprintErr == nil {
-			fingerprint, fingerprintErr = pstWarningFingerprint(ctx, absPath)
-		}
-		return fingerprint, fingerprintErr
-	}
-	warningID := "~"
-	if needsFingerprint {
-		warningID, err = getFingerprint()
-		if err != nil {
-			if ctx.Err() != nil {
-				summary.Duration = time.Since(start)
-				return summary, nil
-			}
-			failSync(err.Error())
-			return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
-		}
+		failSync(err.Error())
+		return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
 	}
 	var checkpointBlocked, hardErrors bool
 	var ledgerErr error
 	reported := make(map[string]bool)
 	resolved := make(map[string]bool)
 	recordItem := func(key, kind, message string) error {
-		storedKey := key
-		placeholder := false
-		for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
-			placeholder = placeholder || strings.HasPrefix(key, prefix+archiveID+"-~-")
-		}
-		if placeholder {
-			id, err := getFingerprint()
-			if err != nil {
-				checkpointBlocked, hardErrors = true, true
-				ledgerErr = errors.Join(ledgerErr, fmt.Errorf("fingerprint pst warnings: %w", err))
-				return err
-			}
-			storedKey = strings.Replace(key, "-~-", "-"+id+"-", 1)
-		}
 		reported[key] = true
 		cp.ErrorsCount++
 		summary.Errors++
 		summary.FailedItems = append(summary.FailedItems, message)
 		err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: storedKey, Phase: "ingest",
+			SyncRunID: syncID, SourceMessageID: key, Phase: "ingest",
 			Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: message,
 		})
 		if err != nil {
@@ -388,17 +345,6 @@ func importPstWithBatchSize(
 	defer func() { _ = pstFile.Close() }()
 	scope := archiveID + "-" + warningID + "-"
 	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+scope, "pst-folder-"+scope, "pst-folder-messages-"+scope
-	foreignWarnings := make(map[string]bool)
-	legacyPrefix := "pst-" + archiveID + "-"
-	for _, item := range unresolvedItems {
-		if suffix, ok := strings.CutPrefix(item.SourceMessageID, legacyPrefix); ok {
-			otherID, entryID, ok := strings.Cut(suffix, "-")
-			if ok && otherID != warningID {
-				entryID, _, _ = strings.Cut(entryID, "#")
-				foreignWarnings[legacyPrefix+entryID] = true
-			}
-		}
-	}
 	seen := make(map[string]bool)
 	incomplete := summary.WasResumed && resume.FolderIndex > 0
 
@@ -537,9 +483,7 @@ func importPstWithBatchSize(
 				continue
 			}
 			// Keep a colliding archive's messages under its full fingerprint.
-			if _, exists := existingAny[p.ItemKey]; exists || foreignWarnings[p.SourceMsgID] {
-				p.SourceMsgID = p.ItemKey
-			}
+			p.SourceMsgID = p.ItemKey
 			// Re-import repairs header facts while preserving archived content.
 			existingID, exists := existingWithRaw[p.SourceMsgID]
 			if errWithRaw != nil {
@@ -558,50 +502,12 @@ func importPstWithBatchSize(
 					checkpointBlocked, hardErrors = true, true
 					continue
 				}
-				unexplainedNames := make(map[string]int, len(archivedNames))
-				maps.Copy(unexplainedNames, archivedNames)
-				reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], unexplainedNames)
-				attachmentsDiffer := len(missingAttachments) > 0
-				for _, count := range unexplainedNames {
-					attachmentsDiffer = attachmentsDiffer || count > 0
+				if !sameMessage {
+					_ = recordItem(p.ItemKey, "pst_ingest_failed", p.Description+": archived message content differs")
+					checkpointBlocked, hardErrors = true, true
+					continue
 				}
-				if !sameMessage || (attachmentsDiffer && len(heldAttachments[p.ItemKey]) == 0 && p.SourceMsgID != p.ItemKey) {
-					scopedKey := p.ItemKey
-					if strings.Contains(scopedKey, "-~-") {
-						id, hashErr := getFingerprint()
-						if hashErr != nil {
-							_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: fingerprint archive: %v", p.Description, hashErr))
-							checkpointBlocked, hardErrors = true, true
-							continue
-						}
-						scopedKey = strings.Replace(scopedKey, "-~-", "-"+id+"-", 1)
-					}
-					if p.SourceMsgID == scopedKey {
-						_ = recordItem(p.ItemKey, "pst_ingest_failed", p.Description+": archived message content differs")
-						checkpointBlocked, hardErrors = true, true
-						continue
-					}
-					p.SourceMsgID = scopedKey
-					scoped, lookupErr := st.MessageExistsBatchContext(ctx, src.ID, []string{scopedKey})
-					if lookupErr != nil {
-						_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: check archived message: %v", p.Description, lookupErr))
-						checkpointBlocked, hardErrors = true, true
-						continue
-					}
-					if scopedID, found := scoped[scopedKey]; found {
-						existingID = scopedID
-						archivedNames, missingAttachments, canRecover, sameMessage, err = pstCompareAttachments(ctx, st, existingID, p.Raw, p.Attachments)
-						if err != nil || !sameMessage {
-							_ = recordItem(p.ItemKey, "pst_ingest_failed", p.Description+": archived message content differs")
-							checkpointBlocked, hardErrors = true, true
-							continue
-						}
-					} else {
-						existingID, exists = 0, false
-						archivedNames, missingAttachments = nil, nil
-					}
-				}
-				if exists && canRecover && (p.SourceMsgID != p.ItemKey && len(heldAttachments[p.ItemKey]) > 0 || p.SourceMsgID == p.ItemKey) && len(p.Notes) == 0 && int64(len(p.Raw)) <= opts.MaxMessageBytes {
+				if canRecover && len(p.Notes) == 0 && int64(len(p.Raw)) <= opts.MaxMessageBytes {
 					exists = false
 				}
 			}
@@ -835,9 +741,8 @@ func importPstWithBatchSize(
 					ledgerErr = errors.Join(ledgerErr, fmt.Errorf("check archived PST message: %w", err))
 					continue
 				}
-				_, legacyExists := existing[sourceMsgID]
 				_, scopedExists := existing[itemKey]
-				if !scopedExists && (!legacyExists || foreignWarnings[sourceMsgID]) {
+				if !scopedExists {
 					_ = recordItem(itemKey, "pst_message_oversized", fmt.Sprintf("Message %q in %s (%s): size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
 					log.Warn("message exceeds size limit; skipping", "entry_id", entry.EntryID, "size", len(raw), "limit", opts.MaxMessageBytes)
 					continue

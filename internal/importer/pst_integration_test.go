@@ -531,15 +531,16 @@ func pstTestWarningKey(t *testing.T, path, messageKey string) string {
 	require.NoError(t, err)
 	parts := strings.SplitN(messageKey, "-", 3)
 	require.Len(t, parts, 3)
+	if previous, entryID, ok := strings.Cut(parts[2], "-"); ok && len(previous) == 64 {
+		parts[2] = entryID
+	}
 	return parts[0] + "-" + parts[1] + "-" + id + "-" + parts[2]
 }
 
 func pstTestMessageKey(t *testing.T, warningKey string) string {
 	t.Helper()
 	messageKey, _, _ := strings.Cut(warningKey, "#")
-	parts := strings.SplitN(messageKey, "-", 4)
-	require.Len(t, parts, 4)
-	return parts[0] + "-" + parts[1] + "-" + parts[3]
+	return messageKey
 }
 
 func firstPstMessageKey(t *testing.T, st *store.Store, sourceID int64) string {
@@ -730,13 +731,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 				scopedKey := pstTestWarningKey(t, path, messageKey)
 				ids, err := st.MessageExistsBatch(src.ID, []string{messageKey, scopedKey})
 				require.NoError(t, err)
-				if matching {
-					assert.NotContains(t, ids, messageKey)
-					assert.Contains(t, ids, scopedKey)
-				} else {
-					assert.Contains(t, ids, messageKey)
-					assert.NotContains(t, ids, scopedKey)
-				}
+				assert.Contains(t, ids, scopedKey)
 				retry, err := ImportPst(t.Context(), st, path, opts)
 				require.NoError(t, err)
 				assert.Zero(t, retry.MessagesAdded)
@@ -1066,6 +1061,124 @@ func TestPstCompareAttachments(t *testing.T) {
 	require.Len(t, missing, 1)
 	assert.Equal(t, "#2", missing[0].key)
 	assert.True(t, canRecover)
+}
+
+func TestPstCompareAttachmentsRepairsMissingThreadHeaders(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(t, err)
+	entry := &pstreader.MessageEntry{Subject: "Example", BodyText: "Body"}
+	oldRaw, err := pstreader.BuildRFC5322(entry, nil)
+	require.NoError(t, err)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-example", "hash", oldRaw, time.Time{}, slog.Default()))
+	ids, err := st.MessageExistsBatch(src.ID, []string{"pst-example"})
+	require.NoError(t, err)
+	entry.MessageID, entry.InReplyTo, entry.References = "id@example.test", "parent@example.test", "<parent@example.test>"
+	newRaw, err := pstreader.BuildRFC5322(entry, nil)
+	require.NoError(t, err)
+	names, missing, recoverable, same, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], newRaw, nil)
+	require.NoError(t, err)
+	assert.Empty(t, names)
+	assert.Empty(t, missing)
+	assert.False(t, recoverable)
+	assert.True(t, same)
+}
+
+func TestImportPst_DifferentFingerprintKeepsOmissionWarnings(t *testing.T) {
+	path := inflatedPstFixture(t, 6000)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	otherPath := filepath.Join(t.TempDir(), "other.pst")
+	require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: 20000}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	opts.MaxMessageBytes = 4600
+	retry, err := ImportPst(t.Context(), st, otherPath, opts)
+	require.NoError(t, err)
+	assert.NotEmpty(t, retry.FailedItems)
+	assert.NotEmpty(t, unresolvedPstItems(t, st, first.SourceID))
+}
+
+func TestImportPst_LegacyMessageRetryKeepsOtherArchiveWarning(t *testing.T) {
+	path := inflatedPstFixture(t, 6000)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	otherPath := filepath.Join(t.TempDir(), "other.pst")
+	require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: 4600}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	warnings := unresolvedPstItems(t, st, first.SourceID)
+	require.NotEmpty(t, warnings)
+	messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+	ids, err := st.MessageExistsBatch(first.SourceID, []string{messageKey})
+	require.NoError(t, err)
+	parts := strings.SplitN(messageKey, "-", 4)
+	require.Len(t, parts, 4)
+	legacyKey := parts[0] + "-" + parts[1] + "-" + parts[3]
+	rekeyed, err := st.RekeyMessageSourceID(t.Context(), ids[messageKey], messageKey, legacyKey)
+	require.NoError(t, err)
+	require.True(t, rekeyed)
+	before, err := st.GetMessageRaw(ids[messageKey])
+	require.NoError(t, err)
+	foreignKey := pstTestWarningKey(t, otherPath, messageKey) + "#1"
+	failedPstRun(t, st, first.SourceID, map[string]string{foreignKey: "pst_attachment_omitted"})
+	opts.MaxMessageBytes = 20000
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), retry.MessagesAdded)
+	after, err := st.GetMessageRaw(ids[messageKey])
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	remaining := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, remaining, 1)
+	assert.Equal(t, foreignKey, remaining[0].SourceMessageID)
+	again, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Zero(t, again.MessagesAdded)
+}
+
+func TestImportPst_DifferentMessageRespectsSizeLimit(t *testing.T) {
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	st := testutil.NewTestStore(t)
+	var messageKey string
+	opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		if messageKey == "" {
+			messageKey = sourceMsgID
+			raw = []byte("Subject: Different\r\n\r\nDifferent body")
+		}
+		return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+	}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.NotEmpty(t, messageKey)
+	ids, err := st.MessageExistsBatch(first.SourceID, []string{messageKey})
+	require.NoError(t, err)
+	parts := strings.SplitN(messageKey, "-", 4)
+	require.Len(t, parts, 4)
+	legacyKey := parts[0] + "-" + parts[1] + "-" + parts[3]
+	rekeyed, err := st.RekeyMessageSourceID(t.Context(), ids[messageKey], messageKey, legacyKey)
+	require.NoError(t, err)
+	require.True(t, rekeyed)
+	opts.IngestFunc = nil
+	opts.MaxMessageBytes = 1
+	_, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	scopedKey := pstTestWarningKey(t, path, messageKey)
+	ids, err = st.MessageExistsBatch(first.SourceID, []string{scopedKey})
+	require.NoError(t, err)
+	assert.NotContains(t, ids, scopedKey)
+	var found bool
+	for _, item := range unresolvedPstItems(t, st, first.SourceID) {
+		if item.SourceMessageID == scopedKey && item.ErrorKind == "pst_message_oversized" {
+			found = true
+		}
+	}
+	assert.True(t, found)
 }
 
 func TestReconcilePstOmissionsDuplicateNames(t *testing.T) {
