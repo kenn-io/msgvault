@@ -675,7 +675,6 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			storeErr = fmt.Errorf("store message %s: %w", r.msg.ID, err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
-			s.openErrors[r.msg.ID] = true
 			// Record the failed item even when cancellation interrupted storage.
 			if recordErr := s.st.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "ingest_error", ErrorMessage: err.Error()}); recordErr != nil {
 				storeErr = errors.Join(storeErr, fmt.Errorf("record storage failure: %w", recordErr))
