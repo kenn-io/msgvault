@@ -1943,7 +1943,7 @@ func (s *Store) GetLastErrorFreeSyncExcludingTypeContext(ctx context.Context, so
 		messages_processed, messages_added, messages_updated, errors_count,
 		error_message, cursor_before, cursor_after, request_fingerprint
 		FROM sync_runs WHERE source_id = ? AND status = 'completed' AND errors_count = 0 AND sync_type <> ?
-		ORDER BY completed_at DESC, id DESC LIMIT 1`
+		ORDER BY id DESC LIMIT 1`
 	run, err := scanSyncRun(s.db.QueryRowContext(ctx, query, sourceID, syncType))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSyncRunNotFound
