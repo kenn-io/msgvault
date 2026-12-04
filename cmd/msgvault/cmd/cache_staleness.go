@@ -101,7 +101,7 @@ func coveredRelatedChangesSQL() string {
 		  AND (dataset <> 'mailbox_state' OR message_id = 0 OR EXISTS (
 			SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
 			WHERE m.id = message_id AND ` + exportableMessageWhere("m") + `
-			  AND NOT (` + store.UnsentMessageSQL() + `)
+			  AND (m.sent_at IS NOT NULL OR NOT (` + store.UnsentMessageSQL() + `))
 		  ))`
 }
 
@@ -303,12 +303,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot verify cache status")
 	}
-	var hasMessagesBeyondBoundary bool
-	if err := db.DB().QueryRowContext(ctx, `
-		SELECT EXISTS(SELECT 1 FROM messages WHERE id > ?)`, state.LastMessageID).Scan(&hasMessagesBeyondBoundary); err != nil {
-		return cacheStalenessFailure(ctx, "cannot verify message boundary")
-	}
-
 	// Collect staleness signals without short-circuiting so a mixed
 	// add+delete sync correctly triggers a full rebuild.
 	var reasons []string
@@ -384,7 +378,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		return cacheStalenessFailure(ctx, "related-change journal is missing")
 	}
 	var coveredAdditionReason string
-	var hasPendingMailboxMessage bool
 	if ctx.Err() != nil {
 		return cacheStaleness{}
 	}
@@ -455,13 +448,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			result.FullRebuild = true
 			reasons = append(reasons, "related-change journal moved backwards")
 		} else if latestSeq > state.LastRelatedChangeSeq {
-			if err := db.DB().QueryRowContext(ctx, `
-				SELECT EXISTS(
-					SELECT 1 FROM cache_related_change_journal
-					WHERE seq > ? AND message_id > ? AND dataset = 'mailbox_state'
-				)`, state.LastRelatedChangeSeq, state.LastMessageID).Scan(&hasPendingMailboxMessage); err != nil {
-				return cacheStalenessFailure(ctx, "cannot inspect pending related messages")
-			}
 			var coveredChanges, messageFactsChanged bool
 			// Check cached messages even when an undated row lies beyond the
 			// committed boundary. That row cannot be appended to the cache, but
@@ -643,15 +629,18 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			result.HasConversationTypeDrift = true
 			reasons = append(reasons, "conversation metadata changed")
 		}
-		if !hasPendingMailboxMessage {
-			unsentFingerprint, err := messageIDsFingerprint(ctx, db.DB(), unsentMessagesSQL(state.LastMessageID))
-			if err != nil {
-				return cacheStalenessFailure(ctx, "cannot fingerprint unsent messages")
-			}
-			if unsentFingerprint != state.UnsentFingerprint {
-				result.HasUnsentDrift = true
-				reasons = append(reasons, "unsent messages changed")
-			}
+	}
+	if full && !result.HasNew && !result.FullRebuild {
+		// Keep the unsent comparison bounded to cached IDs. Pending undated rows
+		// cannot be exported, so they must not suppress draft-state changes in
+		// rows already covered by the cache.
+		unsentFingerprint, err := messageIDsFingerprint(ctx, db.DB(), unsentMessagesSQL(state.LastMessageID))
+		if err != nil {
+			return cacheStalenessFailure(ctx, "cannot fingerprint unsent messages")
+		}
+		if unsentFingerprint != state.UnsentFingerprint {
+			result.HasUnsentDrift = true
+			reasons = append(reasons, "unsent messages changed")
 		}
 	}
 

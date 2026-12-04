@@ -696,6 +696,36 @@ func TestCoveredRelatedChangesUseMessageBoundary(t *testing.T) {
 	}
 }
 
+func TestCoveredRelatedChangesIncludeCacheableDraftMailboxState(t *testing.T) {
+	s := testutil.NewSQLiteTestStore(t)
+	_, err := s.DB().ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'imap', 'mailbox@example.test');
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
+			VALUES (1, 1, 'thread-1', 'email_thread');
+		INSERT INTO messages
+			(id, source_id, conversation_id, source_message_id, message_type, sent_at, is_sent)
+			VALUES (1, 1, 1, 'dated-draft', 'email', '2025-01-01 00:00:00', FALSE);
+		DELETE FROM cache_related_change_journal;
+		INSERT INTO cache_related_change_journal (seq, dataset, message_id)
+			VALUES (1, 'mailbox_state', 1)`)
+	require.NoError(t, err)
+
+	var changed, facts bool
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), coveredRelatedChangesSQL(), 0, 1).
+		Scan(&changed, &facts))
+	assert.True(t, changed, "mailbox changes for dated drafts are part of the cache boundary")
+
+	_, err = s.DB().ExecContext(t.Context(), `
+		UPDATE messages SET sent_at = NULL WHERE id = 1;
+		DELETE FROM cache_related_change_journal;
+		INSERT INTO cache_related_change_journal (seq, dataset, message_id)
+			VALUES (1, 'mailbox_state', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), coveredRelatedChangesSQL(), 0, 1).
+		Scan(&changed, &facts))
+	assert.False(t, changed, "undated drafts are outside the cache boundary")
+}
+
 func TestRelatedDriftOnlyDoesNotDependOnReason(t *testing.T) {
 	assert := assert.New(t)
 	s := cacheStaleness{HasUsablePublication: true, HasRelatedRowDrift: true, Reason: "changed wording"}
