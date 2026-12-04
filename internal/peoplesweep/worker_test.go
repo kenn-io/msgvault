@@ -146,6 +146,7 @@ type workerFailureStore struct {
 
 	renewExpiry     *time.Time
 	renewFailure    error
+	failRenewals    atomic.Bool
 	failNextRenewal atomic.Bool
 }
 
@@ -188,7 +189,7 @@ func (s *workerFailureStore) ClaimPersonSweep(context.Context, ClaimRequest) (*L
 }
 func (s *workerFailureStore) RenewPersonSweep(_ context.Context, lease Lease, _ time.Duration) (*Lease, error) {
 	s.renewCalls.Add(1)
-	if s.failNextRenewal.CompareAndSwap(true, false) {
+	if s.failRenewals.Load() || s.failNextRenewal.CompareAndSwap(true, false) {
 		return nil, s.renewFailure
 	}
 	if s.renewExpiry != nil {
