@@ -53,6 +53,15 @@ func (p Problem) Skipped() bool {
 	return p == ProblemMetadataUnreadable || p == ProblemTranscriptUnreadable
 }
 
+// keepSelectedIssues drops issues about meetings that --limit or --after left
+// out of this run, whose archive state the run says nothing about. Meetings
+// the scan could not read are always kept: they are what Hex may delete.
+func (s *ImportSummary) keepSelectedIssues(selected map[string]bool) {
+	s.Issues = slices.DeleteFunc(s.Issues, func(issue Issue) bool {
+		return !issue.Problem.Skipped() && !selected[issue.Meeting]
+	})
+}
+
 // keptArchivedCopy records that the earlier archived copy of a meeting was
 // kept, replacing any partial-transcript issue, which no longer says what
 // the archive holds.

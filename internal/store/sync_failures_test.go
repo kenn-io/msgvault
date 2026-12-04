@@ -31,7 +31,9 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	run(failing.ID, "", "unauthorized (401)")
 	require.NoError(t, st.RecordNotStartedSync(ctx, failing.ID, "unauthorized (401)"))
 	run(failing.ID, store.SyncTypeWebhook, "") // pushed changes are not a sync success
-	run(failing.ID, "beeper_media", "")        // nor is an attachment backfill
+	run(failing.ID, "hex_push", "")            // nor is one uploaded Hex meeting
+	run(failing.ID, "hex_push", "Hex remote import failed")
+	run(failing.ID, "beeper_media", "") // nor is an attachment backfill
 	run(failing.ID, "beeper_media", "media server down")
 	run(failing.ID, "", "daemon_restarted")                    // a restart interrupted it; not a failure either
 	run(failing.ID, "", "gmail sync failed: context canceled") // a stop request

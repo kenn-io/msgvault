@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,4 +41,18 @@ func TestHexSummaryNamesMeetingsNotArchivedInFull(t *testing.T) {
 	check.NotContains(out.String(), `"m20"`)
 	check.Contains(out.String(), "    ... and 5 more\n")
 	check.NotContains(out.String(), "skipped this run;")
+}
+
+func TestScheduledHexSyncLogsMeetingsNotArchivedInFull(t *testing.T) {
+	check := assert.New(t)
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	logHexIssues(log, "recorder", &hex.ImportSummary{})
+	logHexIssues(log, "recorder", nil)
+	check.Empty(buf.String(), "a clean scheduled sync logs nothing")
+	logHexIssues(log, "recorder", &hex.ImportSummary{Issues: []hex.Issue{{Meeting: "m1", Problem: hex.ProblemMetadataUnreadable}}})
+	check.Contains(buf.String(), "level=WARN")
+	check.Contains(buf.String(), "source=recorder")
+	check.Contains(buf.String(), `\"m1\": meeting details unreadable; skipped this run`)
+	check.Contains(buf.String(), "Keep their Hex folders")
 }

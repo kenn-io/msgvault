@@ -1,6 +1,7 @@
 package hex
 
 import (
+	"context"
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
@@ -162,4 +163,47 @@ func TestNotesFileEvidenceValidation(t *testing.T) {
 	require.Error(t, m.Validate())
 	m.NotesFile = strings.Repeat("x", evidence.MaxNotesFileBytes+1)
 	require.Error(t, m.Validate())
+}
+
+func TestIssuesCoverOnlyMeetingsThisRunSelected(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(map[bool]string{false: "local", true: "remote"}[remote], func(t *testing.T) {
+			must := require.New(t)
+			_, imp, opts := importFixture(t)
+			fixtureTranscript(t, fixtureMeeting(t, opts.MeetingsDir, "a-selected", "complete"))
+			partial := fixtureMeeting(t, opts.MeetingsDir, "b-beyond-limit", "complete")
+			must.NoError(os.WriteFile(filepath.Join(partial, "transcript.ndjson"), []byte("{\"source\":\"system\",\"start_ms\":0,\"end_ms\":1000,\"text\":\"Readable\"}\ninvalid\n"), 0600))
+			unreadable := fixtureMeeting(t, opts.MeetingsDir, "c-unreadable", "complete")
+			must.NoError(os.Mkdir(filepath.Join(unreadable, "transcript.ndjson"), 0700))
+			opts.Limit = 1
+			_, err := imp.ImportRemote(t.Context(), RemoteRequest{Action: "register", Source: meetingimport.Source{Identifier: opts.Identifier, AccountEmail: opts.AccountEmail}})
+			must.NoError(err)
+			var sum *ImportSummary
+			if remote {
+				sum, err = ScanRemote(t.Context(), opts, imp.ImportRemote)
+			} else {
+				sum, err = imp.Import(t.Context(), opts)
+			}
+			must.NoError(err)
+			assert.Equal(t, []Issue{{"c-unreadable", ProblemTranscriptUnreadable}}, sum.Issues,
+				"a meeting --limit left out is not reported as archived; one Hex may delete still is")
+		})
+	}
+}
+
+func TestCancelledHexSyncsAreNotFailures(t *testing.T) {
+	must := require.New(t)
+	st, imp, opts := importFixture(t)
+	for _, id := range []string{"a", "b"} {
+		fixtureTranscript(t, fixtureMeeting(t, opts.MeetingsDir, id, "complete"))
+	}
+	for range 3 {
+		ctx, cancel := context.WithCancel(t.Context())
+		opts.Progress = func(string) { cancel() }
+		_, err := imp.Import(ctx, opts)
+		must.ErrorIs(err, context.Canceled)
+	}
+	runs, err := st.ListSourceFailureRuns(t.Context(), 1)
+	must.NoError(err)
+	assert.Empty(t, runs, "stopping a scan between meetings is an interruption, not a failure")
 }

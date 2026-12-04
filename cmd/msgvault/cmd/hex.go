@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -164,6 +165,18 @@ func writeHexSummary(out io.Writer, summary *hex.ImportSummary) {
 	writeHexIssues(out, summary)
 }
 
+// logHexIssues reports a scheduled sync's incompletely archived meetings,
+// which no terminal shows, with the same limit, reasons and advice as the
+// manual summary and no transcript, notes or attendee content.
+func logHexIssues(log *slog.Logger, identifier string, summary *hex.ImportSummary) {
+	if summary == nil || len(summary.Issues) == 0 {
+		return
+	}
+	var out strings.Builder
+	writeHexIssues(&out, summary)
+	log.Warn("Hex meetings not archived in full", "source", identifier, "meetings", len(summary.Issues), "details", strings.TrimSpace(out.String()))
+}
+
 // maxHexIssueLines keeps a sync over a damaged folder readable.
 const maxHexIssueLines = 20
 
@@ -213,7 +226,9 @@ func runConfiguredHexSync(ctx context.Context, st *store.Store, source config.He
 		options := hexImportOptions(source)
 		options.AttachmentsDir = attachmentsDir
 		options.AccountEmail, _ = source.EffectiveAccountEmail()
-		return hex.NewImporter(st).Import(ctx, options)
+		summary, err := hex.NewImporter(st).Import(ctx, options)
+		logHexIssues(slog.Default(), source.Identifier, summary)
+		return summary, err
 	}, func(s *hex.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, rebuildHexCacheAfterScheduledSync)
 }
 

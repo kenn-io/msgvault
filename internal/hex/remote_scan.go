@@ -49,6 +49,8 @@ func ScanRemote(ctx context.Context, opts ImportOptions, send RemoteSender) (sum
 		return sum, err
 	}
 	sum.Warnings, sum.Issues = scan.Warnings, scan.Issues
+	selected := map[string]bool{}
+	defer func() { sum.keepSelectedIssues(selected) }()
 	sum.SkippedInProgress = scan.Deferred
 	var failures []error
 	for _, m := range scan.Meetings {
@@ -62,6 +64,7 @@ func ScanRemote(ctx context.Context, opts ImportOptions, send RemoteSender) (sum
 			break
 		}
 		sum.MeetingsProcessed++
+		selected[m.Manifest.ID] = true
 		err := pushMeeting(ctx, opts, m, send, receipts, sum)
 		if err != nil {
 			sum.Errors++

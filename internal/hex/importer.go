@@ -77,7 +77,13 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	defer func() {
 		if retErr != nil {
-			_ = scoped.FailSyncWithCheckpoint(syncID, "Hex sync failed", checkpoint())
+			// Keep the cancellation in the message so a stopped scan with no
+			// meeting errors is not counted as a failed sync.
+			message := "Hex sync failed"
+			if errors.Is(retErr, context.Canceled) || errors.Is(retErr, context.DeadlineExceeded) {
+				message = "Hex sync interrupted: " + context.Canceled.Error()
+			}
+			_ = scoped.InterruptSyncWithCheckpoint(ctx, syncID, errors.New(message), checkpoint())
 		}
 	}()
 	reader, err := Open(ctx, opts.MeetingsDir)
@@ -90,6 +96,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, err
 	}
 	sum.Warnings, sum.Issues = scan.Warnings, scan.Issues
+	selected := map[string]bool{}
+	defer func() { sum.keepSelectedIssues(selected) }()
 	sum.SkippedInProgress = scan.Deferred
 	var failures []error
 	for _, m := range scan.Meetings {
@@ -103,6 +111,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			break
 		}
 		sum.MeetingsProcessed++
+		selected[m.Manifest.ID] = true
 		snapshot, retained, err := NewImporter(scoped).prepareArchive(ctx, m, source.ID, opts.Identifier, opts.AccountEmail)
 		if err == nil {
 			result := meetingarchive.Result{MessageID: retained}
