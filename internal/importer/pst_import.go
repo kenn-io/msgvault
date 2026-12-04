@@ -882,7 +882,7 @@ func listPstUnresolved(ctx context.Context, st *store.Store, sourceID int64) ([]
 	return items, nil
 }
 
-type pstAttachment struct{ key, name, hash string }
+type pstAttachment struct{ key, name string }
 
 // pstCompareAttachments compares physical MIME parts with the current PST read.
 func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64, raw []byte, incoming []pstAttachment) (map[string]int, []pstAttachment, bool, bool, error) {
@@ -911,8 +911,8 @@ func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64
 	matched := 0
 	var missing []pstAttachment
 	for i, attachment := range incoming {
-		attachment.name, attachment.hash = parts[i].Filename, parts[i].ContentHash
-		key := attachmentKey{attachment.name, attachment.hash}
+		attachment.name = parts[i].Filename
+		key := attachmentKey{attachment.name, parts[i].ContentHash}
 		if counts[key] > 0 {
 			counts[key]--
 			names[attachment.name]--
