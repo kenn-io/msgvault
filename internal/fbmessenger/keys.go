@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +46,17 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	bases := make([]string, len(messages))
 	counts := make(map[string]int)
 	for i, m := range messages {
-		digest := sha256.Sum256([]byte(m.IdentityBody))
+		var identity strings.Builder
+		identity.WriteString(m.IdentityBody)
+		for _, att := range m.Attachments {
+			uri := att.URI
+			if uri == "" {
+				uri = att.Filename
+			}
+			identity.WriteByte(0)
+			identity.WriteString(path.Clean(filepath.ToSlash(uri)))
+		}
+		digest := sha256.Sum256([]byte(identity.String()))
 		family := ""
 		if format == "html" {
 			family = "html_"
