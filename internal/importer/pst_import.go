@@ -334,12 +334,14 @@ func importPstWithBatchSize(
 	defer func() { _ = pstFile.Close() }()
 	scope := archiveID + "-" + warningID + "-"
 	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+scope, "pst-folder-"+scope, "pst-folder-messages-"+scope
-	foreignWarning := false
+	foreignWarnings := make(map[string]bool)
+	legacyPrefix := "pst-" + archiveID + "-"
 	for _, item := range unresolvedItems {
-		for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
-			key := item.SourceMessageID
-			if strings.HasPrefix(key, prefix+archiveID+"-") && !strings.HasPrefix(key, prefix+scope) {
-				foreignWarning = true
+		if suffix, ok := strings.CutPrefix(item.SourceMessageID, legacyPrefix); ok {
+			otherID, entryID, ok := strings.Cut(suffix, "-")
+			if ok && otherID != warningID {
+				entryID, _, _ = strings.Cut(entryID, "#")
+				foreignWarnings[legacyPrefix+entryID] = true
 			}
 		}
 	}
@@ -481,7 +483,7 @@ func importPstWithBatchSize(
 				continue
 			}
 			// Keep a colliding archive's messages under its full fingerprint.
-			if _, exists := existingAny[p.ItemKey]; exists || foreignWarning && existingAny[p.SourceMsgID] != 0 {
+			if _, exists := existingAny[p.ItemKey]; exists || foreignWarnings[p.SourceMsgID] {
 				p.SourceMsgID = p.ItemKey
 			}
 			// Re-import repairs header facts while preserving archived content.
@@ -727,7 +729,7 @@ func importPstWithBatchSize(
 				}
 				_, legacyExists := existing[sourceMsgID]
 				_, scopedExists := existing[itemKey]
-				if !scopedExists && (!legacyExists || foreignWarning) {
+				if !scopedExists && (!legacyExists || foreignWarnings[sourceMsgID]) {
 					_ = recordItem(itemKey, "pst_message_oversized", fmt.Sprintf("Message %q in %s (%s): size %s exceeds the %s limit", entry.Subject, fr.Entry.Path, sourceMsgID, humanize.IBytes(uint64(len(raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
 					log.Warn("message exceeds size limit; skipping", "entry_id", entry.EntryID, "size", len(raw), "limit", opts.MaxMessageBytes)
 					continue
