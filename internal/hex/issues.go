@@ -77,6 +77,7 @@ func cancelled(ctx context.Context, err error) bool {
 }
 
 func onlyStops(err error) bool {
+	//nolint:errorlint // Walks wrapped and joined errors explicitly.
 	switch e := err.(type) {
 	case interface{ Unwrap() []error }:
 		causes := e.Unwrap()
