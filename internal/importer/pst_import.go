@@ -865,6 +865,11 @@ type pstNote struct{ key, kind, text, filename string }
 
 // reconcilePstOmissions keeps occurrence-specific warnings when names collide.
 func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived map[string]int) ([]pstNote, []string) {
+	for _, n := range notes {
+		if n.kind == "pst_attachments_unreadable" {
+			return notes, nil
+		}
+	}
 	previous := make(map[string]store.SyncRunItem, len(held))
 	for _, item := range held {
 		previous[item.SourceMessageID] = item
