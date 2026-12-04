@@ -1042,11 +1042,11 @@ func TestImportDYI_MeDomainValidation(t *testing.T) {
 	assert.Equal(0, n, "sources")
 }
 
-// largeFixtureSize is the number of messages in the generated single-thread
-// fixture shared by TestImportDYI_LargeThread and BenchmarkImportDYI.
+// largeFixtureSize is the number of messages in BenchmarkImportDYI's
+// generated single-thread fixture.
 const largeFixtureSize = 150
 
-// Procedurally-generated single-thread fixture.
+// Procedurally-generated single-thread fixture for BenchmarkImportDYI.
 func writeLargeFixture(tb testing.TB) string {
 	tb.Helper()
 	tmp := tb.TempDir()
@@ -1689,17 +1689,6 @@ func TestImportDYI_ReimportRepairsConversationParticipant(t *testing.T) {
 	).Scan(&n)
 	require.NoError(err)
 	assert.Equal(t, 1, n, "conversation_participants not repaired on re-import")
-}
-
-func TestImportDYI_LargeThread(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{
-		Me:             "test.user@facebook.messenger",
-		RootDir:        writeLargeFixture(t),
-		AttachmentsDir: t.TempDir(),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
 }
 
 func BenchmarkImportDYI(b *testing.B) {

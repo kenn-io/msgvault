@@ -289,7 +289,7 @@ and allocation probes such as `testing.AllocsPerRun` and
 paging and caps with a small injected page, batch, or cap size; fake the clock
 or use `synctest` for timing; and move timing or memory measurements to
 `func Benchmark*`. Keep a large fixture only when an external engine's hard
-limit (such as SQLite's bound-variable cap or PostgreSQL's `tsvector` limits)
+limit (such as PostgreSQL's `tsvector` limits or DuckDB's CSV sniffer)
 requires it, with `//nolint:kennlint // benchtest: <the limit>` on the loop.
 
 ### PostgreSQL tests

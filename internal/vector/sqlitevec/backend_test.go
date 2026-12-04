@@ -5,11 +5,13 @@ package sqlitevec
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -963,40 +965,31 @@ func TestBackend_Search_DimensionMismatch(t *testing.T) {
 
 // TestBackend_Search_FilterIDsExceedSQLiteParamCap exercises the
 // json_each path in resolveFilter with a filter that resolves to more
-// messages than SQLite's ~999 practical bound-parameter cap. The old
-// implementation expanded the id set into one `IN (?,?,...)` list per
-// id and failed with `too many SQL variables` once it crossed the cap.
+// messages than SQLite's bound-parameter cap. The old implementation
+// expanded the id set into one `IN (?,?,...)` list per id and failed with
+// `too many SQL variables` once it crossed the cap. The test lowers the
+// cap on the vector database's only connection so a small fixture crosses it.
 func TestBackend_Search_FilterIDsExceedSQLiteParamCap(t *testing.T) {
 	require := require.New(t)
 	b, ctx := newFusedBackendForTest(t)
 
-	const total = 1200 // well past SQLite's 999-variable ceiling
-	// The helper seeds 3 FTS rows; insert `total` more messages each
-	// with a `from` recipient row pointing at the same participant so
-	// a single sender filter matches all of them.
+	const (
+		paramCap = 32
+		total    = 40 // more matching messages than paramCap
+	)
+	// The helper seeds 3 FTS rows; replace them with `total` messages, each
+	// with a `from` recipient row pointing at the same participant so a
+	// single sender filter matches all of them.
 	_, err := b.mainDB.ExecContext(ctx,
 		`DELETE FROM messages; DELETE FROM messages_fts; DELETE FROM message_recipients`)
 	require.NoError(err, "reset main")
-	tx, err := b.mainDB.BeginTx(ctx, nil)
-	require.NoError(err, "begin seed tx")
-	defer func() { _ = tx.Rollback() }()
-	insertMsg, err := tx.PrepareContext(ctx,
-		`INSERT INTO messages (id) VALUES (?)`)
-	require.NoError(err, "prepare msg")
-	defer func() { _ = insertMsg.Close() }()
-	insertMR, err := tx.PrepareContext(ctx,
-		`INSERT INTO message_recipients (message_id, recipient_type, participant_id) VALUES (?, 'from', 42)`)
-	require.NoError(err, "prepare mr")
-	defer func() { _ = insertMR.Close() }()
-	for i := int64(1); i <= total; i++ { //nolint:kennlint // benchtest: SQLite's hard 999 bound-variable limit requires >999 matching IDs to prove the filter path avoids IN-list placeholder overflow
-		_, err := insertMsg.ExecContext(ctx, i)
+	for i := int64(1); i <= total; i++ {
+		_, err := b.mainDB.ExecContext(ctx, `INSERT INTO messages (id) VALUES (?)`, i)
 		require.NoErrorf(err, "insert %d", i)
-		_, err = insertMR.ExecContext(ctx, i)
+		_, err = b.mainDB.ExecContext(ctx,
+			`INSERT INTO message_recipients (message_id, recipient_type, participant_id) VALUES (?, 'from', 42)`, i)
 		require.NoErrorf(err, "insert mr %d", i)
 	}
-	require.NoError(insertMsg.Close(), "close msg stmt")
-	require.NoError(insertMR.Close(), "close mr stmt")
-	require.NoError(tx.Commit(), "commit seed tx")
 
 	gid, err := b.CreateGeneration(ctx, "m", 768, "")
 	require.NoError(err, "CreateGeneration")
@@ -1007,6 +1000,28 @@ func TestBackend_Search_FilterIDsExceedSQLiteParamCap(t *testing.T) {
 		chunks = append(chunks, vector.Chunk{MessageID: i, Vector: unitVec(768, 0)})
 	}
 	require.NoError(b.Upsert(ctx, gid, chunks), "Upsert")
+
+	// Pin the vector database to one connection and lower its cap, then
+	// prove one parameter per matching message would exceed it.
+	b.db.SetMaxOpenConns(1)
+	conn, err := b.db.Conn(ctx)
+	require.NoError(err, "pin vector connection")
+	require.NoError(conn.Raw(func(driverConn any) error {
+		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("vector connection is %T, want *sqlite3.SQLiteConn", driverConn)
+		}
+		sqliteConn.SetLimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, paramCap)
+		return nil
+	}), "lower parameter cap")
+	perIDArgs := make([]any, total)
+	for i := range perIDArgs {
+		perIDArgs[i] = i + 1
+	}
+	perIDList := "SELECT 1 WHERE 1 IN (?" + strings.Repeat(",?", total-1) + ")"
+	_, err = conn.ExecContext(ctx, perIDList, perIDArgs...)
+	require.ErrorContains(err, "too many SQL variables", "one parameter per matching message must exceed the lowered cap")
+	require.NoError(conn.Close(), "return pinned connection")
 
 	hits, err := b.Search(ctx, gid, unitVec(768, 0), 3, vector.Filter{SenderGroups: [][]int64{{42}}})
 	require.NoErrorf(err, "Search with broad filter (%d ids)", total)

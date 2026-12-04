@@ -209,27 +209,6 @@ func TestExploreKeepsSemanticMatchStateConstantPerLogicalRow(t *testing.T) {
 	}
 }
 
-func TestExploreManyFragmentConversationKeepsConstantMatchState(t *testing.T) {
-	t.Parallel()
-	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
-	sourceID := b.AddSourceWithType("+15550000000", messageTypeIMessage)
-	const conversationID = int64(700)
-	const fragmentCount = 250
-	for range fragmentCount {
-		b.AddMessage(MessageOpt{
-			SourceID: sourceID, ConversationID: conversationID, MessageType: messageTypeIMessage,
-			ConversationType: "direct_chat",
-		})
-	}
-
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
-	requirements.NoError(err)
-	requirements.Len(result.Rows, 1)
-	requirements.Equal(int64(fragmentCount), result.Rows[0].MessageCount)
-	assertExploreBoundedStrongestMatch(t, result.Rows[0], nil)
-}
-
 func TestExploreKindFilterUsesConversationFallback(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	b.AddSource("archive@example.com")

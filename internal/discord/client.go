@@ -479,21 +479,12 @@ type rateLimitState struct {
 }
 
 func newRateLimitState() *rateLimitState {
-	return &rateLimitState{routes: make(map[string]*routeLimit), buckets: make(map[string]*bucketLimit)}
-}
-
-func (l *rateLimitState) currentTime() time.Time {
-	if l.now != nil {
-		return l.now()
+	return &rateLimitState{
+		routes:  make(map[string]*routeLimit),
+		buckets: make(map[string]*bucketLimit),
+		now:     time.Now,
+		wait:    waitUntil,
 	}
-	return time.Now()
-}
-
-func (l *rateLimitState) sleepUntil(ctx context.Context, until time.Time) error {
-	if l.wait != nil {
-		return l.wait(ctx, until)
-	}
-	return waitUntil(ctx, until)
 }
 
 type rateLimitLease struct {
@@ -542,10 +533,10 @@ func (l *rateLimitState) waitGlobal(ctx context.Context) error {
 		l.mu.Lock()
 		until := l.globalUntil
 		l.mu.Unlock()
-		if !l.currentTime().Before(until) {
+		if !l.now().Before(until) {
 			return nil
 		}
-		if err := l.sleepUntil(ctx, until); err != nil {
+		if err := l.wait(ctx, until); err != nil {
 			return err
 		}
 	}
@@ -562,10 +553,10 @@ func (l *rateLimitState) waitReady(ctx context.Context, route *routeLimit, bucke
 			until = bucket.readyAt
 		}
 		l.mu.Unlock()
-		if !l.currentTime().Before(until) {
+		if !l.now().Before(until) {
 			return nil
 		}
-		if err := l.sleepUntil(ctx, until); err != nil {
+		if err := l.wait(ctx, until); err != nil {
 			return err
 		}
 	}
@@ -596,7 +587,7 @@ func (lease *rateLimitLease) release() {
 func (l *rateLimitState) observe(lease *rateLimitLease, headers http.Header) {
 	bucketID := headers.Get("X-Ratelimit-Bucket")
 	remaining, remainingErr := strconv.Atoi(headers.Get("X-Ratelimit-Remaining"))
-	resetAt, hasReset := headerResetAt(headers, l.currentTime())
+	resetAt, hasReset := headerResetAt(headers, l.now())
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -630,7 +621,7 @@ func headerResetAt(headers http.Header, now time.Time) (time.Time, bool) {
 }
 
 func (l *rateLimitState) pause(route *routeLimit, delay time.Duration, global bool) {
-	until := l.currentTime().Add(delay)
+	until := l.now().Add(delay)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if global {

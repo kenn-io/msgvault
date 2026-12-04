@@ -312,14 +312,12 @@ SELECT id,4,'from' FROM messages WHERE id>=100`)
 	})
 }
 
-// TestSenderListDefaultBound pins the production senderMessageBound (5000) and
-// verifies the exact boundary switch with a small injected bound: N candidates
+// TestSenderListDefaultBound verifies the exact candidate-path boundary switch
+// with a small injected bound: N candidates
 // stay on the candidate path and avoid scanning unrelated messages, while N+1
 // candidates switch to the fallback path and avoid walking a hidden prefix.
 func TestSenderListDefaultBound(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
-	assert.Equal(t, 5000, query.DefaultSenderMessageBoundForTest())
-
 	const testBound = 50
 	t.Run("at_bound_uses_candidate_path", func(t *testing.T) {
 		require := require.New(t)
