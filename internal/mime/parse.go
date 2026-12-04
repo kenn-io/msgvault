@@ -113,29 +113,43 @@ func Parse(raw []byte) (*Message, error) {
 // ParseAttachmentParts returns explicit attachment and inline MIME parts,
 // including unnamed text parts that the message parser treats as body text.
 func ParseAttachmentParts(raw []byte) ([]Attachment, error) {
+	_, parts, _, err := ParseMessageParts(raw)
+	return parts, err
+}
+
+// BodyPart holds a physical body part, excluding attachment and inline parts.
+type BodyPart struct {
+	ContentType string
+	Content     []byte
+}
+
+// ParseMessageParts returns message fields and its physical body and attachment parts.
+func ParseMessageParts(raw []byte) (*Message, []Attachment, []BodyPart, error) {
 	var parts []Attachment
+	var bodies []BodyPart
 	msg, err := parse(raw, func(root *enmime.Part) {
 		var visit func(*enmime.Part)
 		visit = func(part *enmime.Part) {
-			if part.Disposition == "attachment" || part.Disposition == "inline" {
+			if part != root && (part.Disposition == "attachment" || part.Disposition == "inline") {
 				parts = append(parts, makeAttachment(part, part.Disposition == "inline"))
 				return
+			}
+			if part.FirstChild == nil {
+				bodies = append(bodies, BodyPart{ContentType: part.ContentType, Content: bytes.Clone(part.Content)})
 			}
 			for child := part.FirstChild; child != nil; child = child.NextSibling {
 				visit(child)
 			}
 		}
-		for child := root.FirstChild; child != nil; child = child.NextSibling {
-			visit(child)
-		}
+		visit(root)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if msg.Incomplete {
-		return nil, errors.New("message is incomplete")
+		return nil, nil, nil, errors.New("message is incomplete")
 	}
-	return parts, nil
+	return msg, parts, bodies, nil
 }
 
 func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
