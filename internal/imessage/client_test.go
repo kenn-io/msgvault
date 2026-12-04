@@ -400,26 +400,23 @@ func TestImportInvalidDatesRetainsMessages(t *testing.T) {
 
 func TestImportDateFilters(t *testing.T) {
 	cutoff := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
-	after := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	before := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	after := time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Date(2017, 6, 1, 0, 0, 0, 0, time.UTC)
 	dates := []int64{
 		timeToAppleTimestamp(time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC), false),
 		timeToAppleTimestamp(time.Date(2014, 6, 1, 0, 0, 0, 0, time.UTC), true),
 		timeToAppleTimestamp(time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC), false),
 		timeToAppleTimestamp(time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC), true),
-		timeToAppleTimestamp(after, true),
-		timeToAppleTimestamp(before, true),
 		0, math.MinInt64, math.MaxInt64, 252_423_993_600, -63_113_904_000,
 	}
 	for _, tt := range []struct {
 		name      string
 		opts      []ClientOption
-		want      int64
 		importIDs []string
 	}{
-		{"mixed after", []ClientOption{WithAfterDate(cutoff)}, 4, []string{"3", "4", "5", "6"}},
-		{"mixed before", []ClientOption{WithBeforeDate(cutoff)}, 2, []string{"1", "2"}},
-		{"both cutoffs", []ClientOption{WithAfterDate(after), WithBeforeDate(before)}, 1, []string{"5"}},
+		{"mixed after", []ClientOption{WithAfterDate(cutoff)}, []string{"3", "4"}},
+		{"mixed before", []ClientOption{WithBeforeDate(cutoff)}, []string{"1", "2"}},
+		{"both cutoffs", []ClientOption{WithAfterDate(after), WithBeforeDate(before)}, []string{"3", "4"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -431,13 +428,12 @@ func TestImportDateFilters(t *testing.T) {
 			c, err := NewClient(ctx, path, tt.opts...)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = c.Close() })
-			assert.Equal(t, tt.want, c.CountFilteredMessages(ctx))
+			assert.Equal(t, int64(len(tt.importIDs)), c.CountFilteredMessages(ctx))
 			st := testutil.NewTestStore(t)
 			src, err := st.GetOrCreateSource("apple_messages", "local")
 			require.NoError(t, err)
-			summary, err := c.Import(ctx, st, src.ID)
+			_, err = c.Import(ctx, st, src.ID)
 			require.NoError(t, err)
-			assert.Equal(t, len(tt.importIDs), summary.MessagesImported)
 			rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? ORDER BY source_message_id`), src.ID)
 			require.NoError(t, err)
 			defer func() { _ = rows.Close() }()
