@@ -3209,18 +3209,18 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/me/chats":
-					fmt.Fprint(w, `{"value":[]}`)
+					_, _ = fmt.Fprint(w, `{"value":[]}`)
 				case "/me/chats/48:notes/messages":
 					if strings.Contains(tt.firstPage, "%q") {
-						fmt.Fprintf(w, tt.firstPage, srv.URL+"/page2")
+						_, _ = fmt.Fprintf(w, tt.firstPage, srv.URL+"/page2")
 					} else {
-						fmt.Fprint(w, tt.firstPage)
+						_, _ = fmt.Fprint(w, tt.firstPage)
 					}
 				case "/page2":
 					if tt.nextPage == "" {
 						http.NotFound(w, r)
 					} else {
-						fmt.Fprint(w, tt.nextPage)
+						_, _ = fmt.Fprint(w, tt.nextPage)
 					}
 				default:
 					http.NotFound(w, r)
@@ -3523,7 +3523,7 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 
 func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 	for _, initialCursor := range []string{"", "2025-01-01T00:00:00Z"} {
-		t.Run(fmt.Sprintf("cursor=%s", initialCursor), func(t *testing.T) {
+		t.Run("cursor="+initialCursor, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			src, err := st.GetOrCreateSource("teams", "me@example.com")
 			require.NoError(t, err)
@@ -3611,11 +3611,11 @@ func TestSelfChatRefusedLaterPageKeepsEarlierPage(t *testing.T) {
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/me/chats":
-			fmt.Fprint(w, `{"value":[{"id":"other","chatType":"group"}]}`)
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"other","chatType":"group"}]}`)
 		case "/chats/other/members", "/me/chats/other/messages":
-			fmt.Fprint(w, `{"value":[]}`)
+			_, _ = fmt.Fprint(w, `{"value":[]}`)
 		case "/me/chats/48:notes/messages":
-			fmt.Fprintf(w, `{"value":[{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","from":{"user":{"id":"u-me","displayName":"Me"}},"body":{"contentType":"text","content":"note"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
+			_, _ = fmt.Fprintf(w, `{"value":[{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","from":{"user":{"id":"u-me","displayName":"Me"}},"body":{"contentType":"text","content":"note"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
 		case "/page2":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		default:
