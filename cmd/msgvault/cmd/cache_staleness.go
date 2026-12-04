@@ -96,13 +96,19 @@ func deletedSinceBuildCountSQL() string {
 // unpublished rows a sync has added. SQLite otherwise prefers the seq key.
 func coveredRelatedChangesSQL() string {
 	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
-		FROM cache_related_change_journal AS j INDEXED BY idx_cache_related_change_message
-		WHERE j.seq > ? AND j.message_id <= ?
-		  AND (j.dataset <> 'mailbox_state' OR j.message_id = 0 OR EXISTS (
+		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
+		WHERE seq > ? AND message_id <= ?
+		  AND (dataset <> 'mailbox_state' OR message_id = 0 OR EXISTS (
 			SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.id = j.message_id AND ` + exportableMessageWhere("m") + `
+			WHERE m.id = message_id AND ` + exportableMessageWhere("m") + `
 			  AND NOT (` + store.UnsentMessageSQL() + `)
 		  ))`
+}
+
+func coveredRelatedChangesSQLWithoutMailboxFilter() string {
+	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
+		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
+		WHERE seq > ? AND message_id <= ?`
 }
 
 // Pending rows can become exportable below the committed ID boundary. A child
@@ -378,7 +384,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		return cacheStalenessFailure(ctx, "related-change journal is missing")
 	}
 	var coveredAdditionReason string
-	var hasPendingRelatedMessage bool
+	var hasPendingMailboxMessage bool
 	if ctx.Err() != nil {
 		return cacheStaleness{}
 	}
@@ -452,15 +458,19 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			if err := db.DB().QueryRowContext(ctx, `
 				SELECT EXISTS(
 					SELECT 1 FROM cache_related_change_journal
-					WHERE seq > ? AND message_id > ?
-				)`, state.LastRelatedChangeSeq, state.LastMessageID).Scan(&hasPendingRelatedMessage); err != nil {
+					WHERE seq > ? AND message_id > ? AND dataset = 'mailbox_state'
+				)`, state.LastRelatedChangeSeq, state.LastMessageID).Scan(&hasPendingMailboxMessage); err != nil {
 				return cacheStalenessFailure(ctx, "cannot inspect pending related messages")
 			}
 			var coveredChanges, messageFactsChanged bool
 			// Check cached messages even when an undated row lies beyond the
 			// committed boundary. That row cannot be appended to the cache, but
 			// a covered mailbox change still needs a bounded child-data repair.
-			err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
+			statement := coveredRelatedChangesSQL()
+			if hasMessagesBeyondBoundary {
+				statement = coveredRelatedChangesSQLWithoutMailboxFilter()
+			}
+			err = db.DB().QueryRowContext(ctx, statement,
 				state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
 			if err != nil {
 				return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
@@ -601,7 +611,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		reasons = append(reasons, "person display names changed")
 	}
 
-	if full && !hasMessagesBeyondBoundary && !hasPendingRelatedMessage && (!indexedFirst || len(reasons) == 0) {
+	if full && !hasPendingMailboxMessage && (!indexedFirst || len(reasons) == 0) {
 		if ctx.Err() != nil {
 			return cacheStaleness{}
 		}
