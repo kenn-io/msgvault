@@ -185,5 +185,8 @@ func (a *storeAPIAdapter) runCLIComposeDraft(
 	if err != nil {
 		return draftReplyError("invalid_compose_metadata", err)
 	}
+	if target.source.SourceType == sourceTypeGmail {
+		return a.runGmailNewDraft(ctx, target, draft, intent.JSON, emit)
+	}
 	return a.createDraft(ctx, target, draft, intent.JSON, emit)
 }
