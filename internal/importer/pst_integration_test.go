@@ -895,6 +895,24 @@ func TestReconcilePstOmissionsIncompleteAttachmentScan(t *testing.T) {
 	assert.Equal(t, notes, remaining)
 }
 
+func TestPstHeldWarningsAfterIngest(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "retry@example.test")
+	require.NoError(t, err)
+	failedPstRun(t, st, src.ID, map[string]string{"message#1": "pst_attachment_unreadable"})
+	held := unresolvedPstItems(t, st, src.ID)
+	require.Len(t, held, 1)
+	run, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	resolve := func(key string) error {
+		return st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusResolved})
+	}
+	resolvePstHeldAttachments("message", held, map[string]bool{"message#attachments": true}, resolve)
+	assert.Len(t, unresolvedPstItems(t, st, src.ID), 1)
+	resolvePstHeldAttachments("message", held, nil, resolve)
+	assert.Empty(t, unresolvedPstItems(t, st, src.ID))
+}
+
 func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	path := filepath.Join(pstTestdataDir, "support.pst")
 	st := testutil.NewTestStore(t)
