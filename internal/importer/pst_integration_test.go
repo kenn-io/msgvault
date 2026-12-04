@@ -65,7 +65,7 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 	absPath, err := filepath.Abs(pstPath)
 	require.NoError(err, "abs PST path")
-	archiveID, err := pstArchiveFingerprint(absPath)
+	archiveID, err := pstWarningFingerprint(t.Context(), absPath)
 	require.NoError(err, "PST fingerprint")
 
 	tests := []struct {
@@ -135,6 +135,29 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 			assert.Equal(tc.wantProcessed, summary.MessagesProcessed, "MessagesProcessed")
 		})
 	}
+}
+
+func TestImportPst_ResumeReplacedArchive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	fingerprint, err := pstWarningFingerprint(t.Context(), path)
+	require.NoError(t, err)
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "resume@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	var cp store.Checkpoint
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, st.FailSync(syncID, "worker stopped"))
+	require.NoError(t, os.WriteFile(path, append(data, 0), 0600))
+	mock := &mockIngestFunc{}
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Len(t, mock.calls, 17)
 }
 
 func countEmptyAttachmentTables(t *testing.T, path string) int {
@@ -506,13 +529,13 @@ func pstEncrypt(plain ...byte) []byte {
 }
 
 // inflatedPstFixture changes the reported size without changing attachment data.
-func inflatedPstFixture(t *testing.T, size uint32) string {
+func inflatedPstFixture(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
 	require.NoError(t, err)
 	original := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...)
 	require.Equal(t, 2, bytes.Count(data, original))
-	data = bytes.ReplaceAll(data, original, pstEncrypt(binary.LittleEndian.AppendUint32(nil, size)...))
+	data = bytes.ReplaceAll(data, original, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...))
 	path := filepath.Join(t.TempDir(), "archive.pst")
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	return path
@@ -590,7 +613,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	const subject = "IMPORTANT: Support portal downtime for maintenance"
 	setup := func(t *testing.T) (string, *store.Store, PstImportOptions, *PstImportSummary, []store.SyncRunItem) {
 		t.Helper()
-		path := inflatedPstFixture(t, 6000)
+		path := inflatedPstFixture(t)
 		st := testutil.NewTestStore(t)
 		opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit, AttachmentsDir: t.TempDir()}
 		summary, err := ImportPst(t.Context(), st, path, opts)
@@ -614,7 +637,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		_, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(t, err)
 		opts.MaxMessageBytes = limit
-		summary, err := ImportPst(t.Context(), st, inflatedPstFixture(t, 6000), opts)
+		summary, err := ImportPst(t.Context(), st, inflatedPstFixture(t), opts)
 		require.NoError(t, err)
 		items := unresolvedPstItems(t, st, summary.SourceID)
 		require.Len(t, items, 2)
@@ -1072,7 +1095,7 @@ func TestPstCompareAttachments(t *testing.T) {
 }
 
 func TestImportPst_DifferentFingerprintKeepsOmissionWarnings(t *testing.T) {
-	path := inflatedPstFixture(t, 6000)
+	path := inflatedPstFixture(t)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	otherPath := filepath.Join(t.TempDir(), "other.pst")
@@ -1091,7 +1114,7 @@ func TestImportPst_DifferentFingerprintKeepsOmissionWarnings(t *testing.T) {
 func TestImportPst_LegacyMessageRetryKeepsOtherArchiveWarning(t *testing.T) {
 	for _, limit := range []int64{1, 20000} {
 		t.Run(strconv.FormatInt(limit, 10), func(t *testing.T) {
-			path := inflatedPstFixture(t, 6000)
+			path := inflatedPstFixture(t)
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			otherPath := filepath.Join(t.TempDir(), "other.pst")
