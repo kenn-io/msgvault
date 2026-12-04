@@ -70,9 +70,28 @@ func (s *ImportSummary) notSaved(meeting string) {
 }
 
 // cancelled reports whether err only says the run was stopped, which is not
-// a meeting error.
+// a meeting error. Every cause of a wrapped or joined error must be a stop,
+// so a real failure that arrives alongside one still counts.
 func cancelled(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+	return ctx.Err() != nil && err != nil && onlyStops(err)
+}
+
+func onlyStops(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if cause != nil && !onlyStops(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		if cause := e.Unwrap(); cause != nil {
+			return onlyStops(cause)
+		}
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // keepSelectedIssues drops issues about meetings that --limit or --after left

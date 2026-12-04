@@ -79,9 +79,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		if retErr != nil {
 			// Keep the cancellation in the message so a stopped scan with no
 			// meeting errors is not counted as a failed sync.
-			syncErr := errors.New("Hex sync failed")
+			syncErr := errors.New("hex sync failed")
 			if cancelled(ctx, retErr) {
-				syncErr = fmt.Errorf("Hex sync interrupted: %w", ctx.Err())
+				syncErr = fmt.Errorf("hex sync interrupted: %w", ctx.Err())
 			}
 			_ = scoped.InterruptSyncWithCheckpoint(ctx, syncID, syncErr, checkpoint())
 		}
@@ -143,7 +143,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		if err != nil && !saved {
 			sum.notSaved(m.Manifest.ID)
 		}
-		if err != nil && !cancelled(ctx, err) {
+		if err != nil && cancelled(ctx, err) {
+			// Stop here: the deferred cleanup records the interruption,
+			// and a stop never completes the sync.
+			return sum, errors.Join(errors.Join(failures...), err)
+		}
+		if err != nil {
 			sum.Errors++
 			failures = append(failures, fmt.Errorf("hex meeting %s: %w", m.Manifest.ID, err))
 		}

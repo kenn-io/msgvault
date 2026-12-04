@@ -249,4 +249,8 @@ func TestCancelledOnlyWhenTheRunWasStopped(t *testing.T) {
 	cancel()
 	assert.True(t, cancelled(ctx, fmt.Errorf("upsert: %w", context.Canceled)))
 	assert.False(t, cancelled(ctx, errors.New("disk full")))
+	assert.True(t, cancelled(ctx, errors.Join(context.Canceled, fmt.Errorf("copy: %w", context.Canceled))))
+	assert.False(t, cancelled(ctx, errors.Join(errors.New("system track too large"), context.Canceled)),
+		"a real failure alongside a stop is still a meeting error")
+	assert.False(t, cancelled(ctx, fmt.Errorf("track: %w", errors.Join(context.Canceled, errors.New("disk full")))))
 }
