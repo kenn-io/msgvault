@@ -228,7 +228,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 	if err != nil {
 		return err
 	}
-	selfChat, selfMembers, err := imp.selfChat(ctx, opts.Email)
+	selfChat, selfMembers, selfRosterErr, err := imp.selfChat(ctx, opts.Email)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -255,7 +255,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		// Resolve chat members once for this chat.
 		// Member fetch failure is non-fatal; we proceed with empty toRecips
 		// rather than aborting the chat import.
-		members, merr := imp.chatMembers(ctx, ch.ID, selfMembers)
+		members, merr := imp.chatMembers(ctx, ch.ID, selfMembers, selfRosterErr)
 		// Only the roster's size and read outcome matter to media policy; the
 		// members are resolved below, where their display names are kept too.
 		roster := &memberRoster{memberCount: len(members), err: merr}
@@ -427,37 +427,40 @@ func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch C
 // same object ID a members read would have returned, preserving the participant
 // cache key that sender and mention resolution read. If the probe finds no
 // user, chatMembers leaves the roster unresolved so a later sync can retry it.
-func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error) {
+func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error, error) {
 	var page msgraph.ListResponse[ChatMessage]
 	err := imp.client.GetJSON(ctx, "/me/chats/"+SelfChatID+"/messages?$top=50", &page)
 	if errors.Is(err, msgraph.ErrNotFound) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(page.Value) == 0 && page.NextLink == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, imp.selfChatRoster(ctx, page, email), nil
+	members, rosterErr := imp.selfChatRoster(ctx, page, email)
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, rosterErr, nil
 }
 
 // selfChatRoster finds the self chat's sole member in the first user-authored
 // message of page, following @odata.nextLink only until one is found or 50
-// messages are read. A page that cannot be read ends the search with no
-// roster, which chatMembers reports and the message import retries.
-func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) []ChatMember {
+// messages are read. A page failure is reported as a roster failure.
+func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) ([]ChatMember, error) {
 	for seen := 0; ; {
 		for _, msg := range page.Value {
 			if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
-				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
+				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}, nil
 			}
 		}
 		seen += len(page.Value)
 		next := page.NextLink
 		page = msgraph.ListResponse[ChatMessage]{}
-		if seen >= 50 || next == "" || imp.client.GetJSON(ctx, next, &page) != nil {
-			return nil
+		if seen >= 50 || next == "" {
+			return nil, nil
+		}
+		if err := imp.client.GetJSON(ctx, next, &page); err != nil {
+			return nil, err
 		}
 	}
 }
@@ -465,8 +468,11 @@ func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListRespon
 // chatMembers reads a chat's roster, using the roster selfChat already resolved
 // for the self chat. A roster reported as unreadable would archive the chat
 // with unknown membership and fail media policy closed against it.
-func (imp *Importer) chatMembers(ctx context.Context, chatID string, self []ChatMember) ([]ChatMember, error) {
+func (imp *Importer) chatMembers(ctx context.Context, chatID string, self []ChatMember, selfErr error) ([]ChatMember, error) {
 	if chatID == SelfChatID {
+		if selfErr != nil {
+			return nil, selfErr
+		}
 		if len(self) == 0 {
 			return nil, errors.New("self-chat probe found no user identity")
 		}
