@@ -1860,15 +1860,20 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	); err != nil {
 		return fmt.Errorf("migrate person sweep attempt brief failure class: %w", err)
 	}
-	if err := s.runOnceMigration(
-		ctx, migrationPersonFactEvidenceErase, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				return s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction())
-			})
-		},
-	); err != nil {
-		return fmt.Errorf("erase person fact evidence of deleted messages: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationPersonFactEvidenceErase, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					return s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction())
+				})
+			},
+		); err != nil {
+			return fmt.Errorf("erase person fact evidence of deleted messages: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(

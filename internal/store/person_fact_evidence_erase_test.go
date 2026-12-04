@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"strconv"
 	"testing"
 	"time"
 
@@ -241,6 +242,44 @@ func TestInitSchemaErasesEvidenceOfAlreadyDeletedMessages(t *testing.T) {
 	excerpt, sourceURL = f.evidenceText(t, f.keptEvidence)
 	assert.Equal(t, "I work at Example Labs", excerpt)
 	assert.Equal(t, "https://chat.example.test/kept", sourceURL)
+}
+
+func TestPrepareSchemaForDaemonDefersEvidenceErasure(t *testing.T) {
+	f := newEvidenceEraseFixture(t, "chat")
+	ctx := t.Context()
+	_, err := f.store.DB().ExecContext(ctx, f.store.Rebind(
+		`DELETE FROM messages WHERE id = ?`), f.removedID)
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(ctx,
+		`DELETE FROM applied_migrations WHERE name = 'person_fact_evidence_erase_v1'`)
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(
+		`UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`),
+		strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(t, err)
+
+	finish, err := f.store.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+
+	excerpt, sourceURL := f.evidenceText(t, f.removedEvidence)
+	assert.NotEmpty(t, excerpt, "daemon startup must defer evidence erasure off the synchronous startup path")
+	assert.NotEmpty(t, sourceURL)
+	version, err := f.store.SchemaVersionContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, store.SchemaVersion-1, version, "schema version must not be stamped before deferred evidence erasure finishes")
+
+	require.NoError(t, finish(ctx))
+
+	excerpt, sourceURL = f.evidenceText(t, f.removedEvidence)
+	assert.Empty(t, excerpt, "deferred upgrade finish must erase deleted-message evidence excerpt")
+	assert.Empty(t, sourceURL)
+	excerpt, sourceURL = f.evidenceText(t, f.keptEvidence)
+	assert.Equal(t, "I work at Example Labs", excerpt)
+	assert.Equal(t, "https://chat.example.test/kept", sourceURL)
+	version, err = f.store.SchemaVersionContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, store.SchemaVersion, version)
 }
 
 func TestEvidenceErasureFollowsSourceMerge(t *testing.T) {

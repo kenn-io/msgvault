@@ -1144,6 +1144,13 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		})
 		require.NoError(err)
 		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "ObsoleteNonFTSBodyNeedle", Valid: true}, sql.NullString{}))
+		require.NoError(seed.IndexStoredMessageContext(ctx, msgID))
+
+		// Confirm messages_fts actually holds the original body term before the
+		// simulated non-FTS5 edit so missing-row backfill alone could not pass.
+		beforeMatches, _, err := seed.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		require.Len(beforeMatches, 1, "precondition: messages_fts must index the original body before the non-FTS5 edit")
 
 		// Simulate a non-FTS5 build editing message_bodies without updating
 		// messages_fts and recording fts_rebuild_required = '1'.
