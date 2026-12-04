@@ -50,7 +50,7 @@ func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
 INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test');
 INSERT INTO chat_handle_join VALUES (1,1);
-INSERT INTO message (date, attributedBody) VALUES (725853600, ?);
+INSERT INTO message (guid, date, attributedBody) VALUES ('old-message', 725853600, ?);
 INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
@@ -59,6 +59,9 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	src, err := resolveImessageSource(st)
 	require.NoError(err)
+	oldCursor, err := json.Marshal(imessageCursor{Version: 1, FullReadDay: time.Now().Format(time.DateOnly), ROWID: 1, GUID: "old-message"})
+	require.NoError(err)
+	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(oldCursor)))
 	// The first run must name the chat after it is retitled from the participant.
 	for range 2 {
 		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
@@ -602,11 +605,11 @@ func TestScheduledIMessageCursorIdentity(t *testing.T) {
 	previousRun, err := st.GetLatestSync(src.ID)
 	require.NoError(t, err)
 	for _, cursor := range []string{
-		`{"version":2,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
-		`{"version":2,"rowid":"new format"}`,
+		`{"version":3,"full_read_day":"` + time.Now().Format(time.DateOnly) + `","rowid":1,"guid":"first"}`,
+		`{"version":3,"rowid":"new format"}`,
 	} {
 		require.NoError(t, st.UpdateSourceSyncCursor(src.ID, cursor))
-		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 2")
+		require.ErrorContains(t, runScheduledIMessage(ctx, st, cfg.IMessage), "unsupported iMessage cursor version 3")
 		after, err := st.GetSourceByID(src.ID)
 		require.NoError(t, err)
 		assert.Equal(t, cursor, after.SyncCursor.String)
