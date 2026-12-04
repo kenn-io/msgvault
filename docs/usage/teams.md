@@ -107,7 +107,9 @@ When Graph reports a `deletedDateTime`, msgvault marks the Teams message as
 deleted in the archive while keeping its previously archived content.
 A complete channel reread also marks missing posts as deleted, and a post
 returned later is marked live again.
-If a channel's saved place expires, msgvault rereads the channel; other errors are counted and leave the saved place for the next sync.
+If a channel's saved place has expired, msgvault rereads the whole channel.
+Any other error on the saved place adds one to the sync's error count, and the
+next sync starts from the same place.
 
 ## Inline media backfill
 

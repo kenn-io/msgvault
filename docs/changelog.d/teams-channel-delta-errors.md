@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Keep a Teams channel's saved place after a failed read so the next sync can retry it.
+- Count an error other than expiry on a Teams channel's saved place, and start the next sync from that place instead of rereading the whole channel.
