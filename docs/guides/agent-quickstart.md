@@ -255,6 +255,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `approve_carddav_publication` | carddav_write | `--allow-carddav-writes` | owner-only |
 | `sync_carddav` | carddav_write | `--allow-carddav-writes` | owner-only |
 | `patch_person_record` | curated_write | `--allow-curated-writes` | owner-only |
+| `update_enrichment_policy` | enrichment_settings_write | `--allow-enrichment-settings-writes` | owner-only |
 | `accept_identity_match` | identity_decision | `--allow-identity-decisions` | owner-only |
 | `reject_identity_match` | identity_decision | `--allow-identity-decisions` | owner-only |
 | `score_identity_matches` | identity_scoring | `--allow-identity-scoring` | owner-only |
@@ -264,7 +265,6 @@ backend checks for action permissions, source scope, and sender identity, and
 | `close_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `reopen_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `snooze_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
-| `update_enrichment_policy` | enrichment_settings_write | `--allow-enrichment-settings-writes` | owner-only |
 | `merge_person` | person_merge | `--allow-person-merges` | owner-only |
 | `create_person` | profile_write | `--allow-profile-writes` | owner-only |
 | `promote_person` | profile_write | `--allow-profile-writes` | owner-only |
