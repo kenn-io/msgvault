@@ -4525,3 +4525,42 @@ func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 		})
 	}
 }
+
+func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource(sourceTypeTeams, "me@example.com")
+	require.NoError(t, err)
+	prior := NewSyncState()
+	prior.SetChatCursor("chat1", "2025-01-02T00:00:10Z")
+	prior.SetChannelDelta("team1/chan1", "https://example.com/delta")
+	blob, err := prior.Marshal()
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "teams")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(syncID, blob))
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		_, _ = w.Write([]byte(`{"value":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(ctx, ImportOptions{Email: "me@example.com", Full: true})
+		done <- err
+	}()
+	<-started
+	cp, cpErr := st.GetLatestCheckpointedSync(src.ID)
+	cancel()
+	close(release)
+	<-done
+	require.NoError(t, cpErr)
+	state, err := LoadSyncState(cp.CursorBefore.String)
+	require.NoError(t, err)
+	assert.Empty(t, state.ChatCursor("chat1"))
+	assert.Empty(t, state.ChannelDelta("team1/chan1"))
+}
