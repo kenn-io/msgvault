@@ -1257,8 +1257,9 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	}
 	partial, err := pstreader.BuildRFC5322(entry, []pstreader.AttachmentEntry{{Filename: parts[1].Filename, MIMEType: parts[1].ContentType, ContentID: parts[1].ContentID, Content: parts[1].Content}})
 	require.NoError(t, err)
-	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, first.SourceID, opts.Identifier, t.TempDir(), nil, message.key, "partial", partial, time.Time{}, slog.Default()))
-	warningKey := pstTestWarningKey(t, path, message.key) + "#attachments"
+	scopedKey := pstTestWarningKey(t, path, message.key)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, first.SourceID, opts.Identifier, t.TempDir(), nil, scopedKey, "partial", partial, time.Time{}, slog.Default()))
+	warningKey := scopedKey + "#attachments"
 	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachments_unreadable"})
 
 	opts.MaxMessageBytes = 3400
