@@ -92,6 +92,40 @@ func (s *Server) SetVisualOperations(
 	s.vectorMu.Unlock()
 }
 
+func (s *Server) vectorComponentsInstalledLocked() bool {
+	return s.hybridEngine != nil ||
+		s.backend != nil ||
+		s.personSearchEngine != nil ||
+		s.visualSearch != nil ||
+		s.vectorStaleLatch
+}
+
+// SetVectorInitializing marks the vector subsystem as initializing before any
+// vector or visual components are installed. It is a no-op once vector
+// components are installed or scope drift is latched, so an active or latched
+// server is never demoted.
+func (s *Server) SetVectorInitializing() {
+	s.setPreComponentStatus(VectorStatusInitializing)
+}
+
+// SetVectorDisabled marks the vector subsystem as disabled before any vector
+// or visual components are installed. It is a no-op once vector components are
+// installed or scope drift is latched, so an active or latched server is never
+// demoted.
+func (s *Server) SetVectorDisabled() {
+	s.setPreComponentStatus(VectorStatusDisabled)
+}
+
+func (s *Server) setPreComponentStatus(status VectorStatus) {
+	s.vectorMu.Lock()
+	defer s.vectorMu.Unlock()
+	if s.vectorComponentsInstalledLocked() {
+		return
+	}
+	s.vectorStatus = status
+	s.vectorErr = ""
+}
+
 // SetVectorInitError marks the vector subsystem as failed. The daemon keeps
 // serving; vector endpoints return 503 carrying the message. Calling with a
 // nil error is a programmer error — there is nothing to report — and is a
@@ -447,6 +481,25 @@ func (s *Server) vectorComponents() (*hybrid.Engine, vector.Backend, vector.Conf
 	s.vectorMu.RLock()
 	defer s.vectorMu.RUnlock()
 	return s.hybridEngine, s.backend, s.vectorCfg
+}
+
+func (s *Server) vectorSearchState() (*hybrid.Engine, vector.Backend, vector.Config, VectorStatus) {
+	s.vectorMu.RLock()
+	defer s.vectorMu.RUnlock()
+	return s.hybridEngine, s.backend, s.vectorCfg, s.vectorStatus
+}
+
+func vectorUnavailableFallbackReason(status VectorStatus) string {
+	switch status {
+	case VectorStatusInitializing:
+		return "vector_initializing"
+	case VectorStatusError:
+		return "vector_init_failed"
+	case VectorStatusStale:
+		return "index_stale"
+	default:
+		return "vector_not_enabled"
+	}
 }
 
 func (s *Server) personSearchComponent() PersonSearchEngine {
