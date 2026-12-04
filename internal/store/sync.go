@@ -1220,23 +1220,23 @@ func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID 
 	return scanSyncRunItems(rows)
 }
 
-// HasDirectoryImportContext reports whether a source has a directory import run.
-func (s *Store) HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error) {
+// HasItemRecordingImportContext reports whether a source has an item-recording import run.
+func (s *Store) HasItemRecordingImportContext(ctx context.Context, sourceID int64) (bool, error) {
 	var found bool
-	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir'))`), sourceID).Scan(&found)
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir', 'import-mbox'))`), sourceID).Scan(&found)
 	if err != nil {
-		return false, fmt.Errorf("find directory imports: %w", err)
+		return false, fmt.Errorf("find item-recording imports: %w", err)
 	}
 	return found, nil
 }
 
 // ListUnresolvedSyncItems returns the current unresolved outcomes for a source.
-func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, directoryOnly bool) (int64, []SyncRunItem, error) {
+func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, importOnly bool) (int64, []SyncRunItem, error) {
 	runFilter := ""
 	latestFilter := " AND phase NOT IN ('fetch', 'ingest')"
-	if directoryOnly {
-		runFilter = " AND r.sync_type IN ('import-eml', 'import-maildir')"
-		latestFilter = " AND (phase NOT IN ('fetch', 'ingest') OR sync_run_id IN (SELECT id FROM sync_runs WHERE sync_type NOT IN ('import-eml', 'import-maildir')))"
+	if importOnly {
+		runFilter = " AND r.sync_type IN ('import-eml', 'import-maildir', 'import-mbox')"
+		latestFilter = " AND (phase NOT IN ('fetch', 'ingest') OR sync_run_id IN (SELECT id FROM sync_runs WHERE sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox')))"
 	}
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at

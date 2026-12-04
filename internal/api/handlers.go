@@ -1968,10 +1968,10 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	result := UnresolvedSyncItemsResponse{Items: []SyncRunItemStatus{}}
-	directoryOnly := !sourceListsUnresolvedItems(source.SourceType)
-	eligible := !directoryOnly
+	importOnly := !sourceListsUnresolvedItems(source.SourceType)
+	eligible := !importOnly
 	if !eligible {
-		eligible, err = st.HasDirectoryImportContext(r.Context(), id)
+		eligible, err = st.HasItemRecordingImportContext(r.Context(), id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source imports")
 			return
@@ -1979,7 +1979,7 @@ func (s *Server) handleUnresolvedSyncItems(w http.ResponseWriter, r *http.Reques
 	}
 	if eligible {
 		const limit = 100
-		total, items, err := st.ListUnresolvedSyncItems(r.Context(), id, before, limit, directoryOnly)
+		total, items, err := st.ListUnresolvedSyncItems(r.Context(), id, before, limit, importOnly)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve unresolved items")
 			return

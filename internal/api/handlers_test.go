@@ -9819,14 +9819,19 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	}{
 		{name: "unsupported", sourceType: "imap"},
 		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true},
+		{name: "imap mbox", sourceType: "imap", runType: "import-mbox", wantTotal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source, err := st.GetOrCreateSource(tc.sourceType, tc.sourceType+"@example.com")
+			source, err := st.GetOrCreateSource(tc.sourceType, tc.name+"@example.com")
 			require.NoError(t, err)
 			if tc.runType != "" {
 				run, err := st.StartSync(source.ID, tc.runType)
 				require.NoError(t, err)
-				require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "failed.eml", Phase: "fetch", Status: "error"}))
+				require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "failed-item", Phase: "ingest", Status: "error"}))
+				require.NoError(t, st.CompleteSyncContext(t.Context(), run, ""))
+				clean, err := st.StartSync(source.ID, tc.runType)
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSyncContext(t.Context(), clean, ""))
 			}
 			w := get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID))
 			require.Equal(t, http.StatusOK, w.Code)
@@ -9836,7 +9841,7 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 				require.NotNil(t, result.Total)
 				assert.Equal(t, int64(1), *result.Total)
 				require.Len(t, result.Items, 1)
-				assert.Equal(t, "failed.eml", result.Items[0].SourceMessageID)
+				assert.Equal(t, "failed-item", result.Items[0].SourceMessageID)
 			} else {
 				assert.Nil(t, result.Total)
 				assert.Empty(t, result.Items)

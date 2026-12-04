@@ -408,7 +408,9 @@ func TestImportDirectoryRecordsMessageLookupFailure(t *testing.T) {
 			rawSeen := false
 			afterRaw := false
 			require.NoError(t, conn.Raw(func(driverConn any) error {
-				driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, table, _, _ string) int {
+				sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+				require.True(t, ok)
+				sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 					if action == sqlite3.SQLITE_SELECT && rawSeen {
 						afterRaw = true
 					}
@@ -430,15 +432,17 @@ func TestImportDirectoryRecordsMessageLookupFailure(t *testing.T) {
 			conn, err = st.DB().Conn(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, conn.Raw(func(driverConn any) error {
-				driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(nil)
+				sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+				require.True(t, ok)
+				sqliteConn.RegisterAuthorizer(nil)
 				return nil
 			}))
 			require.NoError(t, conn.Close())
 			require.ErrorContains(t, importErr, filename)
 			if lookup == "raw" {
-				assert.ErrorContains(t, importErr, "check existing directory message")
+				require.ErrorContains(t, importErr, "check existing directory message")
 			} else {
-				assert.ErrorContains(t, importErr, "check directory message metadata")
+				require.ErrorContains(t, importErr, "check directory message metadata")
 			}
 			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "eml", opts.Identifier)
 			require.NoError(t, err)

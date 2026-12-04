@@ -5039,10 +5039,10 @@ func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q 
 	return a.store.GetSearchMetadata(ctx, ids, q, includeSnippet)
 }
 
-func (a *storeAPIAdapter) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, directoryOnly bool) (int64, []store.SyncRunItem, error) {
-	return a.store.ListUnresolvedSyncItems(ctx, sourceID, beforeID, limit, directoryOnly)
+func (a *storeAPIAdapter) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID int64, limit int, importOnly bool) (int64, []store.SyncRunItem, error) {
+	return a.store.ListUnresolvedSyncItems(ctx, sourceID, beforeID, limit, importOnly)
 }
 
-func (a *storeAPIAdapter) HasDirectoryImportContext(ctx context.Context, sourceID int64) (bool, error) {
-	return a.store.HasDirectoryImportContext(ctx, sourceID)
+func (a *storeAPIAdapter) HasItemRecordingImportContext(ctx context.Context, sourceID int64) (bool, error) {
+	return a.store.HasItemRecordingImportContext(ctx, sourceID)
 }

@@ -277,21 +277,21 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 	total, _, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(27), total)
-	found, err := f.Store.HasDirectoryImportContext(t.Context(), f.Source.ID)
+	found, err := f.Store.HasItemRecordingImportContext(t.Context(), f.Source.ID)
 	require.NoError(t, err)
 	assert.False(t, found)
-	for _, kind := range []string{"import-eml", "import-maildir"} {
+	for _, kind := range []string{"import-eml", "import-maildir", "import-mbox"} {
 		directoryRun, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, kind)
 		require.NoError(t, err)
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: directoryRun, SourceMessageID: kind, Phase: "fetch", Status: "error"}))
 		require.NoError(t, f.Store.CompleteSyncContext(t.Context(), directoryRun, ""))
 	}
-	found, err = f.Store.HasDirectoryImportContext(t.Context(), f.Source.ID)
+	found, err = f.Store.HasItemRecordingImportContext(t.Context(), f.Source.ID)
 	require.NoError(t, err)
 	assert.True(t, found)
 	total, items, err = f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100, true)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), total)
-	require.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{"import-eml", "import-maildir"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+	assert.Equal(t, int64(3), total)
+	require.Len(t, items, 3)
+	assert.ElementsMatch(t, []string{"import-eml", "import-maildir", "import-mbox"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
 }
