@@ -212,8 +212,8 @@ func chatQuerySince(cursor string) string {
 }
 
 func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts ImportOptions, state *SyncState, sum *ImportSummary) error {
-	recordFailure := func(ch Chat, phase string, readErr error, prefix string) error {
-		message, err := imp.recordChatReadError(ctx, syncID, ch, opts.Email, phase, readErr)
+	recordFailure := func(ch Chat, phase string, readErr error, prefix string, earlierSaved bool) error {
+		message, err := imp.recordChatReadError(ctx, syncID, ch, opts.Email, phase, readErr, earlierSaved)
 		if err != nil {
 			return err
 		}
@@ -232,7 +232,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		return ctx.Err()
 	}
 	if err != nil {
-		if err := recordFailure(Chat{ID: SelfChatID, ChatType: "oneOnOne"}, "fetch", err, ""); err != nil {
+		if err := recordFailure(Chat{ID: SelfChatID, ChatType: "oneOnOne"}, "fetch", err, "", false); err != nil {
 			return err
 		}
 	}
@@ -280,7 +280,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			}
 		} else {
 			chatComplete = false
-			if err := recordFailure(ch, "members", merr, ""); err != nil {
+			if err := recordFailure(ch, "members", merr, "", false); err != nil {
 				return err
 			}
 		}
@@ -295,7 +295,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err != nil {
 			chatComplete = false
 			prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(len(msgs)))
-			if err := recordFailure(ch, "fetch", err, prefix); err != nil {
+			if err := recordFailure(ch, "fetch", err, prefix, len(msgs) > 0); err != nil {
 				return err
 			}
 			if len(msgs) == 0 {
@@ -390,7 +390,7 @@ func chatLabel(ch Chat) string {
 	return chatType + " " + textutil.SanitizeTerminal(ch.ID)
 }
 
-func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email, phase string, readErr error) (string, error) {
+func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email, phase string, readErr error, earlierSaved bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -407,6 +407,9 @@ func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch C
 	} else if errors.Is(readErr, msgraph.ErrUnauthorized) || (errors.As(readErr, &tokenErr) && tokenErr.ErrorCode == "invalid_grant") {
 		kind = "teams_chat_unauthorized"
 		message = fmt.Sprintf("%s: Teams authorization failed while reading %s. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
+	}
+	if earlierSaved {
+		message += " Its earlier message pages were saved."
 	}
 	err := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
 		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: phase, Status: store.SyncRunItemStatusError,
