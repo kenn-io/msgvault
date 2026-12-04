@@ -97,6 +97,17 @@ func deletedSinceBuildCountSQL() string {
 func coveredRelatedChangesSQL() string {
 	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
 		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
+		WHERE seq > ? AND message_id <= ?
+		  AND (dataset <> 'mailbox_state' OR message_id = 0 OR EXISTS (
+			SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
+			WHERE m.id = message_id AND ` + exportableMessageWhere("m") + `
+			  AND (m.sent_at IS NOT NULL OR NOT (` + store.UnsentMessageSQL() + `))
+		  ))`
+}
+
+func coveredRelatedChangesSQLWithoutMailboxFilter() string {
+	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
+		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
 		WHERE seq > ? AND message_id <= ?`
 }
 
@@ -292,7 +303,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot verify cache status")
 	}
-
 	// Collect staleness signals without short-circuiting so a mixed
 	// add+delete sync correctly triggers a full rebuild.
 	var reasons []string
@@ -439,7 +449,14 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			reasons = append(reasons, "related-change journal moved backwards")
 		} else if latestSeq > state.LastRelatedChangeSeq {
 			var coveredChanges, messageFactsChanged bool
-			err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
+			// Check cached messages even when an undated row lies beyond the
+			// committed boundary. That row cannot be appended to the cache, but
+			// a covered mailbox change still needs a bounded child-data repair.
+			statement := coveredRelatedChangesSQL()
+			if indexedFirst && result.HasNew {
+				statement = coveredRelatedChangesSQLWithoutMailboxFilter()
+			}
+			err = db.DB().QueryRowContext(ctx, statement,
 				state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
 			if err != nil {
 				return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
@@ -612,6 +629,11 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			result.HasConversationTypeDrift = true
 			reasons = append(reasons, "conversation metadata changed")
 		}
+	}
+	if full && !result.HasNew && !result.FullRebuild {
+		// Keep the unsent comparison bounded to cached IDs. Pending undated rows
+		// cannot be exported, so they must not suppress draft-state changes in
+		// rows already covered by the cache.
 		unsentFingerprint, err := messageIDsFingerprint(ctx, db.DB(), unsentMessagesSQL(state.LastMessageID))
 		if err != nil {
 			return cacheStalenessFailure(ctx, "cannot fingerprint unsent messages")

@@ -5409,6 +5409,55 @@ func TestCopySubsetKeepsAccountAttributionConsistent(t *testing.T) {
 	}, copiedIdentities(true), "--include-identity copies every confirmed address of an included source")
 }
 
+func TestCopySubsetPreservesProviderMailboxObservations(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	sourcePath := createTestSourceDB(t, t.TempDir(), 3)
+	source, err := Open(sourcePath)
+	require.NoError(err)
+	t.Cleanup(func() { _ = source.Close() })
+	for _, statement := range []string{
+		`INSERT INTO sources (id, source_type, identifier) VALUES (3, 'msmail', 'msmail://subset@example.test')`,
+		`INSERT INTO conversations (id, source_id, conversation_type, title, message_count, participant_count)
+			VALUES (3, 3, 'email_thread', 'Thread 3', 1, 2)`,
+		`UPDATE messages SET source_id = 3, conversation_id = 3 WHERE id = 3`,
+		`INSERT INTO provider_mailbox_observations (message_id, is_inbox, provider_read) VALUES (3, FALSE, TRUE)`,
+	} {
+		_, err = source.DB().ExecContext(t.Context(), statement)
+		require.NoError(err, statement)
+	}
+	require.NoError(source.Close())
+
+	destinationDir := filepath.Join(t.TempDir(), "subset")
+	_, err = CopySubset(t.Context(), sourcePath, destinationDir, 3, false)
+	require.NoError(err)
+	destination, err := Open(filepath.Join(destinationDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(destination.Close()) })
+	rows, err := destination.DB().QueryContext(t.Context(),
+		`SELECT message_id, inbox_state, read_state FROM (`+MailboxStateSelectSQL("")+`) state WHERE message_id = 3`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var id int64
+		var inbox, read string
+		require.NoError(rows.Scan(&id, &inbox, &read))
+		got = append(got, fmt.Sprintf("%d:%s:%s", id, inbox, read))
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]string{"3:outside:read"}, got)
+
+	legacyPath := createTestSourceDB(t, t.TempDir(), 1)
+	legacy, err := sql.Open(sqliteutil.DriverName(), legacyPath+"?_foreign_keys=OFF")
+	require.NoError(err)
+	_, err = legacy.ExecContext(t.Context(), "DROP TABLE provider_mailbox_observations")
+	require.NoError(err)
+	require.NoError(legacy.Close())
+	_, err = CopySubset(t.Context(), legacyPath, filepath.Join(t.TempDir(), "legacy-subset"), 1, false)
+	require.NoError(err, "a source archive without provider observations remains copyable")
+}
+
 func TestCopySubsetKeepsPendingDraftOutOfReceived(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

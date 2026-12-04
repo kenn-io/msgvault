@@ -483,6 +483,47 @@ func TestCacheNeedsBuild_MeetingMutation(t *testing.T) {
 	}
 }
 
+func TestCacheNeedsBuildSeesCoveredMailboxChangeWithUndatedAppend(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "archive.db")
+	analyticsDir := filepath.Join(tmp, "analytics")
+
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("gmail", "mailbox@example.test")
+	require.NoError(err)
+	conversation, err := st.EnsureConversationWithType(source.ID, "thread-1", "email_thread", "Mailbox fixture")
+	require.NoError(err)
+	messageID, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversation, SourceMessageID: "message-1",
+		MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(err)
+	inbox, err := st.EnsureLabel(t.Context(), source.ID, "INBOX", "Inbox", "system")
+	require.NoError(err)
+	unread, err := st.EnsureLabel(t.Context(), source.ID, "UNREAD", "Unread", "system")
+	require.NoError(err)
+	require.NoError(st.AddMessageLabels(t.Context(), messageID, []int64{inbox, unread}))
+	require.NoError(st.Close())
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(err)
+
+	st, err = store.Open(dbPath)
+	require.NoError(err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversation, SourceMessageID: "undated",
+		MessageType: "email",
+	})
+	require.NoError(err)
+	require.NoError(st.RemoveMessageLabels(t.Context(), messageID, []int64{unread}))
+	require.NoError(st.Close())
+
+	got := cacheNeedsBuild(dbPath, analyticsDir)
+	assert.True(got.NeedsBuild, "a covered mailbox change must remain visible with an undated append: %+v", got)
+	assert.True(got.HasRelatedRowDrift, "the cached mailbox row changed: %+v", got)
+}
+
 func TestCacheNeedsBuildMixedNewMessagesAndRelationshipDrift(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -653,6 +694,36 @@ func TestCoveredRelatedChangesUseMessageBoundary(t *testing.T) {
 			assert.Equal(t, tt.facts, facts)
 		})
 	}
+}
+
+func TestCoveredRelatedChangesIncludeCacheableDraftMailboxState(t *testing.T) {
+	s := testutil.NewSQLiteTestStore(t)
+	_, err := s.DB().ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'imap', 'mailbox@example.test');
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
+			VALUES (1, 1, 'thread-1', 'email_thread');
+		INSERT INTO messages
+			(id, source_id, conversation_id, source_message_id, message_type, sent_at, is_sent)
+			VALUES (1, 1, 1, 'dated-draft', 'email', '2025-01-01 00:00:00', FALSE);
+		DELETE FROM cache_related_change_journal;
+		INSERT INTO cache_related_change_journal (seq, dataset, message_id)
+			VALUES (1, 'mailbox_state', 1)`)
+	require.NoError(t, err)
+
+	var changed, facts bool
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), coveredRelatedChangesSQL(), 0, 1).
+		Scan(&changed, &facts))
+	assert.True(t, changed, "mailbox changes for dated drafts are part of the cache boundary")
+
+	_, err = s.DB().ExecContext(t.Context(), `
+		UPDATE messages SET sent_at = NULL WHERE id = 1;
+		DELETE FROM cache_related_change_journal;
+		INSERT INTO cache_related_change_journal (seq, dataset, message_id)
+			VALUES (1, 'mailbox_state', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), coveredRelatedChangesSQL(), 0, 1).
+		Scan(&changed, &facts))
+	assert.False(t, changed, "undated drafts are outside the cache boundary")
 }
 
 func TestRelatedDriftOnlyDoesNotDependOnReason(t *testing.T) {

@@ -12,10 +12,11 @@ import (
 )
 
 type relatedChangeKinds struct {
-	recipients  bool
-	labels      bool
-	attachments bool
-	other       bool
+	mailboxState bool
+	recipients   bool
+	labels       bool
+	attachments  bool
+	other        bool
 }
 
 func inspectRelatedChangeKinds(ctx context.Context, snapshot *cacheSourceSnapshot, after, through, lastMessageID int64) (relatedChangeKinds, error) {
@@ -24,10 +25,11 @@ func inspectRelatedChangeKinds(ctx context.Context, snapshot *cacheSourceSnapsho
 		count(*) FILTER (WHERE dataset = 'message_recipients') > 0,
 		count(*) FILTER (WHERE dataset IN ('message_labels', 'labels')) > 0,
 		count(*) FILTER (WHERE dataset = 'attachments') > 0,
+		count(*) FILTER (WHERE dataset IN ('mailbox_state', 'message_labels')) > 0,
 		count(*) FILTER (WHERE dataset NOT IN
-			('message_recipients', 'message_labels', 'labels', 'attachments')) > 0
+			('message_recipients', 'message_labels', 'labels', 'attachments', 'mailbox_state')) > 0
 		FROM cache_related_change_journal WHERE seq > ? AND seq <= ? AND message_id <= ?`,
-		after, through, lastMessageID).Scan(&kinds.recipients, &kinds.labels, &kinds.attachments, &kinds.other)
+		after, through, lastMessageID).Scan(&kinds.recipients, &kinds.labels, &kinds.attachments, &kinds.mailboxState, &kinds.other)
 	if err != nil {
 		return relatedChangeKinds{}, fmt.Errorf("inspect related change kinds: %w", err)
 	}
@@ -91,6 +93,7 @@ func warnRelatedChangePrune(ctx context.Context, dbPath string, relatedSeq, deri
 }
 
 func inspectRelatedSnapshotColumns(ctx context.Context, snapshot *cacheSourceSnapshot) error {
+	var hasProviderObservations, hasIMAPFolderState, hasIMAPMemberships, hasSourceMergeArchiveOnlyMessages bool
 	for _, column := range []struct {
 		table   string
 		name    string
@@ -99,6 +102,10 @@ func inspectRelatedSnapshotColumns(ctx context.Context, snapshot *cacheSourceSna
 		{"message_recipients", "email_address", &snapshot.hasRecipientEnvelope},
 		{"attachments", "mime_type", &snapshot.hasAttachmentMIME},
 		{"attachments", "attachment_metadata", &snapshot.hasAttachmentMetadata},
+		{"provider_mailbox_observations", "message_id", &hasProviderObservations},
+		{"imap_folder_state", "mailbox", &hasIMAPFolderState},
+		{"imap_message_memberships", "message_id", &hasIMAPMemberships},
+		{"source_merge_archive_only_messages", "message_id", &hasSourceMergeArchiveOnlyMessages},
 	} {
 		var count int
 		statement := fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name = '%s'",
@@ -108,12 +115,15 @@ func inspectRelatedSnapshotColumns(ctx context.Context, snapshot *cacheSourceSna
 		}
 		*column.present = count > 0
 	}
+	snapshot.hasMailboxObservations = hasProviderObservations && hasIMAPFolderState &&
+		hasIMAPMemberships && hasSourceMergeArchiveOnlyMessages
 	return nil
 }
 
 // datasets lists replacements needed for edits to already-cached messages.
 func (k relatedChangeKinds) datasets() map[string]bool {
 	return map[string]bool{
+		"mailbox_state":      k.mailboxState,
 		"message_recipients": k.recipients,
 		tableLabels:          k.labels,
 		"message_labels":     k.labels,
@@ -169,6 +179,7 @@ func exportRelatedDatasets(
 		dataset   string
 		selectSQL string
 	}{
+		{"mailbox_state", snapshot.mailboxStateExportSQL(lastMessageID)},
 		{tableLabels, `SELECT id, COALESCE(` + snapshot.textSQL("name") + `, '') AS name
 			FROM sqlite_db.labels`},
 		{"message_recipients", fmt.Sprintf(`SELECT mr.message_id, mr.participant_id,
