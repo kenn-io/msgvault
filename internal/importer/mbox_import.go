@@ -474,7 +474,12 @@ func ImportMbox(
 				one, err := st.MessageExistsBatchContext(ctx, src.ID, []string{p.SourceMsg})
 				if err != nil {
 					if openErrors["mbox-"+p.RawHash] {
+						if ctx.Err() != nil {
+							stopCancelled()
+							return true
+						}
 						runErr = fmt.Errorf("find message for retry: %w", err)
+						failSync(runErr.Error())
 						return true
 					}
 					cp.ErrorsCount++

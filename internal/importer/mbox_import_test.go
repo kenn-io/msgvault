@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
@@ -1140,4 +1141,63 @@ func TestImportMboxRetryLabelLookupFailure(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&count))
 	assert.Equal(t, 1, count)
+}
+
+func TestImportMboxRetryExistenceLookupFailure(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses SQLite authorizer to fail the existence lookup")
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
+	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+		return errors.New("unfinished processing")
+	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	st.DB().SetMaxOpenConns(1)
+	conn, err := st.DB().Conn(t.Context())
+	require.NoError(t, err)
+	rawSeen, afterRaw := false, false
+	require.NoError(t, conn.Raw(func(driverConn any) error {
+		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		require.True(t, ok)
+		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
+			if action == sqlite3.SQLITE_SELECT && rawSeen {
+				afterRaw = true
+			}
+			if action == sqlite3.SQLITE_READ && table == "message_raw" {
+				rawSeen = true
+			}
+			if action == sqlite3.SQLITE_READ && table == "messages" && afterRaw {
+				return sqlite3.SQLITE_DENY
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}))
+	require.NoError(t, conn.Close())
+	called := false
+	opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+		called = true
+		return nil
+	}
+	_, importErr := ImportMbox(t.Context(), st, path, opts)
+	conn, err = st.DB().Conn(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, conn.Raw(func(driverConn any) error {
+		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		require.True(t, ok)
+		sqliteConn.RegisterAuthorizer(nil)
+		return nil
+	}))
+	require.NoError(t, conn.Close())
+	require.ErrorContains(t, importErr, "find message for retry")
+	assert.False(t, called)
+	latest, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusFailed, latest.Status)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Len(t, items, 1)
 }
