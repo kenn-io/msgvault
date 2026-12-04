@@ -733,10 +733,11 @@ func importPstWithBatchSize(
 		if ctx.Err() != nil {
 			break
 		}
+
+		// Resume: skip folders we've already completed.
 		if summary.WasResumed && fi < resume.FolderIndex {
 			continue
 		}
-
 		currentMsgIdx = 0
 
 		entry := fr.Entry
@@ -1033,23 +1034,17 @@ func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64
 	if err != nil {
 		return nil, nil, false, false, err
 	}
-	oldMessage, archived, oldBodies, err := mime.ParseMessageParts(archivedRaw)
+	archived, oldBodies, err := mime.ParseMessageParts(archivedRaw)
 	if err != nil {
 		return nil, nil, false, false, fmt.Errorf("parse archived message: %w", err)
 	}
-	newMessage, parts, newBodies, err := mime.ParseMessageParts(raw)
+	parts, newBodies, err := mime.ParseMessageParts(raw)
 	if err != nil {
 		return nil, nil, false, false, fmt.Errorf("parse incoming message: %w", err)
 	}
 	if len(parts) != len(incoming) {
 		return nil, nil, false, false, fmt.Errorf("incoming message has %d attachment parts, expected %d", len(parts), len(incoming))
 	}
-	oldMessage.Attachments, newMessage.Attachments = nil, nil
-	oldMessage.CalendarParts, newMessage.CalendarParts = nil, nil
-	oldMessage.HasCalendarPart, newMessage.HasCalendarPart = false, false
-	oldMessage.Errors, newMessage.Errors = nil, nil
-	oldMessage.BodyText, newMessage.BodyText = "", ""
-	oldMessage.BodyHTML, newMessage.BodyHTML = "", ""
 	oldHeaders, err := mail.ReadMessage(bytes.NewReader(archivedRaw))
 	if err != nil {
 		return nil, nil, false, false, fmt.Errorf("parse archived headers: %w", err)
@@ -1062,7 +1057,7 @@ func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64
 		delete(oldHeaders.Header, name)
 		delete(newHeaders.Header, name)
 	}
-	sameMessage := reflect.DeepEqual(oldMessage, newMessage) && reflect.DeepEqual(oldHeaders.Header, newHeaders.Header) && reflect.DeepEqual(oldBodies, newBodies)
+	sameMessage := reflect.DeepEqual(oldHeaders.Header, newHeaders.Header) && reflect.DeepEqual(oldBodies, newBodies)
 	type attachmentKey struct{ name, hash, contentType, contentID, disposition string }
 	counts := make(map[attachmentKey]int, len(archived))
 	names := make(map[string]int, len(archived))
