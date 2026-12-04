@@ -1041,8 +1041,11 @@ func TestImportPst_RetryAttachmentWarnings(t *testing.T) {
 }
 
 func TestImportPst_SameHeaderDifferentMessagePreservesArchive(t *testing.T) {
-	for _, sameBody := range []bool{false, true} {
-		t.Run(fmt.Sprintf("same body %t", sameBody), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sameBody bool
+	}{{"different body", false}, {"different attachments", true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			path := filepath.Join(pstTestdataDir, "support.pst")
 			data, err := os.ReadFile(path)
@@ -1064,8 +1067,9 @@ func TestImportPst_SameHeaderDifferentMessagePreservesArchive(t *testing.T) {
 						return errors.New("message has no header separator")
 					}
 					entry := &pstreader.MessageEntry{TransportHeaders: string(headers), BodyText: "Different body"}
-					if sameBody {
-						_, _, bodies, parseErr := mime.ParseMessageParts(raw)
+					var attachments []pstreader.AttachmentEntry
+					if tc.sameBody {
+						_, bodies, parseErr := mime.ParseMessageParts(raw)
 						if parseErr != nil {
 							return parseErr
 						}
@@ -1078,8 +1082,12 @@ func TestImportPst_SameHeaderDifferentMessagePreservesArchive(t *testing.T) {
 								entry.BodyHTML = string(body.Content)
 							}
 						}
+					} else {
+						for _, part := range parts {
+							attachments = append(attachments, pstreader.AttachmentEntry{Filename: part.Filename, MIMEType: part.ContentType, ContentID: part.ContentID, Content: part.Content})
+						}
 					}
-					raw, err = pstreader.BuildRFC5322(entry, nil)
+					raw, err = pstreader.BuildRFC5322(entry, attachments)
 					if err != nil {
 						return err
 					}
@@ -1143,7 +1151,7 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	require.NotZero(t, message.id)
 	// An earlier import may have saved the second attachment after the first
 	// could not be read. The fixture has no PST with that read failure.
-	_, _, bodies, err := mime.ParseMessageParts(originalRaw)
+	_, bodies, err := mime.ParseMessageParts(originalRaw)
 	require.NoError(t, err)
 	headers, _, ok := bytes.Cut(originalRaw, []byte("\r\n\r\n"))
 	require.True(t, ok)

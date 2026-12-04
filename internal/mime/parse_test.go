@@ -24,7 +24,7 @@ func TestParseAttachmentPartsOuterInline(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, parts, 1)
 	assert.Empty(t, parts[0].Filename)
-	_, parts, bodies, err := ParseMessageParts(raw)
+	parts, bodies, err := ParseMessageParts(raw)
 	require.NoError(t, err)
 	require.Len(t, parts, 1)
 	require.Len(t, bodies, 1)
