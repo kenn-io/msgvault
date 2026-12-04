@@ -215,7 +215,7 @@ func TestImportPstPrintsErrors(t *testing.T) {
 		ledgerFailure bool
 	}{
 		{"ledger failure", true},
-		{"unresolved attachment", false},
+		{"carried-forward warnings", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			markDaemonCLISubprocessForTest(t)

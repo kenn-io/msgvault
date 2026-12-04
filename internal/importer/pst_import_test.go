@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -158,6 +159,9 @@ type cancelPstRead struct {
 }
 
 func (r *cancelPstRead) Read(p []byte) (int, error) {
+	if r.reads > 0 {
+		return 0, io.EOF
+	}
 	r.reads++
 	r.cancel()
 	p[0] = 1
