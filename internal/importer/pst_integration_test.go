@@ -526,7 +526,7 @@ func unresolvedPstItems(t *testing.T, st *store.Store, sourceID int64) []store.S
 
 func pstTestWarningKey(t *testing.T, path, messageKey string) string {
 	t.Helper()
-	id, err := pstWarningFingerprint(path)
+	id, err := pstWarningFingerprint(t.Context(), path)
 	require.NoError(t, err)
 	parts := strings.SplitN(messageKey, "-", 3)
 	require.Len(t, parts, 3)

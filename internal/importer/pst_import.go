@@ -158,11 +158,6 @@ func importPstWithBatchSize(
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint pst: %w", err)
 	}
-	warningID, err := pstWarningFingerprint(absPath)
-	if err != nil {
-		return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
-	}
-
 	// Build skip-folder set (case-insensitive).
 	skipFolders := make(map[string]bool, len(opts.SkipFolders))
 	for _, f := range opts.SkipFolders {
@@ -284,10 +279,39 @@ func importPstWithBatchSize(
 	}
 	unresolved := make(map[string]bool, len(unresolvedItems))
 	heldAttachments := make(map[string][]store.SyncRunItem)
+	needsFingerprint := false
 	for _, item := range unresolvedItems {
 		unresolved[item.SourceMessageID] = true
+		for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
+			if strings.HasPrefix(item.SourceMessageID, prefix+archiveID+"-") {
+				needsFingerprint = true
+			}
+		}
 		if messageID, _, ok := strings.Cut(item.SourceMessageID, "#"); ok {
 			heldAttachments[messageID] = append(heldAttachments[messageID], item)
+		}
+	}
+	if !needsFingerprint {
+		needsFingerprint, err = st.HasPstScopedMessages(ctx, src.ID, archiveID)
+		if err != nil {
+			failSync(err.Error())
+			return nil, err
+		}
+	}
+	var fingerprint string
+	var fingerprintErr error
+	getFingerprint := func() (string, error) {
+		if fingerprint == "" && fingerprintErr == nil {
+			fingerprint, fingerprintErr = pstWarningFingerprint(ctx, absPath)
+		}
+		return fingerprint, fingerprintErr
+	}
+	warningID := "~"
+	if needsFingerprint {
+		warningID, err = getFingerprint()
+		if err != nil {
+			failSync(err.Error())
+			return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
 		}
 	}
 	var checkpointBlocked, hardErrors bool
@@ -295,12 +319,26 @@ func importPstWithBatchSize(
 	reported := make(map[string]bool)
 	resolved := make(map[string]bool)
 	recordItem := func(key, kind, message string) error {
+		storedKey := key
+		placeholder := false
+		for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
+			placeholder = placeholder || strings.HasPrefix(key, prefix+archiveID+"-~-")
+		}
+		if placeholder {
+			id, err := getFingerprint()
+			if err != nil {
+				checkpointBlocked, hardErrors = true, true
+				ledgerErr = errors.Join(ledgerErr, fmt.Errorf("fingerprint pst warnings: %w", err))
+				return err
+			}
+			storedKey = strings.Replace(key, "-~-", "-"+id+"-", 1)
+		}
 		reported[key] = true
 		cp.ErrorsCount++
 		summary.Errors++
 		summary.FailedItems = append(summary.FailedItems, message)
 		err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-			SyncRunID: syncID, SourceMessageID: key, Phase: "ingest",
+			SyncRunID: syncID, SourceMessageID: storedKey, Phase: "ingest",
 			Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: message,
 		})
 		if err != nil {
@@ -990,17 +1028,33 @@ func pstArchiveFingerprint(path string) (string, error) {
 	return hex.EncodeToString(sum[:6]), nil
 }
 
-func pstWarningFingerprint(path string) (string, error) {
+func pstWarningFingerprint(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path) // #nosec G703 -- The local CLI caller selects the PST file to fingerprint.
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
+	return pstFingerprintReader(ctx, f)
+}
+
+func pstFingerprintReader(ctx context.Context, r io.Reader) (string, error) {
 	hash := sha256.New()
-	if _, err := io.Copy(hash, f); err != nil {
+	if _, err := io.Copy(hash, pstContextReader{ctx: ctx, reader: r}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+type pstContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r pstContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 func savePstCheckpoint(st *store.Store, syncID int64, file, archiveID string, folderIndex int, folderPath string, msgIndex int64, cp *store.Checkpoint) error {

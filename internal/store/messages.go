@@ -527,6 +527,19 @@ func MboxMessageKey(hash string, seq int64) string {
 	return fmt.Sprintf("%s-%d", mboxKeyPrefix(hash), seq)
 }
 
+// HasPstScopedMessages reports whether a PST has messages keyed by a full-file fingerprint.
+func (s *Store) HasPstScopedMessages(ctx context.Context, sourceID int64, archiveID string) (bool, error) {
+	prefix := "pst-" + archiveID + "-"
+	pattern := prefix + strings.Repeat("_", 64) + "-%"
+	column := `source_message_id` + s.bytewiseTextCollation()
+	var exists bool
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS(SELECT 1 FROM messages WHERE source_id = ? AND `+column+` >= ? AND `+column+` < ? AND source_message_id LIKE ?)`), sourceID, prefix, prefix[:len(prefix)-1]+".", pattern).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check PST scoped messages: %w", err)
+	}
+	return exists, nil
+}
+
 // MessageExistsBatch checks which message IDs already exist in the database.
 // Returns a map of source_message_id -> internal message_id for existing messages.
 func (s *Store) MessageExistsBatch(sourceID int64, sourceMessageIDs []string) (map[string]int64, error) {

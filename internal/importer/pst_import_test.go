@@ -151,3 +151,24 @@ func TestPstArchiveFingerprint(t *testing.T) {
 	require.NoError(err, "fingerprint C")
 	assert.Equal(fpA, fpC, "same bytes should fingerprint the same")
 }
+
+type cancelPstRead struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelPstRead) Read(p []byte) (int, error) {
+	r.reads++
+	r.cancel()
+	p[0] = 1
+	return 1, nil
+}
+
+func TestPstFingerprintStopsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r := &cancelPstRead{cancel: cancel}
+	_, err := pstFingerprintReader(ctx, r)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, r.reads)
+}
