@@ -153,9 +153,9 @@ func TestReaderNotesFileBoundaries(t *testing.T) {
 func TestNotesFileEvidenceValidation(t *testing.T) {
 	m := evidence.Meeting{Manifest: evidence.Manifest{SchemaVersion: 1, ID: "x", Title: "t", Status: "complete", CreatedAtMS: 1790000000000}, TranscriptState: "missing"}
 	m.NotesFile = "fine"
-	assert.NoError(t, m.Validate())
+	require.NoError(t, m.Validate())
 	m.NotesFile = "\xff"
-	assert.Error(t, m.Validate())
+	require.Error(t, m.Validate())
 	m.NotesFile = strings.Repeat("x", evidence.MaxNotesFileBytes+1)
-	assert.Error(t, m.Validate())
+	require.Error(t, m.Validate())
 }
