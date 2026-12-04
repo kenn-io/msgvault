@@ -2,7 +2,6 @@ package pst
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -62,35 +61,6 @@ func Open(path string) (*File, error) {
 func (f *File) Close() error {
 	f.pstFile.Cleanup()
 	return f.closer.Close()
-}
-
-// RecordKey returns the message store's PidTagRecordKey as hex. Outlook
-// assigns it when the PST is created, so it identifies the archive across
-// moves and header rewrites.
-func (f *File) RecordKey() (string, error) {
-	store, err := f.pstFile.GetMessageStore()
-	if err != nil {
-		return "", fmt.Errorf("get message store: %w", err)
-	}
-	reader, err := store.GetPropertyReader(0x0FF9, nil)
-	if err != nil {
-		return "", fmt.Errorf("get record key: %w", err)
-	}
-	// The store's record key is a 16-byte GUID; anything shorter, or a
-	// partial read, could match an unrelated archive's key.
-	const recordKeySize = 16
-	if size := reader.Size(); size != recordKeySize {
-		return "", fmt.Errorf("record key is %d bytes, want %d", size, recordKeySize)
-	}
-	key := make([]byte, recordKeySize)
-	n, err := reader.ReadAt(key, 0)
-	if n != len(key) {
-		return "", fmt.Errorf("read record key: got %d of %d bytes: %w", n, len(key), err)
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("read record key: %w", err)
-	}
-	return hex.EncodeToString(key), nil
 }
 
 // FolderEntry holds metadata about a PST folder.
