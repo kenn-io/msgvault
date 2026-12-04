@@ -32,19 +32,54 @@ type fusingFakeVectorBackend struct {
 	fusedHits []vector.FusedHit
 	fusedMeta vector.SearchMetadata
 	fusedErr  error
-	lastFused vector.FusedRequest
-	fusedRuns int
+	// blockFused makes FusedSearch wait for its context to end, like a slow
+	// retrieval query.
+	blockFused bool
+	lastFused  vector.FusedRequest
+	fusedRuns  int
+
+	// changeAfterLookup, when set, changes the index state right after the
+	// next active-generation lookup, so the mode=auto pre-check sees a ready
+	// index and the hybrid search that follows sees the changed one.
+	changeAfterLookup func(*fakeVectorBackend)
+	activeLookups     int
+}
+
+func (f *fusingFakeVectorBackend) ActiveGeneration(ctx context.Context) (vector.Generation, error) {
+	f.activeLookups++
+	generation, err := f.fakeVectorBackend.ActiveGeneration(ctx)
+	if change := f.changeAfterLookup; change != nil {
+		f.changeAfterLookup = nil
+		change(f.fakeVectorBackend)
+	}
+	return generation, err
 }
 
 func (f *fusingFakeVectorBackend) FusedSearch(
-	_ context.Context, req vector.FusedRequest,
+	ctx context.Context, req vector.FusedRequest,
 ) ([]vector.FusedHit, vector.SearchMetadata, error) {
 	f.fusedRuns++
 	f.lastFused = req
+	if f.blockFused {
+		<-ctx.Done()
+		return nil, vector.SearchMetadata{}, fmt.Errorf("fused search: %w", ctx.Err())
+	}
 	if f.fusedErr != nil {
 		return nil, vector.SearchMetadata{}, f.fusedErr
 	}
 	return f.fusedHits, f.fusedMeta, nil
+}
+
+// changeIndexDuringSearch runs /health once so the throttled freshness check
+// does not look up the index during the next request, then arranges for the
+// index to change between the mode=auto pre-check and the hybrid search.
+func changeIndexDuringSearch(t *testing.T, srv *Server, backend *fusingFakeVectorBackend, change func(*fakeVectorBackend)) {
+	t.Helper()
+	healthRec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(healthRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+	require.Equal(t, http.StatusOK, healthRec.Code)
+	backend.activeLookups = 0
+	backend.changeAfterLookup = change
 }
 
 type failingEmbedder struct {
@@ -58,20 +93,15 @@ func (e failingEmbedder) Embed(_ context.Context, _ []string) ([][]float32, erro
 type offsetRecordingStore struct {
 	*mockStore
 
-	lastSearchOffset      int
-	lastSearchLimit       int
-	lastQueryOffset       int
-	lastQueryLimit        int
-	searchMessagesHandler func(string, int, int) ([]APIMessage, int64, error)
+	lastSearchOffset int
+	lastSearchLimit  int
+	lastQueryOffset  int
+	lastQueryLimit   int
 }
 
 func (s *offsetRecordingStore) SearchMessages(q string, offset, limit int) ([]APIMessage, int64, error) {
 	s.lastSearchOffset = offset
 	s.lastSearchLimit = limit
-	if s.searchMessagesHandler != nil {
-		s.searchMessagesCalls.Add(1)
-		return s.searchMessagesHandler(q, offset, limit)
-	}
 	return s.mockStore.SearchMessages(q, offset, limit)
 }
 
@@ -218,8 +248,9 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
 		}
 		srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
-		// Clear active generation so hybridEngine.Search returns vector.ErrNotEnabled.
-		backend.active = nil
+		// The generation disappears after the pre-check, so hybridEngine.Search
+		// itself returns vector.ErrNotEnabled.
+		changeIndexDuringSearch(t, srv, backend, func(b *fakeVectorBackend) { b.active = nil })
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
 		w := httptest.NewRecorder()
@@ -231,6 +262,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		assert.Equal("fts", resp.Mode)
 		assert.Equal("vector_not_enabled", resp.FallbackReason)
 		assert.Equal(int64(1), resp.Total)
+		assert.Equal(2, backend.activeLookups, "pre-check and hybrid search must each look up the index")
 	})
 
 	t.Run("vector_initializing", func(t *testing.T) {
@@ -305,17 +337,15 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
 		}
 		srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
-		// Run health once so the freshness throttle window is active, then swap
-		// the active fingerprint behind the server's back to trigger ErrIndexStale
-		// during hybridEngine.Search.
-		healthRec := httptest.NewRecorder()
-		srv.Router().ServeHTTP(healthRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
-		require.Equal(http.StatusOK, healthRec.Code)
-		backend.active = &vector.Generation{
-			ID: 2, Model: "other", Dimension: 4,
-			Fingerprint: "other:4",
-			State:       vector.GenerationActive,
-		}
+		// A rebuild with other settings activates after the pre-check, so
+		// hybridEngine.Search itself returns ErrIndexStale.
+		changeIndexDuringSearch(t, srv, backend, func(b *fakeVectorBackend) {
+			b.active = &vector.Generation{
+				ID: 2, Model: "other", Dimension: 4,
+				Fingerprint: "other:4",
+				State:       vector.GenerationActive,
+			}
+		})
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
 		w := httptest.NewRecorder()
@@ -326,6 +356,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.Equal("fts", resp.Mode)
 		assert.Equal("index_stale", resp.FallbackReason)
+		assert.Equal(2, backend.activeLookups, "pre-check and hybrid search must each look up the index")
 		status, detail := srv.VectorStatus()
 		assert.Equal(VectorStatusStale, status, "ErrIndexStale fallback must still mark server stale")
 		assert.NotEmpty(detail)
@@ -341,12 +372,16 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
 		}
 		srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
-		backend.active = nil
-		backend.building = &vector.Generation{
-			ID: 1, Model: "fake", Dimension: 4,
-			Fingerprint: vectorCfg.GenerationFingerprint(),
-			State:       vector.GenerationBuilding,
-		}
+		// The active generation is retired for a rebuild after the pre-check,
+		// so hybridEngine.Search itself returns ErrIndexBuilding.
+		changeIndexDuringSearch(t, srv, backend, func(b *fakeVectorBackend) {
+			b.active = nil
+			b.building = &vector.Generation{
+				ID: 1, Model: "fake", Dimension: 4,
+				Fingerprint: vectorCfg.GenerationFingerprint(),
+				State:       vector.GenerationBuilding,
+			}
+		})
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
 		w := httptest.NewRecorder()
@@ -358,6 +393,7 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		assert.Equal("fts", resp.Mode)
 		assert.Equal("index_building", resp.FallbackReason)
 		assert.Equal(int64(1), resp.Total)
+		assert.Equal(2, backend.activeLookups, "pre-check and hybrid search must each look up the index")
 	})
 
 	t.Run("embedding_timeout_from_engine", func(t *testing.T) {
@@ -381,6 +417,36 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		assert.Equal("fts", resp.Mode)
 		assert.Equal("embedding_timeout", resp.FallbackReason)
 		assert.Equal(int64(1), resp.Total)
+	})
+
+	t.Run("embedding_unavailable_from_engine", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st := &mockStore{messages: []APIMessage{{ID: 6, Subject: "invoice"}}, total: 1}
+		backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
+		vectorCfg := vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		}
+		embedder := failingEmbedder{err: errors.New("dial tcp 127.0.0.1:11434: connection refused")}
+		srv := newReadyAutoSearchServer(t, st, backend, embedder, vectorCfg)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+
+		require.Equal(http.StatusOK, w.Code, w.Body.String())
+		var resp SearchResult
+		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal("fts", resp.Mode)
+		assert.Equal("embedding_unavailable", resp.FallbackReason)
+		assert.Equal(int64(1), resp.Total)
+
+		// Explicit hybrid has no fallback and still reports the failure.
+		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=hybrid", nil)
+		w = httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		requireErrorCode(t, w, http.StatusInternalServerError, "internal_error")
 	})
 
 	t.Run("missing_free_text_bypasses_hybrid_window_cap", func(t *testing.T) {
@@ -940,6 +1006,61 @@ func TestHandleSearch_AutoBlockingEmbedderKeepsBudgetForFTSFallback(t *testing.T
 	})
 }
 
+func TestHandleSearch_AutoSlowRetrievalFallsBackToWordSearch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		st := &ctxCheckingSearchStore{
+			mockStore: &mockStore{messages: []APIMessage{{ID: 9, Subject: "invoice"}}, total: 1},
+		}
+		vectorCfg := vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		}
+		backend := &fusingFakeVectorBackend{
+			fakeVectorBackend: &fakeVectorBackend{
+				active: &vector.Generation{
+					ID: 1, Model: "fake", Dimension: 4,
+					Fingerprint: vectorCfg.GenerationFingerprint(),
+					State:       vector.GenerationActive,
+				},
+			},
+			blockFused: true,
+		}
+		engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+			ExpectedFingerprint: vectorCfg.GenerationFingerprint(),
+			RRFK:                60,
+			KPerSignal:          10,
+		})
+		srv := NewServerWithOptions(ServerOptions{
+			Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:          st,
+			Logger:         testLogger(),
+			RequestTimeout: 200 * time.Millisecond,
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+		srv.SetVectorFeatures(engine, nil, backend, vectorCfg)
+
+		// Embedding succeeds, then retrieval hangs until the hybrid budget (half
+		// the request timeout) runs out, leaving 100ms for word search.
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/api/v1/search?q=invoice&mode=auto", nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+
+		require.Equal(http.StatusOK, w.Code, w.Body.String())
+		var resp SearchResult
+		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal("fts", resp.Mode)
+		assert.Equal("hybrid_timeout", resp.FallbackReason)
+		assert.Equal(1, backend.fusedRuns)
+		require.Len(resp.Messages, 1)
+		assert.Equal(int64(9), resp.Messages[0].ID)
+	})
+}
+
 func TestHandleSearch_AutoOrQueryUsesWordSearch(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -981,19 +1102,29 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 		Embed:      vector.EmbedConfig{Scope: vector.EmbedScopeConfig{MessageTypes: []string{"email"}}},
 	}
 	for _, tc := range []struct {
-		name  string
-		query string
-		want  []string
+		name      string
+		query     string
+		noIndex   bool
+		want      []string
+		doNotWant string
 	}{
 		{
 			name:  "index_scope_mismatch",
 			query: "q=budget&sender=alice%40example.com",
-			want:  []string{`"sender"`, "index_scope_mismatch", "message_type=email"},
+			want:  []string{`"sender"`, "index_scope_mismatch", "message_type=email", "remove the parameter to use word search"},
 		},
 		{
 			name:  "or_query",
 			query: "message_type=email&sender=alice%40example.com&q=" + url.QueryEscape("budget | invoice"),
 			want:  []string{`"sender"`, "or_query_lexical_only", `remove "|"`},
+		},
+		{
+			// Retrying cannot help a server with no vector index.
+			name:      "vector_not_enabled",
+			query:     "message_type=email&sender=alice%40example.com&q=budget",
+			noIndex:   true,
+			want:      []string{`"sender"`, "vector_not_enabled", "vector search is not configured"},
+			doNotWant: "retry",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1002,6 +1133,9 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 			st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
 			backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
 			srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
+			if tc.noIndex {
+				backend.active = nil
+			}
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 				"/api/v1/search?mode=auto&"+tc.query, nil)
@@ -1016,6 +1150,9 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 				assert.Contains(resp.Message, want)
 			}
 			assert.NotContains(resp.Message, "mode=hybrid")
+			if tc.doNotWant != "" {
+				assert.NotContains(resp.Message, tc.doNotWant)
+			}
 			assert.Zero(backend.fusedRuns)
 			assert.Zero(st.searchMessagesCalls.Load())
 		})

@@ -126,12 +126,26 @@ func (e *Engine) EmbedQuery(ctx context.Context, text string) ([]float32, error)
 	}
 	vec, err := e.client.EmbedQuery(ctx, text)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("embed query: %w: %w", vector.ErrEmbeddingTimeout, err)
-		}
-		return nil, fmt.Errorf("embed query: %w", err)
+		return nil, embedQueryError(err)
 	}
 	return vec, nil
+}
+
+// embedQueryError classifies a query-embedding failure. A deadline maps to
+// ErrEmbeddingTimeout so HTTP/MCP can return a transient 503 instead of a
+// generic 500: the handler timeout (default 60s) often fires before a cold
+// local embedding endpoint responds. Any other failure except a canceled
+// request maps to ErrEmbeddingUnavailable so callers can tell an endpoint
+// outage from a retrieval or database error.
+func embedQueryError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("embed query: %w: %w", vector.ErrEmbeddingTimeout, err)
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("embed query: %w", err)
+	default:
+		return fmt.Errorf("embed query: %w: %w", vector.ErrEmbeddingUnavailable, err)
+	}
 }
 
 // BuildFilter resolves a parsed Gmail-syntax query into a vector.Filter
@@ -200,16 +214,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	queryVec, err := e.client.EmbedQuery(ctx, req.FreeText)
 	embeddingDuration := time.Since(embeddingStarted)
 	if err != nil {
-		// Surface deadline-exceeded distinctly so HTTP/MCP can map it
-		// to a transient 503 instead of a generic 500. The handler
-		// timeout (default 60s) often fires before a cold local
-		// embedding endpoint responds, and "deadline exceeded" wrapped
-		// inside an opaque error gives clients no way to know whether
-		// to retry.
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, ResultMeta{}, fmt.Errorf("embed query: %w: %w", vector.ErrEmbeddingTimeout, err)
-		}
-		return nil, ResultMeta{}, fmt.Errorf("embed query: %w", err)
+		return nil, ResultMeta{}, embedQueryError(err)
 	}
 	if req.Mode == ModeVector {
 		retrievalStarted := time.Now()

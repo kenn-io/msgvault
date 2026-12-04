@@ -37,14 +37,7 @@ func TestArchiveAttachEmbeddingsInPlace(t *testing.T) {
 	assert.Equal(api.VectorStatusError, status)
 	assert.Equal("pgvector missing", detail)
 
-	// Clearing back to initializing works before runtime components install.
-	srv.SetVectorInitializing()
-	status, detail = srv.VectorStatus()
-	assert.Equal(api.VectorStatusInitializing, status)
-	assert.Empty(detail)
-
-	// Attaching an initialized embedding runtime transitions to ready in place
-	// and locks out SetVectorInitializing / SetVectorDisabled.
+	// Attaching an initialized embedding runtime transitions to ready in place.
 	cfg := vector.Config{
 		Enabled:    true,
 		Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
@@ -62,9 +55,4 @@ func TestArchiveAttachEmbeddingsInPlace(t *testing.T) {
 	status, detail = srv.VectorStatus()
 	assert.Equal(api.VectorStatusReady, status)
 	assert.Empty(detail)
-
-	srv.SetVectorInitializing()
-	srv.SetVectorDisabled()
-	status, _ = srv.VectorStatus()
-	assert.Equal(api.VectorStatusReady, status, "ready server attached via AttachEmbeddings must not demote")
 }

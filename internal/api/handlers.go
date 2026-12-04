@@ -1000,51 +1000,19 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				"mode=vector|hybrid only supports page=1")
 			return
 		}
-		offset, _, err := queryInt(r, "offset")
+		params, err := parseHybridParams(r)
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
-		}
-		if offset < 0 {
-			s.rejectBadParam(w, newParamError("offset", "query parameter \"offset\" must be non-negative"))
-			return
-		}
-		includeMatches, _, err := queryBool(r, "include_matches")
-		if err != nil {
-			s.rejectBadParam(w, err)
-			return
-		}
-		minScore, err := queryFloat(r, "min_score")
-		if err != nil {
-			s.rejectBadParam(w, err)
-			return
-		}
-		pageSize, ok, err := queryInt(r, "page_size")
-		if err != nil {
-			s.rejectBadParam(w, err)
-			return
-		}
-		if !ok || pageSize < 1 {
-			pageSize = 20
 		}
 		_, _, vectorCfg := s.vectorComponents()
-		if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
-			if offset >= maxPage {
-				writeError(w, http.StatusBadRequest, "pagination_limit",
-					fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", offset, maxPage))
-				return
-			}
-			if pageSize > maxPage-offset {
-				pageSize = maxPage - offset
-			}
-		}
-		if offset > math.MaxInt-1 || pageSize > math.MaxInt-1-offset {
-			s.rejectBadParam(w, newParamError("offset", "pagination offset and page_size exceed maximum range"))
+		pageSize, ok := s.clampHybridWindow(w, vectorCfg, params.offset, params.pageSize)
+		if !ok {
 			return
 		}
 		s.handleHybridSearch(
 			w, r, searchText, parsedQuery, structuredFilter,
-			mode, explain, offset, pageSize, includeMatches, minScore, scope,
+			mode, explain, params.offset, pageSize, params.includeMatches, params.minScore, scope,
 		)
 		return
 	}
@@ -1087,22 +1055,77 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		pageSize = 100
 	}
 
-	offset, ok := pageOffset(page, pageSize)
-	if !ok {
-		s.rejectBadParam(w, newParamError("page", "query parameter \"page\" overflows pagination offset"))
+	offset, err := pageOffset(page, pageSize)
+	if err != nil {
+		s.rejectBadParam(w, err)
 		return
 	}
 	s.executeFTSSearch(w, r, searchText, parsedQuery, offset, page, pageSize, "", "")
 }
 
-func pageOffset(page, pageSize int) (int, bool) {
+// pageOffset converts a one-based page to a zero-based offset and rejects a
+// page whose offset would overflow.
+func pageOffset(page, pageSize int) (int, error) {
 	if page <= 1 {
-		return 0, true
+		return 0, nil
 	}
 	if pageSize <= 0 || page-1 > math.MaxInt/pageSize {
+		return 0, newParamError("page", "page is too large; use a smaller page or page_size")
+	}
+	return (page - 1) * pageSize, nil
+}
+
+// hybridParams holds the vector and hybrid search parameters that explicit
+// modes and mode=auto parse the same way.
+type hybridParams struct {
+	offset, pageSize int
+	includeMatches   bool
+	minScore         float64
+}
+
+func parseHybridParams(r *http.Request) (hybridParams, error) {
+	var params hybridParams
+	var err error
+	if params.offset, _, err = queryInt(r, "offset"); err != nil {
+		return params, err
+	}
+	if params.offset < 0 {
+		return params, newParamError("offset", "query parameter \"offset\" must be non-negative")
+	}
+	if params.includeMatches, _, err = queryBool(r, "include_matches"); err != nil {
+		return params, err
+	}
+	if params.minScore, err = queryFloat(r, "min_score"); err != nil {
+		return params, err
+	}
+	pageSize, ok, err := queryInt(r, "page_size")
+	if err != nil {
+		return params, err
+	}
+	if !ok || pageSize < 1 {
+		pageSize = 20
+	}
+	params.pageSize = pageSize
+	return params, nil
+}
+
+// clampHybridWindow trims pageSize to the hybrid ranking window. It writes the
+// error response and returns false when offset is outside the window or
+// offset+pageSize overflows.
+func (s *Server) clampHybridWindow(w http.ResponseWriter, vectorCfg vector.Config, offset, pageSize int) (int, bool) {
+	if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
+		if offset >= maxPage {
+			writeError(w, http.StatusBadRequest, "pagination_limit",
+				fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", offset, maxPage))
+			return 0, false
+		}
+		pageSize = min(pageSize, maxPage-offset)
+	}
+	if offset > math.MaxInt-1 || pageSize > math.MaxInt-1-offset {
+		s.rejectBadParam(w, newParamError("offset", "offset + page_size is too large; lower offset or page_size"))
 		return 0, false
 	}
-	return (page - 1) * pageSize, true
+	return pageSize, true
 }
 
 func autoHybridContext(ctx context.Context, embedTimeout time.Duration) (context.Context, context.CancelFunc) {
@@ -1139,33 +1162,12 @@ func (s *Server) handleAutoSearch(
 	if page < 1 {
 		page = 1
 	}
-	offset, _, err := queryInt(r, "offset")
+	params, err := parseHybridParams(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
 	}
-	if offset < 0 {
-		s.rejectBadParam(w, newParamError("offset", "query parameter \"offset\" must be non-negative"))
-		return
-	}
-	includeMatches, _, err := queryBool(r, "include_matches")
-	if err != nil {
-		s.rejectBadParam(w, err)
-		return
-	}
-	minScore, err := queryFloat(r, "min_score")
-	if err != nil {
-		s.rejectBadParam(w, err)
-		return
-	}
-	pageSize, ok, err := queryInt(r, "page_size")
-	if err != nil {
-		s.rejectBadParam(w, err)
-		return
-	}
-	if !ok || pageSize < 1 {
-		pageSize = 20
-	}
+	offset, pageSize := params.offset, params.pageSize
 
 	ctx := r.Context()
 	s.refreshVectorStatus(ctx)
@@ -1191,15 +1193,8 @@ func (s *Server) handleAutoSearch(
 	// FTS consistently across all pages.
 	if fallbackReason == "" && backend != nil {
 		if _, genErr := vector.ResolveActiveForFingerprint(ctx, backend, vectorCfg.GenerationFingerprint()); genErr != nil {
-			switch {
-			case errors.Is(genErr, vector.ErrNotEnabled):
-				fallbackReason = "vector_not_enabled"
-			case errors.Is(genErr, vector.ErrIndexBuilding):
-				fallbackReason = "index_building"
-			case errors.Is(genErr, vector.ErrIndexStale):
-				s.MarkVectorIndexStale(ctx, genErr)
-				fallbackReason = "index_stale"
-			default:
+			fallbackReason = s.generationFallbackReason(ctx, genErr)
+			if fallbackReason == "" {
 				if s.writeIfContextError(w, genErr) {
 					return
 				}
@@ -1234,26 +1229,13 @@ func (s *Server) handleAutoSearch(
 	if fallbackReason == "" {
 		hybridOffset := offset
 		if hybridOffset == 0 && page > 1 {
-			var valid bool
-			hybridOffset, valid = pageOffset(page, pageSize)
-			if !valid {
-				s.rejectBadParam(w, newParamError("page", "query parameter \"page\" overflows pagination offset"))
+			if hybridOffset, err = pageOffset(page, pageSize); err != nil {
+				s.rejectBadParam(w, err)
 				return
 			}
 		}
-		hybridPageSize := pageSize
-		if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
-			if hybridOffset >= maxPage {
-				writeError(w, http.StatusBadRequest, "pagination_limit",
-					fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", hybridOffset, maxPage))
-				return
-			}
-			if hybridPageSize > maxPage-hybridOffset {
-				hybridPageSize = maxPage - hybridOffset
-			}
-		}
-		if hybridOffset > math.MaxInt-1 || hybridPageSize > math.MaxInt-1-hybridOffset {
-			s.rejectBadParam(w, newParamError("offset", "pagination offset and page_size exceed maximum range"))
+		hybridPageSize, ok := s.clampHybridWindow(w, vectorCfg, hybridOffset, pageSize)
+		if !ok {
 			return
 		}
 		hybridCtx, cancelHybrid := autoHybridContext(ctx, vectorCfg.Embeddings.Timeout)
@@ -1262,17 +1244,12 @@ func (s *Server) handleAutoSearch(
 			hybridCtx, w, r, hybridEngine, backend, vectorCfg,
 			searchText, parsedQuery, hybridFilter,
 			exploreSearchModeHybrid, explain,
-			hybridOffset, hybridPageSize, includeMatches, minScore,
+			hybridOffset, hybridPageSize, params.includeMatches, params.minScore,
 			scope, start, true,
 		)
 		cancelHybrid()
 		if handled {
 			return
-		}
-		if ctx.Err() != nil {
-			if s.writeIfContextError(w, ctx.Err()) {
-				return
-			}
 		}
 	}
 
@@ -1303,13 +1280,9 @@ func (s *Server) handleAutoSearch(
 	if offset > 0 {
 		ftsOffset = offset
 		ftsPage = offset/ftsPageSize + 1
-	} else {
-		var valid bool
-		ftsOffset, valid = pageOffset(page, ftsPageSize)
-		if !valid {
-			s.rejectBadParam(w, newParamError("page", "query parameter \"page\" overflows pagination offset"))
-			return
-		}
+	} else if ftsOffset, err = pageOffset(page, ftsPageSize); err != nil {
+		s.rejectBadParam(w, err)
+		return
 	}
 	s.executeFTSSearch(w, r, searchText, ftsQuery, ftsOffset, ftsPage, ftsPageSize, searchModeFTS, fallbackReason)
 }
@@ -1417,15 +1390,19 @@ func autoFallbackFilterMessage(param, fallbackReason string, scopeErr error) str
 	prefix := fmt.Sprintf("query parameter %q needs hybrid search, but mode=auto fell back to word search (%s)", param, fallbackReason)
 	switch fallbackReason {
 	case "index_scope_mismatch":
-		return fmt.Sprintf("%s: %v", prefix, scopeErr)
+		return fmt.Sprintf("%s: %v; or remove the parameter to use word search", prefix, scopeErr)
 	case "or_query_lexical_only":
 		return prefix + `; remove "|" from q or remove the parameter`
 	case "missing_free_text":
 		return prefix + "; add free-text search terms to q or remove the parameter"
 	case "include_cold_lexical_only":
 		return prefix + "; remove include:cold from q or remove the parameter"
+	case "vector_not_enabled":
+		return prefix + "; remove the parameter (vector search is not configured on this server)"
+	case "vector_init_failed", "index_stale":
+		return prefix + "; remove the parameter, or ask the server operator to repair vector search"
 	default:
-		return prefix + "; retry when vector search is ready or remove the parameter"
+		return prefix + "; retry shortly or remove the parameter"
 	}
 }
 
@@ -1494,6 +1471,44 @@ func (s *Server) buildHybridFilter(
 	return filter, true
 }
 
+// generationFallbackReason maps an active-generation error to the mode=auto
+// fallback reason, marking the server stale on a fingerprint mismatch. It
+// returns "" for errors that word search cannot work around.
+func (s *Server) generationFallbackReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, vector.ErrNotEnabled):
+		return "vector_not_enabled"
+	case errors.Is(err, vector.ErrIndexBuilding):
+		return "index_building"
+	case errors.Is(err, vector.ErrIndexStale):
+		s.MarkVectorIndexStale(ctx, err)
+		return "index_stale"
+	default:
+		return ""
+	}
+}
+
+// hybridFallbackReason maps a failed mode=auto hybrid attempt to a fallback
+// reason. searchCtx carries the shortened hybrid budget from
+// autoHybridContext: when it expired and the request did not, word search
+// still has time to run. It returns "" for errors that should stay error
+// responses, such as database failures.
+func (s *Server) hybridFallbackReason(reqCtx, searchCtx context.Context, err error) string {
+	if reason := s.generationFallbackReason(reqCtx, err); reason != "" {
+		return reason
+	}
+	switch {
+	case errors.Is(err, vector.ErrEmbeddingTimeout):
+		return "embedding_timeout"
+	case errors.Is(err, vector.ErrEmbeddingUnavailable):
+		return "embedding_unavailable"
+	case errors.Is(searchCtx.Err(), context.DeadlineExceeded):
+		return "hybrid_timeout"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) executeHybridSearch(
 	searchCtx context.Context, w http.ResponseWriter, r *http.Request,
 	hybridEngine *hybrid.Engine, backend vector.Backend, vectorCfg vector.Config,
@@ -1524,34 +1539,25 @@ func (s *Server) executeHybridSearch(
 
 	hits, meta, err := hybridEngine.Search(searchCtx, req)
 	if err != nil {
+		if allowFallback {
+			// A canceled or expired request has no time left for word search.
+			if s.writeIfContextError(w, reqCtx.Err()) {
+				return "", true
+			}
+			if reason := s.hybridFallbackReason(reqCtx, searchCtx, err); reason != "" {
+				return reason, false
+			}
+		}
 		switch {
 		case errors.Is(err, vector.ErrNotEnabled):
-			if allowFallback {
-				return "vector_not_enabled", false
-			}
 			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
 		case errors.Is(err, vector.ErrIndexStale):
-			if allowFallback {
-				s.MarkVectorIndexStale(reqCtx, err)
-				return "index_stale", false
-			}
 			s.writeIndexStale(reqCtx, w, err)
 		case errors.Is(err, vector.ErrIndexBuilding):
-			if allowFallback {
-				return "index_building", false
-			}
 			writeError(w, http.StatusServiceUnavailable, "index_building",
 				"the initial vector index is still being built")
 		case errors.Is(err, vector.ErrEmbeddingTimeout):
-			if allowFallback {
-				if reqCtx.Err() != nil {
-					if s.writeIfContextError(w, reqCtx.Err()) {
-						return "", true
-					}
-				}
-				return "embedding_timeout", false
-			}
 			writeError(w, http.StatusServiceUnavailable, "embedding_timeout",
 				"the embedding endpoint did not respond in time; retry, or raise [vector.embeddings].timeout")
 		case errors.Is(err, vector.ErrIndexScopeMismatch):

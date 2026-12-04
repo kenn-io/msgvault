@@ -2537,7 +2537,10 @@ never widens the result set, and returns the FTS response shape with
 - `vector_init_failed`
 - `index_stale`
 - `index_building`
-- `embedding_timeout`
+- `embedding_timeout`: the embedding endpoint did not answer in time
+- `embedding_unavailable`: the embedding endpoint failed, for example it
+  refused the connection or kept returning errors
+- `hybrid_timeout`: hybrid search used up its share of the request deadline
 - `missing_free_text`
 - `include_cold_lexical_only`
 - `or_query_lexical_only`: `q` contains a `|` alternative, which hybrid search
@@ -2546,19 +2549,22 @@ never widens the result set, and returns the FTS response shape with
   the request does not filter to them
 
 Explicit `mode=fts` (or omitted `mode`) omits `mode` and `fallback_reason` from
-the response. In `mode=auto`, every fallback check except `embedding_timeout`
-runs before the hybrid ranking window check, so every page of such a query
-falls back the same way. When the query runs hybrid, an effective `offset` at
-or above `[vector].search.max_page_size_hybrid` returns `400 pagination_limit`.
+the response.
+
+In `mode=auto`, every fallback check runs before the hybrid ranking window
+check, so every page of such a query falls back the same way. The exceptions
+are `embedding_timeout`, `embedding_unavailable`, and `hybrid_timeout`, which
+happen during the hybrid attempt. When the query runs hybrid, or fails with one
+of those three reasons, an effective `offset` at or above
+`[vector].search.max_page_size_hybrid` returns `400 pagination_limit`.
+
 The hybrid attempt gets at most half of the remaining request deadline (or the
-embedding timeout, if shorter), leaving time for the FTS fallback after
-`embedding_timeout`. Because that timeout happens during the hybrid attempt,
-pages past the hybrid ranking window still return `400 pagination_limit`
-after an `embedding_timeout` fallback. A `page` value whose offset overflows
-returns
-`400 invalid_page`. When `mode=auto` falls back to FTS with `offset > 0`, the
-store runs with that offset and reports `page = offset / page_size + 1`.
-Internal errors and invalid queries still return error responses.
+embedding timeout, if shorter), so the FTS fallback still has time to run.
+
+A `page` value whose offset overflows returns `400 invalid_page`. When
+`mode=auto` falls back to FTS with `offset > 0`, the store runs with that
+offset and reports `page = offset / page_size + 1`. Internal errors and invalid
+queries still return error responses.
 
 `message_type` uses the same values as local search: `email`,
 `calendar_event`, `meeting_transcript`, `beeper`, `chatwoot`, `teams`, `discord`, `sms`,

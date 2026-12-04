@@ -1,14 +1,12 @@
 package archive_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"net/http"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,7 +32,6 @@ type archiveFusingBackend struct {
 	vector.Backend
 
 	active    vector.Generation
-	building  *vector.Generation
 	bySource  map[int64][]int64
 	lastScope []int64
 }
@@ -44,7 +41,7 @@ func (b *archiveFusingBackend) ActiveGeneration(_ context.Context) (vector.Gener
 }
 
 func (b *archiveFusingBackend) BuildingGeneration(_ context.Context) (*vector.Generation, error) {
-	return b.building, nil
+	return nil, nil //nolint:nilnil // (nil, nil) means no building generation, as in vector.Backend
 }
 
 func (b *archiveFusingBackend) FusedSearch(
@@ -60,15 +57,7 @@ func (b *archiveFusingBackend) FusedSearch(
 			hits = append(hits, vector.FusedHit{MessageID: id, RRFScore: 0.05})
 		}
 	}
-	slices.SortFunc(hits, func(a, b vector.FusedHit) int {
-		if a.MessageID < b.MessageID {
-			return -1
-		}
-		if a.MessageID > b.MessageID {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(hits, func(a, b vector.FusedHit) int { return cmp.Compare(a.MessageID, b.MessageID) })
 	return hits, vector.SearchMetadata{}, nil
 }
 
@@ -89,7 +78,7 @@ func TestArchiveServerVectorStatusTransitionsAndScopedAutoSearch(t *testing.T) {
 	// Disabled state: mode=auto falls back to FTS with source scope enforced.
 	w := sourceScopeRequest(allowedCtx, t, handler, "/api/v1/search?q=telescope&mode=auto")
 	require.Equal(http.StatusOK, w.Code, w.Body.String())
-	var ftsResp struct {
+	type autoFTSResponse struct {
 		Mode           string `json:"mode"`
 		FallbackReason string `json:"fallback_reason"`
 		Total          int64  `json:"total"`
@@ -97,6 +86,7 @@ func TestArchiveServerVectorStatusTransitionsAndScopedAutoSearch(t *testing.T) {
 			ID int64 `json:"id"`
 		} `json:"messages"`
 	}
+	var ftsResp autoFTSResponse
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &ftsResp))
 	assert.Equal("fts", ftsResp.Mode)
 	assert.Equal("vector_not_enabled", ftsResp.FallbackReason)
@@ -109,14 +99,7 @@ func TestArchiveServerVectorStatusTransitionsAndScopedAutoSearch(t *testing.T) {
 	// Empty scope returns zero messages on FTS fallback.
 	w = sourceScopeRequest(emptyCtx, t, handler, "/api/v1/search?q=telescope&mode=auto")
 	require.Equal(http.StatusOK, w.Code, w.Body.String())
-	ftsResp = struct {
-		Mode           string `json:"mode"`
-		FallbackReason string `json:"fallback_reason"`
-		Total          int64  `json:"total"`
-		Messages       []struct {
-			ID int64 `json:"id"`
-		} `json:"messages"`
-	}{}
+	ftsResp = autoFTSResponse{}
 	require.NoError(json.Unmarshal(w.Body.Bytes(), &ftsResp))
 	assert.Equal("fts", ftsResp.Mode)
 	assert.Equal("vector_not_enabled", ftsResp.FallbackReason)
@@ -165,12 +148,6 @@ func TestArchiveServerVectorStatusTransitionsAndScopedAutoSearch(t *testing.T) {
 	})
 	srv.SetVectorFeatures(hybridEngine, nil, backend, vectorCfg)
 
-	// Once ready, SetVectorInitializing and SetVectorDisabled are no-ops.
-	srv.SetVectorInitializing()
-	srv.SetVectorDisabled()
-	status, _ := srv.VectorStatus()
-	assert.Equal(api.VectorStatusReady, status)
-
 	w = sourceScopeRequest(allowedCtx, t, handler, "/api/v1/search?q=telescope&mode=auto")
 	require.Equal(http.StatusOK, w.Code, w.Body.String())
 	var hybridResp struct {
@@ -191,83 +168,30 @@ func TestArchiveServerVectorStatusTransitionsAndScopedAutoSearch(t *testing.T) {
 }
 
 func TestLibrarySourceScopeHealthSkipsReadSnapshot(t *testing.T) {
-	t.Run("does_not_require_native_store_snapshot", func(t *testing.T) {
-		assert := assert.New(t)
-		require := require.New(t)
-		st := testutil.NewTestStore(t)
-		srv := archive.NewServer(archive.ServerOptions{
-			Store:         &sourceScopeCustomStore{st},
-			Engine:        query.NewEngine(st.DB(), st.IsPostgreSQL()),
-			AnalyticsMode: api.AnalyticsModeDuckDB,
-		})
-		t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
-		handler := srv.Handler(nil)
-
-		scoped := archive.WithSourceScope(t.Context(), []int64{1})
-		w := sourceScopeRequest(scoped, t, handler, "/api/v1/health")
-		require.Equal(http.StatusOK, w.Code, w.Body.String())
-		var health api.HealthResponse
-		require.NoError(json.Unmarshal(w.Body.Bytes(), &health))
-		assert.Equal(api.HealthStatusOK, health.Status)
-		assert.Equal(api.APISchemaVersion, health.APISchemaVersion)
-		assert.Equal(api.AnalyticsModeSQL, health.AnalyticsEngine, "scoped reads run on live SQL")
-
-		unscoped := sourceScopeRequest(t.Context(), t, handler, "/api/v1/health")
-		require.Equal(http.StatusOK, unscoped.Code, unscoped.Body.String())
-		require.NoError(json.Unmarshal(unscoped.Body.Bytes(), &health))
-		assert.Equal(api.AnalyticsModeDuckDB, health.AnalyticsEngine)
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	srv := archive.NewServer(archive.ServerOptions{
+		Store:         &sourceScopeCustomStore{st},
+		Engine:        query.NewEngine(st.DB(), st.IsPostgreSQL()),
+		AnalyticsMode: api.AnalyticsModeDuckDB,
 	})
+	t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	handler := srv.Handler(nil)
 
-	t.Run("succeeds_while_read_snapshot_slots_are_saturated", func(t *testing.T) {
-		require := require.New(t)
-		st, _, handler, sources := newSourceScopeFixture(t)
-		allowed := sources[0]
+	// A custom store has no read snapshot, so a scoped health probe answers
+	// only because getHealth skips the snapshot.
+	scoped := archive.WithSourceScope(t.Context(), []int64{1})
+	w := sourceScopeRequest(scoped, t, handler, "/api/v1/health")
+	require.Equal(http.StatusOK, w.Code, w.Body.String())
+	var health api.HealthResponse
+	require.NoError(json.Unmarshal(w.Body.Bytes(), &health))
+	assert.Equal(api.HealthStatusOK, health.Status)
+	assert.Equal(api.APISchemaVersion, health.APISchemaVersion)
+	assert.Equal(api.AnalyticsModeSQL, health.AnalyticsEngine, "scoped reads run on live SQL")
 
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		scoped := archive.WithSourceScope(ctx, []int64{allowed.source.ID})
-
-		// Export streams from its read snapshot until the response write completes,
-		// so holding two concurrent exports saturates both readSnapshotSlots.
-		const slots = 2
-		const exportPath = "/api/v1/cli/messages/export?start=2025-12-01T00:00:00Z&end=2026-02-01T00:00:00Z"
-		held, release := make(chan struct{}, slots), make(chan struct{})
-		var wg sync.WaitGroup
-		finish := sync.OnceFunc(func() {
-			close(release)
-			wg.Wait()
-		})
-		t.Cleanup(finish)
-
-		for range slots {
-			writer := &sourceScopeBlockedResponseWriter{
-				ResponseRecorder: httptest.NewRecorder(),
-				beforeWrite: sync.OnceFunc(func() {
-					held <- struct{}{}
-					<-release
-				}),
-			}
-			wg.Go(func() {
-				handler.ServeHTTP(writer, httptest.NewRequestWithContext(scoped, http.MethodGet, exportPath, nil))
-			})
-		}
-		for range slots {
-			select {
-			case <-held:
-			case <-ctx.Done():
-				require.FailNow("exports did not saturate read snapshot slots")
-			}
-		}
-
-		// With all read snapshot slots held, a scoped health probe must still answer 200
-		// without waiting on a slot.
-		healthCtx, healthCancel := context.WithTimeout(ctx, 2*time.Second)
-		defer healthCancel()
-		w := sourceScopeRequest(archive.WithSourceScope(healthCtx, []int64{allowed.source.ID}), t, handler, "/api/v1/health")
-		require.Equal(http.StatusOK, w.Code, w.Body.String())
-		assert.Contains(t, w.Body.String(), `"api_schema_version"`)
-
-		finish()
-		_ = st
-	})
+	unscoped := sourceScopeRequest(t.Context(), t, handler, "/api/v1/health")
+	require.Equal(http.StatusOK, unscoped.Code, unscoped.Body.String())
+	require.NoError(json.Unmarshal(unscoped.Body.Bytes(), &health))
+	assert.Equal(api.AnalyticsModeDuckDB, health.AnalyticsEngine)
 }

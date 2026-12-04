@@ -105,13 +105,7 @@ func (s *Server) vectorComponentsInstalledLocked() bool {
 // components are installed or scope drift is latched, so an active or latched
 // server is never demoted.
 func (s *Server) SetVectorInitializing() {
-	s.vectorMu.Lock()
-	defer s.vectorMu.Unlock()
-	if s.vectorComponentsInstalledLocked() {
-		return
-	}
-	s.vectorStatus = VectorStatusInitializing
-	s.vectorErr = ""
+	s.setPreComponentStatus(VectorStatusInitializing)
 }
 
 // SetVectorDisabled marks the vector subsystem as disabled before any vector
@@ -119,12 +113,16 @@ func (s *Server) SetVectorInitializing() {
 // installed or scope drift is latched, so an active or latched server is never
 // demoted.
 func (s *Server) SetVectorDisabled() {
+	s.setPreComponentStatus(VectorStatusDisabled)
+}
+
+func (s *Server) setPreComponentStatus(status VectorStatus) {
 	s.vectorMu.Lock()
 	defer s.vectorMu.Unlock()
 	if s.vectorComponentsInstalledLocked() {
 		return
 	}
-	s.vectorStatus = VectorStatusDisabled
+	s.vectorStatus = status
 	s.vectorErr = ""
 }
 
