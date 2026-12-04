@@ -3475,6 +3475,7 @@ func TestRefusedChatsNamedInSources(t *testing.T) {
 	}
 	assert.Equal(t, "teams_chat_forbidden", byID["chat-a"].ErrorKind)
 	assert.Contains(t, byID["chat-a"].ErrorMessage, "Project: MsgVault isn't allowed")
+	assert.Contains(t, byID["chat-a"].ErrorMessage, "msgvault add-teams me@example.com")
 	assert.Equal(t, "teams_chat_read_error", byID["chat-b"].ErrorKind)
 	assert.Contains(t, byID["chat-b"].ErrorMessage, "group chat chat-b: couldn't read this chat. The next sync retries it.")
 }
@@ -3539,9 +3540,66 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 				assert.Contains(items[0].ErrorMessage, "direct chat 48:notes")
 				if tt.status == http.StatusForbidden {
 					assert.Contains(items[0].ErrorMessage, "isn't allowed")
+				} else if tt.status == http.StatusUnauthorized {
+					assert.Contains(items[0].ErrorMessage, "msgvault add-teams me@example.com")
+					assert.NotContains(items[0].ErrorMessage, "next sync retries")
 				} else {
 					assert.Contains(items[0].ErrorMessage, "next sync retries it")
 				}
+			}
+		})
+	}
+}
+
+func TestChatMemberAndMessageReadFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		memberStatus  int
+		messageStatus int
+		wantErrors    int
+	}{
+		{name: "members forbidden", memberStatus: http.StatusForbidden, messageStatus: http.StatusOK, wantErrors: 1},
+		{name: "both fail", memberStatus: http.StatusForbidden, messageStatus: http.StatusUnauthorized, wantErrors: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				switch r.URL.Path {
+				case "/me/chats":
+					_, _ = fmt.Fprint(w, `{"value":[{"id":"meeting-a","chatType":"meeting"}]}`)
+				case "/chats/meeting-a/members":
+					w.WriteHeader(tt.memberStatus)
+				case "/me/chats/meeting-a/messages":
+					w.WriteHeader(tt.messageStatus)
+					if tt.messageStatus == http.StatusOK {
+						_, _ = fmt.Fprint(w, `{"value":[]}`)
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			st := testutil.NewTestStore(t)
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+			var progress []string
+			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
+			require.NoError(t, err)
+			assert.EqualValues(t, tt.wantErrors, sum.Errors)
+			run, err := st.GetLastSuccessfulSync(sum.SourceID)
+			require.NoError(t, err)
+			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, tt.wantErrors)
+			for _, item := range items {
+				assert.Equal(t, "meeting-a", item.SourceMessageID)
+				assert.Contains(t, item.ErrorMessage, "meeting meeting-a:")
+				assert.Contains(t, item.ErrorMessage, "msgvault add-teams me@example.com")
+				assert.Contains(t, strings.Join(progress, "\n"), item.ErrorMessage)
+			}
+			if tt.wantErrors == 2 {
+				assert.ElementsMatch(t, []string{"teams_chat_forbidden", "teams_chat_unauthorized"}, []string{items[0].ErrorKind, items[1].ErrorKind})
 			}
 		})
 	}
