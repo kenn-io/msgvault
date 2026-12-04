@@ -24,6 +24,12 @@ func TestParseAttachmentPartsOuterInline(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, parts, 1)
 	assert.Empty(t, parts[0].Filename)
+	_, parts, bodies, err := ParseMessageParts(raw)
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	require.Len(t, bodies, 1)
+	assert.Equal(t, "text/plain", bodies[0].ContentType)
+	assert.Equal(t, "body", string(bodies[0].Content))
 }
 
 // makeRawEmail delegates to testemail.MakeRaw.
