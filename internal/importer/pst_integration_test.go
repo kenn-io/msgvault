@@ -868,56 +868,50 @@ func TestImportPst_RecoversPreviouslyUnreportedOmissions(t *testing.T) {
 
 func TestImportPst_ClearsFingerprintWarningsOnlyForSameArchive(t *testing.T) {
 	path := inflatedPstFixture(t, 6000)
-	// Rewriting unused header bytes changes the fingerprint but keeps the record key.
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
+	otherPath := filepath.Join(t.TempDir(), "other.pst")
+	// The two archives share a record key and item IDs, but have different fingerprints.
 	data[4000] ^= 0xff
-	require.NoError(t, os.WriteFile(path, data, 0600))
-	original, err := pstArchiveFingerprint(filepath.Join(pstTestdataDir, "support.pst"))
-	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(otherPath, data, 0600))
 	archiveID, err := pstArchiveFingerprint(path)
 	require.NoError(t, err)
-	require.NotEqual(t, original, archiveID)
+	otherID, err := pstArchiveFingerprint(otherPath)
+	require.NoError(t, err)
+	require.NotEqual(t, archiveID, otherID)
 	file, err := pstreader.Open(path)
 	require.NoError(t, err)
 	storeID, err := file.RecordKey()
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
-	require.NotEqual(t, archiveID, storeID)
+	otherFile, err := pstreader.Open(otherPath)
+	require.NoError(t, err)
+	otherStoreID, err := otherFile.RecordKey()
+	require.NoError(t, err)
+	require.NoError(t, otherFile.Close())
+	require.Equal(t, storeID, otherStoreID)
 	st := testutil.NewTestStore(t)
 	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 4600}
 	first, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	warnings := unresolvedPstItems(t, st, first.SourceID)
 	require.Len(t, warnings, 2)
-	syncID, err := st.StartSync(first.SourceID, "import-pst")
-	require.NoError(t, err)
-	legacy := make(map[string]string)
-	const other = "8eccf9b491d9fb4a9a9c3eeac1e30748"
-	var otherKey string
+	var keys []string
 	for _, warning := range warnings {
-		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: warning.SourceMessageID, Phase: "ingest", Status: store.SyncRunItemStatusResolved}))
-		suffix, ok := strings.CutPrefix(warning.SourceMessageID, "pst-"+storeID+"-")
-		require.True(t, ok)
-		legacy["pst-"+archiveID+"-"+suffix] = warning.ErrorKind
-		otherKey = "pst-" + other + "-" + suffix
+		keys = append(keys, warning.SourceMessageID)
 	}
-	require.NoError(t, st.FailSync(syncID, "interrupted"))
-	legacy[otherKey] = "pst_attachment_omitted"
-	legacy["pst-folder-"+other+"-ROOT_FOLDER"] = "pst_subfolders_unreadable"
-	legacy["pst-folder-"+storeID+"-ROOT_FOLDER"] = "pst_subfolders_unreadable"
-	legacy["pst-folder-"+storeID+"-Gone"] = "pst_subfolders_unreadable"
-	legacy["pst-"+storeID+"-gone#1"] = "pst_attachment_unreadable"
-	failedPstRun(t, st, first.SourceID, legacy)
-
 	opts.MaxMessageBytes = 20000
+	_, err = ImportPst(t.Context(), st, otherPath, opts)
+	require.NoError(t, err)
+	remaining := unresolvedPstItems(t, st, first.SourceID)
+	var remainingKeys []string
+	for _, item := range remaining {
+		remainingKeys = append(remainingKeys, item.SourceMessageID)
+	}
+	assert.ElementsMatch(t, keys, remainingKeys)
+
 	retry, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), retry.MessagesUpdated)
-	remaining := unresolvedPstItems(t, st, first.SourceID)
-	var keys []string
-	for _, item := range remaining {
-		keys = append(keys, item.SourceMessageID)
-	}
-	assert.ElementsMatch(t, []string{otherKey, "pst-folder-" + other + "-ROOT_FOLDER"}, keys)
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
 }
