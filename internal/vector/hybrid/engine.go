@@ -188,7 +188,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	if err != nil {
 		return nil, ResultMeta{}, err
 	}
-	if err := e.validateBuildScope(req.Filter); err != nil {
+	if err := e.ValidateBuildScope(req.Filter); err != nil {
 		return nil, ResultMeta{}, err
 	}
 
@@ -287,7 +287,8 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	}, nil
 }
 
-func (e *Engine) validateBuildScope(filter vector.Filter) error {
+// ValidateBuildScope reports whether filter can run against this engine's index scope.
+func (e *Engine) ValidateBuildScope(filter vector.Filter) error {
 	return ValidateBuildScope(e.cfg.BuildScope, filter)
 }
 

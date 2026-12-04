@@ -1177,6 +1177,10 @@ func (s *Server) handleAutoSearch(
 		fallbackReason = vectorUnavailableFallbackReason(status)
 	case parsedQuery.IncludeCold:
 		fallbackReason = "include_cold_lexical_only"
+	case search.ParseWithOR(searchText, true).HasOR():
+		// Hybrid parsing has no OR and would treat "|" as a search word, so the
+		// same query would mean different things depending on index state.
+		fallbackReason = "or_query_lexical_only"
 	case strings.Join(parsedQuery.TextTerms, " ") == "":
 		fallbackReason = "missing_free_text"
 	}
@@ -1205,12 +1209,27 @@ func (s *Server) handleAutoSearch(
 		}
 	}
 
+	var hybridFilter vector.Filter
 	if fallbackReason == "" {
 		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
 		}
+		var ok bool
+		hybridFilter, ok = s.buildHybridFilter(w, r, hybridEngine, searchText, parsedQuery, structuredFilter)
+		if !ok {
+			return
+		}
+		// A message-type-scoped index cannot answer this query; word search
+		// covers every message type. Checked before the ranking window so every
+		// page falls back the same way.
+		if hybridEngine.ValidateBuildScope(hybridFilter) != nil {
+			fallbackReason = "index_scope_mismatch"
+		}
+	}
+
+	if fallbackReason == "" {
 		hybridOffset := offset
 		if hybridOffset == 0 && page > 1 {
 			var valid bool
@@ -1239,7 +1258,7 @@ func (s *Server) handleAutoSearch(
 		var handled bool
 		fallbackReason, handled = s.executeHybridSearch(
 			hybridCtx, w, r, hybridEngine, backend, vectorCfg,
-			searchText, parsedQuery, structuredFilter,
+			searchText, parsedQuery, hybridFilter,
 			exploreSearchModeHybrid, explain,
 			hybridOffset, hybridPageSize, includeMatches, minScore,
 			scope, true,
@@ -1426,18 +1445,39 @@ func (s *Server) handleHybridSearch(
 			"mode=vector|hybrid requires at least one free-text term; use mode=fts for filter-only queries")
 		return
 	}
+	filter, ok := s.buildHybridFilter(w, r, hybridEngine, q, parsed, structuredFilter)
+	if !ok {
+		return
+	}
 	_, _ = s.executeHybridSearch(
 		ctx, w, r, hybridEngine, backend, vectorCfg,
-		q, parsed, structuredFilter,
+		q, parsed, filter,
 		mode, explain, offset, pageSize, includeMatches, minScore,
 		scope, false,
 	)
 }
 
+// buildHybridFilter resolves the vector filter for a hybrid query and writes an
+// error response when resolution fails.
+func (s *Server) buildHybridFilter(
+	w http.ResponseWriter, r *http.Request, hybridEngine *hybrid.Engine,
+	q string, parsed *search.Query, structuredFilter query.MessageFilter,
+) (vector.Filter, bool) {
+	filter, err := hybridEngine.BuildFilter(r.Context(), parsed, structuredFilter)
+	if err != nil {
+		if !s.writeIfContextError(w, err) {
+			s.logger.Error("build hybrid filter failed", "query", q, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
+		}
+		return vector.Filter{}, false
+	}
+	return filter, true
+}
+
 func (s *Server) executeHybridSearch(
 	searchCtx context.Context, w http.ResponseWriter, r *http.Request,
 	hybridEngine *hybrid.Engine, backend vector.Backend, vectorCfg vector.Config,
-	q string, parsed *search.Query, structuredFilter query.MessageFilter,
+	q string, parsed *search.Query, filter vector.Filter,
 	mode string, explain bool,
 	offset, pageSize int, includeMatches bool, minScore float64,
 	scope cliScope,
@@ -1450,16 +1490,6 @@ func (s *Server) executeHybridSearch(
 	subjectTerms := make([]string, 0, len(parsed.TextTerms))
 	for _, t := range parsed.TextTerms {
 		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
-	filter, err := hybridEngine.BuildFilter(reqCtx, parsed, structuredFilter)
-	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return "", true
-		}
-		s.logger.Error("build hybrid filter failed", "query", q, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
-		return "", true
 	}
 
 	fetchLimit := offset + pageSize + 1

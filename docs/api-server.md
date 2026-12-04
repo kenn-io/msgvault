@@ -2529,8 +2529,8 @@ When `mode=auto` runs hybrid search, it returns the hybrid response shape with
 `"mode": "hybrid"`. When `mode=auto` falls back to full-text search, it re-parses
 `q` with FTS pipe-OR semantics, rejects semantic-only structured filter
 parameters and `source_ids` with `400 unsupported_filter_mode` so the fallback
-never widens the result set, and returns the FTS response
-shape with `"mode": "fts"` and `"fallback_reason"` set to one of:
+never widens the result set, and returns the FTS response shape with
+`"mode": "fts"` and `"fallback_reason"` set to one of:
 
 - `vector_not_enabled`
 - `vector_initializing`
@@ -2540,21 +2540,22 @@ shape with `"mode": "fts"` and `"fallback_reason"` set to one of:
 - `embedding_timeout`
 - `missing_free_text`
 - `include_cold_lexical_only`
+- `or_query_lexical_only`: `q` contains a `|` alternative, which hybrid search
+  would treat as a search word
+- `index_scope_mismatch`: the vector index covers only some message types and
+  the request does not filter to them
 
 Explicit `mode=fts` (or omitted `mode`) omits `mode` and `fallback_reason` from
-the response. In `mode=auto`, vector readiness, `include:cold`, free-text, and
-active index generation checks run before the hybrid ranking window check, so
-every page falls back the same way while the index is building, absent, or
-stale. When the query runs hybrid, an effective `offset` at or above
+the response. In `mode=auto`, every fallback check runs before the hybrid
+ranking window check, so every page of a query falls back the same way. When
+the query runs hybrid, an effective `offset` at or above
 `[vector].search.max_page_size_hybrid` returns `400 pagination_limit`. The
 hybrid attempt gets at most half of the remaining request deadline (or the
 embedding timeout, if shorter), leaving time for the FTS fallback after
 `embedding_timeout`. A `page` value whose offset overflows returns
-`400 invalid_page`. When
-`mode=auto` falls back to FTS with `offset > 0`, the store runs with that
-offset and reports `page = offset / page_size + 1`. Genuine internal errors,
-invalid queries, and `vector.ErrIndexScopeMismatch` still return error
-responses.
+`400 invalid_page`. When `mode=auto` falls back to FTS with `offset > 0`, the
+store runs with that offset and reports `page = offset / page_size + 1`.
+Internal errors and invalid queries still return error responses.
 
 `message_type` uses the same values as local search: `email`,
 `calendar_event`, `meeting_transcript`, `beeper`, `chatwoot`, `teams`, `discord`, `sms`,

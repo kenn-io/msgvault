@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -939,23 +940,111 @@ func TestHandleSearch_AutoBlockingEmbedderKeepsBudgetForFTSFallback(t *testing.T
 	})
 }
 
-func TestHandleSearch_AutoPreservesNonFallbackErrors(t *testing.T) {
+func TestHandleSearch_AutoOrQueryUsesWordSearch(t *testing.T) {
 	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
 
-	t.Run("index_scope_mismatch_returns_400", func(t *testing.T) {
-		st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
-		backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
-		vectorCfg := vector.Config{
-			Enabled:    true,
-			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
-			Embed:      vector.EmbedConfig{Scope: vector.EmbedScopeConfig{MessageTypes: []string{"email"}}},
+	st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
+	backend := &fusingFakeVectorBackend{
+		fakeVectorBackend: &fakeVectorBackend{},
+		fusedHits:         []vector.FusedHit{{MessageID: 1}},
+	}
+	srv := newReadyAutoSearchServer(t, st, backend, nil, vector.Config{
+		Enabled:    true,
+		Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/api/v1/search?mode=auto&q="+url.QueryEscape("budget | invoice"), nil)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+
+	require.Equal(http.StatusOK, w.Code, w.Body.String())
+	var resp SearchResult
+	require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal("fts", resp.Mode)
+	assert.Equal("or_query_lexical_only", resp.FallbackReason)
+	assert.Zero(backend.fusedRuns, "an OR query must not run hybrid search")
+	require.NotNil(st.searchMessagesQueryLast)
+	assert.Len(st.searchMessagesQueryLast.Alternatives, 2, "word search must receive both OR branches")
+}
+
+func TestHandleSearch_AutoScopeMismatchUsesWordSearch(t *testing.T) {
+	t.Parallel()
+	vectorCfg := vector.Config{
+		Enabled:    true,
+		Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		Embed:      vector.EmbedConfig{Scope: vector.EmbedScopeConfig{MessageTypes: []string{"email"}}},
+		Search:     vector.SearchConfig{MaxPageSizeHybrid: new(2)},
+	}
+
+	// An email-only index cannot answer an unscoped query. Page 4 sits past the
+	// hybrid ranking window and must fall back the same way as page 1.
+	for _, page := range []int{1, 4} {
+		t.Run(fmt.Sprintf("page_%d", page), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := &offsetRecordingStore{
+				mockStore: &mockStore{messages: []APIMessage{{ID: 7}}, total: 10},
+			}
+			backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
+			srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				fmt.Sprintf("/api/v1/search?q=budget&mode=auto&page=%d&page_size=2", page), nil)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+
+			require.Equal(http.StatusOK, w.Code, w.Body.String())
+			var resp SearchResult
+			require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal("fts", resp.Mode)
+			assert.Equal("index_scope_mismatch", resp.FallbackReason)
+			assert.Equal(page, resp.Page)
+			assert.Equal((page-1)*2, st.lastSearchOffset)
+			assert.Zero(backend.fusedRuns)
+		})
+	}
+
+	t.Run("matching_message_type_runs_hybrid", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st := &mockStore{messages: []APIMessage{{ID: 7}}, total: 1}
+		backend := &fusingFakeVectorBackend{
+			fakeVectorBackend: &fakeVectorBackend{},
+			fusedHits:         []vector.FusedHit{{MessageID: 7}},
 		}
 		srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
 
-		// Unscoped query against an email-only vector generation fails with
-		// ErrIndexScopeMismatch and must not silently fall back.
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-			"/api/v1/search?q=budget&mode=auto", nil)
+			"/api/v1/search?q=budget&mode=auto&message_type=email", nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+
+		require.Equal(http.StatusOK, w.Code, w.Body.String())
+		var resp hybridSearchResponse
+		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal("hybrid", resp.Mode)
+		assert.Equal(1, backend.fusedRuns)
+		assert.Equal([]string{"email"}, backend.lastFused.Filter.MessageTypes)
+	})
+}
+
+func TestHandleSearch_AutoPreservesNonFallbackErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("explicit_hybrid_scope_mismatch_returns_400", func(t *testing.T) {
+		st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
+		backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
+		srv := newReadyAutoSearchServer(t, st, backend, nil, vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+			Embed:      vector.EmbedConfig{Scope: vector.EmbedScopeConfig{MessageTypes: []string{"email"}}},
+		})
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/api/v1/search?q=budget&mode=hybrid", nil)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		requireErrorCode(t, w, http.StatusBadRequest, "index_scope_mismatch")

@@ -210,6 +210,11 @@ func TestLibrarySourceScopeHealthSkipsReadSnapshot(t *testing.T) {
 		require.NoError(json.Unmarshal(w.Body.Bytes(), &health))
 		assert.Equal(api.HealthStatusOK, health.Status)
 		assert.Equal(api.APISchemaVersion, health.APISchemaVersion)
+		assert.Equal(api.AnalyticsModeSQL, health.AnalyticsEngine, "scoped reads run on live SQL")
+
+		unscoped := sourceScopeRequest(t.Context(), t, handler, "/api/v1/health")
+		require.Equal(http.StatusOK, unscoped.Code, unscoped.Body.String())
+		require.NoError(json.Unmarshal(unscoped.Body.Bytes(), &health))
 		assert.Equal(api.AnalyticsModeDuckDB, health.AnalyticsEngine)
 	})
 
