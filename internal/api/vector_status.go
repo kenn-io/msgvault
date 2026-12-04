@@ -92,26 +92,36 @@ func (s *Server) SetVisualOperations(
 	s.vectorMu.Unlock()
 }
 
-// SetVectorInitializing marks the vector subsystem as initializing before
-// vector components are installed. It is a no-op once SetVectorFeatures has
-// installed a hybrid engine, so a ready index is never demoted.
+func (s *Server) vectorComponentsInstalledLocked() bool {
+	return s.hybridEngine != nil ||
+		s.backend != nil ||
+		s.personSearchEngine != nil ||
+		s.visualSearch != nil ||
+		s.vectorStaleLatch
+}
+
+// SetVectorInitializing marks the vector subsystem as initializing before any
+// vector or visual components are installed. It is a no-op once vector
+// components are installed or scope drift is latched, so an active or latched
+// server is never demoted.
 func (s *Server) SetVectorInitializing() {
 	s.vectorMu.Lock()
 	defer s.vectorMu.Unlock()
-	if s.hybridEngine != nil {
+	if s.vectorComponentsInstalledLocked() {
 		return
 	}
 	s.vectorStatus = VectorStatusInitializing
 	s.vectorErr = ""
 }
 
-// SetVectorDisabled marks the vector subsystem as disabled before vector
-// components are installed. It is a no-op once SetVectorFeatures has installed
-// a hybrid engine, so a ready index is never demoted.
+// SetVectorDisabled marks the vector subsystem as disabled before any vector
+// or visual components are installed. It is a no-op once vector components are
+// installed or scope drift is latched, so an active or latched server is never
+// demoted.
 func (s *Server) SetVectorDisabled() {
 	s.vectorMu.Lock()
 	defer s.vectorMu.Unlock()
-	if s.hybridEngine != nil {
+	if s.vectorComponentsInstalledLocked() {
 		return
 	}
 	s.vectorStatus = VectorStatusDisabled

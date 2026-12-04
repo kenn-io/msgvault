@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -710,6 +711,231 @@ func TestHandleSearch_AutoPaginationParity(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	})
+
+	t.Run("page_offset_overflow_rejected_without_panic", func(t *testing.T) {
+		st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
+		backend := &fusingFakeVectorBackend{
+			fakeVectorBackend: &fakeVectorBackend{},
+			fusedHits:         []vector.FusedHit{{MessageID: 1}},
+		}
+		vectorCfg := vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+			Search:     vector.SearchConfig{MaxPageSizeHybrid: new(50)},
+		}
+		readySrv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
+		disabledSrv, _ := newTestServerWithMockStore(t)
+
+		// 461168601842738792 * 20 overflows int64 to a negative number if unchecked.
+		for _, tc := range []struct {
+			name string
+			srv  *Server
+			path string
+			code string
+		}{
+			{"ready_auto_page_overflow", readySrv, "/api/v1/search?q=budget&mode=auto&page=461168601842738792&page_size=20", "invalid_page"},
+			{"fallback_auto_page_overflow", disabledSrv, "/api/v1/search?q=budget&mode=auto&page=4611686018427387905&page_size=2", "invalid_page"},
+			{"fts_page_overflow", disabledSrv, "/api/v1/search?q=budget&mode=fts&page=461168601842738792&page_size=20", "invalid_page"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+				w := httptest.NewRecorder()
+				tc.srv.Router().ServeHTTP(w, req)
+				requireErrorCode(t, w, http.StatusBadRequest, tc.code)
+			})
+		}
+
+		// Uncapped hybrid search must reject offset+page_size+1 overflow cleanly.
+		uncappedSrv := newReadyAutoSearchServer(t, st, backend, nil, vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		})
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/api/v1/search?q=budget&mode=auto&offset=9223372036854775807&page_size=20", nil)
+		w := httptest.NewRecorder()
+		uncappedSrv.Router().ServeHTTP(w, req)
+		requireErrorCode(t, w, http.StatusBadRequest, "invalid_offset")
+	})
+
+	t.Run("unavailable_generation_bypasses_hybrid_window_cap", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			setup      func(backend *fusingFakeVectorBackend, srv *Server)
+			wantReason string
+			wantStale  bool
+		}{
+			{
+				name: "index_building",
+				setup: func(backend *fusingFakeVectorBackend, _ *Server) {
+					backend.active = nil
+					backend.building = &vector.Generation{
+						ID: 1, Model: "fake", Dimension: 4,
+						Fingerprint: "fake:4", State: vector.GenerationBuilding,
+					}
+				},
+				wantReason: "index_building",
+			},
+			{
+				name: "vector_not_enabled",
+				setup: func(backend *fusingFakeVectorBackend, _ *Server) {
+					backend.active = nil
+					backend.building = nil
+				},
+				wantReason: "vector_not_enabled",
+			},
+			{
+				name: "throttled_index_stale",
+				setup: func(backend *fusingFakeVectorBackend, srv *Server) {
+					healthRec := httptest.NewRecorder()
+					srv.Router().ServeHTTP(healthRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+					require.Equal(t, http.StatusOK, healthRec.Code)
+					backend.active = &vector.Generation{
+						ID: 2, Model: "other", Dimension: 4,
+						Fingerprint: "other:4", State: vector.GenerationActive,
+					}
+				},
+				wantReason: "index_stale",
+				wantStale:  true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert := assert.New(t)
+				require := require.New(t)
+				st := &offsetRecordingStore{
+					mockStore: &mockStore{messages: []APIMessage{{ID: 7}, {ID: 8}}, total: 10},
+				}
+				backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
+				vectorCfg := vector.Config{
+					Enabled:    true,
+					Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+					Search:     vector.SearchConfig{MaxPageSizeHybrid: new(2)},
+				}
+				srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
+				tc.setup(backend, srv)
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+					"/api/v1/search?q=budget&mode=auto&page=4&page_size=2", nil)
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, req)
+
+				require.Equal(http.StatusOK, w.Code, w.Body.String())
+				var resp SearchResult
+				require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal("fts", resp.Mode)
+				assert.Equal(tc.wantReason, resp.FallbackReason)
+				assert.Equal(4, resp.Page)
+				assert.Equal(6, st.lastSearchOffset)
+				assert.Zero(backend.fusedRuns)
+				if tc.wantStale {
+					status, _ := srv.VectorStatus()
+					assert.Equal(VectorStatusStale, status)
+				}
+			})
+		}
+	})
+}
+
+func TestHandleSearch_AutoRejectsSourceIDsOnFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("auto_disabled", func(t *testing.T) {
+		srv, st := newTestServerWithMockStore(t)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/api/v1/search?q=budget&mode=auto&source_ids=77", nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		requireErrorCode(t, w, http.StatusBadRequest, "unsupported_filter_mode")
+		assert.Zero(t, st.searchMessagesCalls.Load())
+	})
+
+	t.Run("auto_runtime_fallback", func(t *testing.T) {
+		st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
+		backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
+		vectorCfg := vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		}
+		srv := newReadyAutoSearchServer(t, st, backend, failingEmbedder{err: context.DeadlineExceeded}, vectorCfg)
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/api/v1/search?q=budget&mode=auto&source_ids=77,88", nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		requireErrorCode(t, w, http.StatusBadRequest, "unsupported_filter_mode")
+		assert.Zero(t, st.searchMessagesCalls.Load())
+	})
+}
+
+type ctxCheckingSearchStore struct {
+	*mockStore
+}
+
+func (s *ctxCheckingSearchStore) SearchMessagesContext(ctx context.Context, q string, offset, limit int) ([]APIMessage, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return s.SearchMessages(q, offset, limit)
+}
+
+func (s *ctxCheckingSearchStore) SearchMessagesQueryContext(ctx context.Context, q *search.Query, offset, limit int) ([]APIMessage, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return s.SearchMessagesQuery(q, offset, limit)
+}
+
+func TestHandleSearch_AutoBlockingEmbedderKeepsBudgetForFTSFallback(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		st := &ctxCheckingSearchStore{
+			mockStore: &mockStore{messages: []APIMessage{{ID: 9, Subject: "invoice"}}, total: 1},
+		}
+		vectorCfg := vector.Config{
+			Enabled:    true,
+			Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4},
+		}
+		backend := &fusingFakeVectorBackend{
+			fakeVectorBackend: &fakeVectorBackend{
+				active: &vector.Generation{
+					ID: 1, Model: "fake", Dimension: 4,
+					Fingerprint: vectorCfg.GenerationFingerprint(),
+					State:       vector.GenerationActive,
+				},
+			},
+		}
+		engine := hybrid.NewEngine(backend, nil, blockingEmbedder{}, hybrid.Config{
+			ExpectedFingerprint: vectorCfg.GenerationFingerprint(),
+			RRFK:                60,
+			KPerSignal:          10,
+		})
+		srv := NewServerWithOptions(ServerOptions{
+			Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:          st,
+			Logger:         testLogger(),
+			RequestTimeout: 200 * time.Millisecond,
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+		srv.SetVectorFeatures(engine, nil, backend, vectorCfg)
+
+		// blockingEmbedder hangs until its sub-deadline fires at half the request
+		// timeout (100ms), leaving 100ms of live request context for FTS fallback.
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+			"/api/v1/search?q=invoice&mode=auto", nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+
+		require.Equal(http.StatusOK, w.Code, w.Body.String())
+		var resp SearchResult
+		require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal("fts", resp.Mode)
+		assert.Equal("embedding_timeout", resp.FallbackReason)
+		assert.Equal(int64(1), resp.Total)
+		require.Len(resp.Messages, 1)
+		assert.Equal(int64(9), resp.Messages[0].ID)
 	})
 }
 

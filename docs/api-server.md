@@ -2528,7 +2528,8 @@ Operator-only queries such as `q=from:alice` have nothing to embed and return
 When `mode=auto` runs hybrid search, it returns the hybrid response shape with
 `"mode": "hybrid"`. When `mode=auto` falls back to full-text search, it re-parses
 `q` with FTS pipe-OR semantics, rejects semantic-only structured filter
-parameters with `400 unsupported_filter_mode`, and returns the FTS response
+parameters and `source_ids` with `400 unsupported_filter_mode` so the fallback
+never widens the result set, and returns the FTS response
 shape with `"mode": "fts"` and `"fallback_reason"` set to one of:
 
 - `vector_not_enabled`
@@ -2541,10 +2542,15 @@ shape with `"mode": "fts"` and `"fallback_reason"` set to one of:
 - `include_cold_lexical_only`
 
 Explicit `mode=fts` (or omitted `mode`) omits `mode` and `fallback_reason` from
-the response. In `mode=auto`, vector readiness, `include:cold`, and free-text
-checks run before the hybrid ranking window check; when vector search is ready
-and the query runs hybrid, an effective `offset` at or above
-`[vector].search.max_page_size_hybrid` returns `400 pagination_limit`. When
+the response. In `mode=auto`, vector readiness, `include:cold`, free-text, and
+active index generation checks run before the hybrid ranking window check, so
+every page falls back the same way while the index is building, absent, or
+stale. When the query runs hybrid, an effective `offset` at or above
+`[vector].search.max_page_size_hybrid` returns `400 pagination_limit`. The
+hybrid attempt gets at most half of the remaining request deadline (or the
+embedding timeout, if shorter), leaving time for the FTS fallback after
+`embedding_timeout`. A `page` value whose offset overflows returns
+`400 invalid_page`. When
 `mode=auto` falls back to FTS with `offset > 0`, the store runs with that
 offset and reports `page = offset / page_size + 1`. Genuine internal errors,
 invalid queries, and `vector.ErrIndexScopeMismatch` still return error

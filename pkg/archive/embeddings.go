@@ -224,3 +224,25 @@ func (a *Archive) NewServer(options ServerOptions) *Server {
 	}
 	return server
 }
+
+// AttachEmbeddings installs this archive's embedding runtime (or initialization
+// error) onto an existing Server in place so embedded hosts can transition a
+// server from disabled or initializing to ready without allocating a new
+// Server. It is a no-op when server is nil or the archive has neither
+// embeddings nor a vector initialization error.
+func (a *Archive) AttachEmbeddings(server *Server) {
+	if a == nil || server == nil {
+		return
+	}
+	if a.embeddings != nil {
+		var backend vector.Backend
+		if a.embeddings.backend != nil {
+			backend = a.embeddings.backend
+		}
+		server.SetVectorFeatures(a.embeddings.engine, nil, backend, a.embeddings.config)
+		return
+	}
+	if a.vectorErr != nil {
+		server.SetVectorInitError(a.vectorErr)
+	}
+}
