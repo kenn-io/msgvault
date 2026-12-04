@@ -221,6 +221,13 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 	}
 	if err != nil {
 		sum.Errors++
+		message, recordErr := imp.recordChatReadError(ctx, syncID, Chat{ID: SelfChatID, ChatType: "oneOnOne"}, err)
+		if recordErr != nil {
+			return recordErr
+		}
+		if opts.Progress != nil {
+			opts.Progress(message)
+		}
 	}
 	chats = append(chats, selfChat...)
 	total := len(chats)
@@ -277,14 +284,17 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		since := state.ChatCursor(ch.ID)
 		msgs, pageTruncated, err := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			sum.Errors++
 			chatComplete = false
+			message, recordErr := imp.recordChatReadError(ctx, syncID, ch, err)
+			if recordErr != nil {
+				return recordErr
+			}
 			if opts.Progress != nil {
-				name := ch.Topic
-				if name == "" {
-					name = ch.ID
-				}
-				opts.Progress(fmt.Sprintf("chat %d/%d (%s): stopped after %s, a page failed to load", idx+1, total, textutil.SanitizeTerminal(name), messageCount(len(msgs))))
+				opts.Progress(fmt.Sprintf("chat %d/%d: stopped after %s, %s", idx+1, total, messageCount(len(msgs)), message))
 			}
 			if len(msgs) == 0 {
 				continue
@@ -365,6 +375,27 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 	}
 	return nil
+}
+
+func chatLabel(ch Chat) string {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
+		return topic
+	}
+	return strings.ReplaceAll(conversationType(ch.ChatType), "_", " ") + " " + textutil.SanitizeTerminal(ch.ID)
+}
+
+func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, readErr error) (string, error) {
+	kind := "teams_chat_read_error"
+	message := chatLabel(ch) + ": couldn't read this chat. The next sync retries it."
+	if errors.Is(readErr, msgraph.ErrForbidden) {
+		kind = "teams_chat_forbidden"
+		message = chatLabel(ch) + ": MsgVault isn't allowed to read this chat. Check the connected account is still in it and has chat access, run msgvault add-teams again, then sync again."
+	}
+	err := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: "fetch", Status: store.SyncRunItemStatusError,
+		ErrorKind: kind, ErrorMessage: message,
+	})
+	return message, err
 }
 
 // selfChat reports the chat a user holds with themselves, which Graph does not

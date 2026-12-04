@@ -3437,6 +3437,48 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 	}
 }
 
+func TestRefusedChatsNamedInSources(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		switch r.URL.Path {
+		case "/me/chats":
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"chat-a","chatType":"group","topic":"Project"},{"id":"chat-b","chatType":"group"}]}`)
+		case "/chats/chat-a/members", "/chats/chat-b/members":
+			_, _ = fmt.Fprint(w, `{"value":[]}`)
+		case "/me/chats/chat-a/messages":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/me/chats/chat-b/messages":
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	var progress []string
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, sum.Errors)
+	run, err := st.GetLastSuccessfulSync(sum.SourceID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	byID := make(map[string]store.SyncRunItem)
+	for _, item := range items {
+		byID[item.SourceMessageID] = item
+		assert.Contains(t, strings.Join(progress, "\n"), item.ErrorMessage)
+	}
+	assert.Equal(t, "teams_chat_forbidden", byID["chat-a"].ErrorKind)
+	assert.Contains(t, byID["chat-a"].ErrorMessage, "Project: MsgVault isn't allowed")
+	assert.Equal(t, "teams_chat_read_error", byID["chat-b"].ErrorKind)
+	assert.Contains(t, byID["chat-b"].ErrorMessage, "group chat chat-b: couldn't read this chat. The next sync retries it.")
+}
+
 func TestSelfChatProbeFailureReporting(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -3490,6 +3532,17 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 			run, err := st.GetLastSuccessfulSync(sum.SourceID)
 			require.NoError(err)
 			assert.EqualValues(tt.wantErrors, run.ErrorsCount, "sync history must retain probe errors")
+			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(err)
+			require.Len(items, tt.wantErrors)
+			if tt.wantErrors != 0 {
+				assert.Contains(items[0].ErrorMessage, "direct chat 48:notes")
+				if tt.status == http.StatusForbidden {
+					assert.Contains(items[0].ErrorMessage, "isn't allowed")
+				} else {
+					assert.Contains(items[0].ErrorMessage, "next sync retries it")
+				}
+			}
 		})
 	}
 }
@@ -3758,7 +3811,7 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, sum.Errors)
 			assert.EqualValues(t, 2, sum.MessagesAdded)
-			assert.Contains(t, progress, "chat 1/2 (Project): stopped after 1 message, a page failed to load")
+			assert.Contains(t, strings.Join(progress, "\n"), "chat 1/2: stopped after 1 message, Project: MsgVault isn't allowed")
 			var body string
 			err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), chatSourceMessageID("chat-a", "m1")).Scan(&body)
 			require.NoError(t, err)
@@ -3766,6 +3819,10 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 			run, err := st.GetLastSuccessfulSync(src.ID)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, run.ErrorsCount)
+			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, "chat-a", items[0].SourceMessageID)
 			state, err := LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
 			assert.Equal(t, initialCursor, state.ChatCursor("chat-a"))
@@ -3781,6 +3838,9 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 			assert.Equal(t, 2, count)
 			run, err = st.GetLastSuccessfulSync(src.ID)
 			require.NoError(t, err)
+			items, err = st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			assert.Empty(t, items)
 			state, err = LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
 			assert.Equal(t, "2025-03-01T00:00:00Z", state.ChatCursor("chat-a"))
