@@ -970,7 +970,7 @@ func TestImportPst_RetryKeepsWarningForRemovedAttachment(t *testing.T) {
 	first, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	var messageKey string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`, first.SourceID).Scan(&messageKey))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`), first.SourceID).Scan(&messageKey))
 	warningKey := pstTestWarningKey(t, path, messageKey) + "#999"
 	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachment_unreadable"})
 	_, err = ImportPst(t.Context(), st, path, opts)
