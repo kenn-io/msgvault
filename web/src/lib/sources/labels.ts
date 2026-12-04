@@ -12,7 +12,7 @@ import { sentenceCase } from '../explore/labels';
 const SOURCE_TYPES: Readonly<Record<string, string>> = {
   '': '', gmail: 'Gmail', imap: 'IMAP', msmail: 'Microsoft mail', teams: 'Teams',
   discord: 'Discord', feed: 'Feeds', chatwoot: 'Chatwoot', meeting_import: 'Meeting import', message_import: 'Message import', synctech_sms: 'SMS backup',
-  imazing_csv: 'iMazing CSV', circleback: 'Circleback', plaud: 'Plaud', pocket: 'Pocket', gcal: 'Google Calendar', mscalendar: 'Microsoft calendar', ics: 'ICS import', muesli: 'Muesli',
+  imazing_csv: 'iMazing CSV', circleback: 'Circleback', plaud: 'Plaud', pocket: 'Pocket', gcal: 'Google Calendar', mscalendar: 'Microsoft calendar', ics: 'ICS import', hex: 'Hex', muesli: 'Muesli',
   granola: 'Granola', notion_meetings: 'Notion meetings', twilio: 'Twilio', bland: 'Bland', pst: 'PST import',
   'apple-mail': 'Apple Mail', mbox: 'Mbox import', beeper: 'Beeper', slack: 'Slack', inline: 'Inline', matrix: 'Matrix',
   eml: 'EML import', maildir: 'Maildir import', whatsapp: 'WhatsApp',
@@ -129,6 +129,6 @@ export function sourceDisplayName(type: string | undefined, identifier: string):
 export function sourceIcon(type: string) {
   if (['gmail', 'imap', 'msmail', 'pst', 'apple-mail', 'mbox', 'eml', 'maildir', 'google-groups'].includes(type)) return Mail;
   if (['teams', 'discord', 'synctech_sms', 'imazing_csv', 'twilio', 'bland', 'beeper', 'slack', 'inline', 'matrix', 'whatsapp', 'apple_messages', 'facebook_messenger', 'chatwoot'].includes(type)) return MessageCircle;
-  if (['meeting_import', 'circleback', 'plaud', 'pocket', 'muesli', 'granola', 'notion_meetings'].includes(type)) return Mic;
+  if (['meeting_import', 'circleback', 'plaud', 'pocket', 'hex', 'muesli', 'granola', 'notion_meetings'].includes(type)) return Mic;
   return type === 'gcal' ? Calendar : Archive;
 }
