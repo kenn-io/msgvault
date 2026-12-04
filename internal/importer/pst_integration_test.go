@@ -560,6 +560,39 @@ func failedPstRun(t *testing.T, st *store.Store, sourceID int64, kinds map[strin
 	require.NoError(t, st.FailSync(syncID, "interrupted"))
 }
 
+func TestImportPst_OversizedDistinctMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "pst@example.com", NoResume: true, MaxMessageBytes: 20000}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		raw = append([]byte("X-Archive: different\r\n"), raw...)
+		return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+	}
+	_, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	opts.IngestFunc = nil
+	opts.MaxMessageBytes = 3000
+	summary, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	var oversized bool
+	for _, item := range unresolvedPstItems(t, st, summary.SourceID) {
+		oversized = oversized || item.ErrorKind == "pst_message_oversized"
+	}
+	assert.True(t, oversized)
+}
+
+func TestImportPst_OmittedAttachmentInAnotherArchive(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "pst@example.com", NoResume: true, MaxMessageBytes: 20000}
+	_, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	opts.MaxMessageBytes = 4600
+	summary, err := ImportPst(t.Context(), st, inflatedPstFixture(t, 6000), opts)
+	require.NoError(t, err)
+	assert.NotEmpty(t, unresolvedPstItems(t, st, summary.SourceID))
+}
+
 func TestImportPst_OmittedAttachments(t *testing.T) {
 	const limit int64 = 4600
 	const subject = "IMPORTANT: Support portal downtime for maintenance"
@@ -757,8 +790,8 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		opts.MaxMessageBytes = limit
 		low, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(t, err)
-		assert.Empty(t, low.FailedItems)
-		assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
+		assert.Len(t, low.FailedItems, 2)
+		assert.Len(t, unresolvedPstItems(t, st, summary.SourceID), 2)
 	})
 }
 
@@ -900,8 +933,8 @@ func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
 			opts.MaxMessageBytes = limit
 			summary, err := ImportPst(t.Context(), st, path, opts)
 			require.NoError(t, err)
-			assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
-			assert.Empty(t, summary.FailedItems)
+			assert.NotEmpty(t, unresolvedPstItems(t, st, summary.SourceID))
+			assert.NotEmpty(t, summary.FailedItems)
 			assert.Zero(t, summary.MessagesUpdated)
 		})
 	}
