@@ -889,6 +889,28 @@ func TestPstCompareAttachments(t *testing.T) {
 	assert.False(t, same)
 }
 
+func TestReconcilePstOmissionsDuplicateNames(t *testing.T) {
+	for _, name := range []string{"report.pdf", ""} {
+		t.Run(name, func(t *testing.T) {
+			notes := []pstNote{
+				{key: "message#1", kind: "pst_attachment_omitted", text: "new budget", filename: name},
+				{key: "message#2", kind: "pst_attachment_omitted", text: "archived attachment", filename: name},
+			}
+			held := []store.SyncRunItem{{SourceMessageID: "message#1", ErrorKind: "pst_attachment_unreadable", ErrorMessage: "original read error and size"}}
+			remaining, resolved := reconcilePstOmissions(notes, held, map[string]int{name: 1})
+			assert.Equal(t, []string{"message#2"}, resolved)
+			require.Len(t, remaining, 1)
+			assert.Equal(t, "message#1", remaining[0].key)
+			assert.Equal(t, "pst_attachment_unreadable", remaining[0].kind)
+			assert.Equal(t, "original read error and size", remaining[0].text)
+
+			remaining, resolved = reconcilePstOmissions(notes, nil, map[string]int{name: 1})
+			assert.Empty(t, resolved)
+			assert.Equal(t, notes, remaining)
+		})
+	}
+}
+
 func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	path := filepath.Join(pstTestdataDir, "support.pst")
 	st := testutil.NewTestStore(t)

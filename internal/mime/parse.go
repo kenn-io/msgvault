@@ -125,7 +125,9 @@ func ParseAttachmentParts(raw []byte) ([]Attachment, error) {
 				visit(child)
 			}
 		}
-		visit(root)
+		for child := root.FirstChild; child != nil; child = child.NextSibling {
+			visit(child)
+		}
 	})
 	if err != nil {
 		return nil, err
