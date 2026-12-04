@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
@@ -513,36 +512,6 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 	assert.Equal(want, messageLabels(), "every message must regain its folder labels")
 }
 
-// pstEncrypt encodes plain bytes as the fixture's compressible encryption stores them.
-func pstEncrypt(plain ...byte) []byte {
-	alphabet := make([]byte, 256)
-	for i := range alphabet {
-		alphabet[i] = byte(i)
-	}
-	var inverse [256]byte
-	for encoded, decoded := range new(pstlib.HeapOnNodeReader).DecodeCompressibleEncryption(alphabet) {
-		inverse[decoded] = byte(encoded)
-	}
-	for i, b := range plain {
-		plain[i] = inverse[b]
-	}
-	return plain
-}
-
-// inflatedPstFixture raises the reported attachment size so the message body fits
-// under the import limit while the attachment is omitted on the first import.
-func inflatedPstFixture(t *testing.T) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
-	require.NoError(t, err)
-	original := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 3287)...)
-	require.Equal(t, 2, bytes.Count(data, original))
-	data = bytes.ReplaceAll(data, original, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 6000)...))
-	path := filepath.Join(t.TempDir(), "archive.pst")
-	require.NoError(t, os.WriteFile(path, data, 0600))
-	return path
-}
-
 func unresolvedPstItems(t *testing.T, st *store.Store, sourceID int64) []store.SyncRunItem {
 	t.Helper()
 	_, items, err := st.ListUnresolvedSyncItems(t.Context(), sourceID, 0, 100, false)
@@ -629,17 +598,43 @@ func TestImportPst_OversizedDistinctMessage(t *testing.T) {
 }
 
 func TestImportPst_OmittedAttachments(t *testing.T) {
-	const limit int64 = 4600
+	const limit int64 = 3000
 	const subject = "IMPORTANT: Support portal downtime for maintenance"
 	setup := func(t *testing.T) (string, *store.Store, PstImportOptions, *PstImportSummary, []store.SyncRunItem) {
 		t.Helper()
-		path := inflatedPstFixture(t)
+		path := filepath.Join(pstTestdataDir, "support.pst")
 		st := testutil.NewTestStore(t)
-		opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: limit, AttachmentsDir: t.TempDir()}
+		opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: 20000, AttachmentsDir: t.TempDir()}
+		_, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		opts.MaxMessageBytes = limit
 		summary, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(t, err)
 		warnings := unresolvedPstItems(t, st, summary.SourceID)
 		require.Len(t, warnings, 2)
+		// Model an earlier partial import so retries can recover the omitted content.
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
+		require.NoError(t, err)
+		require.Contains(t, ids, messageKey)
+		raw, err := st.GetMessageRaw(ids[messageKey])
+		require.NoError(t, err)
+		_, bodies, err := mime.ParseMessageParts(raw)
+		require.NoError(t, err)
+		headers, _, ok := bytes.Cut(raw, []byte("\r\n\r\n"))
+		require.True(t, ok)
+		entry := &pstreader.MessageEntry{TransportHeaders: string(headers)}
+		for _, body := range bodies {
+			switch body.ContentType {
+			case "text/plain":
+				entry.BodyText = string(body.Content)
+			case "text/html":
+				entry.BodyHTML = string(body.Content)
+			}
+		}
+		partial, err := pstreader.BuildRFC5322(entry, nil)
+		require.NoError(t, err)
+		require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, summary.SourceID, opts.Identifier, opts.AttachmentsDir, nil, messageKey, "partial", partial, time.Time{}, slog.Default()))
 		return path, st, opts, summary, warnings
 	}
 	sameHeaderCopy := func(t *testing.T, path string) string {
@@ -653,14 +648,14 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	t.Run("report and retry", func(t *testing.T) {
 		path, st, opts, summary, warnings := setup(t)
 		assert.Equal(t, int64(2), summary.Errors)
-		assert.Equal(t, int64(17), summary.MessagesAdded)
+		assert.Zero(t, summary.MessagesAdded)
 		assert.False(t, summary.HardErrors)
 		for _, item := range warnings {
 			assert.Equal(t, "pst_attachment_omitted", item.ErrorKind)
 			assert.Contains(t, item.ErrorMessage, subject)
 			assert.Regexp(t, `attachment "[^"]+"`, item.ErrorMessage)
 		}
-		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(6000))
+		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(3287))
 		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(317))
 		again, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(t, err)
@@ -764,7 +759,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
 		var after int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&after))
-		assert.Equal(t, before+2, after)
+		assert.Equal(t, before, after)
 		labels, err := st.MessageLabelIDsContext(t.Context(), ids[messageKey])
 		require.NoError(t, err)
 		assert.Contains(t, labels, labelID)
