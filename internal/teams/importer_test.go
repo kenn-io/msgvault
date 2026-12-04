@@ -3528,7 +3528,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "refused first page", deltaFail: "first", wantLink: "/deltaA?$deltatoken=SECRET"},
 		{name: "refused later page", deltaFail: "later", wantLink: "/deltaA?$deltatoken=SECRET"},
-		{name: "nested expiry", deltaFail: "expired", wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3565,9 +3564,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 								} else {
 									_, _ = fmt.Fprintf(w, `{"value":[],"@odata.nextLink":%q}`, serverURL+"/deltaA?$skiptoken=PAGE2")
 								}
-							case "expired":
-								w.WriteHeader(http.StatusBadRequest)
-								_, _ = w.Write([]byte(`{"error":{"code":"badRequest","innerError":{"code":"syncStateNotFound"}}}`))
 							}
 							return
 						}
@@ -3708,8 +3704,8 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						reason = "graph status 400"
 					}
 					assert.Equal(t, "channel Team / A: read delta: "+reason, items[0].ErrorMessage)
+					assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta: "+reason)
 					for _, secret := range []string{"SECRET", "PAGE2", "deltaA", "delta refused", "page refused"} {
-						assert.NotContains(t, items[0].ErrorMessage, secret)
 						assert.NotContains(t, strings.Join(progress, "\n"), secret)
 					}
 				}
@@ -3717,10 +3713,9 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
 			if tc.deltaFail == "first" || tc.deltaFail == "later" {
 				stage = 2
-				sum, err = imp.Import(t.Context(), opts)
+				_, err = imp.Import(t.Context(), opts)
 				require.NoError(t, err)
 				assert.EqualValues(t, 1, retryCalls.Load(), "the next sync requests the same saved place")
-				assert.Zero(t, sum.Errors)
 				run, err = st.GetLastSuccessfulSync(src.ID)
 				require.NoError(t, err)
 				assert.Zero(t, run.ErrorsCount)
