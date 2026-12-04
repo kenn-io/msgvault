@@ -131,6 +131,45 @@ func TestBriefWindowLoadsSidecarsOnceWhenTrimming(t *testing.T) {
 	assert.Equal(t, 1, archive.ownerCalls)
 }
 
+func TestBriefWindowDropsOwnerContextWhenItsPeerIsTrimmed(t *testing.T) {
+	olderPeer := briefWindowItem(10, SourceConversationText, 10, strings.Repeat("older peer ", 40))
+	newerPeer := briefWindowItem(11, SourceConversationText, 12, "I carried your boxes upstairs.")
+	key := strings.Repeat("a", 64)
+	archive := &briefFakeArchive{
+		items: []EvidenceItem{olderPeer, newerPeer},
+		appreciationPeers: []BriefAppreciationPeer{
+			{Ref: olderPeer.Ref, ConversationID: 42, ContributionKey: strings.Repeat("b", 64), RawSHA256: strings.Repeat("c", 64), ExactExcerpt: olderPeer.Excerpt, EventTime: olderPeer.EventTime},
+			{Ref: newerPeer.Ref, ConversationID: 42, ContributionKey: key, RawSHA256: strings.Repeat("d", 64), ExactExcerpt: newerPeer.Excerpt, EventTime: newerPeer.EventTime},
+		},
+		appreciationOwners: []BriefAppreciationOwner{{
+			EvidenceID: "owner:intervening", Ref: EvidenceRef{SourceLane: SourceConversationText, SourceID: newerPeer.Ref.SourceID, MessageID: 99},
+			ConversationID: 42, RawSHA256: strings.Repeat("e", 64), ExactExcerpt: "Thanks for carrying your boxes.",
+			EventTime: olderPeer.EventTime.Add(24 * time.Hour),
+		}},
+	}
+	request := briefWindowRequest(t)
+	request.MaxItems = 3
+	full, err := BuildBriefWindow(t.Context(), archive, request)
+	require.NoError(t, err)
+	require.Len(t, full.Batch.Packet.BriefOwners, 1)
+
+	// A cap equal to the packet containing only the newer peer forces byte
+	// trimming to evict the older peer. The intervening owner message must not
+	// survive without a preceding peer in the retained packet.
+	onlyNewer := *archive
+	onlyNewer.items = []EvidenceItem{newerPeer}
+	onlyNewer.appreciationPeers = []BriefAppreciationPeer{archive.appreciationPeers[1]}
+	onlyNewer.appreciationOwners = nil
+	onlyNewerWindow, err := BuildBriefWindow(t.Context(), &onlyNewer, request)
+	require.NoError(t, err)
+	request.MaxBytes = onlyNewerWindow.Boundary.InputBytes
+	trimmed, err := BuildBriefWindow(t.Context(), archive, request)
+	require.NoError(t, err)
+	require.Len(t, trimmed.Items, 1)
+	assert.Equal(t, newerPeer.Ref, trimmed.Items[0].Ref)
+	assert.Empty(t, trimmed.Batch.Packet.BriefOwners)
+}
+
 // visibleAt mirrors the store's journal bound: a positive sequence hides a
 // message the journal first recorded after it.
 func (a *briefFakeArchive) visibleAt(messageID, throughSequence int64) bool {

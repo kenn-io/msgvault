@@ -374,7 +374,7 @@ func BuildBriefWindow(
 	}
 	retainedOwner := func(owner BriefAppreciationOwner) bool {
 		return slices.ContainsFunc(peers, func(peer BriefAppreciationPeer) bool {
-			return appreciationProtected[peer.AnchorID] && peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
+			return appreciationProtected[peer.AnchorID] && appreciationPeerPrecedesOwner(peer, owner)
 		})
 	}
 	sort.SliceStable(owners, func(i, j int) bool {
@@ -386,7 +386,7 @@ func BuildBriefWindow(
 		})
 		request.appreciationOwners = slices.DeleteFunc(slices.Clone(owners), func(owner BriefAppreciationOwner) bool {
 			return !slices.ContainsFunc(request.appreciationPeers, func(peer BriefAppreciationPeer) bool {
-				return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
+				return appreciationPeerPrecedesOwner(peer, owner)
 			})
 		})
 		// Prior-thanks evidence for retained contributions takes precedence over
@@ -558,7 +558,7 @@ func briefBatch(
 	owners := make([]BriefAppreciationOwner, 0, len(request.appreciationOwners))
 	for _, owner := range request.appreciationOwners {
 		if slices.ContainsFunc(peers, func(peer BriefAppreciationPeer) bool {
-			return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
+			return appreciationPeerPrecedesOwner(peer, owner)
 		}) {
 			owners = append(owners, owner)
 		}
@@ -604,6 +604,15 @@ func briefBatch(
 		InputBytes: len(structured.InputText), PacketSHA256: batch.InputHash,
 	}.Canonical()
 	return batch, boundary, nil
+}
+
+// appreciationPeerPrecedesOwner proves that an owner message follows a
+// surviving contribution in the same direct conversation. The check is kept
+// in one helper because selected peer sidecars are rebuilt after every item or
+// byte trim. A timestamp match without a surviving peer would disclose owner
+// context that no longer has a contribution to explain.
+func appreciationPeerPrecedesOwner(peer BriefAppreciationPeer, owner BriefAppreciationOwner) bool {
+	return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
 }
 
 func briefWindowLanes(allowed []SourceClass) []SourceClass {

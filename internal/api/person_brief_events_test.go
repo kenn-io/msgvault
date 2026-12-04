@@ -124,7 +124,7 @@ func TestPersonBriefHTTPEventCitationSurvivesMissingOrdinaryPointer(t *testing.T
 	f.seedBrief(t, personBriefAPISeed{structured: string(structured), rendered: rendered.Text,
 		boundary: `{}`, generatedAt: personBriefAPINow, evidenceIDs: []int64{f.evidence[0].ID}})
 	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE person_briefs
-		SET renderer_policy = ? WHERE person_id = ?`), peoplesweep.BriefRendererPolicyV2, f.personID)
+		SET program_version = 'v3', renderer_policy = ? WHERE person_id = ?`), peoplesweep.BriefRendererPolicyV3, f.personID)
 	require.NoError(t, err)
 	response := doRequest(t, f.server.Router(), http.MethodGet, personBriefPath(f.personID, ""), nil, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
