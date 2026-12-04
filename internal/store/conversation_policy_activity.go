@@ -132,6 +132,16 @@ func roomSelfProofIDs(room conversationPolicyActivityRoom, now time.Time) []int6
 	return slices.Compact(extra)
 }
 
+// roomSelfProofEligibleAt returns when a Beeper self proof observed ahead of
+// the clock becomes eligible, or zero when the room has no such proof.
+func roomSelfProofEligibleAt(room conversationPolicyActivityRoom, now time.Time) time.Time {
+	proof := decodeRouteActivityProof(room.metadata)
+	if room.sourceType != sourceTypeBeeper || !routeHasSelfProof(proof) || !proof.ObservedAt.After(now.Add(time.Minute)) {
+		return time.Time{}
+	}
+	return proof.ObservedAt.Add(-time.Minute)
+}
+
 func (s *Store) conversationsLastActivityWith(
 	ctx context.Context,
 	q accountIdentityQuerier,
@@ -581,24 +591,6 @@ func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx,
 	}
 
 	var clearFutureKeys []string
-	upsertFuture := func(roomID int64, future time.Time, delta bool) error {
-		key := conversationPolicyFutureActivityPrefix + strconv.FormatInt(roomID, 10)
-		val := future.UTC().Format(time.RFC3339Nano)
-		if delta {
-			var existing string
-			err := tx.QueryRowContext(ctx, s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`), key).Scan(&existing)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if err == nil {
-				if prev, parseErr := parseConversationPolicyFutureActivityTime(existing); parseErr == nil && prev.Before(future) {
-					return nil
-				}
-			}
-		}
-		return s.setConversationPolicyMetadataTx(ctx, tx, key, val)
-	}
-
 	for _, group := range groups {
 		roomIDs := make([]int64, len(group.rooms))
 		for i, room := range group.rooms {
@@ -619,12 +611,17 @@ func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx,
 					return err
 				}
 			}
-			if future := earliestFuture[room.id]; !future.IsZero() {
-				if err := upsertFuture(room.id, future, false); err != nil {
-					return err
-				}
-			} else {
-				clearFutureKeys = append(clearFutureKeys, conversationPolicyFutureActivityPrefix+strconv.FormatInt(room.id, 10))
+			// A full rescan replaces the room's revisit time, so keep a pending
+			// self proof's eligibility alongside future-dated messages.
+			future := earliestFuture[room.id]
+			if eligible := roomSelfProofEligibleAt(room, now); !eligible.IsZero() && (future.IsZero() || eligible.Before(future)) {
+				future = eligible
+			}
+			key := conversationPolicyFutureActivityPrefix + strconv.FormatInt(room.id, 10)
+			if future.IsZero() {
+				clearFutureKeys = append(clearFutureKeys, key)
+			} else if err := s.setConversationPolicyMetadataTx(ctx, tx, key, future.UTC().Format(time.RFC3339Nano)); err != nil {
+				return err
 			}
 		}
 	}
@@ -641,7 +638,7 @@ func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx,
 			}
 		}
 		if future := earliestFuture[d.room.id]; !future.IsZero() {
-			if err := upsertFuture(d.room.id, future, true); err != nil {
+			if err := recordConversationPolicyFutureActivityWith(boundQuerier{ctx: ctx, q: tx}, d.room.id, future); err != nil {
 				return err
 			}
 		}

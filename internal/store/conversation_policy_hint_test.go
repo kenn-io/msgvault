@@ -246,12 +246,17 @@ func TestReconcileConversationPolicyActivityMarksStaleRooms(t *testing.T) {
 	requirements.NoError(err)
 	assert.True(t, f.stored(t).IsZero())
 
+	// Lower the first room's activity too; only a wrapped pass can find it.
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM messages WHERE conversation_id=?`), first)
+	requirements.NoError(err)
 	drifted, err = f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 1)
 	requirements.NoError(err)
 	assert.Empty(t, drifted, "the pass after the last room finds nothing and wraps")
+	assert.Empty(t, activityHint(t, f.s, first))
 	drifted, err = f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 1)
 	requirements.NoError(err)
-	assert.Empty(t, drifted, "the wrapped pass rechecks the first room")
+	assert.Equal(t, []int64{first}, drifted, "the wrapped pass rechecks the first room")
+	assert.Equal(t, "full", activityHint(t, f.s, first))
 }
 
 // Hints only grow stronger until a refresh claims them, on both databases.
@@ -276,15 +281,10 @@ func TestConversationPolicyActivityHintTransitions(t *testing.T) {
 	f.message(t, "n3", activityNow.Add(-time.Hour), false)
 	assertions.Equal("full", activityHint(t, f.s, f.room), "a new message keeps a full hint")
 
-	for _, legacy := range []string{"1", "tier"} {
-		setActivityHint(t, f.s, f.room, legacy)
-		next := f.message(t, "after-"+legacy, activityNow.Add(-time.Minute), false)
-		want := "full"
-		if legacy == "tier" {
-			want = "since:" + strconv.FormatInt(next, 10)
-		}
-		assertions.Equal(want, activityHint(t, f.s, f.room), "new message after a %q hint", legacy)
-	}
+	// Older archives hold "1" for a full hint.
+	setActivityHint(t, f.s, f.room, "1")
+	f.message(t, "after-legacy", activityNow.Add(-time.Minute), false)
+	assertions.Equal("full", activityHint(t, f.s, f.room), "a new message keeps a legacy full hint")
 }
 
 // Replaying a message whose timestamp has digits below the microsecond
@@ -300,4 +300,135 @@ func TestConversationPolicyReplayWithSubMicrosecondTimestampLeavesNoHint(t *test
 	f.message(t, "fractional", at, false)
 
 	assert.Empty(t, activityHint(t, f.s, f.room))
+}
+
+// A Beeper self proof binds only the room type it was observed in, so a type
+// change must rescan the room. A title change must not.
+func TestConversationPolicyTypeChangeRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct-type")
+	requirements.NoError(err)
+	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{
+		ChatID: "!r:example.test", AccountID: "acct-type", Network: "signal",
+		ProviderType: "group", ObservedAt: activityNow.Add(-2 * time.Minute), MembershipComplete: true,
+		ParticipantIDs: []int64{self}, SelfParticipantIDs: []int64{self},
+	}))
+	at := activityNow.Add(-time.Hour)
+	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "$m1",
+		MessageType: "matrix", SenderID: sql.NullInt64{Int64: self, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true}})
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	f := activityFixture{s: s, source: src.ID, room: room}
+	requirements.Equal(at, f.stored(t))
+
+	_, err = s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Renamed")
+	requirements.NoError(err)
+	assert.Empty(t, activityHint(t, s, room), "a title change leaves activity as it was")
+
+	_, err = s.EnsureConversationWithType(src.ID, "!r:example.test", "channel", "Renamed")
+	requirements.NoError(err)
+	assert.Equal(t, "full", activityHint(t, s, room))
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	assert.True(t, f.stored(t).IsZero(), "a group proof no longer binds a channel")
+}
+
+// A self proof observed ahead of the clock counts once the clock reaches it.
+// Its revisit time must survive the full rescan its arrival triggers, and the
+// daemon's refresh must act on it.
+func TestConversationPolicyFutureSelfProofRevisitsRoom(t *testing.T) {
+	requirements := require.New(t)
+	s := testutil.NewTestStore(t)
+	// The metadata write judges "ahead of the clock" by the wall clock.
+	now := time.Now().UTC().Truncate(time.Second)
+	settings := conversationpolicy.RecommendedSettings()
+	_, err := s.ConfigureConversationPolicy(t.Context(), settings, now)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("beeper", "acct-future")
+	requirements.NoError(err)
+	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Room")
+	requirements.NoError(err)
+	proof := store.MessagingRouteEvidence{
+		ChatID: "!r:example.test", AccountID: "acct-future", Network: "signal",
+		ProviderType: "group", ObservedAt: now.Add(-2 * time.Minute), MembershipComplete: true,
+		ParticipantIDs: []int64{self}, SelfParticipantIDs: []int64{self},
+	}
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
+	at := now.Add(-time.Hour)
+	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "$m1",
+		MessageType: "matrix", SenderID: sql.NullInt64{Int64: self, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true}})
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+	requirements.NoError(err)
+	f := activityFixture{s: s, source: src.ID, room: room}
+	requirements.Equal(at, f.stored(t))
+
+	proof.ObservedAt = now.Add(time.Hour)
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+	requirements.NoError(err)
+	requirements.True(f.stored(t).IsZero(), "the proof does not count before its time")
+
+	eligible := now.Add(time.Hour)
+	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
+	requirements.NoError(err)
+	assert.True(t, due, "the daemon refresh is due once the proof counts")
+	_, err = s.ExpireConversationPolicy(t.Context(), eligible)
+	requirements.NoError(err)
+	assert.Equal(t, at, f.stored(t))
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
+	requirements.NoError(err)
+	assert.False(t, due, "the revisit is consumed")
+}
+
+// A roster-only hint does not refresh activity, so the background check must
+// still look at that room.
+func TestReconcileConversationPolicyActivityChecksRosterHintedRooms(t *testing.T) {
+	requirements := require.New(t)
+	f := newActivityFixture(t)
+	f.message(t, "own", activityNow.Add(-time.Hour), true)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM messages WHERE conversation_id=?`), f.room)
+	requirements.NoError(err)
+	setActivityHint(t, f.s, f.room, "tier")
+
+	drifted, err := f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 16)
+	requirements.NoError(err)
+
+	assert.Equal(t, []int64{f.room}, drifted)
+	assert.Equal(t, "full", activityHint(t, f.s, f.room))
+}
+
+// The daemon's refresh consumes a due revisit even when its room is gone, so
+// the refresh does not stay due every minute.
+func TestExpireConversationPolicyConsumesRevisitForMissingRoom(t *testing.T) {
+	requirements := require.New(t)
+	s := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	_, err := s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO archive_metadata(key,value) VALUES(?,?)`),
+		"conversation_policy_future_activity:999999", activityNow.Add(-time.Minute).Format(time.RFC3339Nano))
+	requirements.NoError(err)
+	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	requirements.True(due)
+
+	_, err = s.ExpireConversationPolicy(t.Context(), activityNow)
+	requirements.NoError(err)
+
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	assert.False(t, due)
 }

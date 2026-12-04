@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -130,6 +132,41 @@ func TestConversationPolicyRuntimeMalformedReloadStillExpires(t *testing.T) {
 	after, err := st.ConversationPolicySettingsContext(ctx)
 	requirements.NoError(err)
 	assertions.Equal(before, after)
+	cancel()
+	<-done
+}
+
+// A room aging out of the activity window is routine: the tick's refresh
+// demotes it, and the background check must not report it as stale.
+func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
+	requirements := require.New(t)
+	st, cfg, ctx, room := policyRuntimeFixture(t)
+	var logs bytes.Buffer
+	invocationFromContext(ctx).logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	now := time.Now().UTC()
+	_, err := st.UpsertMessage(&store.Message{SourceID: 1, ConversationID: room, SourceMessageID: "own", MessageType: "beeper", IsFromMe: true, SentAt: sql.NullTime{Time: now, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(initializeConversationPolicy(ctx, st, cfg, now))
+	ticks := make(chan time.Time)
+	observed := make(chan error, 1)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runConversationPolicyRuntime(ctx, st, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+	}()
+	ticks <- now.Add(24*time.Hour + time.Minute)
+	select {
+	case err := <-observed:
+		requirements.NoError(err)
+	case <-time.After(20 * time.Second):
+		requirements.FailNow("policy pass did not finish")
+	}
+	rows, err := st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	assert.Equal(t, conversationpolicy.Cold, rows[0].EffectiveTier)
+	assert.Empty(t, logs.String())
 	cancel()
 	<-done
 }

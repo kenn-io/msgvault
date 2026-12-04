@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -217,7 +218,12 @@ func checkSQLiteConversationPolicyActivityPlan(t *testing.T, st *Store, query st
 	assertions.NotContains(joined, "idx_message_recipients_participant", "must not scan owner rows archive-wide:\n%s", joined)
 	assertions.NotContains(joined, "idx_message_recipients_email_from", "must not scan archive-wide email from-envelopes:\n%s", joined)
 	assertions.NotContains(joined, "SCAN mr", "must not sequentially scan message_recipients:\n%s", joined)
-	assertions.NotContains(joined, "SCAN m ", "must not sequentially scan messages:\n%s", joined)
+	// SQLite prints a bare "SCAN m" for a full scan and adds detail after a space
+	// otherwise; a substring match would also hit other m-prefixed aliases.
+	scansMessages := slices.ContainsFunc(plan, func(detail string) bool {
+		return detail == "SCAN m" || strings.HasPrefix(detail, "SCAN m ")
+	})
+	assertions.False(scansMessages, "must not sequentially scan messages:\n%s", joined)
 	if !isDelta {
 		assertions.NotContains(joined, "SEARCH m USING INTEGER PRIMARY KEY", "must not probe messages_pkey across rooms:\n%s", joined)
 	}

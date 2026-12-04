@@ -19,8 +19,9 @@ const conversationPolicyReconcileCursorKey = "conversation_policy_reconcile_curs
 // Writes that change a room's activity leave their own hints, so this finds
 // only write paths that do not. The scans run in a read snapshot, outside the
 // exclusive policy lock; the next policy refresh repairs the marked rooms.
-// Rooms that already carry a hint are skipped. The cursor wraps to the start
-// after the last room.
+// Rooms that already carry an activity hint are skipped; a roster-only hint
+// does not refresh activity, so those rooms are still checked. The cursor
+// wraps to the start after the last room.
 func (s *Store) ReconcileConversationPolicyActivity(ctx context.Context, now time.Time, limit int) ([]int64, error) {
 	if now.IsZero() {
 		return nil, errors.New("policy time must be set")
@@ -50,8 +51,8 @@ func (s *Store) ReconcileConversationPolicyActivity(ctx context.Context, now tim
 		rows, err := tx.QueryContext(ctx, s.Rebind(`SELECT c.id,policy.last_activity_at FROM conversations c
  JOIN sources src ON src.id=c.source_id JOIN conversation_policy policy ON policy.conversation_id=c.id
  WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams') AND c.id>?
-   AND NOT EXISTS (SELECT 1 FROM archive_metadata am WHERE am.key=? || CAST(c.id AS TEXT))
- ORDER BY c.id LIMIT ?`), cursor, conversationPolicyActivityDirtyPrefix, limit)
+   AND NOT EXISTS (SELECT 1 FROM archive_metadata am WHERE am.key=? || CAST(c.id AS TEXT) AND am.value<>?)
+ ORDER BY c.id LIMIT ?`), cursor, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier, limit)
 		if err != nil {
 			return err
 		}
@@ -73,6 +74,9 @@ func (s *Store) ReconcileConversationPolicyActivity(ctx context.Context, now tim
 		if err := rows.Close(); err != nil {
 			return err
 		}
+		if len(scanned) == 0 {
+			return nil
+		}
 		for _, id := range scanned {
 			fresh, err := s.conversationLastActivityWith(ctx, tx, id, now)
 			if err != nil {
@@ -82,7 +86,7 @@ func (s *Store) ReconcileConversationPolicyActivity(ctx context.Context, now tim
 				drifted = append(drifted, id)
 			}
 		}
-		candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, scanned, nil)
+		candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, scanned)
 		if err != nil {
 			return err
 		}

@@ -3834,18 +3834,22 @@ func (s *Store) RemoveMessageLabels(ctx context.Context, messageID int64, labelI
 // Reply repair takes the policy fence before source/sync and message locks.
 // A policy refresh holds the exclusive fence while reading those messages and
 // draining their activity hints, so the opposite order can deadlock.
+// The writes read the prior link first, so a SQLite transaction can lose its
+// snapshot to a concurrent commit; retry it then.
 func (s *Store) withConversationPolicyReplyTx(ctx context.Context, sourceID int64, write func(*loggedTx) error) error {
 	if sourceID > 0 {
 		if err := s.requireSyncSource(sourceID); err != nil {
 			return err
 		}
 	}
-	return s.withConversationPolicySharedTx(ctx, func(tx *loggedTx) error {
-		if s.syncGeneration != nil && sourceID > 0 {
-			return s.lockSyncSourceTx(ctx, tx, sourceID)
-		}
-		return nil
-	}, write)
+	return retryBusyWriteErr(ctx, s, "update message reply", func() error {
+		return s.withConversationPolicySharedTx(ctx, func(tx *loggedTx) error {
+			if s.syncGeneration != nil && sourceID > 0 {
+				return s.lockSyncSourceTx(ctx, tx, sourceID)
+			}
+			return nil
+		}, write)
+	})
 }
 
 // withConversationPolicySharedTx runs write after taking the shared policy
@@ -5123,13 +5127,13 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 		return nil
 	}, func(tx *loggedTx) error {
 		var classified bool
-		var sourceType, sourceIdentifier string
+		var sourceType, sourceIdentifier, priorType string
 		err := tx.QueryRowContext(ctx, `SELECT c.id,
 			EXISTS(SELECT 1 FROM conversation_policy p WHERE p.conversation_id = c.id),
-			src.source_type, src.identifier
+			src.source_type, src.identifier, c.conversation_type
 			FROM conversations c JOIN sources src ON src.id = c.source_id
 			WHERE c.source_id = ? AND c.source_conversation_id = ?`, sourceID, providerID).
-			Scan(&id, &classified, &sourceType, &sourceIdentifier)
+			Scan(&id, &classified, &sourceType, &sourceIdentifier, &priorType)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -5163,6 +5167,11 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 			return err
 		}
 		ok = true
+		// A Beeper self proof is valid only for the room type it was observed
+		// in, so a type change can change the room's attributed activity.
+		if !legacy && priorType != conversationType {
+			return markConversationPolicyActivityDirtyWith(q, id)
+		}
 		return nil
 	})
 	if err != nil {
@@ -5550,7 +5559,6 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		}
 		// Repointing senders and recipients can change which messages count
 		// as the account owner's, so rooms holding them need a full rescan.
-		var mergedRooms []int64
 		roomRows, err := tx.QueryContext(ctx, `
 			SELECT conversation_id FROM messages WHERE sender_id = ? AND conversation_id IS NOT NULL
 			UNION
@@ -5559,19 +5567,11 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		if err != nil {
 			return err
 		}
-		for roomRows.Next() {
-			var room int64
-			if err := roomRows.Scan(&room); err != nil {
-				_ = roomRows.Close()
-				return err
-			}
-			mergedRooms = append(mergedRooms, room)
+		mergedRooms, err := scanInt64Rows(roomRows)
+		if closeErr := roomRows.Close(); err == nil {
+			err = closeErr
 		}
-		if err := roomRows.Err(); err != nil {
-			_ = roomRows.Close()
-			return err
-		}
-		if err := roomRows.Close(); err != nil {
+		if err != nil {
 			return err
 		}
 		if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, mergedRooms); err != nil {

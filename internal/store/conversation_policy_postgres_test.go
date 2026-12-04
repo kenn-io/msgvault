@@ -203,7 +203,6 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 
 	beforePKScans := readIndexScans("messages_pkey")
 	beforeParticipantScans := readIndexScans("idx_message_recipients_participant")
-	beforeEmailFromScans := readIndexScans("idx_message_recipients_email_from")
 	beforeMRSeqScans := readSeqScans("message_recipients")
 	for range 8 {
 		_, err = s.RefreshConversationPolicy(t.Context(), []int64{targetRoom}, now)
@@ -211,21 +210,19 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 	}
 	afterPKScans := readIndexScans("messages_pkey")
 	afterParticipantScans := readIndexScans("idx_message_recipients_participant")
-	afterEmailFromScans := readIndexScans("idx_message_recipients_email_from")
 	afterMRSeqScans := readSeqScans("message_recipients")
 
 	// Without room_messages materialization, each refresh probes messages_pkey
 	// once per archive-wide owner message_recipients row (>2,000 probes/refresh,
 	// >16,000 across 8 refreshes). Room-scoped execution never probes
 	// messages_pkey for unrelated rooms and never scans message_recipients via
-	// idx_message_recipients_participant, idx_message_recipients_email_from, or
-	// a sequential table scan.
+	// idx_message_recipients_participant or a sequential table scan. This
+	// fixture has no confirmed email identity, so the email path is covered by
+	// the forced-generic plan test instead.
 	assertions.Less(afterPKScans-beforePKScans, int64(200),
 		"repeated single-room refresh must not probe messages_pkey across unrelated rooms (got %d scans)", afterPKScans-beforePKScans)
 	assertions.Zero(afterParticipantScans-beforeParticipantScans,
 		"repeated single-room refresh must not scan archive-wide owner rows via idx_message_recipients_participant")
-	assertions.Zero(afterEmailFromScans-beforeEmailFromScans,
-		"repeated single-room refresh must not scan archive-wide email rows via idx_message_recipients_email_from")
 	assertions.Zero(afterMRSeqScans-beforeMRSeqScans,
 		"repeated single-room refresh must not sequentially scan message_recipients")
 

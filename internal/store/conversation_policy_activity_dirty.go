@@ -213,15 +213,15 @@ func markConversationPolicyMetadataDirtyWith(q querier, conversationID int64, ol
 		now := time.Now()
 		oldRoom, newRoom := room, room
 		oldRoom.metadata, newRoom.metadata = oldRaw, newRaw
-		if !slices.Equal(roomSelfProofIDs(oldRoom, now), roomSelfProofIDs(newRoom, now)) {
-			return markConversationPolicyActivityDirtyWith(q, conversationID)
-		}
 		// A proof observed ahead of the clock is rejected until the clock
 		// reaches it. Revisit the room then, even if no later write arrives.
-		if newRoute != nil && newRoute.ObservedAt.After(now.Add(time.Minute)) {
-			if err := recordConversationPolicyFutureActivityWith(q, conversationID, newRoute.ObservedAt.Add(-time.Minute)); err != nil {
+		if eligible := roomSelfProofEligibleAt(newRoom, now); !eligible.IsZero() {
+			if err := recordConversationPolicyFutureActivityWith(q, conversationID, eligible); err != nil {
 				return err
 			}
+		}
+		if !slices.Equal(roomSelfProofIDs(oldRoom, now), roomSelfProofIDs(newRoom, now)) {
+			return markConversationPolicyActivityDirtyWith(q, conversationID)
 		}
 	}
 	if decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw) {

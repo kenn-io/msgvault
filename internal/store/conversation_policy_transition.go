@@ -151,6 +151,10 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
 		return true, nil
 	}
+	futureRooms, err := s.conversationPolicyDueFutureRoomsTx(ctx, tx, now)
+	if err != nil || len(futureRooms) > 0 {
+		return true, err
+	}
 	// A roster change leaves a tier hint. It is due only if the tier would
 	// change; otherwise the hint waits for the next full pass.
 	tierRooms, err := s.conversationPolicyTierHintRoomsTx(ctx, tx)
@@ -158,7 +162,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		return true, err
 	}
 	if len(tierRooms) > 0 {
-		candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, tierRooms, nil)
+		candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, tierRooms)
 		if err != nil {
 			return true, err
 		}
@@ -245,6 +249,31 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	// Expiry also rescans rooms whose message timestamps entered the present.
 	ids, err := s.conversationPolicyActivityIDsInIntervalTx(ctx, tx, since, now)
 	return len(ids) > 0, err
+}
+
+// conversationPolicyDueFutureRoomsTx lists rooms whose recorded revisit time
+// has arrived: a future-dated message or self proof is now eligible.
+func (s *Store) conversationPolicyDueFutureRoomsTx(ctx context.Context, tx *loggedTx, now time.Time) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT key,value FROM archive_metadata WHERE key LIKE 'conversation_policy_future_activity:%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyFutureActivityPrefix), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid future activity key: %w", err)
+		}
+		if ts, tsErr := parseConversationPolicyFutureActivityTime(value); tsErr != nil || !now.Before(ts) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
 }
 
 func (s *Store) conversationPolicyTierHintRoomsTx(ctx context.Context, tx *loggedTx) ([]int64, error) {
@@ -510,7 +539,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 		}
 	}
 
-	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, roomIDs, nil)
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, roomIDs)
 	if err != nil {
 		return need, err
 	}
@@ -567,7 +596,6 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 	q accountIdentityQuerier,
 	settings conversationpolicy.Settings,
 	ids []int64,
-	selected map[int64]bool,
 ) ([]conversationPolicyCandidate, error) {
 	var candidates []conversationPolicyCandidate
 	queryCandidates := func(roomIDs []int64) error {
@@ -610,9 +638,6 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 			if err := rows.Scan(&c.row.ConversationID, &c.row.SourceID, &c.row.SourceType, &c.row.SourceIdentifier, &c.row.ProviderID, &c.row.Participants, &observed, &metadata, &c.old, &c.row.Override, &activity); err != nil {
 				_ = rows.Close()
 				return err
-			}
-			if selected != nil && !selected[c.row.ConversationID] {
-				continue
 			}
 			record := decodeMembershipRecord(metadata)
 			c.row.KnownSize = record.counted && !record.unknown && !record.repairPending && record.memberCount >= 0
@@ -714,7 +739,22 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 			if intervalErr != nil {
 				return intervalErr
 			}
-			for _, id := range intervalIDs {
+			futureRooms, futureErr := s.conversationPolicyDueFutureRoomsTx(ctx, tx, now)
+			if futureErr != nil {
+				return futureErr
+			}
+			// Consume due revisits. The full rescan below records any time that
+			// is still ahead, and a deleted room's key must not stay due forever.
+			futureKeys := make([]string, len(futureRooms))
+			for i, id := range futureRooms {
+				futureKeys[i] = conversationPolicyFutureActivityPrefix + strconv.FormatInt(id, 10)
+			}
+			if len(futureKeys) > 0 {
+				if err := execInChunksContext(ctx, tx, futureKeys, nil, `DELETE FROM archive_metadata WHERE key IN (%s)`); err != nil {
+					return err
+				}
+			}
+			for _, id := range slices.Concat(intervalIDs, futureRooms) {
 				dirtyStates[id] = activityDirtyState{kind: activityDirtyFull}
 			}
 			dirtyActivityIDs = slices.Sorted(maps.Keys(dirtyStates))
@@ -767,11 +807,7 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 	for _, id := range dirtyActivityIDs {
 		selected[id] = true
 	}
-	var filterSelected map[int64]bool
-	if ids != nil {
-		filterSelected = selected
-	}
-	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids, filterSelected)
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids)
 	if err != nil {
 		return result, err
 	}

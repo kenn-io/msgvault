@@ -119,9 +119,11 @@ func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source f
 			if !ok {
 				return
 			}
+			// Refresh first so due hints, revisits and expiries are applied
+			// before the check; anything it still finds was missed by a writer.
 			afterRefresh(errors.Join(
-				reconcileConversationPolicyActivity(ctx, st, now),
 				refreshConversationPolicyFromSource(ctx, st, source, now),
+				reconcileConversationPolicyActivity(ctx, st, now),
 			))
 		}
 	}
@@ -131,9 +133,9 @@ func runConversationPolicyRuntime(ctx context.Context, st *store.Store, source f
 // full pass over N managed rooms takes about N/16 minutes.
 const conversationPolicyReconcileRooms = 16
 
-// reconcileConversationPolicyActivity marks rooms whose stored activity no
-// longer matches their messages, so the refresh in the same tick repairs them.
-// A marked room means some write path changed activity without a hint.
+// reconcileConversationPolicyActivity marks rooms whose stored activity or
+// tier no longer matches their messages, so the next tick's refresh repairs
+// them. A marked room means some write path changed activity without a hint.
 func reconcileConversationPolicyActivity(ctx context.Context, st *store.Store, now time.Time) error {
 	drifted, err := st.ReconcileConversationPolicyActivity(ctx, now, conversationPolicyReconcileRooms)
 	if err != nil {
