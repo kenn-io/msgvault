@@ -588,11 +588,7 @@ func importPstWithBatchSize(
 			}
 
 			_ = resolve(p.ItemKey)
-			for _, item := range heldAttachments[p.ItemKey] {
-				if !omittedKeys[item.SourceMessageID] {
-					_ = resolve(item.SourceMessageID)
-				}
-			}
+			resolvePstHeldAttachments(p.ItemKey, heldAttachments[p.ItemKey], omittedKeys, resolve)
 
 			if alreadyExists {
 				cp.MessagesUpdated++
@@ -862,6 +858,17 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 
 type pstAttachment struct{ key, name string }
 type pstNote struct{ key, kind, text, filename string }
+
+func resolvePstHeldAttachments(itemKey string, held []store.SyncRunItem, omittedKeys map[string]bool, resolve func(string) error) {
+	if omittedKeys[itemKey+"#attachments"] {
+		return
+	}
+	for _, item := range held {
+		if !omittedKeys[item.SourceMessageID] {
+			_ = resolve(item.SourceMessageID)
+		}
+	}
+}
 
 // reconcilePstOmissions keeps occurrence-specific warnings when names collide.
 func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived map[string]int) ([]pstNote, []string) {
