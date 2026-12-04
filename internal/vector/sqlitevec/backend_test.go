@@ -1015,9 +1015,6 @@ func TestBackend_Search_FilterIDsExceedSQLiteParamCap(t *testing.T) {
 		return nil
 	}), "lower parameter cap")
 	perIDArgs := make([]any, total)
-	for i := range perIDArgs {
-		perIDArgs[i] = i + 1
-	}
 	perIDList := "SELECT 1 WHERE 1 IN (?" + strings.Repeat(",?", total-1) + ")"
 	_, err = conn.ExecContext(ctx, perIDList, perIDArgs...)
 	require.ErrorContains(err, "too many SQL variables", "one parameter per matching message must exceed the lowered cap")
