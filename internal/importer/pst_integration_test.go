@@ -1147,7 +1147,7 @@ func TestImportPst_SameHeaderDifferentMessagePreservesArchive(t *testing.T) {
 			var archived []byte
 			opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true}
 			opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
-				parts, err := mime.ParseAttachmentParts(raw)
+				parts, _, err := mime.ParseMessageParts(raw)
 				if err != nil {
 					return err
 				}
@@ -1231,7 +1231,7 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	for _, candidate := range messages {
 		raw, err := st.GetMessageRaw(candidate.id)
 		require.NoError(t, err)
-		parts, err = mime.ParseAttachmentParts(raw)
+		parts, _, err = mime.ParseMessageParts(raw)
 		require.NoError(t, err)
 		if len(parts) == 2 {
 			message = candidate

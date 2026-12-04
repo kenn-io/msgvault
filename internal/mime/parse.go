@@ -110,13 +110,6 @@ func Parse(raw []byte) (*Message, error) {
 	return parse(raw, nil)
 }
 
-// ParseAttachmentParts returns explicit attachment and inline MIME parts,
-// including unnamed text parts that the message parser treats as body text.
-func ParseAttachmentParts(raw []byte) ([]Attachment, error) {
-	parts, _, err := ParseMessageParts(raw)
-	return parts, err
-}
-
 // BodyPart holds a physical body part, excluding attachment and inline parts.
 type BodyPart struct {
 	ContentType string

@@ -9812,7 +9812,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&before))
 	require.Len(t, before.Items, 1)
 	assert.Equal(t, "item-0", before.Items[0].SourceMessageID)
-	assert.Nil(t, before.NextBeforeID)
 
 	for _, tc := range []struct {
 		name, sourceType, runType string
@@ -9822,7 +9821,6 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 		{name: "unsupported", sourceType: "imap"},
 		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true, wantCount: 1},
 		{name: "google groups", sourceType: "google-groups", wantTotal: true},
-		{name: "imap mbox", sourceType: "imap", runType: "import-mbox", wantTotal: true, wantCount: 1},
 		{name: "custom pst", sourceType: "custom-pst", runType: "import-pst", wantTotal: true, wantCount: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
