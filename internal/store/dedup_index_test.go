@@ -138,7 +138,8 @@ func TestFindDuplicatesByRFC822ID_UsesCanonicalExpressionIndex(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := s.findDuplicatesByRFC822IDQuery(tc.sourceIDs, true)
+			query, args, err := s.findDuplicatesByRFC822IDQuery(t.Context(), tc.sourceIDs)
+			require.NoError(err)
 			plan := explainPlan(t, s, query, args...)
 			assert.Contains(plan, rfc822CanonicalIndexName,
 				"scoped duplicate discovery should scan the canonical/source index:\n%s", plan)

@@ -1252,7 +1252,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
-		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
+		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
 		defer func() {
 			cancel()
 			select {
@@ -1588,7 +1588,7 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
 			if upgradePending != nil && upgradePending() {
 				logger.Warn("skipping scheduled CardDAV sync while archive upgrade is pending", "connection", name)
-				return errors.New("skipped: archive upgrade pending")
+				return errors.New("scheduled CardDAV sync skipped while archive upgrade is running; it runs at the next scheduled time")
 			}
 			_, err := service.Sync(ctx, carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
 			// Completed books remain committed after cancellation.
@@ -2595,8 +2595,9 @@ func (a *storeAPIAdapter) GetStatsContext(ctx context.Context) (*api.StoreStats,
 func (a *storeAPIAdapter) BeginReadSnapshotContext(ctx context.Context) (context.Context, func(), error) {
 	return a.store.BeginReadSnapshotContext(ctx)
 }
-func (a *storeAPIAdapter) DB() *sql.DB        { return a.store.DB() }
-func (a *storeAPIAdapter) IsPostgreSQL() bool { return a.store.IsPostgreSQL() }
+func (a *storeAPIAdapter) DB() *sql.DB          { return a.store.DB() }
+func (a *storeAPIAdapter) IsPostgreSQL() bool   { return a.store.IsPostgreSQL() }
+func (a *storeAPIAdapter) FTSSearchReady() bool { return a.store.FTSSearchReady() }
 func (a *storeAPIAdapter) RepairAccountAttributionContext(ctx context.Context, sourceID int64, progress func(store.AccountAttributionRepairSummary)) (store.AccountAttributionRepairSummary, error) {
 	return a.store.RepairAccountAttributionContext(ctx, sourceID, progress)
 }

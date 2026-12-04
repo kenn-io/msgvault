@@ -28,7 +28,7 @@ func (w afterArchiveUpgrade) BeginWorkContext(ctx context.Context) (func(), bool
 	return w.work.BeginWorkContext(ctx)
 }
 
-func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, gate *api.SerialOperationGate, release func(), idle *api.IdleTracker, pending, failed *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
+func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error, writeReady func() bool, gate *api.SerialOperationGate, release func(), idle *api.IdleTracker, pending, failed *atomic.Bool, ready chan<- struct{}, logger *slog.Logger) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -44,9 +44,9 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 		defer idleDone()
 		for {
 			err := finish(ctx)
-			release()
-			release = nil
 			if err == nil {
+				release()
+				release = nil
 				failed.Store(false)
 				pending.Store(false)
 				close(ready)
@@ -56,6 +56,10 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 				return
 			}
 			failed.Store(true)
+			if writeReady == nil || writeReady() {
+				release()
+				release = nil
+			}
 			logger.Error("archive upgrade incomplete; retrying", "error", err)
 			timer := time.NewTimer(time.Minute)
 			select {
@@ -64,9 +68,11 @@ func startArchiveUpgrade(ctx context.Context, finish func(context.Context) error
 				return
 			case <-timer.C:
 			}
-			release, ok = gate.BeginLabeledWorkContext(ctx, "archive upgrade")
-			if !ok {
-				return
+			if release == nil {
+				release, ok = gate.BeginLabeledWorkContext(ctx, "archive upgrade")
+				if !ok {
+					return
+				}
 			}
 			failed.Store(false)
 		}

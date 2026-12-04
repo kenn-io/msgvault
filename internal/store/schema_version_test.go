@@ -803,6 +803,7 @@ func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
 	finish, err := s.PrepareSchemaForDaemonContext(ctx)
 	require.NoError(err)
 	require.NotNil(finish)
+	assert.False(s.SchemaWriteReady(), "legacy archive must mark schema writes unready until deferred uniqueness migrations complete")
 
 	// Synchronous phase installs runtime tables without running heavy indexes or backfills.
 	counts, err := s.SourceMessageCountsContext(ctx)
@@ -833,6 +834,7 @@ func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
 
 	// Running finish completes all deferred indexes, backfills, and stamps SchemaVersion.
 	require.NoError(finish(ctx))
+	assert.True(s.SchemaWriteReady(), "schema writes must become ready once deferred uniqueness migrations complete")
 	matrixAppliedAfter, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
 	require.NoError(err)
 	assert.True(matrixAppliedAfter, "Matrix placeholder migration must run during finish")
@@ -949,6 +951,7 @@ func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
 	finish, err := s.PrepareSchemaForDaemonContext(ctx)
 	require.NoError(err)
 	require.NotNil(finish)
+	assert.False(s.SchemaWriteReady(), "legacy archive must mark schema writes unready until deferred uniqueness migrations complete")
 
 	// First pass fails inside the deferred schema-file index step, after
 	// structural ON CONFLICT unique indexes have already run.

@@ -152,14 +152,13 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 		}
 		return nil
 	}
-	if !ftsCreatedNow && !needsMetadata {
-		s.setFTS5Available(true)
-		return nil
-	}
 	// Enable write maintenance immediately so live updates and deletes keep
 	// messages_fts current while backfill is pending or retrying, and defer the
 	// completeness scan plus backfill so daemon startup stays non-blocking.
 	s.setFTS5Available(true)
+	if !ftsCreatedNow && !needsMetadata {
+		return nil
+	}
 	s.setFTSSearchReady(false)
 	reconcile := func(ctx context.Context) error {
 		needsFTSBackfill, err := s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)

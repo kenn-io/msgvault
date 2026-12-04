@@ -31,6 +31,11 @@ const MIN_POLL_MS = 500;
 const MAX_POLL_MS = 8000;
 // While idle, a scheduled connection is re-read so a queued scheduled sync shows up.
 const IDLE_POLL_MS = 30_000;
+export const CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE =
+  'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.';
+export function isCardDAVPausedForUpgrade(status: number, errorCode: string | undefined): boolean {
+  return status === 503 && errorCode === 'carddav_paused_for_upgrade';
+}
 export class CardDAVController {
   status = $state<CardDAVStatus>();
   books = $state<CardDAVBook[]>([]);
@@ -211,8 +216,8 @@ export class CardDAVController {
         reconcile = true;
         this.drafts.delete(id);
         this.bookStatus = 'Address-book roles saved. All books were refreshed.';
-      } else if (response.status === 503 && error?.error === 'carddav_paused_for_upgrade') {
-        this.bookError = 'CardDAV changes are paused until the archive upgrade finishes. Try again then.';
+      } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
+        this.bookError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.bookError = 'Address-book roles may have changed. Current books were refreshed; review and apply again.';
@@ -280,8 +285,8 @@ export class CardDAVController {
         if (succeeded) {
           this.syncStatus = 'CardDAV sync completed.';
         }
-      } else if (response.status === 503 && error?.error === 'carddav_paused_for_upgrade') {
-        this.syncError = 'CardDAV changes are paused until the archive upgrade finishes. Try again then.';
+      } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
+        this.syncError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.syncError = 'Unable to complete CardDAV sync. Current state was refreshed.';

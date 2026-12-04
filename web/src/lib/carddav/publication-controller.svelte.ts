@@ -4,6 +4,7 @@ import {
   unpublishCardDAVPerson as generatedUnpublishCardDAVPerson,
 } from '../api/generated/api/api';
 import type { APIClient } from '../api/client';
+import { CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE, isCardDAVPausedForUpgrade } from './controller.svelte';
 import type {
   CardDAVAddressBookIdentityResponse as GeneratedCardDAVAddressBookIdentityResponse,
   CardDAVPublicationResponse as GeneratedCardDAVPublicationResponse,
@@ -148,8 +149,8 @@ export class CardDAVPublicationController {
         this.applyConfirmed(confirmed, action);
         return { kind: 'confirmed', action };
       }
-      if (result.response.status === 503 && result.error?.error === 'carddav_paused_for_upgrade') {
-        this.error = 'CardDAV changes are paused until the archive upgrade finishes. Try again then.';
+      if (isCardDAVPausedForUpgrade(result.response.status, result.error?.error)) {
+        this.error = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
         return { kind: 'error', action };
       }
       if (result.response.status === 409 && result.error?.error === 'carddav_inference_review_required') {

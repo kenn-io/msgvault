@@ -279,7 +279,7 @@ func TestReconcileCardDAVSchedulerJobSkipsWithErrorDuringArchiveUpgrade(t *testi
 	require.True(sched.IsJobScheduled(api.CardDAVJobName), "configured CardDAV schedule must remain visible during archive upgrade")
 
 	err := sched.TriggerJob(api.CardDAVJobName)
-	require.ErrorContains(err, "archive upgrade pending")
+	require.ErrorContains(err, "archive upgrade is running")
 	assertions.Equal(0, service.syncs, "scheduled sync must not run while archive upgrade is pending")
 
 	pending = false

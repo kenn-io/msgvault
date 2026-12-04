@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -109,7 +108,7 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		boundary.release = release
 	}
 	if s.queryEngineForContext(readContext) != nil {
-		engine := query.NewEngine(snapshotStore.DB(), snapshotStore.IsPostgreSQL())
+		engine := newScopedSQLEngine(snapshotStore, snapshotStore.DB(), snapshotStore.IsPostgreSQL())
 		readContext = context.WithValue(readContext, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*req = *req.WithContext(readContext)

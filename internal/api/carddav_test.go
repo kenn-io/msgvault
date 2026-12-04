@@ -1699,6 +1699,14 @@ func TestCardDAVUnpublishReturnsDesiredFalseWhenPublicationIsGone(t *testing.T) 
 func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 	t.Parallel()
 	pending := true
+	gate := NewSerialOperationGate()
+	releaseUpgrade, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(t, ok)
+	t.Cleanup(func() {
+		if releaseUpgrade != nil {
+			releaseUpgrade()
+		}
+	})
 	controller := &CardDAVController{service: cardDAVErrorFixture{
 		publication: &carddav.PublicationView{PersonID: 11, State: carddav.PublicationUnpublished},
 		preview: &carddav.PublicationPreview{
@@ -1707,12 +1715,20 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 		},
 	}}
 	srv := NewServerWithOptions(ServerOptions{
-		Config:                &config.Config{},
+		Config:                &config.Config{Server: config.ServerConfig{APIKey: "test-owner-key"}},
 		Store:                 &mockStore{},
 		Logger:                testLogger(),
 		CardDAV:               controller,
+		OperationGate:         gate,
 		ArchiveUpgradePending: func() bool { return pending },
 	})
+
+	// Unauthenticated callers must still hit API auth rather than observing upgrade state.
+	unauthReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/sync", strings.NewReader(`{}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthW := httptest.NewRecorder()
+	srv.Router().ServeHTTP(unauthW, unauthReq)
+	require.Equal(t, http.StatusUnauthorized, unauthW.Code, unauthW.Body.String())
 
 	for _, tc := range []struct {
 		method string
@@ -1729,6 +1745,7 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("X-Api-Key", "test-owner-key")
 			if tc.body != "" {
 				req.Header.Set("Content-Type", "application/json")
 			}
@@ -1740,9 +1757,12 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 		})
 	}
 
-	// Clearing upgradePending re-enables CardDAV endpoints immediately.
+	// Clearing upgradePending and releasing the upgrade gate re-enables CardDAV endpoints immediately.
 	pending = false
+	releaseUpgrade()
+	releaseUpgrade = nil
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/carddav/publications/11", nil)
+	req.Header.Set("X-Api-Key", "test-owner-key")
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
