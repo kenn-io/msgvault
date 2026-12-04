@@ -279,7 +279,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 				if name == "" {
 					name = ch.ID
 				}
-				opts.Progress(fmt.Sprintf("chat %d/%d (%s): stopped after %d messages, a page failed to load", idx+1, total, textutil.SanitizeTerminal(name), len(msgs)))
+				opts.Progress(fmt.Sprintf("chat %d/%d (%s): stopped after %s, a page failed to load", idx+1, total, textutil.SanitizeTerminal(name), messageCount(len(msgs))))
 			}
 			if len(msgs) == 0 {
 				continue
@@ -1320,4 +1320,12 @@ func identityOf(set *IdentitySet) *Identity {
 		return set.User
 	}
 	return set.Application
+}
+
+// messageCount formats n with a singular or plural noun for progress lines.
+func messageCount(n int) string {
+	if n == 1 {
+		return "1 message"
+	}
+	return fmt.Sprintf("%d messages", n)
 }
