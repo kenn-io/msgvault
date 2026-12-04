@@ -935,6 +935,10 @@ func TestPstCompareAttachments(t *testing.T) {
 	ids, err := st.MessageExistsBatch(src.ID, []string{"pst-example"})
 	require.NoError(t, err)
 	require.Contains(t, ids, "pst-example")
+	withThreading := append([]byte("Message-ID: <example@example.com>\r\nIn-Reply-To: <parent@example.com>\r\nReferences: <parent@example.com>\r\n"), raw...)
+	_, _, _, sameMessage, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withThreading, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	require.NoError(t, err)
+	assert.True(t, sameMessage, "new threading headers should repair the existing message")
 
 	// A readable second attachment cannot replace the archive while its first
 	// attachment is absent from the read.

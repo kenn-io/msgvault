@@ -1056,6 +1056,11 @@ func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64
 		delete(oldHeaders.Header, name)
 		delete(newHeaders.Header, name)
 	}
+	for _, name := range []string{"Message-Id", "In-Reply-To", "References"} {
+		if len(oldHeaders.Header[name]) == 0 {
+			delete(newHeaders.Header, name)
+		}
+	}
 	sameMessage := reflect.DeepEqual(oldHeaders.Header, newHeaders.Header) && reflect.DeepEqual(oldBodies, newBodies)
 	type attachmentKey struct{ name, hash, contentType, contentID, disposition string }
 	counts := make(map[attachmentKey]int, len(archived))
