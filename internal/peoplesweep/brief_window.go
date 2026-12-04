@@ -374,7 +374,7 @@ func BuildBriefWindow(
 	}
 	retainedOwner := func(owner BriefAppreciationOwner) bool {
 		return slices.ContainsFunc(peers, func(peer BriefAppreciationPeer) bool {
-			return appreciationProtected[peer.AnchorID] && peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID
+			return appreciationProtected[peer.AnchorID] && peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
 		})
 	}
 	sort.SliceStable(owners, func(i, j int) bool {
@@ -386,7 +386,7 @@ func BuildBriefWindow(
 		})
 		request.appreciationOwners = slices.DeleteFunc(slices.Clone(owners), func(owner BriefAppreciationOwner) bool {
 			return !slices.ContainsFunc(request.appreciationPeers, func(peer BriefAppreciationPeer) bool {
-				return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID
+				return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
 			})
 		})
 		// Prior-thanks evidence for retained contributions takes precedence over
@@ -558,7 +558,7 @@ func briefBatch(
 	owners := make([]BriefAppreciationOwner, 0, len(request.appreciationOwners))
 	for _, owner := range request.appreciationOwners {
 		if slices.ContainsFunc(peers, func(peer BriefAppreciationPeer) bool {
-			return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID
+			return peer.ConversationID == owner.ConversationID && peer.Ref.SourceID == owner.Ref.SourceID && peer.EventTime.Before(owner.EventTime)
 		}) {
 			owners = append(owners, owner)
 		}

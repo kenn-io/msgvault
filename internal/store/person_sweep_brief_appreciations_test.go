@@ -117,7 +117,7 @@ func TestAppreciationOwnerExcludesMessagesBeforePeerContribution(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, peers, 1)
 	profile := peoplesweep.ProviderProfile{AllowSensitive: true, AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText}}
-	owners, err := f.store.PersonSweepAppreciationOwners(t.Context(), f.alicePersonID, peers, profile, 0, 1)
+	owners, err := f.store.PersonSweepAppreciationOwners(t.Context(), f.alicePersonID, peers, profile, 0, 2)
 	require.NoError(t, err)
 	require.Len(t, owners, 1)
 	assert.Equal(t, newOwner, owners[0].Ref.MessageID)

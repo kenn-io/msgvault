@@ -49,6 +49,7 @@ func (s *Store) currentAppreciationsTx(ctx context.Context, tx *loggedTx, person
 		return PersonAppreciationProjection{}, err
 	}
 	keys := make([]string, 0, len(result.Boundary.AppreciationMemory))
+	suggested := 0
 	for _, memory := range result.Boundary.AppreciationMemory {
 		keys = append(keys, memory.Suggestion.Key)
 	}
@@ -74,6 +75,12 @@ func (s *Store) currentAppreciationsTx(ctx context.Context, tx *loggedTx, person
 			}
 		}
 
+		if memory.Suggestion.State == "suggested" {
+			if suggested >= 3 {
+				continue
+			}
+			suggested++
+		}
 		projection.Appreciations = append(projection.Appreciations, memory)
 	}
 	return projection, nil

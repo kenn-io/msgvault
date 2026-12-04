@@ -391,7 +391,7 @@ func TestPersonBriefHTTPOmitsSentenceOrdinalsWhenTheCitationOrderCannotBeRebuilt
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &brief))
 	assertions.NotContains(brief.RenderedText, "carrying boxes")
 	assertions.Contains(brief.RenderedText, "role change")
-	requirements.Len(brief.Evidence, 1)
+	requirements.Len(brief.Evidence, 0, "the dropped citation has no surviving pointer")
 	requirements.Len(brief.Sentences, 4)
 	wantTexts := []string{rendered.Sentences[0].Text, rendered.Sentences[1].Text, rendered.Sentences[2].Text, rendered.Sentences[4].Text}
 	for i, sentence := range brief.Sentences {

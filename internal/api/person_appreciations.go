@@ -180,12 +180,20 @@ func (s *Server) projectCurrentBrief(w http.ResponseWriter, response *PersonBrie
 			response.Evidence = append(response.Evidence, pointer)
 		}
 	}
-	response.Sentences = s.personBriefSentences(projected, response.Evidence)
+	// Keep pointers whose exact evidence IDs survived, even when another
+	// citation disappeared. Sentence mappings are rebuilt against that sparse
+	// pointer set so independently matched event citations remain addressable.
 	if !matchedCitations {
-		for i := range response.Sentences {
-			response.Sentences[i].EvidenceOrdinals = []int{}
+		available := make([]store.PersonBriefEvidencePointer, 0, len(result.Evidence))
+		for _, input := range result.Evidence {
+			if pointer, ok := pointers[input.SourceRef]; ok {
+				pointer.Ordinal = len(available)
+				available = append(available, pointer)
+			}
 		}
+		response.Evidence = available
 	}
+	response.Sentences = s.personBriefSentences(projected, response.Evidence)
 	for i := range response.Sentences {
 		response.Sentences[i].Text = textutil.SanitizeTerminal(response.Sentences[i].Text)
 	}
