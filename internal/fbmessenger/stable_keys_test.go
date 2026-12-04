@@ -209,7 +209,10 @@ func TestImportDYI_PositionalInterruptedBodyRetry(t *testing.T) {
 	usePositionalKeys(t, st)
 	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
 	require.NoError(t, err)
-	importFixture(t, st, root)
+	summary := importFixture(t, st, root)
+	assert.Equal(t, int64(1), summary.MessagesProcessed)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+	assert.Zero(t, summary.MessagesSkipped)
 	assert.Equal(t, 1, countMessages(t, st, ""))
 	var body string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
