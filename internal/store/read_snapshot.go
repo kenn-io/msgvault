@@ -37,10 +37,11 @@ func (s *Store) meetingSQLReader(ctx context.Context) SQLReader {
 type readSnapshotKey struct{}
 
 type readSnapshot struct {
-	db       *sql.DB
-	tx       *loggedTx
-	reader   SQLReader
-	writable bool
+	db             *sql.DB
+	tx             *loggedTx
+	reader         SQLReader
+	writable       bool
+	ftsSearchReady *bool
 }
 
 // withWritableSnapshot binds setup work to its owning transaction.
@@ -60,6 +61,7 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
 		return ctx, func() {}, nil
 	}
+	ftsSearchReady := s.FTSSearchReady()
 	start := time.Now()
 	slog.Debug("sql tx begin", "request_id", RequestIDFromContext(ctx))
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -85,7 +87,14 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 			}
 		})
 	}
-	return context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: s.db.DB, tx: tx}), release, nil
+	return context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: s.db.DB, tx: tx, ftsSearchReady: &ftsSearchReady}), release, nil
+}
+
+func (s *Store) ftsSearchReadyContext(ctx context.Context) bool {
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB && snapshot.ftsSearchReady != nil {
+		return *snapshot.ftsSearchReady
+	}
+	return s.FTSSearchReady()
 }
 
 // WithReadSnapshotContext binds a caller-owned read transaction to archive reads.

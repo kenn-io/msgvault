@@ -92,6 +92,7 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 	}
 	indexGeneration := s.ftsRebuildGen.Load()
 	indexComplete := s.ftsIndexComplete.Load()
+	ftsSearchReady := captureFTSSearchReady(snapshotStore)
 	readContext, releaseSnapshot, err := snapshotStore.BeginReadSnapshotContext(req.Context())
 	if err != nil {
 		<-s.readSnapshotSlots
@@ -108,7 +109,7 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		boundary.release = release
 	}
 	if s.queryEngineForContext(readContext) != nil {
-		engine := newScopedSQLEngine(snapshotStore)
+		engine := newScopedSQLEngine(snapshotStore, ftsSearchReady)
 		readContext = context.WithValue(readContext, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*req = *req.WithContext(readContext)
