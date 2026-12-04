@@ -1169,6 +1169,7 @@ func (s *Server) handleAutoSearch(
 
 	ctx := r.Context()
 	s.refreshVectorStatus(ctx)
+	start := time.Now()
 	hybridEngine, backend, vectorCfg, status := s.vectorSearchState()
 
 	var fallbackReason string
@@ -1262,7 +1263,7 @@ func (s *Server) handleAutoSearch(
 			searchText, parsedQuery, hybridFilter,
 			exploreSearchModeHybrid, explain,
 			hybridOffset, hybridPageSize, includeMatches, minScore,
-			scope, true,
+			scope, start, true,
 		)
 		cancelHybrid()
 		if handled {
@@ -1453,6 +1454,7 @@ func (s *Server) handleHybridSearch(
 	if !s.vectorSearchPreflight(ctx, w) {
 		return
 	}
+	start := time.Now()
 	if strings.Join(parsed.TextTerms, " ") == "" {
 		// Vector/hybrid search requires text to embed; filter-only
 		// queries have no query vector to rank by. Callers that want
@@ -1471,7 +1473,7 @@ func (s *Server) handleHybridSearch(
 		ctx, w, r, hybridEngine, backend, vectorCfg,
 		q, parsed, filter,
 		mode, explain, offset, pageSize, includeMatches, minScore,
-		scope, false,
+		scope, start, false,
 	)
 }
 
@@ -1498,11 +1500,10 @@ func (s *Server) executeHybridSearch(
 	q string, parsed *search.Query, filter vector.Filter,
 	mode string, explain bool,
 	offset, pageSize int, includeMatches bool, minScore float64,
-	scope cliScope,
+	scope cliScope, start time.Time,
 	allowFallback bool,
 ) (string, bool) {
 	reqCtx := r.Context()
-	start := time.Now()
 	freeText := strings.Join(parsed.TextTerms, " ")
 
 	subjectTerms := make([]string, 0, len(parsed.TextTerms))
