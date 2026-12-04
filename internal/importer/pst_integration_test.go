@@ -6,10 +6,10 @@ import (
 	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -795,7 +795,7 @@ func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
 	_, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	for _, limit := range []int64{3000, 3400} {
-		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+		t.Run(strconv.FormatInt(limit, 10), func(t *testing.T) {
 			opts.MaxMessageBytes = limit
 			summary, err := ImportPst(t.Context(), st, path, opts)
 			require.NoError(t, err)
@@ -869,6 +869,7 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	require.NoError(t, err)
 	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id, source_message_id FROM messages WHERE source_id = ?`), first.SourceID)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	type savedMessage struct {
 		id  int64
 		key string
