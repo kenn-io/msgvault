@@ -99,6 +99,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		}
 	}()
 
+	// Preserve a full sync's empty state if the process stops before its first conversation.
+	blob, _ := state.Marshal()
+	if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: blob}); err != nil {
+		return sum, err
+	}
+
 	if err = imp.syncChats(ctx, src.ID, syncID, opts, state, sum); err != nil {
 		return sum, err
 	}
@@ -111,7 +117,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		return sum, err
 	}
 
-	blob, _ := state.Marshal()
+	blob, _ = state.Marshal()
 	// Errors can occur without any conversation reaching a checkpoint.
 	if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
 		PageToken:         blob,
