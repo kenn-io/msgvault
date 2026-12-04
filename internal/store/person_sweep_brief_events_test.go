@@ -110,6 +110,12 @@ func TestPersonSweepEventLifecyclePersistsDateOnlyRefreshAndResolution(t *testin
 	// The provider omits the event; Go carries it. Only the clock changes.
 	f.runner.candidate = func(map[string]any) json.RawMessage { return emptyEventBrief() }
 	*now = time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)
+	profile, err := f.worker.Config.Profile()
+	require.NoError(err)
+	sweepCursorsToHighWater(t, st, person, profile, *now)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`DELETE FROM person_sweep_work WHERE person_id = ?`), person)
+	require.NoError(err)
 	due := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
 	require.Equal(1, due.PeopleSucceeded)
 	current, err := st.GetPersonBriefContext(t.Context(), person, 0)
