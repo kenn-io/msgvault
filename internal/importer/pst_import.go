@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -558,9 +559,7 @@ func importPstWithBatchSize(
 					continue
 				}
 				unexplainedNames := make(map[string]int, len(archivedNames))
-				for name, count := range archivedNames {
-					unexplainedNames[name] = count
-				}
+				maps.Copy(unexplainedNames, archivedNames)
 				reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], unexplainedNames)
 				attachmentsDiffer := len(missingAttachments) > 0
 				for _, count := range unexplainedNames {
