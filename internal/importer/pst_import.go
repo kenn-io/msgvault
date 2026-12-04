@@ -289,7 +289,6 @@ func importPstWithBatchSize(
 	}
 	var checkpointBlocked, hardErrors bool
 	var ledgerErr error
-	legacyKeys := make(map[string][]string)
 	reported := make(map[string]bool)
 	resolved := make(map[string]bool)
 	recordItem := func(key, kind, message string) error {
@@ -301,13 +300,6 @@ func importPstWithBatchSize(
 			SyncRunID: syncID, SourceMessageID: key, Phase: "ingest",
 			Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: message,
 		})
-		if err == nil {
-			for _, oldKey := range legacyKeys[key] {
-				if err = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: oldKey, Phase: "ingest", Status: store.SyncRunItemStatusResolved}); err != nil {
-					break
-				}
-			}
-		}
 		if err != nil {
 			checkpointBlocked, hardErrors = true, true
 			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("record import item %s: %w", key, err))
@@ -323,13 +315,6 @@ func importPstWithBatchSize(
 			checkpointBlocked, hardErrors = true, true
 			ledgerErr = errors.Join(ledgerErr, fmt.Errorf("resolve import item %s: %w", key, err))
 		} else {
-			for _, oldKey := range legacyKeys[key] {
-				if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: oldKey, Phase: "ingest", Status: store.SyncRunItemStatusResolved}); err != nil {
-					checkpointBlocked, hardErrors = true, true
-					ledgerErr = errors.Join(ledgerErr, fmt.Errorf("resolve import item %s: %w", oldKey, err))
-					return err
-				}
-			}
 			resolved[key] = true
 		}
 		return err
@@ -344,32 +329,7 @@ func importPstWithBatchSize(
 		return nil, fmt.Errorf("open pst: %w", err)
 	}
 	defer func() { _ = pstFile.Close() }()
-	// Warning keys use the message store's record key, which survives moves
-	// and header rewrites; the header hash still names messages and
-	// detects a changed file for checkpoints.
-	storeID, err := pstFile.RecordKey()
-	if err != nil {
-		log.Warn("read pst record key; scoping warnings to the header fingerprint", "error", err)
-		storeID = archiveID
-	}
-	if storeID != archiveID {
-		for i := range unresolvedItems {
-			oldKey := unresolvedItems[i].SourceMessageID
-			for _, prefix := range []string{"pst-", "pst-folder-", "pst-folder-messages-"} {
-				if suffix, ok := strings.CutPrefix(oldKey, prefix+archiveID+"-"); ok {
-					key := prefix + storeID + "-" + suffix
-					legacyKeys[key] = append(legacyKeys[key], oldKey)
-					unresolved[key] = true
-					unresolvedItems[i].SourceMessageID = key
-					if messageID, _, ok := strings.Cut(key, "#"); ok {
-						heldAttachments[messageID] = append(heldAttachments[messageID], unresolvedItems[i])
-					}
-					break
-				}
-			}
-		}
-	}
-	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+storeID+"-", "pst-folder-"+storeID+"-", "pst-folder-messages-"+storeID+"-"
+	messagePrefix, folderPrefix, folderMessagesPrefix := "pst-"+archiveID+"-", "pst-folder-"+archiveID+"-", "pst-folder-messages-"+archiveID+"-"
 	seen := make(map[string]bool)
 	incomplete := summary.WasResumed && resume.FolderIndex > 0
 
