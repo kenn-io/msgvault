@@ -542,6 +542,13 @@ func pstTestMessageKey(t *testing.T, warningKey string) string {
 	return parts[0] + "-" + parts[1] + "-" + parts[3]
 }
 
+func firstPstMessageKey(t *testing.T, st *store.Store, sourceID int64) string {
+	t.Helper()
+	var key string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`), sourceID).Scan(&key))
+	return key
+}
+
 // failedPstRun leaves an interrupted import run with one unresolved item per key.
 func failedPstRun(t *testing.T, st *store.Store, sourceID int64, kinds map[string]string) {
 	t.Helper()
@@ -657,29 +664,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		assert.Zero(t, again.MessagesAdded)
 		assert.Zero(t, again.MessagesUpdated)
 	})
-	t.Run("unrelated warning does not duplicate messages on retry", func(t *testing.T) {
-		path := filepath.Join(pstTestdataDir, "support.pst")
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		otherPath := filepath.Join(t.TempDir(), "other.pst")
-		require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
-		archiveID, err := pstArchiveFingerprint(path)
-		require.NoError(t, err)
-		st := testutil.NewTestStore(t)
-		src, err := st.GetOrCreateSource("pst", "pst@example.test")
-		require.NoError(t, err)
-		otherKey := pstTestWarningKey(t, otherPath, "pst-"+archiveID+"-unrelated")
-		failedPstRun(t, st, src.ID, map[string]string{otherKey + "#1": "pst_attachment_omitted"})
-		opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true}
-		first, err := ImportPst(t.Context(), st, path, opts)
-		require.NoError(t, err)
-		assert.Equal(t, int64(17), first.MessagesAdded)
-		retry, err := ImportPst(t.Context(), st, path, opts)
-		require.NoError(t, err)
-		assert.Zero(t, retry.MessagesAdded)
-		assert.Equal(t, int64(17), retry.MessagesSkipped)
-	})
-	t.Run("matching warning scopes a new message on first import", func(t *testing.T) {
+	t.Run("foreign warning scopes only the matching message", func(t *testing.T) {
 		path := filepath.Join(pstTestdataDir, "support.pst")
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -689,22 +674,35 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		baseline := testutil.NewTestStore(t)
 		first, err := ImportPst(t.Context(), baseline, path, opts)
 		require.NoError(t, err)
-		var messageKey string
-		require.NoError(t, baseline.DB().QueryRowContext(t.Context(), baseline.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`), first.SourceID).Scan(&messageKey))
-		st := testutil.NewTestStore(t)
-		src, err := st.GetOrCreateSource("pst", opts.Identifier)
-		require.NoError(t, err)
-		otherKey := pstTestWarningKey(t, otherPath, messageKey)
-		failedPstRun(t, st, src.ID, map[string]string{otherKey + "#1": "pst_attachment_omitted"})
-		_, err = ImportPst(t.Context(), st, path, opts)
-		require.NoError(t, err)
-		ids, err := st.MessageExistsBatch(src.ID, []string{messageKey, pstTestWarningKey(t, path, messageKey)})
-		require.NoError(t, err)
-		assert.NotContains(t, ids, messageKey)
-		assert.Contains(t, ids, pstTestWarningKey(t, path, messageKey))
-		retry, err := ImportPst(t.Context(), st, path, opts)
-		require.NoError(t, err)
-		assert.Zero(t, retry.MessagesAdded)
+		messageKey := firstPstMessageKey(t, baseline, first.SourceID)
+		for _, matching := range []bool{false, true} {
+			t.Run(fmt.Sprintf("matching %t", matching), func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				src, err := st.GetOrCreateSource("pst", opts.Identifier)
+				require.NoError(t, err)
+				warningMessage := messageKey
+				if !matching {
+					warningMessage += "-unrelated"
+				}
+				otherKey := pstTestWarningKey(t, otherPath, warningMessage)
+				failedPstRun(t, st, src.ID, map[string]string{otherKey + "#1": "pst_attachment_omitted"})
+				_, err = ImportPst(t.Context(), st, path, opts)
+				require.NoError(t, err)
+				scopedKey := pstTestWarningKey(t, path, messageKey)
+				ids, err := st.MessageExistsBatch(src.ID, []string{messageKey, scopedKey})
+				require.NoError(t, err)
+				if matching {
+					assert.NotContains(t, ids, messageKey)
+					assert.Contains(t, ids, scopedKey)
+				} else {
+					assert.Contains(t, ids, messageKey)
+					assert.NotContains(t, ids, scopedKey)
+				}
+				retry, err := ImportPst(t.Context(), st, path, opts)
+				require.NoError(t, err)
+				assert.Zero(t, retry.MessagesAdded)
+			})
+		}
 	})
 	t.Run("oversized retry preserves warnings", func(t *testing.T) {
 		path, st, opts, summary, warnings := setup(t)
@@ -1013,36 +1011,33 @@ func TestPstHeldWarningsAfterIngest(t *testing.T) {
 	assert.Empty(t, unresolvedPstItems(t, st, src.ID))
 }
 
-func TestImportPst_RetryKeepsWarningForRemovedAttachment(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(pstTestdataDir, "support.pst")
-	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
-	first, err := ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	var messageKey string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`), first.SourceID).Scan(&messageKey))
-	warningKey := pstTestWarningKey(t, path, messageKey) + "#999"
-	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachment_unreadable"})
-	_, err = ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	warnings := unresolvedPstItems(t, st, first.SourceID)
-	require.Len(t, warnings, 1)
-	assert.Equal(t, warningKey, warnings[0].SourceMessageID)
-}
-
-func TestImportPst_RetryClearsReadableAttachmentTableWarning(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(pstTestdataDir, "support.pst")
-	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
-	first, err := ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	var messageKey string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`), first.SourceID).Scan(&messageKey))
-	warningKey := pstTestWarningKey(t, path, messageKey) + "#attachments"
-	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachments_unreadable"})
-	_, err = ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+func TestImportPst_RetryAttachmentWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, kind string
+		remains            bool
+	}{
+		{"removed attachment", "#999", "pst_attachment_unreadable", true},
+		{"readable attachment table", "#attachments", "pst_attachments_unreadable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			path := filepath.Join(pstTestdataDir, "support.pst")
+			opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
+			first, err := ImportPst(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			warningKey := pstTestWarningKey(t, path, firstPstMessageKey(t, st, first.SourceID)) + tc.suffix
+			failedPstRun(t, st, first.SourceID, map[string]string{warningKey: tc.kind})
+			_, err = ImportPst(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			warnings := unresolvedPstItems(t, st, first.SourceID)
+			if tc.remains {
+				require.Len(t, warnings, 1)
+				assert.Equal(t, warningKey, warnings[0].SourceMessageID)
+			} else {
+				assert.Empty(t, warnings)
+			}
+		})
+	}
 }
 
 func TestImportPst_SameHeaderDifferentMessagePreservesArchive(t *testing.T) {

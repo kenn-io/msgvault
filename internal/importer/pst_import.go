@@ -275,6 +275,10 @@ func importPstWithBatchSize(
 			return nil, fmt.Errorf("save initial checkpoint: %w", err)
 		}
 	}
+	if ctx.Err() != nil {
+		summary.Duration = time.Since(start)
+		return summary, nil
+	}
 	unresolvedItems, err := st.ListUnresolvedDirectoryItemErrors(context.WithoutCancel(ctx), src.ID, "import-pst") // Preserve the interrupted import's summary.
 	if err != nil {
 		failSync(err.Error())
@@ -297,6 +301,10 @@ func importPstWithBatchSize(
 	if !needsFingerprint {
 		needsFingerprint, err = st.HasPstScopedMessages(ctx, src.ID, archiveID)
 		if err != nil {
+			if ctx.Err() != nil {
+				summary.Duration = time.Since(start)
+				return summary, nil
+			}
 			failSync(err.Error())
 			return nil, err
 		}
@@ -313,6 +321,10 @@ func importPstWithBatchSize(
 	if needsFingerprint {
 		warningID, err = getFingerprint()
 		if err != nil {
+			if ctx.Err() != nil {
+				summary.Duration = time.Since(start)
+				return summary, nil
+			}
 			failSync(err.Error())
 			return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
 		}
@@ -545,8 +557,13 @@ func importPstWithBatchSize(
 					checkpointBlocked, hardErrors = true, true
 					continue
 				}
+				unexplainedNames := make(map[string]int, len(archivedNames))
+				for name, count := range archivedNames {
+					unexplainedNames[name] = count
+				}
+				reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], unexplainedNames)
 				attachmentsDiffer := len(missingAttachments) > 0
-				for _, count := range archivedNames {
+				for _, count := range unexplainedNames {
 					attachmentsDiffer = attachmentsDiffer || count > 0
 				}
 				if !sameMessage || (attachmentsDiffer && len(heldAttachments[p.ItemKey]) == 0 && p.SourceMsgID != p.ItemKey) {

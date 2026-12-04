@@ -3,21 +3,16 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
-	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer"
-	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -230,58 +225,14 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
 			path, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
 			require.NoError(t, err)
-			source, err := st.GetOrCreateSource("pst", "archive@example.test")
+			seed, err := importer.ImportPst(t.Context(), st, path, importer.PstImportOptions{Identifier: "archive@example.test", NoResume: true, MaxMessageBytes: 3000})
 			require.NoError(t, err)
-			syncID, err := st.StartSync(source.ID, "import-pst")
-			require.NoError(t, err)
-			const archiveID = "e892af7026d8" // support.pst's header fingerprint
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			scope := fmt.Sprintf("%s-%x", archiveID, sha256.Sum256(data))
-			item := store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "pst-folder-" + scope + "-ROOT_FOLDER", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "pst_subfolders_unreadable", ErrorMessage: "previous failure"}
-			if !tc.ledgerFailure {
-				file, err := pstreader.Open(path)
-				require.NoError(t, err)
-				var key, skippedFolder string
-				err = file.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
-					if key != "" {
-						return nil
-					}
-					iter, err := folder.GetMessageIterator()
-					if err != nil {
-						return nil //nolint:nilerr // Empty folders have no message iterator.
-					}
-					for iter.Next() {
-						msg := iter.Value()
-						message := pstreader.ExtractMessage(msg, entry.Path)
-						if message == nil {
-							continue
-						}
-						attachments, _, err := pstreader.ReadAttachments(msg, 128<<20)
-						if err != nil {
-							return err
-						}
-						if len(attachments) > 0 {
-							key = fmt.Sprintf("pst-%s-%s#%d", scope, message.EntryID, attachments[0].Index)
-							skippedFolder = folder.Name
-							break
-						}
-					}
-					return iter.Err()
-				}, nil)
-				require.NoError(t, err)
-				require.NoError(t, file.Close())
-				require.NotEmpty(t, key)
-				item.SourceMessageID = key
-				item.ErrorKind = "pst_attachment_omitted"
-				item.ErrorMessage = "Attachment report.pdf was left out"
-				importPstSkipFolders = []string{skippedFolder}
-			}
-			require.NoError(t, st.RecordSyncRunItemContext(t.Context(), item))
-			require.NoError(t, st.FailSync(syncID, "interrupted"))
+			require.NotEmpty(t, seed.FailedItems)
 			if tc.ledgerFailure {
 				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_resolution BEFORE INSERT ON sync_run_items WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 				require.NoError(t, err)
+			} else {
+				importPstSkipFolders = []string{"Drafts", "Sent Messages"}
 			}
 			require.NoError(t, st.Close())
 			importPstSourceType, importPstNoResume, importPstCheckpointInterval = "pst", true, 200
@@ -293,13 +244,12 @@ func TestImportPstPrintsErrors(t *testing.T) {
 			err = importPstCmd.RunE(cmd, []string{"archive@example.test", path})
 			if tc.ledgerFailure {
 				require.ErrorContains(t, err, "ledger unavailable")
-				assert.Contains(t, stdout.String(), "Import complete (with errors).")
 			} else {
 				require.NoError(t, err)
-				assert.Contains(t, stdout.String(), "Import complete (with errors).")
 				assert.Contains(t, stdout.String(), "Not imported:")
-				assert.Contains(t, stdout.String(), "Attachment report.pdf was left out")
+				assert.Contains(t, stdout.String(), seed.FailedItems[0])
 			}
+			assert.Contains(t, stdout.String(), "Import complete (with errors).")
 		})
 	}
 }
