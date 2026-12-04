@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-04"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.42.0**.
+it is separate from the binary release version. The current schema is **5.43.0**.
+
+Schema 5.43.0 adds Context.dev to the person enrichment provider kinds.
 
 Schema 5.42.0 adds `mode=auto` to `GET /api/v1/search`, which runs hybrid search when vector search is ready and falls back to full-text search in the same HTTP 200 response with `mode: "fts"` and `fallback_reason` otherwise.
 
@@ -206,7 +208,13 @@ validation as the CLI flags. Bad filters return `400` and an unknown source
 returns `404` before any output; a failure while streaming ends the stream
 without its completion record. Read-only remote client keys may call it.
 
-Schema 5.18.0 adds Directory cadence to `GET /api/v1/people/directory`: the `cadence` filter (`overdue`, `due`, `no_list`, `unknown`), `due_within_days`, the `most_overdue` and `next_due` sorts, a `cadence` object and `last_contact_channel` on each person, and page-level `cadence_presets` and `cadence_coverage`. `expected_value_id` 0 on attribute writes requires that no current value exists. CLI and MCP cadence lookups require a daemon supporting this schema.
+Schema 5.18.0 adds Directory cadence to `GET /api/v1/people/directory`: the
+`cadence` filter (`overdue`, `due`, `no_list`, `unknown`), `due_within_days`,
+the `most_overdue` and `next_due` sorts, a `cadence` object and
+`last_contact_channel` on each person, and page-level `cadence_presets` and
+`cadence_coverage`. `expected_value_id` 0 on attribute writes requires that no
+current value exists. CLI and MCP cadence lookups require a daemon supporting
+this schema.
 
 Schema 5.17.0 adds person, source, conversation and incoming filters to the
 [message change feed](#get-apiv1messageschanges).
