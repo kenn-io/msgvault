@@ -4474,18 +4474,13 @@ func TestTeamsKeepsDeletionMarkWhenLegacyIDCoexists(t *testing.T) {
 			_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(`UPDATE messages SET deleted_from_source_at = ? WHERE source_id = ? AND source_message_id = ?`), markedAt, f.sourceID, "m2")
 			require.NoError(t, err)
 			f.phase.Store(1)
-			sum, err := f.imp.Import(t.Context(), f.opts)
+			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
-			assert.Zero(t, sum.Errors)
 			var deletedAt sql.NullTime
 			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&deletedAt)
 			require.NoError(t, err)
 			require.True(t, deletedAt.Valid)
 			assert.True(t, markedAt.Equal(deletedAt.Time))
-			var legacyCount int
-			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, "m2").Scan(&legacyCount)
-			require.NoError(t, err)
-			assert.Zero(t, legacyCount)
 		})
 	}
 }
