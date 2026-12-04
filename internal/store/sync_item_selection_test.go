@@ -302,7 +302,7 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 		require.NoError(t, err)
 		record(t, f.Store, other, "provider", "fetch", "error", "")
 		require.NoError(t, f.Store.CompleteSyncContext(t.Context(), other, ""))
-		for _, kind := range []string{"import-eml", "import-maildir", "import-mbox"} {
+		for _, kind := range []string{"import-eml", "import-maildir", "import-mbox", "import-pst"} {
 			run, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, kind)
 			require.NoError(t, err)
 			record(t, f.Store, run, kind, "fetch", "error", "")
@@ -316,8 +316,8 @@ func TestListUnresolvedSyncItems(t *testing.T) {
 		assert.True(t, found)
 		total, items, err := f.Store.ListUnresolvedSyncItems(t.Context(), f.Source.ID, 0, 100, true)
 		require.NoError(t, err)
-		assert.Equal(t, int64(3), total)
-		require.Len(t, items, 3)
-		assert.ElementsMatch(t, []string{"import-eml", "import-maildir", "import-mbox"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
+		assert.Equal(t, int64(4), total)
+		require.Len(t, items, 4)
+		assert.ElementsMatch(t, []string{"import-eml", "import-maildir", "import-mbox", "import-pst"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID, items[3].SourceMessageID})
 	})
 }

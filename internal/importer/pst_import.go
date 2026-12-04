@@ -393,12 +393,11 @@ func importPstWithBatchSize(
 	// Batching constants (same as MBOX/EMLX importers).
 	const batchBytes = 32 << 20 // 32 MiB
 
-	type note struct{ key, kind, text, filename string }
 	type pendingPstMessage struct {
 		Raw          []byte
 		RawHash      string
 		Description  string
-		Notes        []note
+		Notes        []pstNote
 		Attachments  []pstAttachment
 		ItemKey      string
 		SourceMsgID  string
@@ -487,12 +486,14 @@ func importPstWithBatchSize(
 				}
 			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
-			for _, n := range p.Notes {
-				if exists && n.kind != "pst_attachments_unreadable" && archivedNames[n.filename] > 0 {
-					archivedNames[n.filename]--
-					_ = resolve(n.key)
-					continue
-				}
+			if !exists {
+				archivedNames = nil
+			}
+			remaining, archived := reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], archivedNames)
+			for _, key := range archived {
+				_ = resolve(key)
+			}
+			for _, n := range remaining {
 				omittedKeys[n.key] = true
 				if recordItem(n.key, n.kind, n.text) != nil {
 					break
@@ -685,7 +686,7 @@ func importPstWithBatchSize(
 				continue
 			}
 			attachments, omitted, err := pstreader.ReadAttachments(msg, opts.MaxMessageBytes)
-			var notes []note
+			var notes []pstNote
 			for _, attachment := range omitted {
 				size := "size unknown"
 				if attachment.Size > 0 {
@@ -693,13 +694,13 @@ func importPstWithBatchSize(
 				}
 				key := fmt.Sprintf("%s#%d", itemKey, attachment.Index)
 				if attachment.Error != nil {
-					notes = append(notes, note{key: key, kind: "pst_attachment_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error), filename: pstreader.AttachmentFilename(attachment.Filename)})
+					notes = append(notes, pstNote{key: key, kind: "pst_attachment_unreadable", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) could not be read: %v", entry.Subject, fr.Entry.Path, attachment.Filename, size, attachment.Error), filename: pstreader.AttachmentFilename(attachment.Filename)})
 				} else {
-					notes = append(notes, note{key: key, kind: "pst_attachment_omitted", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (attachment budget of %s exhausted)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes))), filename: pstreader.AttachmentFilename(attachment.Filename)}) //nolint:gosec // The default above makes this limit positive.
+					notes = append(notes, pstNote{key: key, kind: "pst_attachment_omitted", text: fmt.Sprintf("Message %q in %s: attachment %q (%s) left out (attachment budget of %s exhausted)", entry.Subject, fr.Entry.Path, attachment.Filename, size, humanize.IBytes(uint64(opts.MaxMessageBytes))), filename: pstreader.AttachmentFilename(attachment.Filename)}) //nolint:gosec // The default above makes this limit positive.
 				}
 			}
 			if err != nil {
-				notes = append(notes, note{key: itemKey + "#attachments", kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachments couldn't be read: %v", entry.Subject, fr.Entry.Path, err)})
+				notes = append(notes, pstNote{key: itemKey + "#attachments", kind: "pst_attachments_unreadable", text: fmt.Sprintf("Message %q in %s: attachments couldn't be read: %v", entry.Subject, fr.Entry.Path, err)})
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
 			}
 
@@ -883,6 +884,44 @@ func listPstUnresolved(ctx context.Context, st *store.Store, sourceID int64) ([]
 }
 
 type pstAttachment struct{ key, name string }
+type pstNote struct{ key, kind, text, filename string }
+
+// reconcilePstOmissions keeps occurrence-specific warnings when names collide.
+func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived map[string]int) ([]pstNote, []string) {
+	previous := make(map[string]store.SyncRunItem, len(held))
+	for _, item := range held {
+		previous[item.SourceMessageID] = item
+	}
+	counts, unwarned := make(map[string]int), make(map[string]int)
+	for _, n := range notes {
+		if n.kind != "pst_attachments_unreadable" {
+			counts[n.filename]++
+			if _, ok := previous[n.key]; !ok {
+				unwarned[n.filename]++
+			}
+		}
+	}
+	knownArchived := make(map[string]bool)
+	for name, count := range counts {
+		knownArchived[name] = unwarned[name] < count && archived[name] >= unwarned[name]
+	}
+	var remaining []pstNote
+	var resolved []string
+	for _, n := range notes {
+		old, wasWarned := previous[n.key]
+		unique := counts[n.filename] == 1
+		if n.kind != "pst_attachments_unreadable" && archived[n.filename] > 0 && (unique || (!wasWarned && knownArchived[n.filename])) {
+			archived[n.filename]--
+			resolved = append(resolved, n.key)
+			continue
+		}
+		if archived != nil && counts[n.filename] > 1 && wasWarned {
+			n.kind, n.text = old.ErrorKind, old.ErrorMessage
+		}
+		remaining = append(remaining, n)
+	}
+	return remaining, resolved
+}
 
 // pstCompareAttachments compares physical MIME parts with the current PST read.
 func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64, raw []byte, incoming []pstAttachment) (map[string]int, []pstAttachment, bool, bool, error) {

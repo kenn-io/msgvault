@@ -9825,6 +9825,7 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true, wantCount: 1},
 		{name: "google groups", sourceType: "google-groups", wantTotal: true},
 		{name: "imap mbox", sourceType: "imap", runType: "import-mbox", wantTotal: true, wantCount: 1},
+		{name: "custom pst", sourceType: "custom-pst", runType: "import-pst", wantTotal: true, wantCount: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source, err := st.GetOrCreateSource(tc.sourceType, tc.name+"@example.com")

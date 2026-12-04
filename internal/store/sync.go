@@ -1223,7 +1223,7 @@ func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID 
 // HasItemRecordingImportContext reports whether a source has an item-recording import run.
 func (s *Store) HasItemRecordingImportContext(ctx context.Context, sourceID int64) (bool, error) {
 	var found bool
-	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir', 'import-mbox'))`), sourceID).Scan(&found)
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (SELECT 1 FROM sync_runs WHERE source_id = ? AND sync_type IN ('import-eml', 'import-maildir', 'import-mbox', 'import-pst'))`), sourceID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("find item-recording imports: %w", err)
 	}
@@ -1235,8 +1235,8 @@ func (s *Store) ListUnresolvedSyncItems(ctx context.Context, sourceID, beforeID 
 	runFilter := ""
 	latestFilter := " AND phase NOT IN ('fetch', 'ingest')"
 	if importOnly {
-		runFilter = " AND r.sync_type IN ('import-eml', 'import-maildir', 'import-mbox')"
-		latestFilter = " AND (phase NOT IN ('fetch', 'ingest') OR sync_run_id IN (SELECT id FROM sync_runs WHERE sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox')))"
+		runFilter = " AND r.sync_type IN ('import-eml', 'import-maildir', 'import-mbox', 'import-pst')"
+		latestFilter = " AND (phase NOT IN ('fetch', 'ingest') OR sync_run_id IN (SELECT id FROM sync_runs WHERE sync_type NOT IN ('import-eml', 'import-maildir', 'import-mbox', 'import-pst')))"
 	}
 	rows, err := s.db.QueryContext(ctx, `WITH unresolved AS (
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
