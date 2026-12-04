@@ -570,14 +570,8 @@ func expectedMboxFilesFromZip(zipPath, destDir string, limits ExtractLimits) ([]
 }
 
 func zipMboxDisambiguateName(zipEntryName string, outName string, seen map[string]struct{}) (string, error) {
-	key := strings.ToLower(outName)
-	if _, ok := seen[key]; !ok {
-		seen[key] = struct{}{}
-		return outName, nil
-	}
-
 	// Flatten to base name to avoid zip-slip directory traversal.
-	// Disambiguate collisions by suffixing a short hash of the original zip entry name.
+	// Keep the extracted name stable across entry reordering.
 	cleanName := path.Clean(strings.ReplaceAll(zipEntryName, "\\", "/"))
 	sum := sha256.Sum256([]byte(cleanName))
 	ext := filepath.Ext(outName)

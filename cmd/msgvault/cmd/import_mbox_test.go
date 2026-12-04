@@ -197,7 +197,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsUnknownUncompressedSizeCRCMism
 	destDir := filepath.Join(tmp, "extract")
 	require.NoError(os.MkdirAll(destDir, 0700), "mkdir")
 	require.NoError(os.WriteFile(filepath.Join(destDir, ".done"), []byte("ok\n"), 0600), "write sentinel")
-	wantPath := filepath.Join(destDir, "inbox.mbox")
+	wantPath := filepath.Join(destDir, "inbox_d23a300e.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("cached"), 0600), "write cached file")
 
 	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
@@ -220,7 +220,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsEmptyEntrySizeMismatch(t *test
 	destDir := filepath.Join(tmp, "extract")
 	require.NoError(os.MkdirAll(destDir, 0700), "mkdir")
 	require.NoError(os.WriteFile(filepath.Join(destDir, ".done"), []byte("ok\n"), 0600), "write sentinel")
-	wantPath := filepath.Join(destDir, "empty.mbox")
+	wantPath := filepath.Join(destDir, "empty_57ec1393.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("cached"), 0600), "write cached file")
 
 	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
@@ -245,7 +245,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsSameSizeCRCMismatch(t *testing
 	destDir := filepath.Join(tmp, "extract")
 	require.NoError(os.MkdirAll(destDir, 0700), "mkdir")
 	require.NoError(os.WriteFile(filepath.Join(destDir, ".done"), []byte("ok\n"), 0600), "write sentinel")
-	wantPath := filepath.Join(destDir, "inbox.mbox")
+	wantPath := filepath.Join(destDir, "inbox_d23a300e.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("jello"), 0600), "write cached file") // same size as "hello"
 
 	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
@@ -270,7 +270,7 @@ func TestExtractMboxFromZip_CacheValidationSkipsCRCByDefaultWhenSizeKnown(t *tes
 	destDir := filepath.Join(tmp, "extract")
 	require.NoError(os.MkdirAll(destDir, 0700), "mkdir")
 	require.NoError(os.WriteFile(filepath.Join(destDir, ".done"), []byte("ok\n"), 0600), "write sentinel")
-	wantPath := filepath.Join(destDir, "inbox.mbox")
+	wantPath := filepath.Join(destDir, "inbox_d23a300e.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("jello"), 0600), "write cached file") // same size as "hello"
 
 	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
@@ -425,7 +425,7 @@ func TestExtractMboxFromZip_FlattensTraversalNamesSafely(t *testing.T) {
 	require.NoError(err, "extractMboxFromZip")
 	require.Len(files, 1)
 	assert.Equal(destDir, filepath.Dir(files[0]), "expected extracted file under destDir")
-	assert.Equal("evil.mbox", filepath.Base(files[0]), "expected flattened base name")
+	assert.Equal("evil_ad040164.mbox", filepath.Base(files[0]), "expected flattened base name")
 }
 
 func TestExtractMboxFromZip_SanitizesWindowsInvalidFilenames(t *testing.T) {
@@ -440,7 +440,7 @@ func TestExtractMboxFromZip_SanitizesWindowsInvalidFilenames(t *testing.T) {
 	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
 	require.NoError(t, err, "extractMboxFromZip")
 	require.Len(t, files, 1)
-	assert.Equal(t, "Inbox_2024.mbox", filepath.Base(files[0]))
+	assert.Equal(t, "Inbox_2024_ae9758a3.mbox", filepath.Base(files[0]))
 }
 
 func TestExtractMboxFromZip_EnforcesEntrySizeLimit(t *testing.T) {
