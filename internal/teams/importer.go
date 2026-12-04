@@ -496,7 +496,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
 				if derr != nil {
 					if !errors.Is(derr, msgraph.ErrGone) {
-						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", safeDeltaReadError(prevDelta, derr), opts.Progress, sum); err != nil {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", deltaReadReason(derr), opts.Progress, sum); err != nil {
 							return err
 						}
 						continue
@@ -665,6 +665,19 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 	return nil
 }
 
+func deltaReadReason(err error) error {
+	if errors.Is(err, msgraph.ErrForbidden) {
+		return msgraph.ErrForbidden
+	}
+	if status, ok := errors.AsType[*msgraph.StatusError](err); ok {
+		return status
+	}
+	if throttled, ok := errors.AsType[*msgraph.ThrottledError](err); ok {
+		return throttled
+	}
+	return errors.New("graph request failed")
+}
+
 func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, title, phase string, cause error, progress func(string), sum *ImportSummary) error {
 	sum.Errors++
 	message := fmt.Sprintf("channel %s: %s: %v", title, phase, cause)
@@ -675,35 +688,6 @@ func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, 
 		SyncRunID: syncID, SourceMessageID: key, Phase: phase,
 		Status: store.SyncRunItemStatusError, ErrorKind: "channel_sync_error", ErrorMessage: message,
 	})
-}
-
-func safeDeltaReadError(deltaLink string, cause error) error {
-	if cause == nil {
-		return nil
-	}
-	u, err := url.Parse(deltaLink)
-	if err != nil {
-		return errors.New("Graph failed to read the saved channel place")
-	}
-	message := cause.Error()
-	for _, part := range strings.Split(u.RawQuery, "&") {
-		key, rawValue, ok := strings.Cut(part, "=")
-		if !ok || rawValue == "" {
-			continue
-		}
-		key, err = url.QueryUnescape(key)
-		if err != nil || !strings.Contains(strings.ToLower(key), "token") {
-			continue
-		}
-		message = strings.ReplaceAll(message, rawValue, "[redacted]")
-		if value, err := url.QueryUnescape(rawValue); err == nil && value != rawValue {
-			message = strings.ReplaceAll(message, value, "[redacted]")
-		}
-	}
-	if message == cause.Error() {
-		return cause
-	}
-	return errors.New(message)
 }
 
 // memberRoster is a membership as resolved from Graph: the raw member count

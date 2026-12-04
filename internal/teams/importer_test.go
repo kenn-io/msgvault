@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -3492,6 +3493,24 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 	}
 }
 
+func TestDeltaReadReason(t *testing.T) {
+	u := "https://graph.example.com/deltaA?$deltatoken=SECRET"
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("graph GET %s: status 403: delta refused: %w", u, msgraph.ErrForbidden), "graph request forbidden"},
+		{fmt.Errorf("graph GET %s: exhausted 8 retries: %w", u, &msgraph.StatusError{StatusCode: 500}), "graph status 500"},
+		{fmt.Errorf("graph GET %s: exhausted 8 retries: %w", u, &msgraph.ThrottledError{RetryAfter: 3 * time.Second}), "graph throttled the request; retry after 3s"},
+		{fmt.Errorf("graph GET %s: dial tcp: refused", u), "graph request failed"},
+	} {
+		reason := deltaReadReason(tc.err)
+		require.EqualError(t, reason, tc.want)
+		assert.NotContains(t, reason.Error(), "SECRET")
+		assert.NotContains(t, reason.Error(), "deltaA")
+	}
+}
+
 func TestExpiredChannelDeltaReread(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -3500,14 +3519,16 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		failMark    bool
 		failRoot    bool
 		failPrime   bool
-		refuseDelta bool
+		deltaFail   string
 		deletedRoot bool
 		primeOnly   bool
 		wantLink    string
 		deletedIDs  []string
 	}{
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
-		{name: "refused delta", refuseDelta: true, wantLink: "/deltaA?$deltatoken=SECRET&$select=id"},
+		{name: "refused first page", deltaFail: "first", wantLink: "/deltaA?$deltatoken=SECRET"},
+		{name: "refused later page", deltaFail: "later", wantLink: "/deltaA?$deltatoken=SECRET"},
+		{name: "nested expiry", deltaFail: "expired", wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3519,10 +3540,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := 0
 			var rereadCalls, retryCalls atomic.Int32
-			deltaAURL := "/deltaA"
-			if tc.refuseDelta {
-				deltaAURL += "?$deltatoken=SECRET&$select=id"
-			}
 			serverURL := ""
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
@@ -3537,13 +3554,27 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/channels"):
 					_, _ = w.Write([]byte(`{"value":[{"id":"chanA","displayName":"A"},{"id":"chanB","displayName":"B"}]}`))
 				case r.URL.Path == "/deltaA":
-					if tc.refuseDelta {
+					if tc.deltaFail != "" {
 						if stage == 1 {
-							http.Error(w, "delta refused", http.StatusForbidden)
+							switch tc.deltaFail {
+							case "first":
+								http.Error(w, "delta refused", http.StatusForbidden)
+							case "later":
+								if r.URL.Query().Get("$skiptoken") == "PAGE2" {
+									http.Error(w, "page refused", http.StatusBadRequest)
+								} else {
+									_, _ = fmt.Fprintf(w, `{"value":[],"@odata.nextLink":%q}`, serverURL+"/deltaA?$skiptoken=PAGE2")
+								}
+							case "expired":
+								w.WriteHeader(http.StatusBadRequest)
+								_, _ = w.Write([]byte(`{"error":{"code":"badRequest","innerError":{"code":"syncStateNotFound"}}}`))
+							}
 							return
 						}
-						retryCalls.Add(1)
-						_, _ = w.Write([]byte(`{"value":[],"@odata.deltaLink":"` + serverURL + deltaAURL + `"}`))
+						if r.URL.Query().Get("$deltatoken") == "SECRET" {
+							retryCalls.Add(1)
+						}
+						_, _ = fmt.Fprintf(w, `{"value":[],"@odata.deltaLink":%q}`, serverURL+tc.wantLink)
 						return
 					}
 					http.Error(w, "expired", http.StatusGone)
@@ -3559,8 +3590,8 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 						channel = "B"
 					}
 					link := "/delta" + channel
-					if tc.refuseDelta && stage == 0 && channel == "A" {
-						link = deltaAURL
+					if stage == 0 && channel == "A" && tc.deltaFail != "" {
+						link += "?$deltatoken=SECRET"
 					}
 					if stage > 0 && channel == "A" {
 						link = "/freshA"
@@ -3629,13 +3660,11 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			opts.Progress = func(line string) { progress = append(progress, line) }
 			sum, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
-			if tc.refuseDelta {
+			if tc.deltaFail == "first" || tc.deltaFail == "later" {
 				assert.Zero(t, rereadCalls.Load(), "a refused saved place must not reread messages or replies")
 				assert.EqualValues(t, 1, sum.Errors)
 				assert.EqualValues(t, 1, sum.ChannelsProcessed, "the other channel still syncs")
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta:")
-				assert.NotContains(t, strings.Join(progress, "\n"), "SECRET")
-				assert.Contains(t, strings.Join(progress, "\n"), "$select=id")
 			}
 			if tc.refuseReply {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read replies:")
@@ -3667,29 +3696,34 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			require.NoError(t, err)
 			state, err := LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
-			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark || tc.refuseDelta {
+			if tc.failRoot || tc.refuseReply || tc.failPrime || tc.failMark || tc.deltaFail == "first" || tc.deltaFail == "later" {
 				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
 				require.NotEmpty(t, items)
 				assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
-				if tc.refuseDelta {
+				if tc.deltaFail == "first" || tc.deltaFail == "later" {
 					require.Len(t, items, 1)
-					assert.Contains(t, items[0].ErrorMessage, "read delta:")
-					assert.Contains(t, items[0].ErrorMessage, "forbidden")
-					assert.NotContains(t, items[0].ErrorMessage, "SECRET")
-					assert.Contains(t, items[0].ErrorMessage, "$select=id")
+					reason := "graph request forbidden"
+					if tc.deltaFail == "later" {
+						reason = "graph status 400"
+					}
+					assert.Equal(t, "channel Team / A: read delta: "+reason, items[0].ErrorMessage)
+					for _, secret := range []string{"SECRET", "PAGE2", "deltaA", "delta refused", "page refused"} {
+						assert.NotContains(t, items[0].ErrorMessage, secret)
+						assert.NotContains(t, strings.Join(progress, "\n"), secret)
+					}
 				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
-			if tc.refuseDelta {
+			if tc.deltaFail == "first" || tc.deltaFail == "later" {
 				stage = 2
-				retrySum, err := imp.Import(t.Context(), opts)
+				sum, err = imp.Import(t.Context(), opts)
 				require.NoError(t, err)
-				assert.Zero(t, retrySum.Errors, "a successful retry clears the run's error count")
 				assert.EqualValues(t, 1, retryCalls.Load(), "the next sync requests the same saved place")
-				retryRun, err := st.GetLastSuccessfulSync(src.ID)
+				assert.Zero(t, sum.Errors)
+				run, err = st.GetLastSuccessfulSync(src.ID)
 				require.NoError(t, err)
-				assert.Zero(t, retryRun.ErrorsCount)
+				assert.Zero(t, run.ErrorsCount)
 			}
 			if tc.failMark {
 				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_deletion`+func() string {
