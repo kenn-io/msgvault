@@ -650,6 +650,31 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		assert.Len(t, retry.FailedItems, 2)
 		assert.Len(t, unresolvedPstItems(t, st, summary.SourceID), 2)
 	})
+	t.Run("another archive preserves warnings", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		data[4000] ^= 0xff
+		otherPath := filepath.Join(t.TempDir(), "other.pst")
+		require.NoError(t, os.WriteFile(otherPath, data, 0600))
+		archiveID, err := pstArchiveFingerprint(path)
+		require.NoError(t, err)
+		otherID, err := pstArchiveFingerprint(otherPath)
+		require.NoError(t, err)
+		require.NotEqual(t, archiveID, otherID)
+		opts.MaxMessageBytes = 20000
+		_, err = ImportPst(t.Context(), st, otherPath, opts)
+		require.NoError(t, err)
+		remaining := unresolvedPstItems(t, st, summary.SourceID)
+		var expectedKeys, remainingKeys []string
+		for _, warning := range warnings {
+			expectedKeys = append(expectedKeys, warning.SourceMessageID)
+		}
+		for _, warning := range remaining {
+			remainingKeys = append(remainingKeys, warning.SourceMessageID)
+		}
+		assert.ElementsMatch(t, expectedKeys, remainingKeys)
+	})
 	t.Run("same header preserves warnings and archived message", func(t *testing.T) {
 		path, st, opts, summary, warnings := setup(t)
 		otherPath := sameHeaderCopy(t, path)
