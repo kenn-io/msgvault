@@ -333,7 +333,10 @@ Each database is still private to its test and still produced by the same
 lock the server releases when the binary exits. After the owner exits, a later
 same-scope template build attempts to reclaim what it left behind, including
 clones whose drops were pending at exit, overflowed, or failed. A role without
-`CREATEDB` falls back to a private schema in the configured database.
+`CREATEDB` falls back to a private schema in the configured database. Any
+other template build failure, such as a server that is still starting up,
+fails only the fixture that met it, and the next fixture builds the template
+again.
 
 `dbtest.NewTestDB` copies an in-memory `schema.sql` template per test with
 SQLite's backup API.
