@@ -1,6 +1,10 @@
 package hex
 
-import "slices"
+import (
+	"context"
+	"errors"
+	"slices"
+)
 
 // Problem names why one Hex meeting was not archived in full. Issues carry
 // the meeting's folder name and a Problem only, never transcript, notes or
@@ -23,6 +27,9 @@ const (
 	// ProblemNotesFileUnreadable: the Separate notes file could not be read;
 	// the meeting was archived without its current text.
 	ProblemNotesFileUnreadable Problem = "notes_file_unreadable"
+	// ProblemNotSaved: the meeting was read but saving it failed or was
+	// stopped, so this run archived nothing from it.
+	ProblemNotSaved Problem = "not_saved"
 )
 
 // Issue is one meeting a sync could not archive in full.
@@ -44,13 +51,28 @@ func (p Problem) Describe() string {
 		return "Hex's copy is incomplete; the earlier archived copy is kept"
 	case ProblemNotesFileUnreadable:
 		return "notes file unreadable; archived without its current text"
+	case ProblemNotSaved:
+		return "could not be saved; skipped this run"
 	}
 	return string(p)
 }
 
 // Skipped reports whether this run archived nothing from the meeting.
 func (p Problem) Skipped() bool {
-	return p == ProblemMetadataUnreadable || p == ProblemTranscriptUnreadable
+	return p == ProblemMetadataUnreadable || p == ProblemTranscriptUnreadable || p == ProblemNotSaved
+}
+
+// notSaved records that a meeting's evidence never reached the archive this
+// run, replacing issues that described what the archive would hold.
+func (s *ImportSummary) notSaved(meeting string) {
+	s.Issues = slices.DeleteFunc(s.Issues, func(issue Issue) bool { return issue.Meeting == meeting })
+	s.Issues = append(s.Issues, Issue{meeting, ProblemNotSaved})
+}
+
+// cancelled reports whether err only says the run was stopped, which is not
+// a meeting error.
+func cancelled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
 // keepSelectedIssues drops issues about meetings that --limit or --after left

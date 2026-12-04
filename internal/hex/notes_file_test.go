@@ -3,6 +3,8 @@ package hex
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,4 +208,45 @@ func TestCancelledHexSyncsAreNotFailures(t *testing.T) {
 	runs, err := st.ListSourceFailureRuns(t.Context(), 1)
 	must.NoError(err)
 	assert.Empty(t, runs, "stopping a scan between meetings is an interruption, not a failure")
+}
+
+func TestUnsavedMeetingsAreReportedAsSkipped(t *testing.T) {
+	check := assert.New(t)
+	must := require.New(t)
+	_, imp, opts := importFixture(t)
+	partial := fixtureMeeting(t, opts.MeetingsDir, "a-partial", "complete")
+	must.NoError(os.WriteFile(filepath.Join(partial, "transcript.ndjson"), []byte("{\"source\":\"system\",\"start_ms\":0,\"end_ms\":1000,\"text\":\"Readable\"}\ninvalid\n"), 0600))
+	fixtureTranscript(t, fixtureMeeting(t, opts.MeetingsDir, "b-saved", "complete"))
+	_, err := imp.ImportRemote(t.Context(), RemoteRequest{Action: "register", Source: meetingimport.Source{Identifier: opts.Identifier, AccountEmail: opts.AccountEmail}})
+	must.NoError(err)
+
+	rejected := func(ctx context.Context, r RemoteRequest) (RemoteResult, error) {
+		if r.Meeting != nil && r.Meeting.Manifest.ID == "a-partial" {
+			return RemoteResult{}, ErrRemoteRecordValidation
+		}
+		return imp.ImportRemote(ctx, r)
+	}
+	sum, err := ScanRemote(t.Context(), opts, rejected)
+	must.ErrorIs(err, ErrRemoteRecordValidation)
+	check.Equal([]Issue{{"a-partial", ProblemNotSaved}}, sum.Issues, "a meeting the daemon refused is not partly archived")
+	check.Equal(int64(1), sum.Errors)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := func(context.Context, RemoteRequest) (RemoteResult, error) {
+		cancel()
+		return RemoteResult{}, context.Canceled
+	}
+	opts.Full = true
+	sum, err = ScanRemote(ctx, opts, stopped)
+	must.ErrorIs(err, context.Canceled)
+	check.Zero(sum.Errors, "stopping a sync is not a meeting error")
+	check.Contains(sum.Issues, Issue{"a-partial", ProblemNotSaved})
+}
+
+func TestCancelledOnlyWhenTheRunWasStopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	assert.False(t, cancelled(ctx, context.Canceled), "a canceled error from a live run is a real failure")
+	cancel()
+	assert.True(t, cancelled(ctx, fmt.Errorf("upsert: %w", context.Canceled)))
+	assert.False(t, cancelled(ctx, errors.New("disk full")))
 }

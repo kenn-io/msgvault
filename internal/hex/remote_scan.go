@@ -65,7 +65,13 @@ func ScanRemote(ctx context.Context, opts ImportOptions, send RemoteSender) (sum
 		}
 		sum.MeetingsProcessed++
 		selected[m.Manifest.ID] = true
-		err := pushMeeting(ctx, opts, m, send, receipts, sum)
+		saved, err := pushMeeting(ctx, opts, m, send, receipts, sum)
+		if err != nil && !saved {
+			sum.notSaved(m.Manifest.ID)
+		}
+		if err != nil && cancelled(ctx, err) {
+			return sum, errors.Join(errors.Join(failures...), err)
+		}
 		if err != nil {
 			sum.Errors++
 			if !meetingimport.OnlyRecordErrors(err, ErrRemoteRecordValidation, ErrRemoteTooLarge, meetingarchive.ErrRecordingTooLarge) {
@@ -76,21 +82,24 @@ func ScanRemote(ctx context.Context, opts ImportOptions, send RemoteSender) (sum
 	}
 	return sum, errors.Join(failures...)
 }
-func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send RemoteSender, receipts *meetingimport.RecorderUploads[string], sum *ImportSummary) error {
+
+// pushMeeting reports saved once the daemon holds this meeting's evidence, so
+// a later recording failure is not mistaken for an unsaved meeting.
+func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send RemoteSender, receipts *meetingimport.RecorderUploads[string], sum *ImportSummary) (saved bool, err error) {
 	request, err := (RemoteRequest{Action: "upsert", Source: meetingimport.Source{Identifier: opts.Identifier, AccountEmail: opts.AccountEmail}, Meeting: &m, Full: opts.Full}).Normalize()
 	if err != nil {
-		return err
+		return false, err
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
-		return ErrRemoteRecordValidation
+		return false, ErrRemoteRecordValidation
 	}
 	if int64(len(encoded)) > MaxRemoteRequestBytes {
-		return ErrRemoteTooLarge
+		return false, ErrRemoteTooLarge
 	}
 	digest, err := meetingimport.MeetingDigest(m)
 	if err != nil {
-		return err
+		return false, err
 	}
 	recordings := map[string]*meetingarchive.Recording{}
 	var failures []error
@@ -118,7 +127,7 @@ func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send Remote
 		}
 	}
 	if !opts.Full && receipts.Acknowledged(m.Manifest.ID, digest) && !pending {
-		return errors.Join(failures...)
+		return true, errors.Join(failures...)
 	}
 	result, err := send(ctx, request)
 	if result.Warnings > 0 {
@@ -138,7 +147,7 @@ func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send Remote
 		}
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, track := range []string{"system", "microphone"} {
 		r := recordings[track]
@@ -146,7 +155,7 @@ func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send Remote
 			continue
 		}
 		if opts.SendRecording == nil {
-			return errors.New("hex recording transport unavailable")
+			return true, errors.New("hex recording transport unavailable")
 		}
 		err := opts.SendRecording(ctx, RecordingUpload{Source: request.Source, MessageID: result.MessageID, Track: track, Hash: r.Hash, Size: r.Size, MIMEType: r.MIMEType}, r)
 		if err != nil {
@@ -158,5 +167,5 @@ func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send Remote
 	}
 	// A successful retention is also an acknowledgement of this payload.
 	receipts.Record(m.Manifest.ID, digest)
-	return errors.Join(failures...)
+	return true, errors.Join(failures...)
 }
