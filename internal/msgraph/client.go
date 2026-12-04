@@ -128,6 +128,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 	if err != nil {
 		return nil, err
 	}
+	errorURL := requestURLWithoutQuery(reqURL)
 	ok := func(code int) bool {
 		if method == http.MethodGet {
 			return code == http.StatusOK
@@ -142,7 +143,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			// A wait that outlasts the caller's deadline would end as a
 			// cancellation and lose the throttling status.
 			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay {
-				return nil, fmt.Errorf("graph %s %s: retry wait exceeds the deadline: %w", method, reqURL, lastErr)
+				return nil, fmt.Errorf("graph %s %s: retry wait exceeds the deadline: %w", method, errorURL, lastErr)
 			}
 			if err := sleepCtx(ctx, delay); err != nil {
 				return nil, notSent(err, attempt, mode)
@@ -180,6 +181,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			err = requestErrorWithoutQuery(err)
 			if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
 				return nil, err
 			}
@@ -209,14 +211,14 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		}
 		if readErr != nil {
 			// A connection that breaks mid-body is transient, like a 5xx.
-			lastErr = fmt.Errorf("graph %s %s: read body: %w", method, reqURL, readErr)
+			lastErr = fmt.Errorf("graph %s %s: read body: %w", method, errorURL, readErr)
 			if once {
 				return nil, lastErr
 			}
 			continue
 		}
 		if closeErr != nil {
-			return nil, fmt.Errorf("graph %s %s: close body: %w", method, reqURL, closeErr)
+			return nil, fmt.Errorf("graph %s %s: close body: %w", method, errorURL, closeErr)
 		}
 		var graphError struct {
 			Error struct {
@@ -234,19 +236,19 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			}
 			return body, nil
 		case resp.StatusCode == http.StatusGone || expired:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrGone)
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, errorURL, resp.StatusCode, string(body), ErrGone)
 		case resp.StatusCode == http.StatusNotFound:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrNotFound)
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, errorURL, resp.StatusCode, string(body), ErrNotFound)
 		case resp.StatusCode == http.StatusPreconditionFailed || graphError.Error.Code == "ErrorInvalidChangeKey":
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrPreconditionFailed)
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, errorURL, resp.StatusCode, string(body), ErrPreconditionFailed)
 		case resp.StatusCode == http.StatusUnauthorized:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrUnauthorized)
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, errorURL, resp.StatusCode, string(body), ErrUnauthorized)
 		case resp.StatusCode == http.StatusForbidden:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrForbidden)
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, errorURL, resp.StatusCode, string(body), ErrForbidden)
 		case resp.StatusCode >= 500 && once:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s", method, reqURL, resp.StatusCode, string(body))
+			return nil, fmt.Errorf("graph %s %s: status %d: %s", method, errorURL, resp.StatusCode, string(body))
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			lastErr = fmt.Errorf("graph %s %s: status %d", method, reqURL, resp.StatusCode)
+			lastErr = fmt.Errorf("graph %s %s: status %d", method, errorURL, resp.StatusCode)
 			retryAfter = resp.Header.Get("Retry-After")
 			if resp.StatusCode == http.StatusTooManyRequests {
 				lastErr = fmt.Errorf("%w: %w", lastErr, &ThrottledError{
@@ -258,10 +260,28 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			}
 			continue
 		default:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode})
+			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, errorURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode})
 		}
 	}
-	return nil, fmt.Errorf("graph %s %s: exhausted %d retries: %w", method, reqURL, maxRetries, lastErr)
+	return nil, fmt.Errorf("graph %s %s: exhausted %d retries: %w", method, errorURL, maxRetries, lastErr)
+}
+
+func requestURLWithoutQuery(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return strings.SplitN(rawURL, "?", 2)[0]
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	return u.String()
+}
+
+func requestErrorWithoutQuery(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	return &url.Error{Op: urlErr.Op, URL: requestURLWithoutQuery(urlErr.URL), Err: urlErr.Err}
 }
 
 // notSent adds ErrNotSent to a failure before a send when no attempt could

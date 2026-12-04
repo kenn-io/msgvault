@@ -186,6 +186,35 @@ func TestPostErrorClassification(t *testing.T) {
 	}
 }
 
+func TestGraphErrorOmitsQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "$deltatoken=SECRET", r.URL.RawQuery)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
+
+	_, err := c.GetRaw(t.Context(), "/teams/t/channels/c/messages/delta?$deltatoken=SECRET")
+	require.ErrorIs(t, err, ErrForbidden)
+	assert.Contains(t, err.Error(), "/teams/t/channels/c/messages/delta")
+	assert.NotContains(t, err.Error(), "SECRET")
+}
+
+func TestGraphTransportErrorOmitsQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cause := &net.DNSError{Err: "temporary lookup failure", Name: "mail.example.com", IsTemporary: true}
+		c := NewClient("https://mail.example.com", func(context.Context) (string, error) { return "t", nil }, 1000)
+		c.http.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, cause
+		}}
+
+		_, err := c.GetRaw(t.Context(), "/teams/t/channels/c/messages/delta?$deltatoken=SECRET")
+		require.ErrorIs(t, err, cause)
+		assert.Contains(t, err.Error(), "/teams/t/channels/c/messages/delta")
+		assert.NotContains(t, err.Error(), "SECRET")
+	})
+}
+
 func TestGetStopsAfterLastAttempt(t *testing.T) {
 	for _, truncated := range []bool{false, true} {
 		t.Run(map[bool]string{false: "503", true: "truncated_body"}[truncated], func(t *testing.T) {
