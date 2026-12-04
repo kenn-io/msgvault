@@ -278,6 +278,10 @@ func (g *SerialOperationGate) state() (chan struct{}, chan struct{}) {
 // request. The cached request security identifies delegated callers so their
 // busy responses omit the holder label.
 func operationGateMiddleware(gate OperationGate, authorized func(*http.Request) bool) func(http.Handler) http.Handler {
+	return operationGateMiddlewareWithUpgradeFailed(gate, authorized, nil)
+}
+
+func operationGateMiddlewareWithUpgradeFailed(gate OperationGate, authorized func(*http.Request) bool, upgradeFailed func() bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if gate == nil {
 			return next
@@ -305,7 +309,7 @@ func operationGateMiddleware(gate OperationGate, authorized func(*http.Request) 
 			}
 			done, ok := beginGateWorkBounded(r.Context(), gate, label)
 			if !ok {
-				writeOperationGateBusy(w, r, gate)
+				writeOperationGateBusyWithUpgradeFailed(w, r, gate, upgradeFailed)
 				return
 			}
 			defer done()
@@ -340,6 +344,10 @@ func (s *Server) beginMutation(label string) func(context.Context) (func(), erro
 }
 
 func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate OperationGate) {
+	writeOperationGateBusyWithUpgradeFailed(w, r, gate, nil)
+}
+
+func writeOperationGateBusyWithUpgradeFailed(w http.ResponseWriter, r *http.Request, gate OperationGate, upgradeFailed func() bool) {
 	lg, ok := gate.(LabeledOperationGate)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "server_busy", "server is busy or shutting down")
@@ -353,8 +361,12 @@ func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate Operati
 	security, _ := securityFromRequest(r)
 	if security.auth.Mode != AuthModeDelegated && security.auth.Mode != AuthModeRemoteClient {
 		if label, since, held := lg.Holder(); held && label != "" {
-			message = fmt.Sprintf("%s has been running for %s",
-				label, time.Since(since).Round(time.Second))
+			if label == "archive upgrade" && upgradeFailed != nil && upgradeFailed() {
+				message = "archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log."
+			} else {
+				message = fmt.Sprintf("%s has been running for %s",
+					label, time.Since(since).Round(time.Second))
+			}
 		}
 	}
 	writeError(w, http.StatusServiceUnavailable, "operation_in_progress", message)

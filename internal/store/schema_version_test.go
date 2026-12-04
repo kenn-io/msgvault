@@ -1121,6 +1121,78 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		assert.Nil(finishAgain, "reconciled steady-state SQLite archive must return no deferred work")
 		assert.True(reopened.FTSSearchReady())
 	})
+
+	t.Run("PrepareSchemaForDaemonContext rebuilds stale messages_fts when fts_rebuild_required is set", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+
+		dbPath := filepath.Join(t.TempDir(), "capability-rebuild.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		src, err := seed.GetOrCreateSource("gmail", "fts-rebuild@example.com")
+		require.NoError(err)
+		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-rebuild", "FTS Rebuild")
+		require.NoError(err)
+		msgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-rebuild",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Stale NonFTS Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "ObsoleteNonFTSBodyNeedle", Valid: true}, sql.NullString{}))
+
+		// Simulate a non-FTS5 build editing message_bodies without updating
+		// messages_fts and recording fts_rebuild_required = '1'.
+		_, err = seed.DB().ExecContext(ctx, `
+			UPDATE message_bodies SET body_text = 'CurrentAfterNonFTSBodyNeedle' WHERE message_id = ?;
+			INSERT INTO archive_metadata (key, value) VALUES ('fts_rebuild_required', '1')
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+		`, msgID)
+		require.NoError(err)
+		require.NoError(seed.Close())
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+
+		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish, "fts_rebuild_required must defer a full messages_fts rebuild")
+		assert.True(reopened.FTS5Available())
+		assert.False(reopened.FTSSearchReady(), "search must use fallback until stale messages_fts is rebuilt")
+
+		// While the deferred rebuild is pending, fallback search must match the
+		// current subject and must not return obsolete terms from stale messages_fts.
+		subjectFallback, _, err := reopened.SearchMessagesContext(ctx, "Stale NonFTS Subject", 0, 10)
+		require.NoError(err)
+		assert.Len(subjectFallback, 1, "subject fallback search must work before deferred FTS rebuild completes")
+		obsoleteBeforeRebuild, _, err := reopened.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(obsoleteBeforeRebuild, "fallback search must not match obsolete body text from stale messages_fts")
+
+		require.NoError(finish(ctx))
+		assert.True(reopened.FTSSearchReady())
+
+		currentMatches, _, err := reopened.SearchMessagesContext(ctx, "CurrentAfterNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(currentMatches, 1, "rebuilt messages_fts must match updated body text")
+
+		obsoleteMatches, _, err := reopened.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(obsoleteMatches, "rebuilt messages_fts must not retain obsolete body text")
+
+		var markerCount int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key = 'fts_rebuild_required'`).Scan(&markerCount))
+		assert.Zero(markerCount, "fts_rebuild_required marker must be cleared after rebuild")
+
+		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		assert.Nil(finishAgain, "healthy steady-state restart after rebuild must return no deferred work")
+	})
 }
 
 func TestPrepareSchemaForDaemonDefersActivityProjectionRequeue(t *testing.T) {

@@ -11,16 +11,21 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+type scopedSQLEngineStore interface {
+	DB() *sql.DB
+	IsPostgreSQL() bool
+}
+
 type ftsSearchReadinessChecker interface {
 	FTSSearchReady() bool
 }
 
-func newScopedSQLEngine(store any, db *sql.DB, isPostgres bool) query.Engine {
-	if isPostgres {
-		return query.NewEngine(db, true)
+func newScopedSQLEngine(st scopedSQLEngineStore) query.Engine {
+	if st.IsPostgreSQL() {
+		return query.NewEngine(st.DB(), true)
 	}
-	engine := query.NewSQLiteEngine(db)
-	if checker, ok := store.(ftsSearchReadinessChecker); ok {
+	engine := query.NewSQLiteEngine(st.DB())
+	if checker, ok := st.(ftsSearchReadinessChecker); ok {
 		engine.SetFTSSearchReady(checker.FTSSearchReady)
 	}
 	return engine
@@ -75,7 +80,7 @@ func (s *Server) beginCallerRead(r *http.Request) (func(), *apiHTTPError) {
 		boundary.release = release
 	}
 	if s.queryEngineForContext(ctx) != nil {
-		engine := newScopedSQLEngine(reader, reader.DB(), reader.IsPostgreSQL())
+		engine := newScopedSQLEngine(reader)
 		ctx = context.WithValue(ctx, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*r = *r.WithContext(ctx)

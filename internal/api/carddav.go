@@ -1513,12 +1513,8 @@ var (
 	cardDAVUpgradePausedMux     *http.ServeMux
 )
 
-func isCardDAVUpgradePausedMutation(r *http.Request) bool {
+func isCardDAVUpgradePausedRequest(r *http.Request) bool {
 	if r == nil {
-		return false
-	}
-	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
 	cardDAVUpgradePausedMuxOnce.Do(func() {
@@ -1527,6 +1523,7 @@ func isCardDAVUpgradePausedMutation(r *http.Request) bool {
 		cardDAVUpgradePausedMux.HandleFunc("PATCH /api/v1/carddav/books/{id}", noop)
 		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/publications/{person_id}", noop)
 		cardDAVUpgradePausedMux.HandleFunc("DELETE /api/v1/carddav/publications/{person_id}", noop)
+		cardDAVUpgradePausedMux.HandleFunc("GET /api/v1/carddav/publications/{person_id}/preview", noop)
 		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/publications/{person_id}/approve", noop)
 		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/conflicts/{id}/resolve", noop)
 		cardDAVUpgradePausedMux.HandleFunc("POST /api/v1/carddav/sync", noop)
@@ -1535,14 +1532,13 @@ func isCardDAVUpgradePausedMutation(r *http.Request) bool {
 	return pattern != ""
 }
 
-// cardDAVUpgradePauseMiddleware rejects authorized CardDAV mutations with
-// carddav_paused_for_upgrade before operationGateMiddleware waits on the
-// archive-upgrade gate hold, while keeping authentication, CSRF, and post-upgrade
-// serialization intact.
+// cardDAVUpgradePauseMiddleware rejects authorized CardDAV export and sync
+// requests with carddav_paused_for_upgrade before operationGateMiddleware waits
+// on the archive-upgrade gate hold, while keeping authentication, CSRF, and
+// post-upgrade serialization intact.
 func (s *Server) cardDAVUpgradePauseMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.archiveUpgradePending() && s.requestGateEligible(r) && isCardDAVUpgradePausedMutation(r) {
-			s.rejectCardDAVDuringArchiveUpgrade(w)
+		if s.requestGateEligible(r) && isCardDAVUpgradePausedRequest(r) && s.rejectCardDAVDuringArchiveUpgrade(w) {
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -1553,14 +1549,11 @@ func (s *Server) rejectCardDAVDuringArchiveUpgrade(w http.ResponseWriter) bool {
 	if !s.archiveUpgradePending() {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "carddav_paused_for_upgrade", "CardDAV changes are paused until the archive upgrade finishes. Try again then; if this continues, check the daemon log.")
+	writeError(w, http.StatusServiceUnavailable, "carddav_paused_for_upgrade", "CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.")
 	return true
 }
 
 func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) {
-	if s.rejectCardDAVDuringArchiveUpgrade(w) {
-		return
-	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1629,9 +1622,6 @@ func (s *Server) handleCardDAVPublication(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, publicationResponse(p))
 }
 func (s *Server) mutatePublication(w http.ResponseWriter, r *http.Request, mutate func(CardDAVOperations, int64) error) {
-	if s.rejectCardDAVDuringArchiveUpgrade(w) {
-		return
-	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1673,9 +1663,6 @@ func (s *Server) handleCardDAVPublicationApprove(w http.ResponseWriter, r *http.
 	})
 }
 func (s *Server) handleCardDAVPublicationPreview(w http.ResponseWriter, r *http.Request) {
-	if s.rejectCardDAVDuringArchiveUpgrade(w) {
-		return
-	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1752,9 +1739,6 @@ func (s *Server) handleCardDAVConflict(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, conflictDetailResponse(*conflict))
 }
 func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
-	if s.rejectCardDAVDuringArchiveUpgrade(w) {
-		return
-	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1776,9 +1760,6 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, CardDAVConflictResolutionResponse{ID: id, Status: store.CardDAVConflictResolved, Resolution: req.Choice})
 }
 func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
-	if s.rejectCardDAVDuringArchiveUpgrade(w) {
-		return
-	}
 	if s.cardDAV == nil {
 		writeError(w, 503, "carddav_unavailable", "CardDAV settings are unavailable")
 		return
