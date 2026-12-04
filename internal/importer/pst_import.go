@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -274,7 +273,7 @@ func importPstWithBatchSize(
 			return nil, fmt.Errorf("save initial checkpoint: %w", err)
 		}
 	}
-	unresolvedItems, err := listPstUnresolved(context.WithoutCancel(ctx), st, src.ID) // Preserve the interrupted import's summary.
+	unresolvedItems, err := st.ListUnresolvedDirectoryItemErrors(context.WithoutCancel(ctx), src.ID, "import-pst") // Preserve the interrupted import's summary.
 	if err != nil {
 		failSync(err.Error())
 		return nil, fmt.Errorf("list unresolved import items: %w", err)
@@ -859,28 +858,6 @@ func finishPstThreads(ctx context.Context, st *store.Store, sourceID int64) erro
 		return fmt.Errorf("reconcile PST email threads: %w", err)
 	}
 	return nil
-}
-
-// listPstUnresolved lists unresolved items across runs.
-func listPstUnresolved(ctx context.Context, st *store.Store, sourceID int64) ([]store.SyncRunItem, error) {
-	var items []store.SyncRunItem
-	var before int64
-	for {
-		_, page, err := st.ListUnresolvedSyncItems(ctx, sourceID, before, 100, false)
-		if err != nil {
-			return nil, err
-		}
-		if len(page) > 100 {
-			page = page[:100]
-		}
-		items = append(items, page...)
-		if len(page) < 100 {
-			break
-		}
-		before = page[len(page)-1].ID
-	}
-	slices.Reverse(items)
-	return items, nil
 }
 
 type pstAttachment struct{ key, name string }
