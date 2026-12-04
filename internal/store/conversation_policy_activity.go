@@ -75,7 +75,7 @@ func (s *Store) conversationLastActivityWith(ctx context.Context, q accountIdent
 	if err != nil {
 		return time.Time{}, err
 	}
-	selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
+	selfIDs, _ := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
 	results, err := s.conversationsLastActivityWith(ctx, q, room.sourceID, []int64{id}, nil, sourceSelf.hasConfirmed, selfIDs, now)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("attribute conversation %d activity: %w", id, err)
@@ -88,13 +88,17 @@ func (s *Store) conversationLastActivityWith(ctx context.Context, q accountIdent
 // account/chat/network bindings. Roster completeness describes size; it does
 // not withdraw an independently attributed self participant when the provider
 // cannot count all members.
-func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs []int64, now time.Time) []int64 {
+//
+// Proof observed more than a minute after now (the clock stepped back after
+// the route was captured) is not used yet. eligibleAt then reports when it
+// becomes usable, so the room is read again once the clock passes it.
+func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs []int64, now time.Time) (ids []int64, eligibleAt time.Time) {
 	if room.sourceType != sourceTypeBeeper || room.failure != "" {
-		return sourceSelfIDs
+		return sourceSelfIDs, time.Time{}
 	}
 	var m routeMetadata
 	if json.Unmarshal([]byte(room.metadata), &m) != nil || m.Route == nil {
-		return sourceSelfIDs
+		return sourceSelfIDs, time.Time{}
 	}
 	e := m.Route
 	route := MessagingRoute{AccountID: room.identifier, ProviderChatID: room.providerID, ConversationType: room.conversationType}
@@ -104,9 +108,9 @@ func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs [
 	selfProofIntact := e.Failure == "" || e.Failure == "membership_fetch_failed" || e.Failure == "source_messages_deleted"
 	selfProofBounded := len(e.SelfParticipantIDs) <= maxRouteEvidenceIDs &&
 		(e.SelfParticipantIDsComplete || !e.Truncated || len(e.SelfParticipantIDs) < maxRouteEvidenceIDs)
-	if len(route.Reasons) != 0 || !selfProofIntact || !selfProofBounded || e.Merged || e.ObservedAt.IsZero() || e.ObservedAt.After(now.Add(time.Minute)) ||
+	if len(route.Reasons) != 0 || !selfProofIntact || !selfProofBounded || e.Merged || e.ObservedAt.IsZero() ||
 		ValidatePersonMessagingRouteQuery(PersonMessagingRouteQuery{PersonUID: "activity", Network: e.Network}) != nil || e.Network == "" {
-		return sourceSelfIDs
+		return sourceSelfIDs, time.Time{}
 	}
 	var extra []int64
 	for _, self := range e.SelfParticipantIDs {
@@ -115,13 +119,16 @@ func roomSelfParticipantIDs(room conversationPolicyActivityRoom, sourceSelfIDs [
 		}
 	}
 	if len(extra) == 0 {
-		return sourceSelfIDs
+		return sourceSelfIDs, time.Time{}
+	}
+	if e.ObservedAt.After(now.Add(time.Minute)) {
+		return sourceSelfIDs, e.ObservedAt.Add(-time.Minute).UTC()
 	}
 	combined := make([]int64, 0, len(sourceSelfIDs)+len(extra))
 	combined = append(combined, sourceSelfIDs...)
 	combined = append(combined, extra...)
 	slices.Sort(combined)
-	return slices.Compact(combined)
+	return slices.Compact(combined), time.Time{}
 }
 
 func (s *Store) conversationsLastActivityWith(
@@ -156,27 +163,17 @@ func (s *Store) conversationsLastActivityWith(
 		}
 		return results, nil
 	}
-	// Incremental mode binds both conversationIDs and messageIDs.
-	msgBudget := max(1, budget-len(conversationIDs))
-	if len(conversationIDs) > budget/2 {
-		// Fall back to chunking rooms individually if many rooms are present.
-		roomChunkSize := max(1, budget/2)
-		msgBudget = max(1, budget-roomChunkSize)
-		for rStart := 0; rStart < len(conversationIDs); rStart += roomChunkSize {
-			rChunk := conversationIDs[rStart:min(rStart+roomChunkSize, len(conversationIDs))]
-			for mStart := 0; mStart < len(messageIDs); mStart += msgBudget {
-				mChunk := messageIDs[mStart:min(mStart+msgBudget, len(messageIDs))]
-				if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, rChunk, mChunk, hasConfirmed, selfIDs, now, results); err != nil {
-					return nil, err
-				}
+	// Incremental mode binds both conversationIDs and messageIDs: rooms take
+	// at most half the budget and message IDs the rest.
+	roomChunkSize := min(len(conversationIDs), max(1, budget/2))
+	msgBudget := max(1, budget-roomChunkSize)
+	for rStart := 0; rStart < len(conversationIDs); rStart += roomChunkSize {
+		rChunk := conversationIDs[rStart:min(rStart+roomChunkSize, len(conversationIDs))]
+		for mStart := 0; mStart < len(messageIDs); mStart += msgBudget {
+			mChunk := messageIDs[mStart:min(mStart+msgBudget, len(messageIDs))]
+			if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, rChunk, mChunk, hasConfirmed, selfIDs, now, results); err != nil {
+				return nil, err
 			}
-		}
-		return results, nil
-	}
-	for mStart := 0; mStart < len(messageIDs); mStart += msgBudget {
-		mChunk := messageIDs[mStart:min(mStart+msgBudget, len(messageIDs))]
-		if err := s.conversationsLastActivityChunkWith(ctx, q, sourceID, conversationIDs, mChunk, hasConfirmed, selfIDs, now, results); err != nil {
-			return nil, err
 		}
 	}
 	return results, nil
@@ -402,92 +399,73 @@ func (s *Store) conversationsLastActivityChunkWith(
 	return rows.Err()
 }
 
-func (s *Store) loadConversationPolicyDirtyHintsWith(
-	ctx context.Context, q accountIdentityQuerier, ids []int64,
-) (map[int64]conversationPolicyDirtyHint, error) {
-	hints := make(map[int64]conversationPolicyDirtyHint)
+// scanConversationPolicyKeysWith reads the per-room archive_metadata keys with
+// prefix, for every room when ids is nil or for the given rooms otherwise, and
+// passes each room ID and value to fn. With deleteKeys it also deletes the
+// keys it returns.
+func scanConversationPolicyKeysWith(
+	ctx context.Context, q accountIdentityQuerier, prefix string, ids []int64, deleteKeys bool,
+	fn func(id int64, value string) error,
+) error {
 	scanRow := func(rows *loggedRows) error {
 		var key, value string
 		if err := rows.Scan(&key, &value); err != nil {
 			return err
 		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
+		id, err := strconv.ParseInt(strings.TrimPrefix(key, prefix), 10, 64)
 		if err != nil {
-			return fmt.Errorf("invalid activity dirty key: %w", err)
+			return fmt.Errorf("invalid conversation policy key %q: %w", key, err)
 		}
-		hints[id] = parseConversationPolicyDirtyHint(value)
-		return nil
+		return fn(id, value)
+	}
+	statement, returning := `SELECT key, value FROM archive_metadata WHERE `, ``
+	if deleteKeys {
+		statement, returning = `DELETE FROM archive_metadata WHERE `, ` RETURNING key, value`
 	}
 	if ids == nil {
-		rows, err := q.QueryContext(ctx, `SELECT key, value FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`)
+		rows, err := q.QueryContext(ctx, statement+`key LIKE ?`+returning, prefix+"%")
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			if err := scanRow(rows); err != nil {
-				return nil, err
+				return err
 			}
 		}
-		return hints, rows.Err()
-	}
-	if len(ids) == 0 {
-		return hints, nil
+		return rows.Err()
 	}
 	keys := make([]string, len(ids))
 	for i, id := range ids {
-		keys[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
+		keys[i] = prefix + strconv.FormatInt(id, 10)
 	}
-	if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, scanRow); err != nil {
-		return nil, err
-	}
-	return hints, nil
+	return queryInChunksContext(ctx, q, keys, nil, statement+`key IN (%s)`+returning, scanRow)
+}
+
+func (s *Store) loadConversationPolicyDirtyHintsWith(
+	ctx context.Context, q accountIdentityQuerier, ids []int64,
+) (map[int64]conversationPolicyDirtyHint, error) {
+	hints := make(map[int64]conversationPolicyDirtyHint)
+	err := scanConversationPolicyKeysWith(ctx, q, conversationPolicyActivityDirtyPrefix, ids, false, func(id int64, value string) error {
+		hints[id] = parseConversationPolicyDirtyHint(value)
+		return nil
+	})
+	return hints, err
 }
 
 func (s *Store) loadConversationPolicyActivityNextWith(
 	ctx context.Context, q accountIdentityQuerier, ids []int64,
 ) (map[int64]time.Time, error) {
 	nextMap := make(map[int64]time.Time)
-	scanRow := func(rows *loggedRows) error {
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			return err
-		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityNextPrefix), 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid activity next key: %w", err)
-		}
+	err := scanConversationPolicyKeysWith(ctx, q, conversationPolicyActivityNextPrefix, ids, false, func(id int64, value string) error {
 		ts, err := time.Parse(time.RFC3339Nano, value)
 		if err != nil {
 			return fmt.Errorf("parse activity next timestamp for room %d: %w", id, err)
 		}
 		nextMap[id] = ts.UTC()
 		return nil
-	}
-	if ids == nil {
-		rows, err := q.QueryContext(ctx, `SELECT key, value FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_next:%'`)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			if err := scanRow(rows); err != nil {
-				return nil, err
-			}
-		}
-		return nextMap, rows.Err()
-	}
-	if len(ids) == 0 {
-		return nextMap, nil
-	}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = conversationPolicyActivityNextPrefix + strconv.FormatInt(id, 10)
-	}
-	if err := queryInChunksContext(ctx, q, keys, nil, `SELECT key, value FROM archive_metadata WHERE key IN (%s)`, scanRow); err != nil {
-		return nil, err
-	}
-	return nextMap, nil
+	})
+	return nextMap, err
 }
 
 // claimConversationPolicyDirtyTokensTx conditionally deletes only dirty keys
@@ -553,42 +531,11 @@ func (s *Store) claimConversationPolicyActivityDirtyTx(
 	ctx context.Context, tx *loggedTx, ids []int64,
 ) (map[int64]conversationPolicyDirtyHint, error) {
 	claimed := make(map[int64]conversationPolicyDirtyHint)
-	scanRow := func(rows *loggedRows) error {
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			return err
-		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
-		if err != nil {
-			return fmt.Errorf("invalid activity dirty key: %w", err)
-		}
+	err := scanConversationPolicyKeysWith(ctx, tx, conversationPolicyActivityDirtyPrefix, ids, true, func(id int64, value string) error {
 		claimed[id] = parseConversationPolicyDirtyHint(value)
 		return nil
-	}
-	if ids == nil {
-		rows, err := tx.QueryContext(ctx, `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' RETURNING key, value`)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			if err = scanRow(rows); err != nil {
-				return nil, err
-			}
-		}
-		return claimed, rows.Err()
-	}
-	if len(ids) == 0 {
-		return claimed, nil
-	}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
-	}
-	if err := queryInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s) RETURNING key, value`, scanRow); err != nil {
-		return nil, err
-	}
-	return claimed, nil
+	})
+	return claimed, err
 }
 
 func (s *Store) setConversationPolicyActivityNextTx(ctx context.Context, tx *loggedTx, roomID int64, next time.Time) error {
@@ -598,38 +545,6 @@ func (s *Store) setConversationPolicyActivityNextTx(ctx context.Context, tx *log
 		return err
 	}
 	return s.setConversationPolicyMetadataTx(ctx, tx, key, next.UTC().Format(time.RFC3339Nano))
-}
-
-// conversationPolicyNextBackfillIDsWith lists classified chat rooms with
-// activity dated after now. Archives classified before next keys existed have
-// no record of that activity; a full recompute of these rooms records it. The
-// scan runs once per archive, outside the exclusive policy lock. Widening the
-// bound by a second can only add rooms, never miss one.
-func (s *Store) conversationPolicyNextBackfillIDsWith(ctx context.Context, q accountIdentityQuerier, now time.Time) ([]int64, error) {
-	const timestamp = "COALESCE(m.sent_at,m.received_at,m.internal_date)"
-	future := timestamp + " > ?"
-	if !s.IsPostgreSQL() {
-		future = "julianday(" + timestamp + ") > julianday(?)"
-	}
-	rows, err := q.QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c
-		JOIN sources src ON src.id=c.source_id
-		JOIN conversation_policy policy ON policy.conversation_id=c.id
-		WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
-		  AND EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND `+future+`)
-		ORDER BY c.id`), now.Add(-time.Second).UTC())
-	if err != nil {
-		return nil, fmt.Errorf("find future conversation activity: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 func (s *Store) computeConversationActivitiesWith(
@@ -653,6 +568,7 @@ func (s *Store) computeConversationActivitiesWith(
 	}
 	groupIndex := make(map[string]int)
 	var groups []activityGroup
+	proofEligible := make(map[int64]time.Time)
 	for _, room := range rooms {
 		sourceSelf, ok := sourceSelfCache[room.sourceID]
 		if !ok {
@@ -663,7 +579,10 @@ func (s *Store) computeConversationActivitiesWith(
 			}
 			sourceSelfCache[room.sourceID] = sourceSelf
 		}
-		selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
+		selfIDs, proofEligibleAt := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
+		if !proofEligibleAt.IsZero() {
+			proofEligible[room.id] = proofEligibleAt
+		}
 		incremental := len(room.messageIDs) > 0
 		key := activityGroupKey(room.sourceID, sourceSelf.hasConfirmed, incremental, selfIDs)
 		idx, exists := groupIndex[key]
@@ -698,6 +617,9 @@ func (s *Store) computeConversationActivitiesWith(
 			return nil, fmt.Errorf("attribute source %d conversation activity: %w", group.sourceID, err)
 		}
 		maps.Copy(results, groupResults)
+	}
+	for id, eligibleAt := range proofEligible {
+		results[id] = mergeActivityResult(results[id], conversationPolicyActivityResult{nextEligible: eligibleAt})
 	}
 	return results, nil
 }
@@ -838,8 +760,4 @@ func (s *Store) conversationPolicySelfFingerprintWith(ctx context.Context, q acc
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(encoded)), nil
-}
-
-func (s *Store) conversationPolicySelfFingerprintTx(ctx context.Context, tx *loggedTx) (string, error) {
-	return s.conversationPolicySelfFingerprintWith(ctx, tx)
 }

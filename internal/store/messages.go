@@ -5503,6 +5503,10 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		if err := s.verifyParticipantsExistTxContext(ctx, tx, oldID, newID); err != nil {
 			return err
 		}
+		policyChange, err := s.beginConversationPolicyParticipantMergeTx(ctx, tx, oldID, newID)
+		if err != nil {
+			return err
+		}
 		edges, err := s.loadComponentEdgesTxContext(ctx, tx, oldID, newID)
 		if err != nil {
 			return err
@@ -5676,7 +5680,7 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.markConversationPolicyDirtyForParticipantTx(ctx, tx, newID); err != nil {
+		if err := s.finishConversationPolicyParticipantMergeTx(ctx, tx, newID, policyChange); err != nil {
 			return err
 		}
 		if err := rewritePersonMergeParticipantLineageTx(
@@ -5809,6 +5813,10 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 			}
 		}
 		if hasScoped {
+			policyChange, err := s.beginConversationPolicyIdentifierChangeTx(ctx, tx, identifierType, legacyValue)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM participant_identifiers
 				WHERE identifier_type = ? AND identifier_value = ?`,
 				identifierType, legacyValue); err != nil {
@@ -5817,9 +5825,13 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 			if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 				return err
 			}
-			return s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, legacyValue)
+			return s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange)
 		}
 
+		policyChange, err := s.beginConversationPolicyIdentifierChangeTx(ctx, tx, identifierType, legacyValue, scopedValue)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE participant_identifiers
 			SET identifier_value = ?
 			WHERE identifier_type = ? AND identifier_value = ?`,
@@ -5829,10 +5841,7 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, legacyValue); err != nil {
-			return err
-		}
-		if err := s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, scopedValue); err != nil {
+		if err := s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange); err != nil {
 			return err
 		}
 		adoptedID = legacyID
@@ -5930,6 +5939,10 @@ func (s *Store) SetParticipantIdentifierContext(ctx context.Context, participant
 		if err != nil || (exists && existingParticipantID == participantID) {
 			return err
 		}
+		policyChange, err := s.beginConversationPolicyIdentifierChangeTx(ctx, tx, identifierType, identifierValue)
+		if err != nil {
+			return err
+		}
 		serviceSlug, scopeKind, scopeValue := participantIdentifierClassificationValues(
 			identifierType, identifierValue,
 		)
@@ -5972,7 +5985,7 @@ func (s *Store) SetParticipantIdentifierContext(ctx context.Context, participant
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, identifierValue); err != nil {
+		if err := s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange); err != nil {
 			return err
 		}
 		var ownerEvidence bool
@@ -6198,6 +6211,10 @@ func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedT
 	if !errors.Is(err, sql.ErrNoRows) {
 		return participantID, fmt.Errorf("lookup participant identifier: %w", err)
 	}
+	policyChange, err := s.beginConversationPolicyIdentifierChangeTx(ctx, tx, identifierType, identifierValue)
+	if err != nil {
+		return participantID, err
+	}
 
 	now := s.dialect.Now()
 	if err := tx.QueryRowContext(ctx, fmt.Sprintf(`
@@ -6242,7 +6259,7 @@ func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedT
 	if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 		return participantID, err
 	}
-	return participantID, s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, identifierValue)
+	return participantID, s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange)
 }
 
 // UpdateParticipantDisplayNameByPhone updates the display_name for an existing

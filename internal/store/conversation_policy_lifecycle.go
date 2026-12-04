@@ -70,7 +70,8 @@ func (s *Store) captureSourceConversationPolicyTx(ctx context.Context, tx *logge
 func (s *Store) captureConversationPolicyRoomsTx(ctx context.Context, tx *loggedTx, rooms []int64) (conversationPolicyLifecycle, error) {
 	var state conversationPolicyLifecycle
 	state.activityRooms = slices.Clone(rooms)
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&state.revision)
+	var err error
+	state.revision, err = conversationPolicyRevisionWith(ctx, tx)
 	return state, err
 }
 
@@ -86,7 +87,7 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 	var err error
 	refresh := !state.checkSelfOnly
 	if state.checkSelfOnly {
-		current, err := s.conversationPolicySelfFingerprintTx(ctx, tx)
+		current, err := s.conversationPolicySelfFingerprintWith(ctx, tx)
 		if err != nil {
 			return err
 		}

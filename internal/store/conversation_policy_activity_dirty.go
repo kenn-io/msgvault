@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -70,16 +72,11 @@ func parseConversationPolicyDirtyHint(raw string) conversationPolicyDirtyHint {
 	return conversationPolicyDirtyHint{raw: raw, kind: conversationPolicyDirtyFull}
 }
 
-func conversationPolicyDirtyHintValue(kind conversationPolicyDirtyKind, messageID int64) string {
-	token := uuid.New().String()
-	switch kind {
-	case conversationPolicyDirtyTier:
-		return "t:" + token
-	case conversationPolicyDirtyIncremental:
-		return "i:" + token + ":" + strconv.FormatInt(messageID, 10)
-	default:
-		return "a:" + token
-	}
+// conversationPolicyFullDirtyHint returns a new full-recompute hint value.
+// Each write gets a fresh token so a refresh that read an older hint cannot
+// delete this one.
+func conversationPolicyFullDirtyHint() string {
+	return "a:" + uuid.New().String()
 }
 
 // markConversationPolicyActivityDirtyWith runs in the metadata mutation's
@@ -99,7 +96,7 @@ func markConversationPolicyActivitiesDirtyWith(q querier, ids []int64) error {
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	value := conversationPolicyDirtyHintValue(conversationPolicyDirtyFull, 0)
+	value := conversationPolicyFullDirtyHint()
 	for start := 0; start < len(ids); start += 500 {
 		chunk := ids[start:min(start+500, len(ids))]
 		args := []any{conversationPolicyActivityDirtyPrefix, value}
@@ -236,7 +233,7 @@ func routeSelfProofChanged(oldRaw, nextRaw string, now time.Time) bool {
 }
 
 func (s *Store) markSourceConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx, sourceID int64) error {
-	value := conversationPolicyDirtyHintValue(conversationPolicyDirtyFull, 0)
+	value := conversationPolicyFullDirtyHint()
 	_, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.source_id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id
@@ -244,82 +241,130 @@ func (s *Store) markSourceConversationPolicyActivityDirtyTx(ctx context.Context,
 	return err
 }
 
-func (s *Store) refreshConversationPolicySelfFingerprintIfPresentTx(ctx context.Context, tx *loggedTx) error {
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM archive_metadata WHERE key='conversation_policy_self_attribution_fingerprint')`).Scan(&exists); err != nil {
-		return err
+// conversationPolicySelfFingerprintCurrentTx reports whether the stored
+// self-attribution fingerprint matches the archive's current self
+// attribution. Writers that change that attribution check it before the
+// write: a stored fingerprint that already differs records earlier changes
+// whose rooms the next configure still has to recompute, so advancing it past
+// this write would acknowledge them unapplied.
+func (s *Store) conversationPolicySelfFingerprintCurrentTx(ctx context.Context, tx *loggedTx) (bool, error) {
+	var stored string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='conversation_policy_self_attribution_fingerprint'`).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
 	}
-	if !exists {
+	if err != nil {
+		return false, err
+	}
+	current, err := s.conversationPolicySelfFingerprintWith(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	return stored == current, nil
+}
+
+// advanceConversationPolicySelfFingerprintTx records the self attribution after
+// a write whose affected rooms already carry full dirty hints, so a later
+// configure does not rescan unrelated sources. wasCurrent is
+// conversationPolicySelfFingerprintCurrentTx from before the write.
+func (s *Store) advanceConversationPolicySelfFingerprintTx(ctx context.Context, tx *loggedTx, wasCurrent bool) error {
+	if !wasCurrent {
 		return nil
 	}
-	fingerprint, err := s.conversationPolicySelfFingerprintTx(ctx, tx)
+	fingerprint, err := s.conversationPolicySelfFingerprintWith(ctx, tx)
 	if err != nil {
 		return err
 	}
 	return s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_self_attribution_fingerprint", fingerprint)
 }
 
-// markConversationPolicyDirtyForParticipantIdentifierTx marks chat sources
-// whose self attribution depends on (identifierType, identifierValue).
-func (s *Store) markConversationPolicyDirtyForParticipantIdentifierTx(
-	ctx context.Context, tx *loggedTx, identifierType, identifierValue string,
-) error {
-	var sourceIDs []int64
-	rows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT src.id FROM sources src
-		WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
-		  AND (
-		    EXISTS (
-		      SELECT 1 FROM account_identities ai
-		      WHERE ai.source_id = src.id
-		        AND `+ownerIdentifierMatch("?", "?", "ai.address", "")+`
-		    )
-		    OR (src.source_type IN ('slack','slackdump') AND ? = 'slack' AND src.identifier = ?)
-		  )
-		ORDER BY src.id`,
-		identifierType, identifierValue, identifierType, identifierValue,
-		identifierType, identifierValue,
-	)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var sourceID int64
-		if err = rows.Scan(&sourceID); err != nil {
-			break
+// conversationPolicyOwnerChange is what a write to owner attribution (a
+// participant identifier or a participant merge) must invalidate, captured
+// before the write.
+type conversationPolicyOwnerChange struct {
+	sourceIDs []int64
+	// slack reports that a Slack owner mapping changed, which lets the write
+	// advance the stored self-attribution fingerprint when it was current.
+	slack              bool
+	fingerprintCurrent bool
+}
+
+// beginConversationPolicyIdentifierChangeTx finds the chat sources whose self
+// attribution depends on (identifierType, value) for each value. None of those
+// matches read participant_identifiers, so the identifier write cannot change
+// them. A Slack owner mapping also decides whether the write may advance the
+// stored self-attribution fingerprint.
+func (s *Store) beginConversationPolicyIdentifierChangeTx(
+	ctx context.Context, tx *loggedTx, identifierType string, values ...string,
+) (conversationPolicyOwnerChange, error) {
+	var change conversationPolicyOwnerChange
+	for _, value := range values {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT src.id FROM sources src
+			WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
+			  AND (
+			    EXISTS (
+			      SELECT 1 FROM account_identities ai
+			      WHERE ai.source_id = src.id
+			        AND `+ownerIdentifierMatch("?", "?", "ai.address", "")+`
+			    )
+			    OR (src.source_type IN ('slack','slackdump') AND ? = 'slack' AND src.identifier = ?)
+			  )`,
+			identifierType, value, identifierType, value,
+			identifierType, value,
+		)
+		if err != nil {
+			return change, err
 		}
-		sourceIDs = append(sourceIDs, sourceID)
+		for rows.Next() {
+			var sourceID int64
+			if err = rows.Scan(&sourceID); err != nil {
+				break
+			}
+			change.sourceIDs = append(change.sourceIDs, sourceID)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		_ = rows.Close()
+		if err != nil {
+			return change, err
+		}
 	}
-	if err == nil {
-		err = rows.Err()
+	slices.Sort(change.sourceIDs)
+	change.sourceIDs = slices.Compact(change.sourceIDs)
+	change.slack = identifierType == sourceTypeSlack && len(change.sourceIDs) > 0
+	if change.slack {
+		current, err := s.conversationPolicySelfFingerprintCurrentTx(ctx, tx)
+		if err != nil {
+			return change, err
+		}
+		change.fingerprintCurrent = current
 	}
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, sourceID := range sourceIDs {
+	return change, nil
+}
+
+// finishConversationPolicyOwnerChangeTx marks the captured sources for full
+// recompute after the write.
+func (s *Store) finishConversationPolicyOwnerChangeTx(
+	ctx context.Context, tx *loggedTx, change conversationPolicyOwnerChange,
+) error {
+	for _, sourceID := range change.sourceIDs {
 		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
 			return err
 		}
 	}
-	if identifierType == sourceTypeSlack && len(sourceIDs) > 0 {
-		// Keep the stored self-attribution fingerprint current for Slack
-		// owner-mapping writes so a later ConfigureConversationPolicy does not
-		// falsely rescan unrelated sources while the dirty hints above ensure
-		// this Slack source's rooms are recomputed.
-		if err := s.refreshConversationPolicySelfFingerprintIfPresentTx(ctx, tx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.advanceConversationPolicySelfFingerprintTx(ctx, tx, change.slack && change.fingerprintCurrent)
 }
 
-// markConversationPolicyDirtyForParticipantTx marks chat sources whose owner
-// attribution references participantID (via confirmed account identities or
-// Slack source identifier bindings) after a participant merge.
-func (s *Store) markConversationPolicyDirtyForParticipantTx(ctx context.Context, tx *loggedTx, participantID int64) error {
+// conversationPolicyParticipantOwnerSourcesTx adds to change the chat sources
+// whose owner attribution references participantID (via confirmed account
+// identities or Slack source identifier bindings).
+func (s *Store) conversationPolicyParticipantOwnerSourcesTx(
+	ctx context.Context, tx *loggedTx, participantID int64, change *conversationPolicyOwnerChange,
+) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT src.id, src.source_type FROM sources src
+		SELECT src.id, src.source_type FROM sources src
 		WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams')
 		  AND (
 		    EXISTS (
@@ -341,89 +386,85 @@ func (s *Store) markConversationPolicyDirtyForParticipantTx(ctx context.Context,
 		      )
 		    )
 		  )
-		ORDER BY src.id`, participantID, participantID, participantID)
+		`, participantID, participantID, participantID)
 	if err != nil {
 		return err
 	}
-	var sourceIDs []int64
-	hasSlack := false
 	for rows.Next() {
 		var sourceID int64
 		var sourceType string
 		if err = rows.Scan(&sourceID, &sourceType); err != nil {
 			break
 		}
-		sourceIDs = append(sourceIDs, sourceID)
+		change.sourceIDs = append(change.sourceIDs, sourceID)
 		if sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump {
-			hasSlack = true
+			change.slack = true
 		}
 	}
 	if err == nil {
 		err = rows.Err()
 	}
 	_ = rows.Close()
+	return err
+}
+
+// beginConversationPolicyParticipantMergeTx captures, before a merge, the
+// sources whose owner attribution references either participant. The merge
+// can drop the absorbed participant's references (an email that becomes an
+// alias of a survivor with another primary email stops matching), so the
+// survivor's sources after the merge are not enough.
+func (s *Store) beginConversationPolicyParticipantMergeTx(
+	ctx context.Context, tx *loggedTx, oldID, newID int64,
+) (conversationPolicyOwnerChange, error) {
+	var change conversationPolicyOwnerChange
+	for _, participantID := range []int64{oldID, newID} {
+		if err := s.conversationPolicyParticipantOwnerSourcesTx(ctx, tx, participantID, &change); err != nil {
+			return change, err
+		}
+	}
+	current, err := s.conversationPolicySelfFingerprintCurrentTx(ctx, tx)
 	if err != nil {
+		return change, err
+	}
+	change.fingerprintCurrent = current
+	return change, nil
+}
+
+// finishConversationPolicyParticipantMergeTx adds the survivor's sources after
+// the merge and marks every captured source for full recompute.
+func (s *Store) finishConversationPolicyParticipantMergeTx(
+	ctx context.Context, tx *loggedTx, newID int64, change conversationPolicyOwnerChange,
+) error {
+	if err := s.conversationPolicyParticipantOwnerSourcesTx(ctx, tx, newID, &change); err != nil {
 		return err
 	}
-	for _, sourceID := range sourceIDs {
-		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
-			return err
-		}
-	}
-	if hasSlack {
-		if err := s.refreshConversationPolicySelfFingerprintIfPresentTx(ctx, tx); err != nil {
-			return err
-		}
-	}
-	return nil
+	slices.Sort(change.sourceIDs)
+	change.sourceIDs = slices.Compact(change.sourceIDs)
+	return s.finishConversationPolicyOwnerChangeTx(ctx, tx, change)
 }
 
 // dropDeletedConversationPolicyKeysTx removes the dirty and next keys of rooms
 // that no longer exist. A leaked next key would keep refreshes due forever,
 // and SQLite can reuse a deleted room's ID for a new room.
 func (s *Store) dropDeletedConversationPolicyKeysTx(ctx context.Context, tx *loggedTx, rooms []int64) error {
-	rooms = slices.Clone(rooms)
-	slices.Sort(rooms)
-	rooms = slices.Compact(rooms)
-	for start := 0; start < len(rooms); start += 250 {
-		chunk := rooms[start:min(start+250, len(rooms))]
-		existing := make(map[int64]bool, len(chunk))
-		marks, args := sortedIDPlaceholders(chunk)
-		if len(args) == 0 {
-			continue
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM conversations WHERE id IN (`+marks+`)`, args...)
-		if err != nil {
+	existing := make(map[int64]bool, len(rooms))
+	if err := queryInChunksContext(ctx, tx, rooms, nil, `SELECT id FROM conversations WHERE id IN (%s)`, func(rows *loggedRows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		for rows.Next() {
-			var id int64
-			if err = rows.Scan(&id); err != nil {
-				break
-			}
-			existing[id] = true
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		_ = rows.Close()
-		if err != nil {
-			return err
-		}
-		var keys []any
-		for _, id := range chunk {
-			if existing[id] {
-				continue
-			}
-			suffix := strconv.FormatInt(id, 10)
-			keys = append(keys, conversationPolicyActivityDirtyPrefix+suffix, conversationPolicyActivityNextPrefix+suffix)
-		}
-		if len(keys) == 0 {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key IN (`+sqlPlaceholders(len(keys))+`)`, keys...); err != nil {
-			return err
-		}
+		existing[id] = true
+		return nil
+	}); err != nil {
+		return err
 	}
-	return nil
+	var keys []string
+	for _, id := range rooms {
+		if existing[id] {
+			continue
+		}
+		suffix := strconv.FormatInt(id, 10)
+		keys = append(keys, conversationPolicyActivityDirtyPrefix+suffix, conversationPolicyActivityNextPrefix+suffix)
+	}
+	return execInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s)`)
 }

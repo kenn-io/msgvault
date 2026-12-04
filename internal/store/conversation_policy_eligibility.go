@@ -62,8 +62,8 @@ func (s *Store) CheckConversationPolicyWork(ctx context.Context, expectedRevisio
 		}
 		return nil
 	}, func(tx *loggedTx) error {
-		var revision int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision); err != nil {
+		revision, err := conversationPolicyRevisionWith(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if revision != expectedRevision {

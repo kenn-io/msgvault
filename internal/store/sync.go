@@ -2375,6 +2375,14 @@ func (s *Store) updateSourceIdentifierTx(ctx context.Context, tx *loggedTx, sour
 	if err != nil {
 		return fmt.Errorf("read source %d identifier: %w", sourceID, err)
 	}
+	// A Slack rename may advance the stored self-attribution fingerprint only
+	// when that fingerprint was current before the rename.
+	var policyFingerprintCurrent bool
+	if oldIdentifier != identifier && (sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump) {
+		if policyFingerprintCurrent, err = s.conversationPolicySelfFingerprintCurrentTx(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE sources
 		SET identifier = ?, updated_at = %s
@@ -2386,10 +2394,8 @@ func (s *Store) updateSourceIdentifierTx(ctx context.Context, tx *loggedTx, sour
 		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
 			return err
 		}
-		if sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump {
-			if err := s.refreshConversationPolicySelfFingerprintIfPresentTx(ctx, tx); err != nil {
-				return err
-			}
+		if err := s.advanceConversationPolicySelfFingerprintTx(ctx, tx, policyFingerprintCurrent); err != nil {
+			return err
 		}
 	}
 	oldSink, newSink := accountSink(sourceType, oldIdentifier), accountSink(sourceType, identifier)

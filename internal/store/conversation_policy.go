@@ -73,6 +73,14 @@ func (s *Store) ConversationPolicyRevision(ctx context.Context) (int64, error) {
 	return revision, err
 }
 
+// conversationPolicyRevisionWith reads the policy revision on q, or 0 before
+// the first bump.
+func conversationPolicyRevisionWith(ctx context.Context, q contextStatementQuerier) (int64, error) {
+	var revision int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision)
+	return revision, err
+}
+
 func (s *Store) bumpConversationPolicyRevision(ctx context.Context, tx contextStatementQuerier) error {
 	_, err := tx.ExecContext(ctx, s.Rebind(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
  ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`), conversationPolicyRevisionKey)
@@ -127,20 +135,11 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 func (s *Store) saveConversationPolicyOverrideTx(
 	ctx context.Context, tx *loggedTx, sourceID int64, providerID string, tier conversationpolicy.Tier,
 ) (int64, string, bool, error) {
-	scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
-	var id int64
-	var sourceType string
-	err := tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id, src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&id, &sourceType)
+	id, sourceType, current, hadRow, err := s.conversationPolicyOverrideRoomTx(ctx, tx, sourceID, providerID)
 	if err != nil {
-		return 0, "", false, fmt.Errorf("find policy conversation: %w", err)
-	}
-	var current sql.NullString
-	err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), id).Scan(&current)
-	hadRow := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, err
 	}
-	if current.String == string(tier) {
+	if current == string(tier) {
 		return id, sourceType, false, nil
 	}
 	var value any
@@ -164,6 +163,27 @@ func (s *Store) saveConversationPolicyOverrideTx(
 	return id, sourceType, true, nil
 }
 
+// conversationPolicyOverrideRoomTx finds the room an override names, its
+// source type and current override, and whether it has a policy row.
+func (s *Store) conversationPolicyOverrideRoomTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, providerID string,
+) (id int64, sourceType, override string, hasRow bool, err error) {
+	scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
+	err = tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id, src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&id, &sourceType)
+	if err != nil {
+		return 0, "", "", false, fmt.Errorf("find policy conversation: %w", err)
+	}
+	var current sql.NullString
+	err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, sourceType, "", false, nil
+	}
+	if err != nil {
+		return 0, "", "", false, err
+	}
+	return id, sourceType, current.String, true, nil
+}
+
 // clearConversationPolicyOverrideTwoPhase applies the room's pending activity
 // from a read snapshot, then clears the override under the exclusive lock.
 func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sourceID int64, providerID string, now time.Time) error {
@@ -171,17 +191,13 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 	var snap policyRefreshSnapshot
 	var noop bool
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
-		err := tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id FROM conversations c WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&targetID)
+		var current string
+		var err error
+		targetID, _, current, _, err = s.conversationPolicyOverrideRoomTx(ctx, tx, sourceID, providerID)
 		if err != nil {
-			return fmt.Errorf("find policy conversation: %w", err)
-		}
-		var current sql.NullString
-		err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), targetID).Scan(&current)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if current.String == "" {
+		if current == "" {
 			noop = true
 			return nil
 		}
