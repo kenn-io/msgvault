@@ -91,16 +91,31 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 }
 
 func (s *Store) ftsSearchReadyContext(ctx context.Context) bool {
-	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB && snapshot.ftsSearchReady != nil {
-		return *snapshot.ftsSearchReady
+	if ready, ok := FTSSearchReadyFromSnapshot(ctx, s.db.DB); ok {
+		return ready
 	}
 	return s.FTSSearchReady()
+}
+
+// FTSSearchReadyFromSnapshot reports any FTS search readiness pinned when ctx's
+// read snapshot was opened for db.
+func FTSSearchReadyFromSnapshot(ctx context.Context, db *sql.DB) (bool, bool) {
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == db && snapshot.ftsSearchReady != nil {
+		return *snapshot.ftsSearchReady, true
+	}
+	return false, false
 }
 
 // WithReadSnapshotContext binds a caller-owned read transaction to archive reads.
 // The caller remains responsible for rolling the transaction back.
 func WithReadSnapshotContext(ctx context.Context, db *sql.DB, tx *sql.Tx) context.Context {
 	return context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: db, tx: &loggedTx{Tx: tx}})
+}
+
+// WithReadSnapshotFTSSearchReadyContext binds a caller-owned read transaction
+// and its pre-snapshot FTS search readiness to archive reads.
+func WithReadSnapshotFTSSearchReadyContext(ctx context.Context, db *sql.DB, tx *sql.Tx, ftsSearchReady bool) context.Context {
+	return context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: db, tx: &loggedTx{Tx: tx}, ftsSearchReady: &ftsSearchReady})
 }
 
 // WithReadSnapshotReaderContext binds archive reads to a caller-owned snapshot reader.

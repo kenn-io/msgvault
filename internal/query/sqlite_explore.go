@@ -82,6 +82,7 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 		}
 		r.conn, r.nonce = conn, uuid.New().String()
 	}
+	ftsReady, hasFTSReadiness := e.currentFTSSearchReady()
 	tx, err := r.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	// Cancellation can discard the previous transaction's connection after
 	// Ping returns. A replacement needs a fresh nonce before it serves rows.
@@ -90,6 +91,7 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 		r.conn, err = r.store.DB().Conn(ctx)
 		if err == nil {
 			r.nonce = uuid.New().String()
+			ftsReady, hasFTSReadiness = e.currentFTSSearchReady()
 			tx, err = r.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		}
 	}
@@ -102,7 +104,11 @@ func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.C
 		return fail(err)
 	}
 	revision := fmt.Sprintf("live-%s-%d", r.nonce, version)
-	ctx = store.WithReadSnapshotContext(ctx, e.db, tx)
+	if hasFTSReadiness {
+		ctx = store.WithReadSnapshotFTSSearchReadyContext(ctx, e.db, tx, ftsReady)
+	} else {
+		ctx = store.WithReadSnapshotContext(ctx, e.db, tx)
+	}
 	ctx = context.WithValue(ctx, liveExploreSnapshotKey{}, liveExploreSnapshot{e, revision})
 	var once sync.Once
 	release := func() { once.Do(func() { _ = tx.Rollback(); r.slot.Release(1) }) }

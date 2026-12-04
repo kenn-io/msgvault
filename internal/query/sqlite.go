@@ -67,10 +67,24 @@ func (e *SQLiteEngine) SetFTSSearchReady(fn func() bool) {
 	e.ftsSearchReady = fn
 }
 
+func (e *SQLiteEngine) currentFTSSearchReady() (bool, bool) {
+	e.ftsMu.Lock()
+	fn := e.ftsSearchReady
+	e.ftsMu.Unlock()
+	if fn == nil {
+		return false, false
+	}
+	return fn(), true
+}
+
 // hasFTSTable checks if the FTS index is available for this dialect.
 // Result is cached after first successful check. Errors cause retries on next call.
 // Thread-safe via mutex.
 func (e *SQLiteEngine) hasFTSTable(ctx context.Context) bool {
+	if ready, ok := store.FTSSearchReadyFromSnapshot(ctx, e.db); ok && !ready {
+		return false
+	}
+
 	e.ftsMu.Lock()
 	defer e.ftsMu.Unlock()
 
