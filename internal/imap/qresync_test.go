@@ -1272,7 +1272,7 @@ func TestQresyncCoverageSearchRejectsChangedEpoch(t *testing.T) {
 // 2000 round trips on every run in which anything changed.
 func TestQresyncRefreshFetchesTheBaselineInFewCommands(t *testing.T) {
 	assert := assert.New(t)
-	const baselineSize = 5000
+	const baselineSize = 250
 	searchUIDs := make([]imapv2.UID, baselineSize)
 	knownUIDs := make([]uint32, baselineSize)
 	for i := range baselineSize {

@@ -1787,6 +1787,13 @@ func sortedInt64Set(values map[int64]struct{}) []int64 {
 // so no two of them interleave chunk acquisition.
 const activityContactLockChunk = 500
 
+func (s *Store) activityContactLockChunkSize() int {
+	if s.activityContactLockChunkOverride > 0 {
+		return s.activityContactLockChunkOverride
+	}
+	return activityContactLockChunk
+}
+
 func (s *Store) lockActivityContactPersonsTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -1797,9 +1804,10 @@ func (s *Store) lockActivityContactPersonsTx(
 	}
 	sorted := slices.Clone(personIDs)
 	slices.Sort(sorted)
+	chunkSize := s.activityContactLockChunkSize()
 
-	for start := 0; start < len(sorted); start += activityContactLockChunk {
-		chunk := sorted[start:min(start+activityContactLockChunk, len(sorted))]
+	for start := 0; start < len(sorted); start += chunkSize {
+		chunk := sorted[start:min(start+chunkSize, len(sorted))]
 		if err := s.lockRowsTx(ctx, tx, `
 			SELECT message_id, person_id
 			FROM activity_event_persons
@@ -1810,8 +1818,8 @@ func (s *Store) lockActivityContactPersonsTx(
 			return err
 		}
 	}
-	for start := 0; start < len(sorted); start += activityContactLockChunk {
-		chunk := sorted[start:min(start+activityContactLockChunk, len(sorted))]
+	for start := 0; start < len(sorted); start += chunkSize {
+		chunk := sorted[start:min(start+chunkSize, len(sorted))]
 		if err := s.lockRowsTx(ctx, tx, `
 			SELECT person_id
 			FROM person_contact_state

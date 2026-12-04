@@ -579,10 +579,10 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "plan", "Plan")
 	require.NoError(err)
-	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<5000)
+	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<600)
 		INSERT INTO participants(id, email_address) SELECT id, 'sender-' || id || '@example.test' FROM n`)
 	require.NoError(err)
-	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<5000)
+	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<600)
 		INSERT INTO messages(conversation_id, source_id, message_type, sender_id)
 		SELECT ?, ?, 'email', id FROM n`, conv, source.ID)
 	require.NoError(err)
@@ -591,7 +591,7 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 			_, err = st.db.ExecContext(t.Context(), "ANALYZE")
 			require.NoError(err)
 		}
-		for _, count := range []int{2, 500} {
+		for _, count := range []int{2, 50} {
 			t.Run(fmt.Sprintf("%s/%d", stats, count), func(t *testing.T) {
 				args := []any{source.ID}
 				for id := 1; id <= count; id++ {

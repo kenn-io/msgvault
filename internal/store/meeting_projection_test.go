@@ -262,11 +262,12 @@ func TestMeetingProjectionUnavailableRawStillPersists(t *testing.T) {
 
 func TestMeetingProjectionCompressedRawBoundAndCorruption(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
+	st.maxMeetingRawBytesOverride = 4096
 	_, id := projectionFixture(t, st, "bounded", "meeting_json", meetingProjectionRaw)
 	var compressed bytes.Buffer
 	writer := zlib.NewWriter(&compressed)
 	chunk := bytes.Repeat([]byte("x"), 1024)
-	for range 65537 {
+	for range 5 {
 		_, err := writer.Write(chunk)
 		require.NoError(t, err)
 	}

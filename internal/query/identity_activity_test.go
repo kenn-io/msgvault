@@ -381,7 +381,8 @@ func TestIdentityCandidateNarrowingSaturationFallsBackExactly(t *testing.T) {
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	personID := builder.AddParticipant("person@example.com", "example.com", "Person")
 	sentAt := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)
-	for index := range MaxExploreCandidateMessageIDs + 1 {
+	const candidateCap = 20
+	for index := range candidateCap + 1 {
 		messageID := builder.AddMessage(MessageOpt{
 			SourceID:       sourceID,
 			ConversationID: 901,
@@ -391,6 +392,7 @@ func TestIdentityCandidateNarrowingSaturationFallsBackExactly(t *testing.T) {
 		builder.AddFrom(messageID, personID, "Person")
 	}
 	engine := builder.BuildEngine()
+	engine.maxExploreCandidateMessageIDs = candidateCap
 	request := PersonSearchRequest{
 		Explore: ExploreRequest{Context: Context{
 			ParticipantIDs: []int64{personID},

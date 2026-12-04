@@ -1670,7 +1670,7 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 			Status:           healthStatus(s.listFailingSources()),
 			Vector:           s.vectorHealthPublic(),
 			Operation:        s.operationBusyHealth(),
-			AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
+			AnalyticsEngine:  s.healthAnalyticsMode(r.Context()),
 			APISchemaVersion: APISchemaVersion,
 		})
 		return
@@ -1684,6 +1684,16 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		APISchemaVersion: APISchemaVersion,
 		FailingSources:   failingSourceHealth(failing),
 	})
+}
+
+// healthAnalyticsMode reports the engine that serves this caller's reads.
+// Scoped health skips beginCallerRead, which pins scoped reads to live SQL,
+// so it reports that mode directly instead of the server-wide one.
+func (s *Server) healthAnalyticsMode(ctx context.Context) string {
+	if sourcescope.Restricted(ctx) && s.queryEngineForContext(ctx) != nil {
+		return AnalyticsModeSQL
+	}
+	return s.analyticsModeForContext(ctx)
 }
 
 // Health statuses. A failing source degrades health but keeps HTTP 200, so

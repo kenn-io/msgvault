@@ -29,9 +29,9 @@ func TestSQLiteListThreadUsesExpressionIndex(t *testing.T) {
 	otherConv, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "other-thread", "Other thread")
 	must.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), `
-		WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 1000)
+		WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 200)
 		INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at)
-		SELECT ?, CASE WHEN id <= 100 THEN ? ELSE ? END, 'thread-plan-' || id, 'email', datetime('2026-01-15', '+' || id || ' seconds') FROM n
+		SELECT ?, CASE WHEN id <= 20 THEN ? ELSE ? END, 'thread-plan-' || id, 'email', datetime('2026-01-15', '+' || id || ' seconds') FROM n
 	`, f.Source.ID, f.ConvID, otherConv)
 	must.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), "ANALYZE")
@@ -44,7 +44,7 @@ func TestSQLiteListThreadUsesExpressionIndex(t *testing.T) {
 	engine := query.NewSQLiteEngine(db)
 
 	for _, scoped := range []bool{false, true} {
-		q := query.ThreadQuery{ThreadID: "default-thread", Limit: 10, Offset: 90}
+		q := query.ThreadQuery{ThreadID: "default-thread", Limit: 10, Offset: 10}
 		args := []any{f.ConvID}
 		if scoped {
 			q.SourceIDs = []int64{f.Source.ID}

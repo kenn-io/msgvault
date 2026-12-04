@@ -258,20 +258,25 @@ func TestListMessagesModSeqServersSkipFlagRefresh(t *testing.T) {
 }
 
 func TestFlagRefreshCandidatesKeepNewestWindow(t *testing.T) {
-	known := make([]uint32, 0, flagRefreshWindow+10)
-	for uid := uint32(1); uid <= flagRefreshWindow+10; uid++ {
+	const window = 20
+	oldWindow := flagRefreshWindow
+	flagRefreshWindow = window
+	t.Cleanup(func() { flagRefreshWindow = oldWindow })
+
+	known := make([]uint32, 0, window+10)
+	for uid := uint32(1); uid <= window+10; uid++ {
 		known = append(known, uid)
 	}
 	// An unsorted baseline must still give up its oldest UIDs, not its last.
 	known[0], known[len(known)-1] = known[len(known)-1], known[0]
-	listed := []imapv2.UID{flagRefreshWindow + 10}
+	listed := []imapv2.UID{window + 10}
 
 	candidates := flagRefreshCandidates(known, listed)
 
 	assert := assert.New(t)
-	require.Len(t, candidates, flagRefreshWindow)
+	require.Len(t, candidates, window)
 	assert.Equal(uint32(10), candidates[0], "the oldest UIDs fall outside the window")
-	assert.Equal(uint32(flagRefreshWindow+9), candidates[len(candidates)-1],
+	assert.Equal(uint32(window+9), candidates[len(candidates)-1],
 		"a UID the listing reads in full is not refreshed")
 	assert.Empty(flagRefreshCandidates(nil, nil))
 }

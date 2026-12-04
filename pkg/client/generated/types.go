@@ -15844,13 +15844,15 @@ func (s SearchResponse) Validate() error {
 }
 
 type SearchResult struct {
-	IndexState *string          `json:"index_state,omitzero"`
-	Messages   []MessageSummary `json:"messages" validate:"required"`
-	Page       int64            `json:"page"`
-	PageSize   int64            `json:"page_size"`
-	Query      string           `json:"query" validate:"required"`
-	Total      int64            `json:"total"`
-	Warnings   []string         `json:"warnings,omitempty"`
+	FallbackReason *string          `json:"fallback_reason,omitzero"`
+	IndexState     *string          `json:"index_state,omitzero"`
+	Messages       []MessageSummary `json:"messages" validate:"required"`
+	Mode           *string          `json:"mode,omitzero"`
+	Page           int64            `json:"page"`
+	PageSize       int64            `json:"page_size"`
+	Query          string           `json:"query" validate:"required"`
+	Total          int64            `json:"total"`
+	Warnings       []string         `json:"warnings,omitempty"`
 }
 
 func (s SearchResult) Validate() error {

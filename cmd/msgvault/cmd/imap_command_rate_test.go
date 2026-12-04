@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,9 +40,25 @@ func TestBuildAPIClientIMAPCommandRate(t *testing.T) {
 	client, ok := api.(*imaplib.Client)
 	require.True(ok)
 	t.Cleanup(func() { _ = client.Close() })
-	started := time.Now()
+	var clockMu sync.Mutex
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var waited time.Duration
+	client.SetCommandClockForTest(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}, func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		now = now.Add(d)
+		waited += d
+		return nil
+	})
 	profile, err := client.GetProfile(ctx)
 	require.NoError(err)
 	assert.Equal(int64(1), profile.MessagesTotal)
-	assert.GreaterOrEqual(time.Since(started), 100*time.Millisecond, "factory must pace STATUS after LOGIN")
+	assert.GreaterOrEqual(waited, 100*time.Millisecond, "factory must pace STATUS after LOGIN")
 }

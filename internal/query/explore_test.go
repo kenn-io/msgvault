@@ -209,26 +209,6 @@ func TestExploreKeepsSemanticMatchStateConstantPerLogicalRow(t *testing.T) {
 	}
 }
 
-func TestExploreTenThousandFragmentConversationKeepsConstantMatchState(t *testing.T) {
-	t.Parallel()
-	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
-	sourceID := b.AddSourceWithType("+15550000000", messageTypeIMessage)
-	const conversationID = int64(700)
-	for range 10_000 {
-		b.AddMessage(MessageOpt{
-			SourceID: sourceID, ConversationID: conversationID, MessageType: messageTypeIMessage,
-			ConversationType: "direct_chat",
-		})
-	}
-
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
-	requirements.NoError(err)
-	requirements.Len(result.Rows, 1)
-	requirements.Equal(int64(10_000), result.Rows[0].MessageCount)
-	assertExploreBoundedStrongestMatch(t, result.Rows[0], nil)
-}
-
 func TestExploreKindFilterUsesConversationFallback(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	b.AddSource("archive@example.com")
@@ -427,7 +407,8 @@ func TestExploreLogicalRowUnitsAndStableArchiveOrdering(t *testing.T) {
 	b.AddAttachment(secondEmail, 42, "agenda.pdf")
 
 	const chatConversationID = int64(900)
-	for i := range 10_000 {
+	const chatMessages = 50
+	for i := range chatMessages {
 		messageID := b.AddMessage(MessageOpt{
 			SourceID: chat, ConversationID: chatConversationID,
 			ConversationType: "direct_chat", ConversationTitle: "Synthetic chat",
@@ -458,7 +439,7 @@ func TestExploreLogicalRowUnitsAndStableArchiveOrdering(t *testing.T) {
 	assert.Equal("Archive A", response.Rows[0].Title)
 	assert.Equal("Archive B", response.Rows[1].Title)
 	assert.NotEqual(response.Rows[0].Key, response.Rows[1].Key, "equal timestamps across archives need distinct stable keys")
-	assert.Equal(int64(10_000), response.Rows[2].MessageCount)
+	assert.Equal(int64(chatMessages), response.Rows[2].MessageCount)
 	assert.True(response.Rows[1].HasAttachments)
 	assert.Equal(int64(1), response.Rows[1].AttachmentCount)
 	assert.True(response.Rows[6].DeletedFromSource)
@@ -1710,7 +1691,7 @@ func TestPageSenderLabelsAggregationIsBounded(t *testing.T) {
 	b.AddSource("archive@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	recipient := b.AddParticipant("recipient@example.com", "example.com", "Recipient")
-	for range 1000 {
+	for range 200 {
 		id := b.AddMessage(MessageOpt{})
 		b.AddFrom(id, sender, "Sender")
 		b.AddTo(id, recipient, "Recipient")
@@ -1735,10 +1716,10 @@ func TestPageSenderLabelsAggregationIsBounded(t *testing.T) {
 			e.exploreFastPathDisabled = variant.legacy
 			profile, err := profileQuery(t, e, func() error {
 				if strings.HasPrefix(variant.name, "explore/") {
-					_, err := e.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 500}})
+					_, err := e.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 100}})
 					return err
 				}
-				request := FileSearchRequest{Page: PageSpec{Limit: 1, Offset: 500}}
+				request := FileSearchRequest{Page: PageSpec{Limit: 1, Offset: 100}}
 				if variant.person {
 					request.Person = &PersonFileScope{ParticipantIDs: []int64{recipient}, Directions: []PersonFileDirection{PersonFileToPerson}}
 				}

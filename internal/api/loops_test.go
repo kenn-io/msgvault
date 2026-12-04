@@ -346,10 +346,13 @@ func awaitLoopSignal(t *testing.T, ch <-chan struct{}) {
 func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
+	// serial: changes the package global listEvidenceBudget.
+	const budget = 5
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	f := storetest.New(t)
 	now := time.Now().UTC()
-	storetest.PersistLoopOriginalReadFixture(f, loops.MaxListEvidenceComputations+1, now)
-	st := &pausedLoopStore{Store: f.Store, pauseAt: loops.MaxListEvidenceComputations + 1, paused: make(chan struct{}), resume: make(chan struct{})}
+	storetest.PersistLoopOriginalReadFixture(f, budget+1, now)
+	st := &pausedLoopStore{Store: f.Store, pauseAt: budget + 1, paused: make(chan struct{}), resume: make(chan struct{})}
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger()})
 	t.Cleanup(func() { shutdownLoopServer(t, server) })
 	list := func(ctx context.Context, path string) LoopListResponse {
@@ -365,7 +368,7 @@ func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	cancel()
 	awaitLoopSignal(t, st.paused)
 	var first int64
-	for i := range loops.MaxListEvidenceComputations + 1 {
+	for i := range budget + 1 {
 		body := "Thanks!"
 		if i == 0 {
 			body = "Can you send the contract?"

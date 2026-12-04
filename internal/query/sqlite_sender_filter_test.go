@@ -24,9 +24,9 @@ func TestSenderListBoundedWork(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, path)
 	fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 	fixture.SeedStandardDataSet()
-	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<1099)
+	_, err := st.DB().ExecContext(t.Context(), `WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<599)
  INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
- SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id=100 THEN 3 WHEN id<=150 THEN 2 ELSE 1 END,'email' FROM ids;
+ SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id=100 THEN 3 WHEN id<=125 THEN 2 ELSE 1 END,'email' FROM ids;
  INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES (100,3,'from');
  UPDATE participants SET email_address='old@example.org' WHERE id=2;
  INSERT INTO message_labels(message_id,label_id) VALUES (101,1);
@@ -63,23 +63,23 @@ func TestSenderListBoundedWork(t *testing.T) {
 			require.NoError(err)
 			assert.Len(t, messages, tc.want)
 			// The probe, membership query, and result query each visit sender candidates,
-			// staying far below the ~950 unrelated messages.
-			assert.Less(t, *visits, 250, "sender work must stay bounded as unrelated messages grow")
+			// staying far below the ~475 unrelated messages.
+			assert.Less(t, *visits, 150, "sender work must stay bounded as unrelated messages grow")
 		})
 	}
 }
 
 func TestSenderListLiveCandidateWork(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
-	const testBound = 50
+	const testBound = 20
 	for _, tc := range []struct {
 		name, hidden string
 		count, want  int
 		firstID      int64
 		hideSource   bool
 	}{
-		{"deduplicated messages", "deleted_at", 49, 1, 100, false},
-		{"source-deleted messages", "deleted_from_source_at", 49, 1, 100, true},
+		{"deduplicated messages", "deleted_at", 19, 1, 100, false},
+		{"source-deleted messages", "deleted_from_source_at", 19, 1, 100, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -88,7 +88,7 @@ func TestSenderListLiveCandidateWork(t *testing.T) {
 			fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 			fixture.SeedStandardDataSet()
 			_, err := st.DB().ExecContext(t.Context(), fmt.Sprintf(`INSERT INTO participants(id,email_address) VALUES(4,'bounded@example.org');
- WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<1099)
+ WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<599)
  INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
  SELECT id,1,1,'bulk-' || id,'2024-06-01 00:00:00',CASE WHEN id<%d THEN 4 ELSE 1 END,'email' FROM ids;
  INSERT INTO message_recipients(message_id,participant_id,recipient_type)
@@ -114,7 +114,7 @@ func TestSenderListLiveCandidateWork(t *testing.T) {
 			require.NoError(err)
 			require.Len(messages, tc.want)
 			assert.Equal(t, tc.firstID, messages[0].ID)
-			assert.Less(t, *visits, 300, "overlap and hidden messages must retain bounded sender work")
+			assert.Less(t, *visits, 150, "overlap and hidden messages must retain bounded sender work")
 			if tc.hideSource {
 				filter.HideDeletedFromSource = false
 				messages, err = engine.ListMessages(t.Context(), filter)
@@ -128,13 +128,13 @@ func TestSenderListLiveCandidateWork(t *testing.T) {
 
 func TestSenderListDistinctMessageWork(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
-	const testBound = 50
+	const testBound = 25
 	for _, tc := range []struct {
 		name           string
 		count, aliases int
 	}{
-		{"49 dual representations", 49, 1},
-		{"30 merged From aliases", 30, 3},
+		{"24 dual representations", 24, 1},
+		{"15 merged From aliases", 15, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -144,7 +144,7 @@ func TestSenderListDistinctMessageWork(t *testing.T) {
 			fixture := &dbtest.TestDB{DB: st.DB(), T: t}
 			fixture.SeedStandardDataSet()
 			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address) VALUES(4,'bounded@example.org');
-WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<1099)
+WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<599)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
 SELECT id,1,1,'bulk-' || id,datetime('2024-06-01','+' || id || ' seconds'),CASE WHEN id<? THEN 4 ELSE 1 END,'email' FROM ids`, 100+tc.count)
 			require.NoError(err)
@@ -169,7 +169,7 @@ SELECT id,4,'from',? FROM messages WHERE sender_id=4`, fmt.Sprintf("alias-%d@exa
 			require.NoError(err)
 			require.Len(messages, 10)
 			assert.Equal(int64(99+tc.count), messages[0].ID)
-			assert.Less(*visits, 300, "duplicate sender representations must avoid scanning unrelated messages")
+			assert.Less(*visits, 150, "duplicate sender representations must avoid scanning unrelated messages")
 		})
 	}
 }
@@ -312,14 +312,14 @@ SELECT id,4,'from' FROM messages WHERE id>=100`)
 	})
 }
 
-// TestSenderListDefaultBound pins the production senderMessageBound (5000):
-// 5,000 candidates stay on the candidate path and avoid scanning unrelated
-// messages, while 5,001 candidates switch to the fallback path and avoid
-// walking a large hidden prefix.
+// TestSenderListDefaultBound verifies the exact candidate-path boundary switch
+// with a small injected bound: N candidates
+// stay on the candidate path and avoid scanning unrelated messages, while N+1
+// candidates switch to the fallback path and avoid walking a hidden prefix.
 func TestSenderListDefaultBound(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite row-visit instrumentation")
-
-	t.Run("at_default_bound_uses_candidate_path", func(t *testing.T) {
+	const testBound = 50
+	t.Run("at_bound_uses_candidate_path", func(t *testing.T) {
 		require := require.New(t)
 		path := filepath.Join(t.TempDir(), "archive.db")
 		st := testutil.NewSQLiteTestStoreAt(t, path)
@@ -327,12 +327,12 @@ func TestSenderListDefaultBound(t *testing.T) {
 		fixture.SeedStandardDataSet()
 		_, err := st.DB().ExecContext(t.Context(), `
 INSERT INTO participants(id,email_address) VALUES (4,'at-bound@example.org');
-WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<5099)
+WITH RECURSIVE ids(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM ids WHERE id<149)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,message_type,deleted_at)
-SELECT id,1,1,'at-' || id,'2020-01-01 00:00:00','email',CASE WHEN id<5099 THEN '2024-06-02 00:00:00' END FROM ids;
+SELECT id,1,1,'at-' || id,'2020-01-01 00:00:00','email',CASE WHEN id<149 THEN '2024-06-02 00:00:00' END FROM ids;
 INSERT INTO message_recipients(message_id,participant_id,recipient_type)
-SELECT id,4,'from' FROM messages WHERE id BETWEEN 100 AND 5099;
-WITH RECURSIVE ids(id) AS (SELECT 20000 UNION ALL SELECT id+1 FROM ids WHERE id<29999)
+SELECT id,4,'from' FROM messages WHERE id BETWEEN 100 AND 149;
+WITH RECURSIVE ids(id) AS (SELECT 20000 UNION ALL SELECT id+1 FROM ids WHERE id<20499)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,sender_id,message_type)
 SELECT id,1,1,'unrelated-' || id,'2024-06-01 00:00:00',1,'email' FROM ids`)
 		require.NoError(err)
@@ -341,18 +341,20 @@ SELECT id,1,1,'unrelated-' || id,'2024-06-01 00:00:00',1,'email' FROM ids`)
 		require.NoError(err)
 		defer func() { require.NoError(st.Close()) }()
 		visits := countSenderMessageVisits(t, st.DB())
-		messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+		engine := query.NewSQLiteEngine(st.DB())
+		engine.SetSenderMessageBoundForTest(testBound)
+		messages, err := engine.ListMessages(t.Context(), query.MessageFilter{
 			Sender:     "at-bound@example.org",
 			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
 			Pagination: query.Pagination{Limit: 1},
 		})
 		require.NoError(err)
 		require.Len(messages, 1)
-		assert.Equal(t, int64(5099), messages[0].ID)
-		assert.Less(t, *visits, 7000, "5,000 candidates must use the candidate path instead of scanning unrelated messages")
+		assert.Equal(t, int64(149), messages[0].ID)
+		assert.Less(t, *visits, 200, "at-bound candidates must use the candidate path instead of scanning unrelated messages")
 	})
 
-	t.Run("above_default_bound_uses_fallback_path", func(t *testing.T) {
+	t.Run("above_bound_uses_fallback_path", func(t *testing.T) {
 		require := require.New(t)
 		path := filepath.Join(t.TempDir(), "archive.db")
 		st := testutil.NewSQLiteTestStoreAt(t, path)
@@ -360,27 +362,29 @@ SELECT id,1,1,'unrelated-' || id,'2024-06-01 00:00:00',1,'email' FROM ids`)
 		fixture.SeedStandardDataSet()
 		_, err := st.DB().ExecContext(t.Context(), `
 INSERT INTO participants(id,email_address) VALUES (5,'over-bound@example.org');
-WITH RECURSIVE ids(id) AS (SELECT 6000 UNION ALL SELECT id+1 FROM ids WHERE id<11000)
+WITH RECURSIVE ids(id) AS (SELECT 6000 UNION ALL SELECT id+1 FROM ids WHERE id<6050)
 INSERT INTO messages(id,source_id,conversation_id,source_message_id,sent_at,message_type,deleted_at)
-SELECT id,1,1,'over-' || id,CASE WHEN id=11000 THEN '2025-01-01 00:00:00' ELSE '2024-06-01 00:00:00' END,'email',
- CASE WHEN id<11000 THEN '2024-06-02 00:00:00' END FROM ids;
+SELECT id,1,1,'over-' || id,CASE WHEN id=6050 THEN '2025-01-01 00:00:00' ELSE '2024-06-01 00:00:00' END,'email',
+ CASE WHEN id<6050 THEN '2024-06-02 00:00:00' END FROM ids;
 INSERT INTO message_recipients(message_id,participant_id,recipient_type)
-SELECT id,5,'from' FROM messages WHERE id BETWEEN 6000 AND 11000`)
+SELECT id,5,'from' FROM messages WHERE id BETWEEN 6000 AND 6050`)
 		require.NoError(err)
 		require.NoError(st.Close())
 		st, err = store.Open(path)
 		require.NoError(err)
 		defer func() { require.NoError(st.Close()) }()
 		visits := countSenderMessageVisits(t, st.DB())
-		messages, err := query.NewSQLiteEngine(st.DB()).ListMessages(t.Context(), query.MessageFilter{
+		engine := query.NewSQLiteEngine(st.DB())
+		engine.SetSenderMessageBoundForTest(testBound)
+		messages, err := engine.ListMessages(t.Context(), query.MessageFilter{
 			Sender:     "over-bound@example.org",
 			Sorting:    query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortDesc},
 			Pagination: query.Pagination{Limit: 1},
 		})
 		require.NoError(err)
 		require.Len(messages, 1)
-		assert.Equal(t, int64(11000), messages[0].ID)
-		assert.Less(t, *visits, 100, "5,001 candidates must use the fallback path instead of walking the hidden prefix")
+		assert.Equal(t, int64(6050), messages[0].ID)
+		assert.Less(t, *visits, 20, "above-bound candidates must use the fallback path instead of walking the hidden prefix")
 	})
 }
 

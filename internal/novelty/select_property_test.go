@@ -12,7 +12,7 @@ import (
 
 func TestSelectInvariants(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // Deterministic synthetic fixtures, not cryptographic randomness.
-	for caseID := range 1000 {
+	for caseID := range 200 {
 		t.Run(strconv.Itoa(caseID), func(t *testing.T) {
 			assert := assert.New(t)
 			count := r.IntN(41)

@@ -71,7 +71,11 @@ func (s *Store) refreshMeetingProjectionWith(ctx context.Context, tx *loggedTx, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read meeting projection raw: %w", err)
 	}
-	raw, _, decodeErr := decodeMessageRawBounded(stored, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
+	maxRawBytes := int64(maxMeetingRawBytes)
+	if s.maxMeetingRawBytesOverride > 0 {
+		maxRawBytes = s.maxMeetingRawBytesOverride
+	}
+	raw, _, decodeErr := decodeMessageRawBounded(stored, compression, maxRawBytes, errMeetingRawTooLarge)
 	content := meetingcontent.Decode(format.String, raw, []byte(metadata.String))
 	if decodeErr != nil {
 		reason := "invalid_raw"

@@ -381,32 +381,58 @@ func TestClientHonorsGlobal429AcrossRoutes(t *testing.T) {
 	}
 }
 
+func withFakeRateLimitClock(client *Client) func() time.Time {
+	var mu sync.Mutex
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	client.limits.now = getNow
+	client.limits.wait = func(ctx context.Context, until time.Time) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if until.After(now) {
+			now = until
+		}
+		return nil
+	}
+	return getNow
+}
+
 func TestClientRetainsGlobalPauseAfterRetryExhaustion(t *testing.T) {
 	require := require.New(t)
+	var clock func() time.Time
 	var guildAt atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/users/@me" {
 			writeDiscordJSON(w, http.StatusTooManyRequests, map[string]any{"message": "limited", "retry_after": 0.04, "global": true})
 			return
 		}
-		guildAt.Store(time.Now().UnixNano())
+		guildAt.Store(clock().UnixNano())
 		writeDiscordJSON(w, http.StatusOK, map[string]any{"id": "201"})
 	}))
 	t.Cleanup(server.Close)
 	client, err := NewClient(server.URL, "test-token")
 	require.NoError(err)
+	clock = withFakeRateLimitClock(client)
 
 	_, err = client.Me(t.Context())
 	require.Error(err)
-	exhaustedAt := time.Now()
+	exhaustedAt := clock()
 	_, err = client.Guild(t.Context(), "201")
 
 	require.NoError(err)
-	assert.GreaterOrEqual(t, time.Unix(0, guildAt.Load()).Sub(exhaustedAt), 30*time.Millisecond)
+	assert.Equal(t, 40*time.Millisecond, time.Unix(0, guildAt.Load()).Sub(exhaustedAt))
 }
 
 func TestClientRetainsHeaderSignaledGlobalPauseAfterRetryExhaustion(t *testing.T) {
 	require := require.New(t)
+	var clock func() time.Time
 	var guildAt atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/users/@me" {
@@ -415,32 +441,33 @@ func TestClientRetainsHeaderSignaledGlobalPauseAfterRetryExhaustion(t *testing.T
 			writeDiscordJSON(w, http.StatusTooManyRequests, map[string]any{"message": "limited"})
 			return
 		}
-		guildAt.Store(time.Now().UnixNano())
+		guildAt.Store(clock().UnixNano())
 		writeDiscordJSON(w, http.StatusOK, map[string]any{"id": "201"})
 	}))
 	t.Cleanup(server.Close)
 	client, err := NewClient(server.URL, "test-token")
 	require.NoError(err)
+	clock = withFakeRateLimitClock(client)
 
 	_, err = client.Me(t.Context())
 	require.Error(err)
-	exhaustedAt := time.Now()
+	exhaustedAt := clock()
 	_, err = client.Guild(t.Context(), "201")
 
 	require.NoError(err)
-	assert.GreaterOrEqual(t, time.Unix(0, guildAt.Load()).Sub(exhaustedAt), 30*time.Millisecond)
+	assert.Equal(t, 40*time.Millisecond, time.Unix(0, guildAt.Load()).Sub(exhaustedAt))
 }
 
 func TestClientHonorsRetryAfterHeaderAndJSON(t *testing.T) {
 	tests := []struct {
-		name         string
-		header       string
-		body         map[string]any
-		minimumDelay time.Duration
+		name      string
+		header    string
+		body      map[string]any
+		wantDelay time.Duration
 	}{
-		{name: "header", header: "0.04", body: map[string]any{"message": "limited"}, minimumDelay: 35 * time.Millisecond},
-		{name: "json", body: map[string]any{"message": "limited", "retry_after": 0.04}, minimumDelay: 35 * time.Millisecond},
-		{name: "longer value wins", header: "0.01", body: map[string]any{"message": "limited", "retry_after": 0.04}, minimumDelay: 35 * time.Millisecond},
+		{name: "header", header: "0.04", body: map[string]any{"message": "limited"}, wantDelay: 40 * time.Millisecond},
+		{name: "json", body: map[string]any{"message": "limited", "retry_after": 0.04}, wantDelay: 40 * time.Millisecond},
+		{name: "longer value wins", header: "0.01", body: map[string]any{"message": "limited", "retry_after": 0.04}, wantDelay: 40 * time.Millisecond},
 	}
 
 	for _, tt := range tests {
@@ -461,12 +488,13 @@ func TestClientHonorsRetryAfterHeaderAndJSON(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, err := NewClient(server.URL, "test-token")
 			require.NoError(err)
+			clock := withFakeRateLimitClock(client)
 
-			started := time.Now()
+			started := clock()
 			_, err = client.Me(t.Context())
 
 			require.NoError(err)
-			assert.GreaterOrEqual(time.Since(started), tt.minimumDelay)
+			assert.Equal(tt.wantDelay, clock().Sub(started))
 			assert.Equal(int32(2), calls.Load())
 		})
 	}

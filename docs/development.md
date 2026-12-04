@@ -281,6 +281,17 @@ helper parameters whose camelCase or snake_case names contain a `timeout`,
 Use `deadlinetest:` for a deadline, only when its expiry is the asserted result
 or a `select` shows an event does not happen.
 
+The same plugin runs `benchtest`, which keeps performance claims out of `Test*`
+functions. It rejects wall-clock duration comparisons, process-global memory
+and allocation probes such as `testing.AllocsPerRun` and
+`runtime.ReadMemStats`, seeding loops of 1,000 or more iterations, and
+`generate_series` or `WITH RECURSIVE` generators of 1,000 or more rows. Prove
+paging and caps with a small injected page, batch, or cap size; fake the clock
+or use `synctest` for timing; and move timing or memory measurements to
+`func Benchmark*`. Keep a large fixture only when an external engine's hard
+limit (such as PostgreSQL's `tsvector` limits or DuckDB's CSV sniffer)
+requires it, with `//nolint:kennlint // benchtest: <the limit>` on the loop.
+
 ### PostgreSQL tests
 
 `MSGVAULT_TEST_DB=postgres://...` runs PostgreSQL-backed

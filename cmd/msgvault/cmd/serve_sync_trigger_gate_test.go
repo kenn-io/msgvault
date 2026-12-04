@@ -66,12 +66,12 @@ func TestSyncTriggerAnsweredWhileScheduledRunHoldsGate(t *testing.T) {
 	_, _, held := gate.Holder()
 	require.True(held, "the active run holds the shared gate")
 
-	begin := time.Now()
 	resp := trigger()
 
 	require.Equal(http.StatusAccepted, resp.Code, resp.Body.String())
 	assert.Contains(resp.Body.String(), `"disposition":"pending"`)
-	assert.Less(time.Since(begin), 2*time.Second, "trigger must not wait on the gate")
+	_, _, stillHeld := gate.Holder()
+	assert.True(stillHeld, "trigger must return while the active run still holds the gate")
 	assert.False(gate.HasRequestWaiters(), "trigger must not register as a request waiter")
 
 	close(release)
