@@ -35,6 +35,7 @@ type Importer struct {
 	store  *store.Store
 	client *Client
 	res    *participantResolver
+	syncID int64
 }
 
 // NewImporter creates an Importer backed by the given store and Graph client.
@@ -45,6 +46,7 @@ func NewImporter(s *store.Store, c *Client) *Importer {
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 	scoped := *imp
 	scoped.store = imp.store.ScopedToSync(sourceID, syncID)
+	scoped.syncID = syncID
 	scoped.res = newParticipantResolver(scoped.store, scoped.client)
 	return &scoped
 }
@@ -59,10 +61,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	}
 	sum := &ImportSummary{SourceID: src.ID}
 
-	// Build the starting SyncState by merging the last successful sync's cursor
-	// (baseline) with the latest interrupted checkpoint (if any). This lets a
-	// resumed run skip conversations that were already covered before the crash.
-	// opts.Full skips this entirely so every message is re-fetched (repair path).
+	// Resume from the latest checkpoint, or the last successful sync if there is
+	// no checkpoint. A full sync starts fresh to re-fetch every message.
 	state := NewSyncState()
 	if !opts.Full {
 		if prev, perr := imp.store.GetLastSuccessfulSyncContext(ctx, src.ID); perr == nil && prev != nil && prev.CursorAfter.Valid {
@@ -70,13 +70,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 				state = s
 			}
 		}
-		// Merge in any mid-run checkpoint from an interrupted run.
+		// A checkpoint contains the whole state of its interrupted run. Missing
+		// cursors must stay missing, including after an interrupted full sync.
 		// GetLatestCheckpointedSync returns the newest recoverable checkpoint
 		// after the last completed run. Uncheckpointed interruptions are skipped;
 		// a completion still makes every preceding checkpoint stale.
 		if cp, cerr := imp.store.GetLatestCheckpointedSync(src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
 			if cpState, lerr := LoadSyncState(cp.CursorBefore.String); lerr == nil {
-				state.Merge(cpState)
+				state = cpState
 			}
 		}
 	}
@@ -289,7 +290,9 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			if added {
 				sum.MessagesAdded++
 			}
-			if perr != nil {
+			if errors.Is(perr, errDeletionUnsaved) {
+				chatComplete = false
+			} else if perr != nil {
 				return perr
 			}
 			if messageID != 0 {
@@ -619,7 +622,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				if added {
 					sum.MessagesAdded++
 				}
-				if perr != nil {
+				if errors.Is(perr, errDeletionUnsaved) {
+					channelComplete = false
+				} else if perr != nil {
 					return perr
 				}
 				if messageID != 0 {
@@ -653,7 +658,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				return err
 			}
 			truncated := channelTruncated || (opts.Limit > 0 && convCount < len(collected))
-			if !truncated && newDelta != "" {
+			if channelComplete && !truncated && newDelta != "" {
 				state.SetChannelDelta(key, newDelta)
 			}
 			imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
@@ -912,15 +917,34 @@ func (imp *Importer) refreshMembership(
 	return roster.memberCount
 }
 
+var errDeletionUnsaved = errors.New("teams deletion not saved")
+
+// recordDeletionFailure counts a deletion that could not be saved and names
+// the message in the run's failed items so the run reports what to retry.
+// It records with context.WithoutCancel(ctx) so a canceled run still keeps
+// the failed item.
+func (imp *Importer) recordDeletionFailure(ctx context.Context, sum *ImportSummary, sourceMessageID string, cause error) {
+	sum.Errors++
+	_ = imp.store.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
+		SyncRunID:       imp.syncID,
+		SourceMessageID: sourceMessageID,
+		Phase:           "deletion",
+		Status:          store.SyncRunItemStatusError,
+		ErrorKind:       "teams_deletion_unsaved",
+		ErrorMessage:    fmt.Sprintf("Couldn't save the deletion of Teams post %s: %v", sourceMessageID, cause),
+	})
+}
+
 // persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
-	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
+	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID, gm.DeletedDateTime != nil)
 	if err != nil {
 		return 0, false, err
 	}
 	if gm.DeletedDateTime != nil {
 		if err := imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID); err != nil {
-			sum.Errors++
+			imp.recordDeletionFailure(ctx, sum, sourceMessageID, err)
+			return 0, false, errDeletionUnsaved
 		}
 		return 0, false, nil
 	}

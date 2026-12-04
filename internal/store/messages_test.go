@@ -1755,7 +1755,7 @@ func TestMigrateSourceMessageIDRepointsRepliesBeforeDeletingDuplicate(t *testing
 	)
 	require.NoError(err, "seed reply")
 
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "channel:team-1:channel-1:m1")
+	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "channel:team-1:channel-1:m1", false)
 	require.NoError(err, "MigrateSourceMessageID")
 
 	var replyTo sql.NullInt64
@@ -1798,7 +1798,7 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 	if !st.IsPostgreSQL() {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
 	}
-	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1")
+	_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", "chat:19:x@thread.v2:m1", false)
 	require.NoError(err)
 	if !st.IsPostgreSQL() {
 		var count int
@@ -1924,12 +1924,50 @@ func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
 				_ = insertStoreTestMessage(t, st, source.ID, convID, tc.seedID)
 				require.NoError(t, st.MarkMessageDeleted(source.ID, tc.seedID))
 			}
-			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID)
+			existed, err := st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID, false)
 			require.NoError(t, err)
 			assert.Equal(t, tc.exists, existed)
 			if tc.exists {
 				assertSourceMessageIDNotDeleted(t, st, source.ID, scopedID)
 			}
+		})
+	}
+}
+
+func TestMigrateSourceMessageIDKeepsDeletion(t *testing.T) {
+	const scopedID = "chat:19:x@thread.v2:m1"
+	for _, tc := range []struct {
+		name                                       string
+		legacy, scoped, deleteLegacy, deleteScoped bool
+	}{
+		{name: "legacy only", legacy: true, deleteLegacy: true},
+		{name: "scoped only", scoped: true, deleteScoped: true},
+		{name: "legacy marked", legacy: true, scoped: true, deleteLegacy: true},
+		{name: "scoped marked", legacy: true, scoped: true, deleteScoped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("teams", "user@example.com")
+			require.NoError(t, err)
+			convID, err := st.EnsureConversationWithType(source.ID, "19:x@thread.v2", "direct_chat", "DM")
+			require.NoError(t, err)
+			if tc.legacy {
+				insertStoreTestMessage(t, st, source.ID, convID, "m1")
+			}
+			if tc.scoped {
+				insertStoreTestMessage(t, st, source.ID, convID, scopedID)
+			}
+			if tc.deleteLegacy {
+				require.NoError(t, st.MarkMessageDeleted(source.ID, "m1"))
+			}
+			if tc.deleteScoped {
+				require.NoError(t, st.MarkMessageDeleted(source.ID, scopedID))
+			}
+			_, err = st.MigrateSourceMessageID(t.Context(), source.ID, convID, "m1", scopedID, true)
+			require.NoError(t, err)
+			var deleted sql.NullTime
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, scopedID).Scan(&deleted))
+			assert.True(t, deleted.Valid)
 		})
 	}
 }
