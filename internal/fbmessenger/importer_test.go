@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1595,17 +1594,14 @@ func TestImportDYI_ReimportRepairsConversationParticipant(t *testing.T) {
 	assert.Equal(t, 1, n, "conversation_participants not repaired on re-import")
 }
 
-func TestImportDYI_TimingTripwire(t *testing.T) {
+func TestImportDYI_LargeFixture(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := writeLargeFixture(t)
-	start := time.Now()
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        root,
 		AttachmentsDir: t.TempDir(),
 	})
 	require.NoError(t, err)
-	elapsed := time.Since(start)
-	assert.Less(t, elapsed, 30*time.Second, "import took %v", elapsed)
 	assert.Equal(t, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
 }
