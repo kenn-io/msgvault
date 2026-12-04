@@ -220,42 +220,46 @@ func TestImportDYI_PositionalInterruptedBodyRetry(t *testing.T) {
 }
 
 func TestImportDYI_NarrowedTwinsKeepDetails(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root, dir := messengerThreadDir(t)
-	first := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`
-	second := `{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
-	writeMessengerFile(t, dir, messengerJSON(first+","+second))
-	importFixture(t, st, root)
-	type details struct {
-		id                             int64
-		sender, photo, reaction, actor string
-	}
-	snapshot := func() []details {
-		t.Helper()
-		rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, mr.display_name, a.source_attachment_id, r.reaction_value, p.email_address
+	for _, photo := range []string{"a.jpg", "b.jpg"} {
+		t.Run(photo, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			first := `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"x","actor":"Alice"}]}`
+			second := fmt.Sprintf(`{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":%q}],"reactions":[{"reaction":"y","actor":"Bob"}]}`, photo)
+			writeMessengerFile(t, dir, messengerJSON(first+","+second))
+			importFixture(t, st, root)
+			type details struct {
+				id                             int64
+				sender, photo, reaction, actor string
+			}
+			snapshot := func() []details {
+				t.Helper()
+				rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, mr.display_name, a.source_attachment_id, r.reaction_value, p.email_address
 			FROM messages m JOIN message_recipients mr ON mr.message_id=m.id AND mr.recipient_type='from'
 			JOIN attachments a ON a.message_id=m.id JOIN reactions r ON r.message_id=m.id
 			JOIN participants p ON p.id=r.participant_id ORDER BY m.id`)
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		var result []details
-		for rows.Next() {
-			var d details
-			require.NoError(t, rows.Scan(&d.id, &d.sender, &d.photo, &d.reaction, &d.actor))
-			result = append(result, d)
-		}
-		require.NoError(t, rows.Err())
-		return result
+				require.NoError(t, err)
+				defer func() { _ = rows.Close() }()
+				var result []details
+				for rows.Next() {
+					var d details
+					require.NoError(t, rows.Scan(&d.id, &d.sender, &d.photo, &d.reaction, &d.actor))
+					result = append(result, d)
+				}
+				require.NoError(t, rows.Err())
+				return result
+			}
+			before := snapshot()
+			require.Len(t, before, 2)
+			assert.Equal(t, details{id: before[0].id, sender: "Alice", photo: "a.jpg", reaction: "x", actor: Address("Alice").Email}, before[0])
+			assert.Equal(t, details{id: before[1].id, sender: "Bob", photo: photo, reaction: "y", actor: Address("Bob").Email}, before[1])
+			survivor := fmt.Sprintf(`{"timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":%q}],"reactions":[{"reaction":"y","actor":"Bob"}]}`, photo)
+			writeMessengerFile(t, dir, messengerJSON(survivor))
+			importFixture(t, st, root)
+			assert.Equal(t, 2, countMessages(t, st, ""))
+			assert.Equal(t, before, snapshot())
+		})
 	}
-	before := snapshot()
-	require.Len(t, before, 2)
-	assert.Equal(t, details{id: before[0].id, sender: "Alice", photo: "a.jpg", reaction: "x", actor: Address("Alice").Email}, before[0])
-	assert.Equal(t, details{id: before[1].id, sender: "Bob", photo: "a.jpg", reaction: "y", actor: Address("Bob").Email}, before[1])
-	survivor := `{"timestamp_ms":1600000000000,"content":"ok","photos":[{"uri":"a.jpg"}],"reactions":[{"reaction":"y","actor":"Bob"}]}`
-	writeMessengerFile(t, dir, messengerJSON(survivor))
-	importFixture(t, st, root)
-	assert.Equal(t, 2, countMessages(t, st, ""))
-	assert.Equal(t, before, snapshot())
 }
 
 func TestReimportWidenedExportKeepsMissingPhotoOnItsMessage(t *testing.T) {
