@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -191,7 +192,11 @@ func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
 			require.NoError(t, os.RemoveAll(dest))
 			require.NoError(t, os.WriteFile(dest, []byte("synthetic blocker"), 0600))
 			if fatal {
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`)
+				trigger := `CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`
+				if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+					trigger = `CREATE FUNCTION fail_attachment() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic archive failure'; END $$; CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments FOR EACH ROW EXECUTE FUNCTION fail_attachment()`
+				}
+				_, err = st.DB().ExecContext(t.Context(), trigger)
 				require.NoError(t, err)
 			}
 			summary, err := client.Import(t.Context(), st, source)
