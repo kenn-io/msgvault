@@ -138,7 +138,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": models}))
 			return
 		}
-		kit := r.URL.Path == "/v1/embed" || r.URL.Path == "/api/v1/servers/acme/embed"
+		kit := r.URL.Path == "/v1/embed" || (strings.HasPrefix(r.URL.Path, "/api/v1/servers/") && strings.HasSuffix(r.URL.Path, "/embed"))
 		if r.URL.Path != "/v1/embeddings" && !kit {
 			http.NotFound(w, r)
 			return
@@ -224,6 +224,27 @@ func (f *localActivationFixture) start(t *testing.T) {
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 	require.True(t, f.handle.WaitTimeout(5*time.Second))
 	f.controller.handle = f.handle
+}
+
+// restart replaces the daemon runtime with a fresh one over the same archive
+// and config, as a new msgvault process would see them.
+func (f *localActivationFixture) restart(t *testing.T) {
+	t.Helper()
+	<-f.scheduler.Stop().Done()
+	require.NoError(t, f.server.Shutdown(context.WithoutCancel(t.Context())))
+	f.handle.CloseFeatures(f.state.logger)
+	f.state = &invocation{cfg: f.cfg, logger: testDiscardLogger()}
+	f.ctx = withInvocation(t.Context(), f.state)
+	f.scheduler = scheduler.New(nil)
+	gate := api.NewSerialOperationGate()
+	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, OperationHistoryReader: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
+	previous := f.controller
+	f.controller = &localEmbeddingsController{gate: gate, state: f.state, store: f.store, dbPath: f.cfg.DatabaseDSN(), server: f.server, scheduler: f.scheduler,
+		runner: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate}, inspect: previous.inspect, install: previous.install, choice: previous.choice, serverFor: previous.serverFor}
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitTimeout(5*time.Second))
+	f.controller.handle = f.handle
+	f.server.SetLocalEmbeddings(f.controller)
 }
 
 func (f *localActivationFixture) settingsStatus(t *testing.T) api.LocalEmbeddingsStatus {
@@ -910,7 +931,7 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			assert.Nil(t, building)
 			assert.Positive(t, f.kitInputs.Load())
 			assert.Equal(t, f.inputs.Load(), f.kitInputs.Load())
-			host := strings.TrimPrefix(strings.TrimSuffix(endpoint, "/v1"), "http://")
+			host := strings.TrimSuffix(strings.TrimPrefix(recorded, "http://"), "/")
 			status, err := f.controller.Inspect(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, "server", status.Provider)
@@ -942,4 +963,60 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 	}
 	assert.Equal(t, fingerprint("http://127.0.0.1:4600"), fingerprint("http://127.0.0.1:4600/v1"))
 	assert.NotEqual(t, fingerprint("http://127.0.0.1:4600/v1"), fingerprint("http://127.0.0.1:4601/v1"))
+}
+
+func TestLocalEmbeddingsSettingsNamesSelectedServer(t *testing.T) {
+	labels := map[string]bool{}
+	for _, name := range []string{"alpha", "beta"} {
+		f := newLocalActivationFixture(t, "")
+		f.start(t)
+		endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
+		require.NoError(t, err)
+		recorded := strings.TrimSuffix(endpoint, "/v1") + "/api/v1/servers/" + name
+		f.controller.choice = func() (bool, error) { return false, nil }
+		f.controller.serverFor = func(string) (embedlocal.Server, bool, error) {
+			return embedlocal.Server{URL: recorded, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}, true, nil
+		}
+		f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+		f.server.SetLocalEmbeddings(f.controller)
+		require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+
+		status := f.settingsStatus(t)
+		assert.Equal(t, "server", status.Provider)
+		assert.Equal(t, strings.TrimPrefix(recorded, "http://"), status.Server)
+		labels[status.Server] = true
+	}
+	assert.Len(t, labels, 2)
+}
+
+func TestLocalEmbeddingsFollowsRecordedServerAfterRestart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newLocalActivationFixture(t, "")
+	f.start(t)
+	endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
+	require.NoError(t, err)
+	root := strings.TrimSuffix(endpoint, "/v1")
+	require.NoError(t, embedlocal.RecordServer(embedlocal.Server{URL: root, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}))
+	f.controller.choice = func() (bool, error) { return false, nil }
+	f.controller.serverFor = embedlocal.ServerFor
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.NotNil(t, f.handle.vf)
+	first, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	embedded := f.kitInputs.Load()
+	require.Positive(t, embedded)
+
+	f.restart(t)
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+
+	require.NotNil(t, f.handle.vf)
+	assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, active.ID)
+	assert.Equal(t, embedded, f.kitInputs.Load())
+	status := f.settingsStatus(t)
+	assert.Equal(t, "server", status.Provider)
+	assert.Equal(t, strings.TrimPrefix(root, "http://"), status.Server)
 }

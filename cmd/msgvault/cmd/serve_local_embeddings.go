@@ -35,9 +35,10 @@ type localEmbeddingsController struct {
 	choice    func() (bool, error)
 	serverFor func(app string) (embedlocal.Server, bool, error)
 	// followed is the endpoint of the named server the live settings came
-	// from, guarded by handle.mu. Settings report it until restart, even
-	// after the shared choice changes.
-	followed string
+	// from, and followedURL the URL the shared choice recorded for it, both
+	// guarded by handle.mu. Settings report it until restart, even after the
+	// shared choice changes.
+	followed, followedURL string
 }
 
 // sharedServerApp is msgvault's name in the shared choice's app list.
@@ -76,7 +77,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if c.handle.vf != nil {
 		cfg = c.handle.vf.Cfg
 	}
-	followed := c.followed
+	followed, followedURL := c.followed, c.followedURL
 	c.handle.mu.Unlock()
 	if missingRuntime {
 		snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
@@ -107,7 +108,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		case cfg.Embeddings.LocalOnly:
 			provider = "builtin"
 		case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
-			provider, server = "server", embeddingServerHost(cfg.Embeddings.Endpoint)
+			provider, server = "server", embeddingServerLabel(followedURL)
 		case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
 			provider = "ollama"
 		default:
@@ -121,11 +122,13 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
 }
 
-func embeddingServerHost(endpoint string) string {
-	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
-		return u.Host
+// embeddingServerLabel names a recorded server by its host and path, so
+// servers sharing a host stay distinct.
+func embeddingServerLabel(server string) string {
+	if u, err := url.Parse(server); err == nil && u.Host != "" {
+		return u.Host + strings.TrimRight(u.Path, "/")
 	}
-	return endpoint
+	return server
 }
 
 func textProviderConfigured(cfg vector.Config) bool {
@@ -359,9 +362,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	c.handle.mu.Lock()
 	c.handle.vf = vf
-	c.followed = ""
+	c.followed, c.followedURL = "", ""
 	if named != nil {
-		c.followed = vf.Cfg.Embeddings.Endpoint
+		c.followed, c.followedURL = vf.Cfg.Embeddings.Endpoint, named.URL
 	}
 	c.handle.mu.Unlock()
 	publicationErr := publishTextVectorFeatures(nextCtx, c.store, c.server, c.scheduler, vf, &state)
