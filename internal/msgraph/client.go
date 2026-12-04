@@ -230,10 +230,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		}
 		expired := false
 		for node := &graphError.Error; node != nil; node = node.InnerError {
-			if node.Code == "syncStateNotFound" {
-				expired = true
-				break
-			}
+			expired = expired || node.Code == "syncStateNotFound"
 		}
 		switch {
 		case ok(resp.StatusCode):

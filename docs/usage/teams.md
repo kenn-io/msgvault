@@ -108,11 +108,9 @@ deleted in the archive while keeping its previously archived content.
 A complete channel reread also marks missing posts as deleted, and a post
 returned later is marked live again.
 If Graph says a channel's stored cursor has expired, msgvault rereads the whole
-channel. Any other error on that cursor counts as one sync error, with a short
-reason such as `graph request forbidden`, `graph status 500`, or
-`graph throttled the request; retry after 30s`. The next sync tries the same
-cursor again. If a channel keeps failing, `msgvault sync-teams <email> --full`
-re-fetches every Teams message.
+channel. Any other error on that cursor counts as one sync error with its
+reason, and the next sync tries the same cursor again. If a channel keeps
+failing, `msgvault sync-teams <email> --full` re-fetches every Teams message.
 
 ## Inline media backfill
 
