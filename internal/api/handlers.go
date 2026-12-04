@@ -403,15 +403,23 @@ func attachmentInfoFromStore(att store.APIAttachment) AttachmentInfo {
 	}
 }
 
+const (
+	searchModeFTS    = "fts"
+	searchModeVector = "vector"
+	searchModeAuto   = "auto"
+)
+
 // SearchResult represents search results.
 type SearchResult struct {
-	Warnings   []string         `json:"warnings,omitempty"`
-	IndexState string           `json:"index_state,omitempty"`
-	Query      string           `json:"query"`
-	Total      int64            `json:"total"`
-	Page       int              `json:"page"`
-	PageSize   int              `json:"page_size"`
-	Messages   []MessageSummary `json:"messages"`
+	Warnings       []string         `json:"warnings,omitempty"`
+	IndexState     string           `json:"index_state,omitempty"`
+	Mode           string           `json:"mode,omitempty"`
+	FallbackReason string           `json:"fallback_reason,omitempty"`
+	Query          string           `json:"query"`
+	Total          int64            `json:"total"`
+	Page           int              `json:"page"`
+	PageSize       int              `json:"page_size"`
+	Messages       []MessageSummary `json:"messages"`
 }
 
 // hybridSearchResponse represents results from vector or hybrid search.
@@ -920,7 +928,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	mode := r.URL.Query().Get("mode")
 	if mode == "" {
-		mode = "fts"
+		mode = searchModeFTS
 	}
 	explain := false
 	if rawExplain := r.URL.Query().Get("explain"); rawExplain != "" {
@@ -932,18 +940,24 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if mode != searchModeFTS && mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto {
+		writeError(w, http.StatusBadRequest, "invalid_mode",
+			fmt.Sprintf("mode must be one of fts|vector|hybrid|auto, got %q", mode))
+		return
+	}
 	parsedQuery := parseSearchQueryRequest(r, searchText)
 	if err := parsedQuery.Err(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
-	if parsedQuery.IncludeCold && (mode == "vector" || mode == exploreSearchModeHybrid) {
+	if parsedQuery.IncludeCold && (mode == searchModeVector || mode == exploreSearchModeHybrid) {
 		writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is available only for lexical search; use mode=fts and remove semantic or rerank options")
 		return
 	}
 	parsedQuery.HideDeleted = true
+	var baseAccountIDs []int64
 	if s.requestAuthentication(r).Grant != nil {
-		parsedQuery.AccountIDs = agentReadSourceIDs(r)
+		baseAccountIDs = append(baseAccountIDs, agentReadSourceIDs(r)...)
 	}
 
 	account := r.URL.Query().Get("account")
@@ -966,10 +980,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
 			return
 		}
-		parsedQuery.AccountIDs = append(parsedQuery.AccountIDs, sourceIDs...)
+		baseAccountIDs = append(baseAccountIDs, sourceIDs...)
 	}
+	parsedQuery.AccountIDs = slices.Clone(baseAccountIDs)
 
-	if mode == "vector" || mode == exploreSearchModeHybrid {
+	if mode == searchModeVector || mode == exploreSearchModeHybrid {
 		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			s.rejectBadParam(w, err)
@@ -999,7 +1014,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			s.rejectBadParam(w, err)
 			return
 		}
-		minScore, _, err := queryFloat(r, "min_score")
+		minScore, err := queryFloat(r, "min_score")
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
@@ -1030,11 +1045,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if mode != "fts" {
-		writeError(w, http.StatusBadRequest, "invalid_mode",
-			fmt.Sprintf("mode must be one of fts|vector|hybrid, got %q", mode))
+	if mode == searchModeAuto {
+		s.handleAutoSearch(w, r, searchText, parsedQuery, baseAccountIDs, explain, scope)
 		return
 	}
+
 	if conversationID, ok, err := queryInt64(r, "conversation_id"); err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -1069,10 +1084,140 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	offset := (page - 1) * pageSize
+	s.executeFTSSearch(w, r, searchText, parsedQuery, offset, page, pageSize, "", "")
+}
 
+func (s *Server) handleAutoSearch(
+	w http.ResponseWriter, r *http.Request,
+	searchText string, parsedQuery *search.Query, baseAccountIDs []int64,
+	explain bool, scope cliScope,
+) {
+	page, _, err := queryInt(r, "page")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	if page < 1 {
+		page = 1
+	}
+	offset, _, err := queryInt(r, "offset")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	if offset < 0 {
+		s.rejectBadParam(w, newParamError("offset", "query parameter \"offset\" must be non-negative"))
+		return
+	}
+	includeMatches, _, err := queryBool(r, "include_matches")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	minScore, err := queryFloat(r, "min_score")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	pageSize, ok, err := queryInt(r, "page_size")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	if !ok || pageSize < 1 {
+		pageSize = 20
+	}
+
+	ctx := r.Context()
+	s.refreshVectorStatus(ctx)
+	hybridEngine, backend, vectorCfg, status := s.vectorSearchState()
+
+	var fallbackReason string
+	switch {
+	case hybridEngine == nil || status != VectorStatusReady:
+		fallbackReason = vectorUnavailableFallbackReason(status)
+	case parsedQuery.IncludeCold:
+		fallbackReason = "include_cold_lexical_only"
+	case strings.Join(parsedQuery.TextTerms, " ") == "":
+		fallbackReason = "missing_free_text"
+	}
+
+	if fallbackReason == "" {
+		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
+		if err != nil {
+			s.rejectBadParam(w, err)
+			return
+		}
+		hybridOffset := offset
+		if hybridOffset == 0 && page > 1 {
+			hybridOffset = (page - 1) * pageSize
+		}
+		hybridPageSize := pageSize
+		if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
+			if hybridOffset >= maxPage {
+				writeError(w, http.StatusBadRequest, "pagination_limit",
+					fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", hybridOffset, maxPage))
+				return
+			}
+			if hybridOffset+hybridPageSize > maxPage {
+				hybridPageSize = maxPage - hybridOffset
+			}
+		}
+		var handled bool
+		fallbackReason, handled = s.executeHybridSearch(
+			w, r, hybridEngine, backend, vectorCfg,
+			searchText, parsedQuery, structuredFilter,
+			exploreSearchModeHybrid, explain,
+			hybridOffset, hybridPageSize, includeMatches, minScore,
+			scope, true,
+		)
+		if handled {
+			return
+		}
+	}
+
+	if param, ok := firstPresentQueryParam(r, semanticSearchStructuredFilterParamNames); ok {
+		writeError(w, http.StatusBadRequest, "unsupported_filter_mode",
+			fmt.Sprintf("query parameter %q is only supported when mode=vector or mode=hybrid", param))
+		return
+	}
+
+	ftsQuery := parseSearchQueryWithOR(r, searchText, true)
+	if err := ftsQuery.Err(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+	ftsQuery.HideDeleted = true
+	ftsQuery.AccountIDs = slices.Clone(baseAccountIDs)
+	if conversationID, ok, err := queryInt64(r, "conversation_id"); err != nil {
+		s.rejectBadParam(w, err)
+		return
+	} else if ok {
+		ftsQuery = query.MergeFilterIntoQuery(ftsQuery, query.MessageFilter{
+			ConversationID: &conversationID,
+		})
+	}
+
+	ftsPageSize := min(pageSize, 100)
+	ftsOffset := (page - 1) * ftsPageSize
+	ftsPage := page
+	if offset > 0 {
+		ftsOffset = offset
+		ftsPage = offset/ftsPageSize + 1
+	}
+	s.executeFTSSearch(w, r, searchText, ftsQuery, ftsOffset, ftsPage, ftsPageSize, searchModeFTS, fallbackReason)
+}
+
+func (s *Server) executeFTSSearch(
+	w http.ResponseWriter, r *http.Request,
+	searchText string, parsedQuery *search.Query,
+	offset, page, pageSize int,
+	responseMode, fallbackReason string,
+) {
 	var (
 		messages []store.APIMessage
 		total    int64
+		err      error
 	)
 	useQuery := parsedQuery.HasOR() || parsedQuery.HasOperators() || len(parsedQuery.AccountIDs) > 0
 	if searcher, ok := s.store.(ctxMessageSearcher); ok {
@@ -1104,19 +1249,26 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, SearchResult{
-		Warnings:   search.LiteralORWarnings(searchText),
-		IndexState: agentIndexState(r),
-		Query:      searchText,
-		Total:      total,
-		Page:       page,
-		PageSize:   pageSize,
-		Messages:   summaries,
+		Warnings:       search.LiteralORWarnings(searchText),
+		IndexState:     agentIndexState(r),
+		Mode:           responseMode,
+		FallbackReason: fallbackReason,
+		Query:          searchText,
+		Total:          total,
+		Page:           page,
+		PageSize:       pageSize,
+		Messages:       summaries,
 	})
 }
 
-func parseSearchQueryRequest(r *http.Request, query string) *search.Query {
+func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
-	parsed := search.ParseWithOR(query, mode != "vector" && mode != exploreSearchModeHybrid)
+	allowOR := mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto
+	return parseSearchQueryWithOR(r, queryText, allowOR)
+}
+
+func parseSearchQueryWithOR(r *http.Request, queryText string, allowOR bool) *search.Query {
+	parsed := search.ParseWithOR(queryText, allowOR)
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -1173,19 +1325,36 @@ func (s *Server) handleHybridSearch(
 	if !s.vectorSearchPreflight(ctx, w) {
 		return
 	}
-	start := time.Now()
-
-	freeText := strings.Join(parsed.TextTerms, " ")
-	// Vector/hybrid search requires text to embed; filter-only
-	// queries have no query vector to rank by. Callers that want
-	// pure structured filtering should use mode=fts instead of
-	// falling through to a 500 from the engine's "empty query"
-	// rejection.
-	if freeText == "" {
+	if strings.Join(parsed.TextTerms, " ") == "" {
+		// Vector/hybrid search requires text to embed; filter-only
+		// queries have no query vector to rank by. Callers that want
+		// pure structured filtering should use mode=fts instead of
+		// falling through to a 500 from the engine's "empty query"
+		// rejection.
 		writeError(w, http.StatusBadRequest, "missing_free_text",
 			"mode=vector|hybrid requires at least one free-text term; use mode=fts for filter-only queries")
 		return
 	}
+	_, _ = s.executeHybridSearch(
+		w, r, hybridEngine, backend, vectorCfg,
+		q, parsed, structuredFilter,
+		mode, explain, offset, pageSize, includeMatches, minScore,
+		scope, false,
+	)
+}
+
+func (s *Server) executeHybridSearch(
+	w http.ResponseWriter, r *http.Request,
+	hybridEngine *hybrid.Engine, backend vector.Backend, vectorCfg vector.Config,
+	q string, parsed *search.Query, structuredFilter query.MessageFilter,
+	mode string, explain bool,
+	offset, pageSize int, includeMatches bool, minScore float64,
+	scope cliScope,
+	allowFallback bool,
+) (string, bool) {
+	ctx := r.Context()
+	start := time.Now()
+	freeText := strings.Join(parsed.TextTerms, " ")
 
 	subjectTerms := make([]string, 0, len(parsed.TextTerms))
 	for _, t := range parsed.TextTerms {
@@ -1196,7 +1365,7 @@ func (s *Server) handleHybridSearch(
 	if err != nil {
 		s.logger.Error("build hybrid filter failed", "query", q, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
-		return
+		return "", true
 	}
 
 	fetchLimit := offset + pageSize + 1
@@ -1214,14 +1383,27 @@ func (s *Server) handleHybridSearch(
 	if err != nil {
 		switch {
 		case errors.Is(err, vector.ErrNotEnabled):
+			if allowFallback {
+				return "vector_not_enabled", false
+			}
 			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
 		case errors.Is(err, vector.ErrIndexStale):
+			if allowFallback {
+				s.MarkVectorIndexStale(ctx, err)
+				return "index_stale", false
+			}
 			s.writeIndexStale(ctx, w, err)
 		case errors.Is(err, vector.ErrIndexBuilding):
+			if allowFallback {
+				return "index_building", false
+			}
 			writeError(w, http.StatusServiceUnavailable, "index_building",
 				"the initial vector index is still being built")
 		case errors.Is(err, vector.ErrEmbeddingTimeout):
+			if allowFallback {
+				return "embedding_timeout", false
+			}
 			writeError(w, http.StatusServiceUnavailable, "embedding_timeout",
 				"the embedding endpoint did not respond in time; retry, or raise [vector.embeddings].timeout")
 		case errors.Is(err, vector.ErrIndexScopeMismatch):
@@ -1230,7 +1412,7 @@ func (s *Server) handleHybridSearch(
 			s.logger.Error("hybrid search failed", "query", q, "mode", mode, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
 		}
-		return
+		return "", true
 	}
 
 	hydrationStarted := time.Now()
@@ -1262,7 +1444,7 @@ func (s *Server) handleHybridSearch(
 	summaries, err := s.getMessagesSummariesByIDs(r.Context(), hitIDs)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
-			return
+			return "", true
 		}
 		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
 		summaries = nil
@@ -1274,7 +1456,7 @@ func (s *Server) handleHybridSearch(
 	metadata, err := s.searchMetadata(ctx, hitIDs, nil, false)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
-			return
+			return "", true
 		}
 		s.logger.Warn("hybrid attachment names failed", "ids", len(hitIDs), "error", err)
 	}
@@ -1342,6 +1524,7 @@ func (s *Server) handleHybridSearch(
 		},
 		Results: items,
 	})
+	return "", true
 }
 
 func (s *Server) enrichHybridMatches(

@@ -1002,3 +1002,76 @@ func TestHealthReportsAnalyticsMode(t *testing.T) {
 	assert.NotContains(rec.Body.String(), "analytics_engine",
 		"field must be omitted when no mode was configured")
 }
+
+func TestSetVectorInitializingAndDisabledTransitions(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	srv := NewServerWithOptions(testServerOptions(t, nil))
+	status, detail := srv.VectorStatus()
+	require.Equal(VectorStatusDisabled, status)
+	require.Empty(detail)
+
+	// Disabled -> Initializing -> Disabled in place on the same server.
+	srv.SetVectorInitializing()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusInitializing, status)
+	assert.Empty(detail)
+
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil))
+	require.Equal(http.StatusOK, rec.Code)
+	var health HealthResponse
+	require.NoError(json.Unmarshal(rec.Body.Bytes(), &health))
+	require.NotNil(health.Vector)
+	assert.Equal("initializing", health.Vector.Status)
+
+	srv.SetVectorDisabled()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusDisabled, status)
+	assert.Empty(detail)
+
+	rec = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil))
+	require.Equal(http.StatusOK, rec.Code)
+	health = HealthResponse{}
+	require.NoError(json.Unmarshal(rec.Body.Bytes(), &health))
+	assert.Nil(health.Vector)
+
+	// Error -> Initializing and Error -> Disabled clear vectorErr.
+	srv.SetVectorInitError(errors.New("temporary failure"))
+	srv.SetVectorInitializing()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusInitializing, status)
+	assert.Empty(detail)
+
+	srv.SetVectorInitError(errors.New("permanent failure"))
+	srv.SetVectorDisabled()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusDisabled, status)
+	assert.Empty(detail)
+
+	// Once SetVectorFeatures installs a hybridEngine, both methods are no-ops.
+	backend := &minimalVectorBackend{}
+	engine := hybrid.NewEngine(backend, nil, nil, hybrid.Config{})
+	srv.SetVectorFeatures(engine, nil, backend, vector.Config{Enabled: true})
+
+	srv.SetVectorInitializing()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusReady, status, "ready server must not be demoted to initializing")
+	assert.Empty(detail)
+
+	srv.SetVectorDisabled()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusReady, status, "ready server must not be demoted to disabled")
+	assert.Empty(detail)
+
+	// Stale with an installed engine is also protected from demotion.
+	srv.SetVectorStale("active=\"old:1\" configured=\"new:2\"")
+	srv.SetVectorInitializing()
+	srv.SetVectorDisabled()
+	status, detail = srv.VectorStatus()
+	assert.Equal(VectorStatusStale, status)
+	assert.Equal("active=\"old:1\" configured=\"new:2\"", detail)
+}

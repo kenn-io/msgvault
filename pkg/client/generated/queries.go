@@ -1261,25 +1261,25 @@ type RunArchiveQueryQuery struct {
 }
 
 type SearchMessagesQuery struct {
-	// Q Search query; fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text
+	// Q Search query; fts (and auto when falling back to fts) accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text
 	Q string `json:"q" validate:"required"`
 
-	// Mode Search mode: fts, vector, or hybrid. fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid
+	// Mode Search mode: fts, vector, hybrid, or auto. auto runs hybrid when vector search is ready and falls back to fts otherwise. fts accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid execution
 	Mode *string `json:"mode,omitempty"`
 
-	// Page One-based page number (default 1; values below 1 are clamped to 1). Non-numeric values are rejected with 400.
+	// Page One-based page number (default 1; values below 1 are clamped to 1). Rejected above 1 in vector or hybrid mode; converted to offset in auto mode when offset is omitted or 0. Non-numeric values are rejected with 400.
 	Page *int64 `json:"page,omitempty"`
 
-	// PageSize Page size (default 20, max 100; out-of-range values are clamped). Non-numeric values are rejected with 400.
+	// PageSize Page size (default 20, max 100 for fts; out-of-range values are clamped). Non-numeric values are rejected with 400.
 	PageSize *int64 `json:"page_size,omitempty"`
 
-	// Offset Zero-based ranking offset for vector or hybrid search (default 0)
+	// Offset Zero-based ranking offset for vector, hybrid, or auto search (default 0)
 	Offset *int64 `json:"offset,omitempty"`
 
-	// Explain Include score explanation when mode is vector or hybrid
+	// Explain Include score explanation when hybrid or vector search runs
 	Explain *bool `json:"explain,omitempty"`
 
-	// IncludeMatches Include scored semantic chunk excerpts for vector or hybrid results
+	// IncludeMatches Include scored semantic chunk excerpts when hybrid or vector search runs
 	IncludeMatches *bool `json:"include_matches,omitempty"`
 
 	// MinScore Minimum chunk score for included excerpts; does not filter ranked messages

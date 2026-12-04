@@ -1056,13 +1056,13 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "searchMessages":
 		return mergeParams([]*huma.Param{
-			queryStringParam("q", "Search query; fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text", true),
-			queryStringParam("mode", "Search mode: fts, vector, or hybrid. fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid", false),
-			queryIntegerParam("page", "One-based page number (default 1; values below 1 are clamped to 1). Non-numeric values are rejected with 400."),
-			queryIntegerParam("page_size", "Page size (default 20, max 100; out-of-range values are clamped). Non-numeric values are rejected with 400."),
-			queryIntegerParam("offset", "Zero-based ranking offset for vector or hybrid search (default 0)"),
-			queryBooleanParam("explain", "Include score explanation when mode is vector or hybrid"),
-			queryBooleanParam("include_matches", "Include scored semantic chunk excerpts for vector or hybrid results"),
+			queryStringParam("q", "Search query; fts (and auto when falling back to fts) accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text", true),
+			queryStringParam("mode", "Search mode: fts, vector, hybrid, or auto. auto runs hybrid when vector search is ready and falls back to fts otherwise. fts accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid execution", false),
+			queryIntegerParam("page", "One-based page number (default 1; values below 1 are clamped to 1). Rejected above 1 in vector or hybrid mode; converted to offset in auto mode when offset is omitted or 0. Non-numeric values are rejected with 400."),
+			queryIntegerParam("page_size", "Page size (default 20, max 100 for fts; out-of-range values are clamped). Non-numeric values are rejected with 400."),
+			queryIntegerParam("offset", "Zero-based ranking offset for vector, hybrid, or auto search (default 0)"),
+			queryBooleanParam("explain", "Include score explanation when hybrid or vector search runs"),
+			queryBooleanParam("include_matches", "Include scored semantic chunk excerpts when hybrid or vector search runs"),
 			queryNumberParam("min_score", "Minimum chunk score for included excerpts; does not filter ranked messages"),
 			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 		}, scopeParams(), semanticMessageFilterParams())
