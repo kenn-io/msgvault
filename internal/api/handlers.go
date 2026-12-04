@@ -1401,6 +1401,8 @@ func autoFallbackFilterMessage(param, fallbackReason string, scopeErr error) str
 		return prefix + "; remove the parameter (vector search is not configured on this server)"
 	case "vector_init_failed", "index_stale":
 		return prefix + "; remove the parameter, or ask the server operator to repair vector search"
+	case "embedding_unavailable":
+		return prefix + "; remove the parameter, or ask the server operator to check the embedding endpoint"
 	default:
 		return prefix + "; retry shortly or remove the parameter"
 	}
@@ -1545,6 +1547,8 @@ func (s *Server) executeHybridSearch(
 				return "", true
 			}
 			if reason := s.hybridFallbackReason(reqCtx, searchCtx, err); reason != "" {
+				// The caller sees only the reason, so keep the cause for operators.
+				s.logger.Warn("hybrid search failed; using word search", "query", q, "reason", reason, "error", err)
 				return reason, false
 			}
 		}

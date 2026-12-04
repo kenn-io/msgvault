@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -430,6 +432,8 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		}
 		embedder := failingEmbedder{err: errors.New("dial tcp 127.0.0.1:11434: connection refused")}
 		srv := newReadyAutoSearchServer(t, st, backend, embedder, vectorCfg)
+		var logs bytes.Buffer
+		srv.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=auto", nil)
 		w := httptest.NewRecorder()
@@ -441,6 +445,8 @@ func TestHandleSearch_AutoFallbackReasons(t *testing.T) {
 		assert.Equal("fts", resp.Mode)
 		assert.Equal("embedding_unavailable", resp.FallbackReason)
 		assert.Equal(int64(1), resp.Total)
+		assert.Contains(logs.String(), "reason=embedding_unavailable")
+		assert.Contains(logs.String(), "connection refused", "operators need the embedding failure that caused the fallback")
 
 		// Explicit hybrid has no fallback and still reports the failure.
 		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode=hybrid", nil)
@@ -1105,6 +1111,7 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 		name      string
 		query     string
 		noIndex   bool
+		embedder  any
 		want      []string
 		doNotWant string
 	}{
@@ -1117,6 +1124,13 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 			name:  "or_query",
 			query: "message_type=email&sender=alice%40example.com&q=" + url.QueryEscape("budget | invoice"),
 			want:  []string{`"sender"`, "or_query_lexical_only", `remove "|"`},
+		},
+		{
+			name:      "embedding_unavailable",
+			query:     "message_type=email&sender=alice%40example.com&q=budget",
+			embedder:  failingEmbedder{err: errors.New("connection refused")},
+			want:      []string{`"sender"`, "embedding_unavailable", "check the embedding endpoint"},
+			doNotWant: "retry",
 		},
 		{
 			// Retrying cannot help a server with no vector index.
@@ -1132,7 +1146,7 @@ func TestHandleSearch_AutoFallbackFilterErrorNamesNextStep(t *testing.T) {
 			require := require.New(t)
 			st := &mockStore{messages: []APIMessage{{ID: 1}}, total: 1}
 			backend := &fusingFakeVectorBackend{fakeVectorBackend: &fakeVectorBackend{}}
-			srv := newReadyAutoSearchServer(t, st, backend, nil, vectorCfg)
+			srv := newReadyAutoSearchServer(t, st, backend, tc.embedder, vectorCfg)
 			if tc.noIndex {
 				backend.active = nil
 			}
