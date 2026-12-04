@@ -67,6 +67,8 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 	require.NoError(err, "abs PST path")
 	archiveID, err := pstArchiveFingerprint(absPath)
 	require.NoError(err, "PST fingerprint")
+	contentID, err := pstWarningFingerprint(t.Context(), absPath)
+	require.NoError(err, "PST content fingerprint")
 
 	tests := []struct {
 		name          string
@@ -118,7 +120,7 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 				MessagesAdded:     9,
 			}
 			require.NoError(savePstCheckpoint(
-				st, syncID, absPath, archiveID,
+				st, syncID, absPath, archiveID, contentID,
 				tc.folderIndex, tc.folderPath, tc.messageIndex, &cp,
 			), "save checkpoint")
 			require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
@@ -144,16 +146,66 @@ func TestImportPst_ResumeChangedArchiveHeader(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	fingerprint, err := pstArchiveFingerprint(path)
 	require.NoError(t, err)
+	wholeFileID, err := pstWarningFingerprint(t.Context(), path)
+	require.NoError(t, err)
 	st := openIntegrationStore(t)
 	src, err := st.GetOrCreateSource("pst", "resume@example.com")
 	require.NoError(t, err)
 	syncID, err := st.StartSync(src.ID, "import-pst")
 	require.NoError(t, err)
 	var cp store.Checkpoint
-	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, wholeFileID, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
 	require.NoError(t, st.FailSync(syncID, "worker stopped"))
 	data[4000] ^= 0xff
 	require.NoError(t, os.WriteFile(path, data, 0600))
+	mock := &mockIngestFunc{}
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Len(t, mock.calls, 17)
+}
+
+func TestImportPst_ResumeChangedArchiveContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	fingerprint, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	wholeFileID, err := pstWarningFingerprint(t.Context(), path)
+	require.NoError(t, err)
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "resume@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	var cp store.Checkpoint
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, wholeFileID, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, st.FailSync(syncID, "worker stopped"))
+	data = append(data, 0)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	mock := &mockIngestFunc{}
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Len(t, mock.calls, 17)
+}
+
+func TestImportPst_ResumeWithoutContentFingerprint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	fingerprint, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "resume@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	var cp store.Checkpoint
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, "", 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, st.FailSync(syncID, "worker stopped"))
 	mock := &mockIngestFunc{}
 	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
 	require.NoError(t, err)

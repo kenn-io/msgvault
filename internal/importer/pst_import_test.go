@@ -100,7 +100,7 @@ func TestPstCheckpoint_RoundTrip(t *testing.T) {
 		MessagesProcessed: 42,
 		MessagesAdded:     40,
 	}
-	require.NoError(savePstCheckpoint(st, syncID, "/path/to/file.pst", "abc123", 3, "Inbox/Archive", 100, cp),
+	require.NoError(savePstCheckpoint(st, syncID, "/path/to/file.pst", "abc123", "content123", 3, "Inbox/Archive", 100, cp),
 		"savePstCheckpoint")
 
 	active, err := st.GetActiveSync(src.ID)
@@ -116,6 +116,7 @@ func TestPstCheckpoint_RoundTrip(t *testing.T) {
 	assert.Equal("Inbox/Archive", saved.FolderPath)
 	assert.Equal(int64(100), saved.MsgIndex)
 	assert.Equal("abc123", saved.ArchiveID)
+	assert.Equal("content123", saved.ContentID)
 }
 
 // TestPstArchiveFingerprint verifies the helper produces stable, distinct
