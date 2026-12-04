@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -1547,14 +1548,14 @@ func serverTextPrefixes(model string) (doc, query string) {
 	return "", ""
 }
 
-// kitServerBase returns the /v1 base Kit's /embed route sits under, for a
-// server recorded by its root URL or its /v1 base.
+// kitServerBase returns the base Kit's /embed route sits under. A server
+// recorded by its root URL serves /v1/embed; any other path is the base.
 func kitServerBase(server string) string {
 	server = strings.TrimRight(server, "/")
-	if strings.HasSuffix(server, "/v1") {
-		return server
+	if u, err := url.Parse(server); err == nil && u.Path == "" {
+		return server + "/v1"
 	}
-	return server + "/v1"
+	return server
 }
 
 func serverEmbedURL(server string) string { return strings.TrimRight(server, "/") + "/embed" }

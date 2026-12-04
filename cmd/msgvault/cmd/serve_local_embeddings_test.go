@@ -97,6 +97,7 @@ type localActivationFixture struct {
 	runner        *localBuildTestRunner
 	inputs        atomic.Int32
 	kitInputs     atomic.Int32
+	kitFails      atomic.Bool
 	installs      int
 	ollamaTags    bool
 	ollamaCatalog string
@@ -137,8 +138,13 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": models}))
 			return
 		}
-		if r.URL.Path != "/v1/embeddings" && r.URL.Path != "/v1/embed" {
+		kit := r.URL.Path == "/v1/embed" || r.URL.Path == "/api/v1/servers/acme/embed"
+		if r.URL.Path != "/v1/embeddings" && !kit {
 			http.NotFound(w, r)
+			return
+		}
+		if kit && f.kitFails.Load() {
+			http.Error(w, "server unavailable", http.StatusBadGateway)
 			return
 		}
 		var body struct {
@@ -150,7 +156,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			return
 		}
 		count := len(body.Input) + len(body.Inputs)
-		if r.URL.Path == "/v1/embed" {
+		if kit {
 			f.kitInputs.Add(int32(count))
 		}
 		f.inputs.Add(int32(count))
@@ -218,6 +224,19 @@ func (f *localActivationFixture) start(t *testing.T) {
 	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 	require.True(t, f.handle.WaitTimeout(5*time.Second))
 	f.controller.handle = f.handle
+}
+
+func (f *localActivationFixture) settingsStatus(t *testing.T) api.LocalEmbeddingsStatus {
+	t.Helper()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/embeddings/local", nil)
+	request.Header.Set("Authorization", "Bearer owner")
+	request.RemoteAddr = "127.0.0.1:1234"
+	response := httptest.NewRecorder()
+	f.server.Router().ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var status api.LocalEmbeddingsStatus
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
+	return status
 }
 
 func TestLocalEmbeddingsRestoresSavedBuiltinWithOllamaAvailable(t *testing.T) {
@@ -791,17 +810,20 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		listed, configured bool
-		rootURL            bool
+		path               string
 		active, building   string
+		serverFails        bool
 		wantErr            string
 	}{
 		{name: "listed", listed: true},
-		{name: "root URL", listed: true, rootURL: true},
+		{name: "root URL", listed: true, path: "/"},
+		{name: "selected server route", listed: true, path: "/api/v1/servers/acme"},
 		{name: "not listed"},
 		{name: "own provider", listed: true, configured: true},
 		{name: "rebuilds for its model", listed: true, active: older},
 		{name: "retires an older unfinished build", listed: true, building: older},
 		{name: "keeps a newer index", listed: true, active: newer, wantErr: "newer embedding policy"},
+		{name: "failed rebuild keeps the old index", listed: true, active: older, serverFails: true, wantErr: "502"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "")
@@ -815,10 +837,14 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			f.start(t)
 			endpoint, err := localEmbeddingEndpoint(f.ctx, embedlocal.Options{SkipOllama: true})
 			require.NoError(t, err)
-			recorded := endpoint
-			if tc.rootURL {
-				recorded = strings.TrimSuffix(endpoint, "/v1")
+			recorded, wantEndpoint := endpoint, endpoint
+			if tc.path != "" {
+				recorded = strings.TrimSuffix(endpoint, "/v1") + tc.path
 			}
+			if tc.path != "" && tc.path != "/" {
+				wantEndpoint = recorded
+			}
+			f.kitFails.Store(tc.serverFails)
 			named := embedlocal.Server{URL: recorded, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
 			f.controller.choice = func() (bool, error) { return false, nil }
 			f.controller.serverFor = func(app string) (embedlocal.Server, bool, error) {
@@ -840,7 +866,19 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			before, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 
-			err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			if tc.serverFails {
+				// Settings shows why startup failed.
+				f.server.SetLocalEmbeddings(f.controller)
+				f.server.StartLocalEmbeddings(f.controller.Start)
+				var status api.LocalEmbeddingsStatus
+				require.Eventually(t, func() bool {
+					status = f.settingsStatus(t)
+					return !status.Running
+				}, time.Minute, 20*time.Millisecond)
+				err = errors.New(status.Error)
+			} else {
+				err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			}
 
 			after, readErr := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, readErr)
@@ -861,7 +899,7 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			}
 			require.NotNil(t, f.handle.vf)
 			assert.Equal(t, vector.APIFormatKit, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
-			assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
+			assert.Equal(t, wantEndpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
 			assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
