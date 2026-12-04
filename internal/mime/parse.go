@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	stdmime "mime"
@@ -107,6 +108,41 @@ func DistinctAttachments(parts []Attachment) []Attachment {
 // and attachment contents are unchanged; new writes use OmitNULIdentities.
 func Parse(raw []byte) (*Message, error) {
 	return parse(raw, nil)
+}
+
+// BodyPart holds a physical body part, excluding attachment and inline parts.
+type BodyPart struct {
+	ContentType string
+	Content     []byte
+}
+
+// ParseMessageParts returns a message's physical attachment and body parts.
+func ParseMessageParts(raw []byte) ([]Attachment, []BodyPart, error) {
+	var parts []Attachment
+	var bodies []BodyPart
+	msg, err := parse(raw, func(root *enmime.Part) {
+		var visit func(*enmime.Part)
+		visit = func(part *enmime.Part) {
+			if part != root && (part.Disposition == "attachment" || part.Disposition == "inline") {
+				parts = append(parts, makeAttachment(part, part.Disposition == "inline"))
+				return
+			}
+			if part.FirstChild == nil {
+				bodies = append(bodies, BodyPart{ContentType: part.ContentType, Content: bytes.Clone(part.Content)})
+			}
+			for child := part.FirstChild; child != nil; child = child.NextSibling {
+				visit(child)
+			}
+		}
+		visit(root)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if msg.Incomplete {
+		return nil, nil, errors.New("message is incomplete")
+	}
+	return parts, bodies, nil
 }
 
 func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {

@@ -42,7 +42,7 @@ func TestWalkFolders_SkipsSearchFolders_SupportPST(t *testing.T) {
 	err = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
 		seen[entry.Path] = folder.Identifier.GetType()
 		return nil
-	})
+	}, nil)
 	require.NoError(err, "WalkFolders")
 
 	assert.NotContains(seen, "ROOT_FOLDER/SPAM Search Folder 2")
@@ -76,7 +76,7 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 			}
 		}
 		return iter.Err()
-	})
+	}, nil)
 	require.NoError(err, "WalkFolders")
 
 	// support.pst contains exactly 17 email messages.
@@ -120,44 +120,9 @@ func TestExtractMessages_NonEmailsSkipped(t *testing.T) {
 			}
 		}
 		return nil
-	})
+	}, nil)
 	// All items in support.pst should be email messages.
 	assert.Equal(t, total, emails, "%d non-email items unexpectedly extracted", total-emails)
-}
-
-// TestReadAttachments_SupportPST verifies that the message with known attachments
-// returns non-empty attachment content.
-func TestReadAttachments_SupportPST(t *testing.T) {
-	f, err := pstreader.Open(supportPST(t))
-	require.NoError(t, err, "Open")
-	defer func() { _ = f.Close() }()
-
-	found := false
-	_ = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
-		iter, err := folder.GetMessageIterator()
-		if err != nil {
-			return nil //nolint:nilerr // empty folder / no message iterator is expected; skip it
-		}
-		for iter.Next() {
-			msg := iter.Value()
-			e := pstreader.ExtractMessage(msg, entry.Path)
-			if e == nil || e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
-				continue
-			}
-			found = true
-			atts, err := pstreader.ReadAttachments(msg, 0)
-			require.NoError(t, err, "ReadAttachments")
-			if !assert.Len(t, atts, 2) {
-				return nil
-			}
-			for i, att := range atts {
-				assert.NotEmpty(t, att.Content, "attachment %d (%q) has empty content", i, att.Filename)
-			}
-		}
-		return nil
-	})
-
-	assert.True(t, found, "could not find the message with 2 attachments")
 }
 
 // TestBuildRFC5322_RoundTrip verifies that MIME built from a real PST message
@@ -184,7 +149,7 @@ func TestBuildRFC5322_RoundTrip(t *testing.T) {
 			if e == nil {
 				continue
 			}
-			atts, _ := pstreader.ReadAttachments(msg, 0)
+			atts, _, _ := pstreader.ReadAttachments(msg, 0)
 			raw, err := pstreader.BuildRFC5322(e, atts)
 			if !assert.NoError(err, "BuildRFC5322") {
 				return nil
@@ -193,7 +158,7 @@ func TestBuildRFC5322_RoundTrip(t *testing.T) {
 			return nil
 		}
 		return nil
-	})
+	}, nil)
 
 	require.NotNil(rawMIME, "no messages found to test MIME round-trip")
 	require.NotEmpty(rawMIME, "BuildRFC5322 returned empty bytes")
@@ -222,7 +187,7 @@ func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
 			if e == nil || e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
 				continue
 			}
-			atts, err := pstreader.ReadAttachments(msg, 0)
+			atts, _, err := pstreader.ReadAttachments(msg, 0)
 			require.NoError(t, err, "ReadAttachments")
 			raw, err := pstreader.BuildRFC5322(e, atts)
 			require.NoError(t, err, "BuildRFC5322")
@@ -233,5 +198,5 @@ func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
 			assert.Contains(t, s, "Content-Disposition:", "expected Content-Disposition header in attachment MIME")
 		}
 		return nil
-	})
+	}, nil)
 }

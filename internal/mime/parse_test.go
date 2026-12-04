@@ -14,6 +14,21 @@ import (
 // emailOptions is an alias for testemail.Options for local convenience.
 type emailOptions = testemail.Options
 
+func TestParseAttachmentPartsOuterInline(t *testing.T) {
+	empty := []byte("MIME-Version: 1.0\r\nContent-Disposition: inline\r\nContent-Type: text/plain\r\n\r\nbody\r\n")
+	parts, _, err := ParseMessageParts(empty)
+	require.NoError(t, err)
+	assert.Empty(t, parts)
+	raw := []byte("MIME-Version: 1.0\r\nContent-Disposition: inline\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n--b\r\nContent-Type: text/plain\r\nContent-Disposition: inline\r\n\r\nattachment\r\n--b--\r\n")
+	parts, bodies, err := ParseMessageParts(raw)
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	assert.Empty(t, parts[0].Filename)
+	require.Len(t, bodies, 1)
+	assert.Equal(t, "text/plain", bodies[0].ContentType)
+	assert.Equal(t, "body", string(bodies[0].Content))
+}
+
 // makeRawEmail delegates to testemail.MakeRaw.
 func makeRawEmail(opts emailOptions) []byte {
 	return testemail.MakeRaw(opts)

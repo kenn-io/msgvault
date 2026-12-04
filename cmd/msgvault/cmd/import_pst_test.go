@@ -208,3 +208,48 @@ func TestImportPstInterruptedRunsMigrationAndPrintsSummary(t *testing.T) {
 	require.Len(emailIDs, 1, "the post-import migration must run for the interrupted import")
 	assert.Equal("legacy@example.com", emailIDs[0].Address, "migrated identity address")
 }
+
+func TestImportPstPrintsErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ledgerFailure bool
+	}{
+		{"ledger failure", true},
+		{"carried-forward warnings", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			markDaemonCLISubprocessForTest(t)
+			t.Cleanup(saveImportPstState(t))
+			testCfg := lifecycleTestConfig(t.TempDir())
+			testCtx := withStoreResolverConfig(t, testCfg)
+			st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
+			path, err := filepath.Abs("../../../internal/pst/testdata/support.pst")
+			require.NoError(t, err)
+			seed, err := importer.ImportPst(t.Context(), st, path, importer.PstImportOptions{Identifier: "archive@example.test", NoResume: true, MaxMessageBytes: 3000})
+			require.NoError(t, err)
+			require.NotEmpty(t, seed.FailedItems)
+			if tc.ledgerFailure {
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_resolution BEFORE INSERT ON sync_run_items WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+				require.NoError(t, err)
+			} else {
+				importPstSkipFolders = []string{"Drafts", "Sent Messages"}
+			}
+			require.NoError(t, st.Close())
+			importPstSourceType, importPstNoResume, importPstCheckpointInterval = "pst", true, 200
+			var stdout bytes.Buffer
+			cmd := &cobra.Command{Use: "import-pst"}
+			cmd.SetContext(testCtx)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(io.Discard)
+			err = importPstCmd.RunE(cmd, []string{"archive@example.test", path})
+			if tc.ledgerFailure {
+				require.ErrorContains(t, err, "ledger unavailable")
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, stdout.String(), "Not imported:")
+				assert.Contains(t, stdout.String(), seed.FailedItems[0])
+			}
+			assert.Contains(t, stdout.String(), "Import complete (with errors).")
+		})
+	}
+}

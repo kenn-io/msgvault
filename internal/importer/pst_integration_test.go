@@ -3,16 +3,23 @@ package importer
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/dustin/go-humanize"
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
 	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -36,7 +43,7 @@ func TestImportPst_SupportPST(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	})
 	require.NoError(t, err, "ImportPst")
@@ -60,6 +67,8 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 	require.NoError(err, "abs PST path")
 	archiveID, err := pstArchiveFingerprint(absPath)
 	require.NoError(err, "PST fingerprint")
+	contentID, err := pstWarningFingerprint(t.Context(), absPath)
+	require.NoError(err, "PST content fingerprint")
 
 	tests := []struct {
 		name          string
@@ -109,34 +118,99 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 			cp := store.Checkpoint{
 				MessagesProcessed: 9,
 				MessagesAdded:     9,
-				ErrorsCount:       1,
 			}
 			require.NoError(savePstCheckpoint(
-				st, syncID, absPath, archiveID,
+				st, syncID, absPath, archiveID, contentID,
 				tc.folderIndex, tc.folderPath, tc.messageIndex, &cp,
 			), "save checkpoint")
 			require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
 
 			mock := &mockIngestFunc{}
 			summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-				Identifier:         "resume@example.com",
-				CheckpointInterval: 1,
-				IngestFunc:         mock.fn,
+				Identifier: "resume@example.com",
+				IngestFunc: mock.fn,
 			})
 			require.NoError(err, "ImportPst")
 			require.True(summary.WasResumed, "expected checkpoint resume")
 			assert.Len(mock.calls, tc.wantCalls, "ingest calls")
 			assert.Equal(tc.wantFolders, summary.FoldersImported, "FoldersImported")
 			assert.Equal(tc.wantProcessed, summary.MessagesProcessed, "MessagesProcessed")
-
-			var errorsCount int64
-			require.NoError(st.DB().QueryRowContext(
-				t.Context(),
-				`SELECT errors_count FROM sync_runs ORDER BY id DESC LIMIT 1`,
-			).Scan(&errorsCount), "read resumed checkpoint")
-			assert.Equal(int64(1), errorsCount, "prior errors retained")
 		})
 	}
+}
+
+func TestImportPst_ResumeChangedArchiveHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	fingerprint, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	wholeFileID, err := pstWarningFingerprint(t.Context(), path)
+	require.NoError(t, err)
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "resume@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	var cp store.Checkpoint
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, wholeFileID, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, st.FailSync(syncID, "worker stopped"))
+	data[4000] ^= 0xff
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	mock := &mockIngestFunc{}
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Len(t, mock.calls, 17)
+}
+
+func TestImportPst_ResumeChangedArchiveContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	fingerprint, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	wholeFileID, err := pstWarningFingerprint(t.Context(), path)
+	require.NoError(t, err)
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "resume@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	var cp store.Checkpoint
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, wholeFileID, 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, st.FailSync(syncID, "worker stopped"))
+	data = append(data, 0)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	mock := &mockIngestFunc{}
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Len(t, mock.calls, 17)
+}
+
+func TestImportPst_ResumeWithoutContentFingerprint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.pst")
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	fingerprint, err := pstArchiveFingerprint(path)
+	require.NoError(t, err)
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "resume@example.com")
+	require.NoError(t, err)
+	syncID, err := st.StartSync(src.ID, "import-pst")
+	require.NoError(t, err)
+	var cp store.Checkpoint
+	require.NoError(t, savePstCheckpoint(st, syncID, path, fingerprint, "", 1, "ROOT_FOLDER/Top of Personal Folders/Sent Messages", 3, &cp))
+	require.NoError(t, st.FailSync(syncID, "worker stopped"))
+	mock := &mockIngestFunc{}
+	summary, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "resume@example.com", IngestFunc: mock.fn})
+	require.NoError(t, err)
+	assert.False(t, summary.WasResumed)
+	assert.Len(t, mock.calls, 17)
 }
 
 func countEmptyAttachmentTables(t *testing.T, path string) int {
@@ -166,7 +240,7 @@ func countEmptyAttachmentTables(t *testing.T, path string) int {
 			}
 		}
 		return nil
-	}), "walk folders")
+	}, nil), "walk folders")
 
 	return count
 }
@@ -204,7 +278,7 @@ func TestImportPst_SupportPST_Idempotent(t *testing.T) {
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 	opts := PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	}
 
@@ -282,7 +356,7 @@ func TestImportPst_SupportPST_CrossFolderLabels(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	})
 	require.NoError(t, err, "ImportPst")
@@ -305,7 +379,7 @@ func TestImportPst_SupportPST_SkipFolder(t *testing.T) {
 
 	// Skip Drafts (6 messages) — should only import Sent Messages (11).
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier:  "support@hackingteam.com",
+		Identifier:  "pst@example.test",
 		SkipFolders: []string{"Drafts"},
 		NoResume:    true,
 	})
@@ -330,22 +404,25 @@ func TestImportPst_SupportPST_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	summary, _ := ImportPst(ctx, st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
+	summary, err := ImportPst(ctx, st, pstPath, PstImportOptions{
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	})
 
 	// Must not panic and must return a (possibly zero) summary.
 	require.NotNil(t, summary, "ImportPst returned nil summary")
+	require.NoError(t, err)
 }
 
 func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		batchSize int
+		name        string
+		batchSize   int
+		cancelError bool
 	}{
-		{"inside a batch", 2},
-		{"between batches", 1},
+		{"inside a batch", 2, false},
+		{"between batches", 1, false},
+		{"ingest returns cancellation", 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -365,6 +442,10 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 					log *slog.Logger,
 				) error {
 					ingestCalls++
+					if tc.cancelError {
+						cancel()
+						return ctx.Err()
+					}
 					err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
 						sourceMsgID, rawHash, raw, fallbackDate, log, nil)
 					if err == nil && ingestCalls == 1 {
@@ -375,7 +456,12 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 			}, tc.batchSize)
 			require.NoError(err, "an interrupted import reports through the summary, not an error")
 			require.Equal(1, ingestCalls)
-			require.Equal(int64(1), interrupted.MessagesAdded)
+			if tc.cancelError {
+				assert.Zero(interrupted.Errors)
+				assert.Empty(unresolvedPstItems(t, st, interrupted.SourceID))
+			} else {
+				require.Equal(int64(1), interrupted.MessagesAdded)
+			}
 
 			resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
 				Identifier: "owner@example.test",
@@ -395,7 +481,7 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 
 // TestImportPst_32BitPST verifies that a 32-bit format PST is handled
 // gracefully. go-pst may fail to read sub-folder metadata in 32-bit files;
-// the importer skips those branches and completes without error.
+// the importer reports any unreadable branches.
 func TestImportPst_32BitPST(t *testing.T) {
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "32-bit.pst")
@@ -408,6 +494,10 @@ func TestImportPst_32BitPST(t *testing.T) {
 	// 32-bit.pst has no readable email messages.
 	assert.Equal(t, int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(t, summary.HardErrors, "HardErrors")
+	assert.Equal(t, int64(1), summary.Errors)
+	items := unresolvedPstItems(t, st, summary.SourceID)
+	require.Len(t, items, 1)
+	assert.Equal(t, "pst_subfolders_unreadable", items[0].ErrorKind)
 }
 
 // A cancel that lands after an existing message's header repair commits
@@ -473,4 +563,737 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 	require.NoError(err)
 	require.True(resumed.WasResumed)
 	assert.Equal(want, messageLabels(), "every message must regain its folder labels")
+}
+
+func unresolvedPstItems(t *testing.T, st *store.Store, sourceID int64) []store.SyncRunItem {
+	t.Helper()
+	_, items, err := st.ListUnresolvedSyncItems(t.Context(), sourceID, 0, 100, false)
+	require.NoError(t, err)
+	return items
+}
+
+func pstTestWarningKey(t *testing.T, path, messageKey string) string {
+	t.Helper()
+	id, err := pstWarningFingerprint(t.Context(), path)
+	require.NoError(t, err)
+	parts := strings.SplitN(messageKey, "-", 3)
+	require.Len(t, parts, 3)
+	return parts[0] + "-" + parts[1] + "-" + id + "-" + parts[2]
+}
+
+func pstTestMessageKey(t *testing.T, warningKey string) string {
+	t.Helper()
+	messageKey, _, _ := strings.Cut(warningKey, "#")
+	parts := strings.SplitN(messageKey, "-", 4)
+	require.Len(t, parts, 4)
+	return parts[0] + "-" + parts[1] + "-" + parts[3]
+}
+
+func firstPstMessageKey(t *testing.T, st *store.Store, sourceID int64) string {
+	t.Helper()
+	var key string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? LIMIT 1`), sourceID).Scan(&key))
+	return key
+}
+
+// failedPstRun leaves an interrupted import run with one unresolved item per key.
+func failedPstRun(t *testing.T, st *store.Store, sourceID int64, kinds map[string]string) {
+	t.Helper()
+	syncID, err := st.StartSync(sourceID, "import-pst")
+	require.NoError(t, err)
+	for key, kind := range kinds {
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: syncID, SourceMessageID: key, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: kind, ErrorMessage: "unreadable"}))
+	}
+	require.NoError(t, st.FailSync(syncID, "interrupted"))
+}
+
+func TestImportPst_OversizedDistinctMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	const limit = 3000
+	var messageKey string
+	var archived []byte
+	opts := PstImportOptions{Identifier: "pst@example.com", NoResume: true, MaxMessageBytes: 20000}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		parts, _, err := mime.ParseMessageParts(raw)
+		if err != nil {
+			return err
+		}
+		if messageKey == "" && len(parts) == 0 && len(raw) > limit {
+			messageKey = sourceMsgID
+			raw = append([]byte("X-Archive: different\r\n"), raw...)
+			archived = bytes.Clone(raw)
+		}
+		return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+	}
+	_, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.NotEmpty(t, messageKey)
+	opts.IngestFunc = nil
+	opts.MaxMessageBytes = limit
+	summary, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	warningKey := pstTestWarningKey(t, path, messageKey)
+	var found bool
+	for _, item := range unresolvedPstItems(t, st, summary.SourceID) {
+		if item.SourceMessageID == warningKey && item.ErrorKind == "pst_ingest_failed" {
+			assert.Contains(t, item.ErrorMessage, "archived message content differs")
+			found = true
+		}
+	}
+	assert.True(t, found)
+	ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
+	require.NoError(t, err)
+	require.Contains(t, ids, messageKey)
+	stored, err := st.GetMessageRaw(ids[messageKey])
+	require.NoError(t, err)
+	assert.Equal(t, archived, stored)
+}
+
+func TestImportPst_OmittedAttachments(t *testing.T) {
+	const limit int64 = 3000
+	const subject = "IMPORTANT: Support portal downtime for maintenance"
+	setup := func(t *testing.T) (string, *store.Store, PstImportOptions, *PstImportSummary, []store.SyncRunItem) {
+		t.Helper()
+		path := filepath.Join(pstTestdataDir, "support.pst")
+		st := testutil.NewTestStore(t)
+		opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: 20000, AttachmentsDir: t.TempDir()}
+		_, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		opts.MaxMessageBytes = limit
+		summary, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		warnings := unresolvedPstItems(t, st, summary.SourceID)
+		require.Len(t, warnings, 2)
+		// Model an earlier partial import so retries can recover the omitted content.
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
+		require.NoError(t, err)
+		require.Contains(t, ids, messageKey)
+		raw, err := st.GetMessageRaw(ids[messageKey])
+		require.NoError(t, err)
+		_, bodies, err := mime.ParseMessageParts(raw)
+		require.NoError(t, err)
+		headers, _, ok := bytes.Cut(raw, []byte("\r\n\r\n"))
+		require.True(t, ok)
+		entry := &pstreader.MessageEntry{TransportHeaders: string(headers)}
+		for _, body := range bodies {
+			switch body.ContentType {
+			case "text/plain":
+				entry.BodyText = string(body.Content)
+			case "text/html":
+				entry.BodyHTML = string(body.Content)
+			}
+		}
+		partial, err := pstreader.BuildRFC5322(entry, nil)
+		require.NoError(t, err)
+		require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, summary.SourceID, opts.Identifier, opts.AttachmentsDir, nil, messageKey, "partial", partial, time.Time{}, slog.Default()))
+		return path, st, opts, summary, warnings
+	}
+	sameHeaderCopy := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		otherPath := filepath.Join(t.TempDir(), "other.pst")
+		require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+		return otherPath
+	}
+	t.Run("report and retry", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		assert.Equal(t, int64(2), summary.Errors)
+		assert.Zero(t, summary.MessagesAdded)
+		assert.False(t, summary.HardErrors)
+		for _, item := range warnings {
+			assert.Equal(t, "pst_attachment_omitted", item.ErrorKind)
+			assert.Contains(t, item.ErrorMessage, subject)
+			assert.Regexp(t, `attachment "[^"]+"`, item.ErrorMessage)
+		}
+		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(3287))
+		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(317))
+		again, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		assert.Len(t, again.FailedItems, 2)
+		assert.Len(t, unresolvedPstItems(t, st, summary.SourceID), 2)
+	})
+	t.Run("another archive preserves warnings", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		data[4000] ^= 0xff
+		otherPath := filepath.Join(t.TempDir(), "other.pst")
+		require.NoError(t, os.WriteFile(otherPath, data, 0600))
+		archiveID, err := pstArchiveFingerprint(path)
+		require.NoError(t, err)
+		otherID, err := pstArchiveFingerprint(otherPath)
+		require.NoError(t, err)
+		require.NotEqual(t, archiveID, otherID)
+		opts.MaxMessageBytes = 20000
+		_, err = ImportPst(t.Context(), st, otherPath, opts)
+		require.NoError(t, err)
+		remaining := unresolvedPstItems(t, st, summary.SourceID)
+		var expectedKeys, remainingKeys []string
+		for _, warning := range warnings {
+			expectedKeys = append(expectedKeys, warning.SourceMessageID)
+		}
+		for _, warning := range remaining {
+			remainingKeys = append(remainingKeys, warning.SourceMessageID)
+		}
+		assert.ElementsMatch(t, expectedKeys, remainingKeys)
+	})
+	t.Run("same header preserves warnings and recovers attachments", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		otherPath := sameHeaderCopy(t, path)
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
+		require.NoError(t, err)
+		require.Contains(t, ids, messageKey)
+		before, err := st.GetMessageRaw(ids[messageKey])
+		require.NoError(t, err)
+		opts.MaxMessageBytes = 20000
+		_, err = ImportPst(t.Context(), st, otherPath, opts)
+		require.NoError(t, err)
+		after, err := st.GetMessageRaw(ids[messageKey])
+		require.NoError(t, err)
+		assert.Greater(t, len(after), len(before))
+		remaining := unresolvedPstItems(t, st, summary.SourceID)
+		var keys []string
+		for _, item := range remaining {
+			keys = append(keys, item.SourceMessageID)
+		}
+		for _, warning := range warnings {
+			assert.Contains(t, keys, warning.SourceMessageID)
+		}
+		_, err = ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
+		again, err := ImportPst(t.Context(), st, otherPath, opts)
+		require.NoError(t, err)
+		assert.Zero(t, again.MessagesAdded)
+		assert.Zero(t, again.MessagesUpdated)
+	})
+	t.Run("oversized retry preserves warnings", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+		baseline := testutil.NewTestStore(t)
+		var fullSize int
+		_, err := ImportPst(t.Context(), baseline, path, PstImportOptions{
+			Identifier: "baseline@example.test", NoResume: true, MaxMessageBytes: 20000,
+			IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+				if sourceMsgID == messageKey {
+					fullSize = len(raw)
+				}
+				return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+			},
+		})
+		require.NoError(t, err)
+		require.Greater(t, fullSize, int(limit))
+		opts.MaxMessageBytes = int64(fullSize - 1)
+		oversized, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		assert.Zero(t, oversized.MessagesUpdated)
+		assert.Len(t, unresolvedPstItems(t, st, summary.SourceID), 2)
+	})
+	t.Run("recovery preserves labels and clears stale warnings", func(t *testing.T) {
+		path, st, opts, summary, warnings := setup(t)
+		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
+		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
+		require.NoError(t, err)
+		require.Contains(t, ids, messageKey)
+		labelID, err := st.EnsureLabel(t.Context(), summary.SourceID, "extra", "extra", "user")
+		require.NoError(t, err)
+		require.NoError(t, st.AddMessageLabels(t.Context(), ids[messageKey], []int64{labelID}))
+		var before int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&before))
+		opts.MaxMessageBytes = 20000
+		retry, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		assert.Empty(t, retry.FailedItems)
+		assert.Equal(t, int64(1), retry.MessagesUpdated)
+		assert.Empty(t, unresolvedPstItems(t, st, summary.SourceID))
+		var after int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&after))
+		assert.Equal(t, before, after)
+		labels, err := st.MessageLabelIDsContext(t.Context(), ids[messageKey])
+		require.NoError(t, err)
+		assert.Contains(t, labels, labelID)
+	})
+}
+
+func TestImportPst_ReportsIngestFailures(t *testing.T) {
+	st := openIntegrationStore(t)
+	var calls int
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{
+		Identifier: "failure@example.test", NoResume: true,
+		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+			calls++
+			if calls == 1 {
+				return errors.New("test ingestion failure")
+			}
+			return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, summary.HardErrors)
+	unresolved := unresolvedPstItems(t, st, summary.SourceID)
+	require.Len(t, unresolved, 1)
+	assert.Equal(t, "pst_ingest_failed", unresolved[0].ErrorKind)
+	assert.Contains(t, unresolved[0].ErrorMessage, "test ingestion failure")
+	assert.Len(t, summary.FailedItems, 1)
+	retry, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "failure@example.test"})
+	require.NoError(t, err)
+	require.True(t, retry.WasResumed)
+	require.Zero(t, retry.Errors)
+	unresolved = unresolvedPstItems(t, st, summary.SourceID)
+	assert.Empty(t, unresolved)
+}
+
+func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
+	st := openIntegrationStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	calls := 0
+	var oversizedBeforeFailure int
+	first, err := importPstWithBatchSize(t.Context(), st, path, PstImportOptions{
+		Identifier: "retry@example.test", MaxMessageBytes: 3000, CheckpointInterval: 1,
+		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+			calls++
+			if calls == 3 {
+				items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
+				require.NoError(t, err)
+				for _, item := range items {
+					if item.ErrorKind == "pst_message_oversized" {
+						oversizedBeforeFailure++
+					}
+				}
+				return errors.New("test failure")
+			}
+			return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+		},
+	}, 1)
+	require.NoError(t, err)
+	require.True(t, first.HardErrors)
+	before := unresolvedPstItems(t, st, first.SourceID)
+	var oversizedItem *store.SyncRunItem
+	for _, item := range before {
+		if item.ErrorKind == "pst_message_oversized" {
+			oversizedItem = &item
+			break
+		}
+	}
+	var token string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&token))
+	var cp pstCheckpoint
+	require.NoError(t, json.Unmarshal([]byte(token), &cp))
+	require.Positive(t, cp.MsgIndex)
+	require.Positive(t, oversizedBeforeFailure, "an oversized message must precede the checkpoint")
+	require.NotNil(t, oversizedItem)
+	assert.Contains(t, oversizedItem.ErrorMessage, "exceeds")
+	assert.Contains(t, oversizedItem.ErrorMessage, oversizedItem.SourceMessageID[strings.LastIndex(oversizedItem.SourceMessageID, "-"):])
+	assert.Contains(t, oversizedItem.ErrorMessage, humanize.IBytes(3000))
+	retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "retry@example.test"})
+	require.NoError(t, err)
+	require.True(t, retry.WasResumed)
+	after := unresolvedPstItems(t, st, first.SourceID)
+	var oversizedAfter int
+	for _, item := range after {
+		if item.ErrorKind == "pst_message_oversized" {
+			oversizedAfter++
+		}
+	}
+	assert.Equal(t, oversizedBeforeFailure, oversizedAfter)
+}
+
+func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	failLedger := func(t *testing.T, st *store.Store, status string, limit int64) *PstImportSummary {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_item BEFORE INSERT ON sync_run_items WHEN NEW.status = '`+status+`' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+		require.NoError(t, err)
+		failed, err := importPstWithBatchSize(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", NoResume: true, MaxMessageBytes: limit, CheckpointInterval: 1}, 1)
+		require.ErrorContains(t, err, "ledger unavailable")
+		assert.True(t, failed.HardErrors)
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_pst_item`)
+		require.NoError(t, err)
+		return failed
+	}
+	t.Run("error", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		failed := failLedger(t, st, "error", 3000)
+		require.NotEmpty(t, failed.FailedItems)
+		require.Contains(t, failed.FailedItems[0], "2097188", "the fixture's first message must be oversized")
+		require.Positive(t, failed.MessagesProcessed, "eligible messages must follow the failed omission")
+		var token string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&token))
+		var cp pstCheckpoint
+		require.NoError(t, json.Unmarshal([]byte(token), &cp))
+		assert.Zero(t, cp.FolderIndex)
+		assert.Zero(t, cp.MsgIndex)
+		retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 3000})
+		require.NoError(t, err)
+		assert.True(t, retry.WasResumed)
+		assert.Positive(t, retry.Errors)
+		assert.Contains(t, retry.FailedItems, failed.FailedItems[0])
+		var found bool
+		for _, item := range unresolvedPstItems(t, st, retry.SourceID) {
+			if item.ErrorMessage == failed.FailedItems[0] {
+				found = true
+			}
+		}
+		assert.True(t, found, "retry must record the failed omission")
+	})
+	t.Run("resolved", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		first, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 100})
+		require.NoError(t, err)
+		require.Positive(t, first.Errors)
+		failLedger(t, st, "resolved", 0)
+		var token string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&token))
+		var cp pstCheckpoint
+		require.NoError(t, json.Unmarshal([]byte(token), &cp))
+		assert.Zero(t, cp.MsgIndex)
+		retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test"})
+		require.NoError(t, err)
+		assert.True(t, retry.WasResumed)
+		assert.Empty(t, unresolvedPstItems(t, st, retry.SourceID))
+	})
+}
+
+func TestImportPst_ArchivedAttachmentOmissionsUnderLowerLimit(t *testing.T) {
+	st := openIntegrationStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "lower@example.test", NoResume: true}
+	_, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		limit int64
+		count int
+	}{{3000, 2}, {3400, 1}} {
+		t.Run(strconv.FormatInt(tc.limit, 10), func(t *testing.T) {
+			opts.MaxMessageBytes = tc.limit
+			summary, err := ImportPst(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			items := unresolvedPstItems(t, st, summary.SourceID)
+			assert.Len(t, items, tc.count)
+			assert.Len(t, summary.FailedItems, tc.count)
+			assert.Zero(t, summary.MessagesUpdated)
+		})
+	}
+}
+
+func TestImportPst_FinalCheckpointFailure(t *testing.T) {
+	st := openIntegrationStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_final_checkpoint BEFORE UPDATE ON sync_runs WHEN NEW.messages_processed > 0 BEGIN SELECT RAISE(FAIL, 'checkpoint unavailable'); END`)
+	require.NoError(t, err)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "checkpoint@example.test", NoResume: true})
+	require.ErrorContains(t, err, "checkpoint unavailable")
+	require.NotNil(t, summary)
+	assert.True(t, summary.HardErrors)
+	var status string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status))
+	assert.Equal(t, "failed", status)
+}
+
+func TestPstCompareAttachments(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(t, err)
+	entry := &pstreader.MessageEntry{Subject: "Example", BodyText: "Body"}
+	archived := []pstreader.AttachmentEntry{
+		{Filename: `C:\Docs\report.pdf`, Content: []byte("report")},
+		{MIMEType: "text/html", ContentID: "inline", Content: []byte("<p>inline</p>")},
+	}
+	raw, err := pstreader.BuildRFC5322(entry, archived)
+	require.NoError(t, err)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-example", "hash", raw, time.Time{}, slog.Default()))
+	ids, err := st.MessageExistsBatch(src.ID, []string{"pst-example"})
+	require.NoError(t, err)
+	require.Contains(t, ids, "pst-example")
+	withThreading := append([]byte("Message-ID: <example@example.com>\r\nIn-Reply-To: <parent@example.com>\r\nReferences: <parent@example.com>\r\n"), raw...)
+	missing, _, sameMessage, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withThreading, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	require.NoError(t, err)
+	assert.True(t, sameMessage, "new threading headers should repair the existing message")
+	assert.Empty(t, missing)
+
+	// A readable second attachment cannot replace the archive while its first
+	// attachment is absent from the read.
+	incoming := []pstreader.AttachmentEntry{{Filename: "new.txt", Content: []byte("new")}}
+	partial, err := pstreader.BuildRFC5322(entry, incoming)
+	require.NoError(t, err)
+	missing, canRecover, _, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], partial, []pstAttachment{{key: "#3"}})
+	require.NoError(t, err)
+	require.Len(t, missing, 1)
+	assert.Equal(t, "#3", missing[0].key)
+	assert.False(t, canRecover)
+
+	// A complete retry detects the unnamed inline part as new content.
+	withoutInline, err := pstreader.BuildRFC5322(entry, archived[:1])
+	require.NoError(t, err)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-example", "hash2", withoutInline, time.Time{}, slog.Default()))
+	missing, canRecover, _, err = pstCompareAttachments(t.Context(), st, ids["pst-example"], raw, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	require.NoError(t, err)
+	require.Len(t, missing, 1)
+	assert.Equal(t, "#2", missing[0].key)
+	assert.True(t, canRecover)
+
+	entry.MessageID, entry.InReplyTo, entry.References = "id@example.test", "parent@example.test", "<parent@example.test>"
+	withHeaders, err := pstreader.BuildRFC5322(entry, archived[:1])
+	require.NoError(t, err)
+	missing, canRecover, same, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withHeaders, []pstAttachment{{key: "#1"}})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.False(t, canRecover)
+	assert.True(t, same)
+}
+
+func TestImportPst_OmittedAttachmentWithDifferentArchivedContent(t *testing.T) {
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	otherPath := filepath.Join(t.TempDir(), "other.pst")
+	require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+	st := testutil.NewTestStore(t)
+	var messageKey string
+	opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true, MaxMessageBytes: 20000}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+		parts, _, err := mime.ParseMessageParts(raw)
+		if err != nil {
+			return err
+		}
+		if messageKey == "" && len(parts) == 2 && len(parts[0].Content) >= 9 {
+			encoded := base64.StdEncoding.EncodeToString(parts[0].Content[:9])
+			if bytes.Contains(raw, []byte(encoded)) {
+				changed := []byte(encoded)
+				changed[0] = 'A'
+				if changed[0] == encoded[0] {
+					changed[0] = 'B'
+				}
+				raw = bytes.Replace(raw, []byte(encoded), changed, 1)
+				messageKey = sourceMsgID
+			}
+		}
+		return pstMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log)
+	}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.NotEmpty(t, messageKey)
+	opts.IngestFunc = nil
+	_, err = ImportPst(t.Context(), st, otherPath, opts)
+	require.NoError(t, err)
+	warningKey := pstTestWarningKey(t, otherPath, messageKey) + "#1"
+	var found bool
+	for _, item := range unresolvedPstItems(t, st, first.SourceID) {
+		if item.SourceMessageID == warningKey && item.ErrorKind == "pst_attachment_omitted" {
+			found = true
+		}
+	}
+	assert.True(t, found, "different attachment contents must remain reported")
+}
+
+func TestPstHeldWarningsAfterIngest(t *testing.T) {
+	held := []store.SyncRunItem{{SourceMessageID: "message#1"}}
+	var resolved []string
+	resolve := func(key string) error {
+		resolved = append(resolved, key)
+		return nil
+	}
+	resolvePstHeldAttachments("message", held, map[string]bool{"message#attachments": true}, resolve)
+	assert.Empty(t, resolved)
+	resolvePstHeldAttachments("message", held, nil, resolve)
+	assert.Equal(t, []string{"message#1"}, resolved)
+}
+
+func TestImportPst_RetryAttachmentWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, kind string
+		remains            bool
+	}{
+		{"removed attachment", "#999", "pst_attachment_unreadable", true},
+		{"readable attachment table", "#attachments", "pst_attachments_unreadable", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			path := filepath.Join(pstTestdataDir, "support.pst")
+			opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true}
+			first, err := ImportPst(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			warningKey := pstTestWarningKey(t, path, firstPstMessageKey(t, st, first.SourceID)) + tc.suffix
+			failedPstRun(t, st, first.SourceID, map[string]string{warningKey: tc.kind})
+			_, err = ImportPst(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			warnings := unresolvedPstItems(t, st, first.SourceID)
+			if tc.remains {
+				require.Len(t, warnings, 1)
+				assert.Equal(t, warningKey, warnings[0].SourceMessageID)
+			} else {
+				assert.Empty(t, warnings)
+			}
+		})
+	}
+}
+
+// pstEncrypt encodes plain bytes as the fixture's compressible encryption stores them.
+func pstEncrypt(plain ...byte) []byte {
+	alphabet := make([]byte, 256)
+	for i := range alphabet {
+		alphabet[i] = byte(i)
+	}
+	var inverse [256]byte
+	for encoded, decoded := range new(pstlib.HeapOnNodeReader).DecodeCompressibleEncryption(alphabet) {
+		inverse[decoded] = byte(encoded)
+	}
+	for i, b := range plain {
+		plain[i] = inverse[b]
+	}
+	return plain
+}
+
+func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 20000}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id, source_message_id FROM messages WHERE source_id = ?`), first.SourceID)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	type savedMessage struct {
+		id  int64
+		key string
+	}
+	var messages []savedMessage
+	for rows.Next() {
+		var message savedMessage
+		require.NoError(t, rows.Scan(&message.id, &message.key))
+		messages = append(messages, message)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	var message savedMessage
+	var parts []mime.Attachment
+	var originalRaw []byte
+	for _, candidate := range messages {
+		raw, err := st.GetMessageRaw(candidate.id)
+		require.NoError(t, err)
+		parts, _, err = mime.ParseMessageParts(raw)
+		require.NoError(t, err)
+		if len(parts) == 2 {
+			message = candidate
+			originalRaw = raw
+			break
+		}
+	}
+	require.NotZero(t, message.id)
+	// An earlier import may have saved the second attachment after the first
+	// could not be read. The fixture has no PST with that read failure.
+	_, bodies, err := mime.ParseMessageParts(originalRaw)
+	require.NoError(t, err)
+	headers, _, ok := bytes.Cut(originalRaw, []byte("\r\n\r\n"))
+	require.True(t, ok)
+	entry := &pstreader.MessageEntry{TransportHeaders: string(headers)}
+	for _, body := range bodies {
+		switch body.ContentType {
+		case "text/plain":
+			entry.BodyText = string(body.Content)
+		case "text/html":
+			entry.BodyHTML = string(body.Content)
+		}
+	}
+	partial, err := pstreader.BuildRFC5322(entry, []pstreader.AttachmentEntry{{Filename: parts[1].Filename, MIMEType: parts[1].ContentType, ContentID: parts[1].ContentID, Content: parts[1].Content}})
+	require.NoError(t, err)
+	scopedKey := pstTestWarningKey(t, path, message.key)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, first.SourceID, opts.Identifier, t.TempDir(), nil, message.key, "partial", partial, time.Time{}, slog.Default()))
+	warningKey := scopedKey + "#attachments"
+	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachments_unreadable"})
+
+	opts.MaxMessageBytes = 3400
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items := unresolvedPstItems(t, st, first.SourceID)
+	require.Len(t, items, 3)
+	assert.ElementsMatch(t, []string{scopedKey + "#1", scopedKey + "#2", warningKey}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
+	assert.Len(t, retry.FailedItems, 3)
+
+	opts.MaxMessageBytes = 20000
+	_, err = ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+}
+
+func TestImportPst_RecoversReadableAttachmentWithOmission(t *testing.T) {
+	// Raise the second attachment's reported size to exercise a remaining omission.
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	original := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 317)...)
+	require.NotZero(t, bytes.Count(data, original))
+	data = bytes.ReplaceAll(data, original, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 20000)...))
+	path := filepath.Join(t.TempDir(), "support.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 100000}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id, source_message_id FROM messages WHERE source_id = ?`), first.SourceID)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	type savedMessage struct {
+		id  int64
+		key string
+	}
+	var messages []savedMessage
+	for rows.Next() {
+		var message savedMessage
+		require.NoError(t, rows.Scan(&message.id, &message.key))
+		messages = append(messages, message)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	var message savedMessage
+	var parts []mime.Attachment
+	var originalRaw []byte
+	for _, candidate := range messages {
+		raw, err := st.GetMessageRaw(candidate.id)
+		require.NoError(t, err)
+		parts, _, err = mime.ParseMessageParts(raw)
+		require.NoError(t, err)
+		if len(parts) == 2 {
+			message = candidate
+			originalRaw = raw
+			break
+		}
+	}
+	require.NotZero(t, message.id)
+	// Model an earlier import that saved the message without its attachments.
+	_, bodies, err := mime.ParseMessageParts(originalRaw)
+	require.NoError(t, err)
+	headers, _, ok := bytes.Cut(originalRaw, []byte("\r\n\r\n"))
+	require.True(t, ok)
+	entry := &pstreader.MessageEntry{TransportHeaders: string(headers)}
+	for _, body := range bodies {
+		switch body.ContentType {
+		case "text/plain":
+			entry.BodyText = string(body.Content)
+		case "text/html":
+			entry.BodyHTML = string(body.Content)
+		}
+	}
+	partial, err := pstreader.BuildRFC5322(entry, nil)
+	require.NoError(t, err)
+	scopedKey := pstTestWarningKey(t, path, message.key)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, first.SourceID, opts.Identifier, t.TempDir(), nil, message.key, "partial", partial, time.Time{}, slog.Default()))
+	warningKey := scopedKey + "#attachments"
+	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachments_unreadable", scopedKey + "#1": "pst_attachment_omitted", scopedKey + "#2": "pst_attachment_omitted"})
+
+	opts.MaxMessageBytes = 10000
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items := unresolvedPstItems(t, st, first.SourceID)
+	assert.Equal(t, int64(1), retry.MessagesUpdated)
+	require.Len(t, items, 1)
+	assert.Equal(t, scopedKey+"#2", items[0].SourceMessageID)
+	stored, err := st.GetMessageRaw(message.id)
+	require.NoError(t, err)
+	recovered, _, err := mime.ParseMessageParts(stored)
+	require.NoError(t, err)
+	require.Len(t, recovered, 1)
+	assert.Equal(t, parts[0].Content, recovered[0].Content)
 }
