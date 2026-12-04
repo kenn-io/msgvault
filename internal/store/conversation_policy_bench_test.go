@@ -1,0 +1,122 @@
+package store_test
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func seedBenchmarkRoom(b *testing.B, settings conversationpolicy.Settings, historyMessages int) (*store.Store, int64, int64, time.Time) {
+	b.Helper()
+	s, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "bench.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = s.Close() })
+	if err := s.InitSchemaContext(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	if _, err := s.ConfigureConversationPolicy(b.Context(), settings, now); err != nil {
+		b.Fatal(err)
+	}
+	src, err := s.GetOrCreateSource("slack", "T0BENCH:UOWNER")
+	if err != nil {
+		b.Fatal(err)
+	}
+	room, err := s.EnsureConversationWithType(src.ID, "C_LARGE", "channel", "Large")
+	if err != nil {
+		b.Fatal(err)
+	}
+	ownerP, err := s.EnsureParticipantByIdentifierContext(b.Context(), "slack", "T0BENCH:UOWNER", "Owner")
+	if err != nil {
+		b.Fatal(err)
+	}
+	peerP, err := s.EnsureParticipant("peer@example.test", "Peer", "example.test")
+	if err != nil {
+		b.Fatal(err)
+	}
+	tx, err := s.DB().BeginTx(b.Context(), nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	stmt, err := tx.PrepareContext(b.Context(), s.Rebind(`INSERT INTO messages (source_id, source_message_id, conversation_id, sender_id, message_type, sent_at, source_is_from_me) VALUES (?, ?, ?, ?, 'slack', ?, ?)`))
+	if err != nil {
+		_ = tx.Rollback()
+		b.Fatal(err)
+	}
+	defer func() { _ = stmt.Close() }()
+	base := now.Add(-365 * 24 * time.Hour)
+	for i := range historyMessages {
+		sender := peerP
+		fromMe := false
+		if i%50 == 0 {
+			sender = ownerP
+			fromMe = true
+		}
+		if _, err := stmt.ExecContext(b.Context(), src.ID, fmt.Sprintf("hist-%d", i), room, sender, base.Add(time.Duration(i)*time.Second), fromMe); err != nil {
+			_ = tx.Rollback()
+			b.Fatal(err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		_ = tx.Rollback()
+		b.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := s.RefreshConversationPolicy(b.Context(), []int64{room}, now); err != nil {
+		b.Fatal(err)
+	}
+	return s, src.ID, room, now
+}
+
+func BenchmarkRefreshConversationPolicyIncrementalActiveRoom(b *testing.B) {
+	s, srcID, room, now := seedBenchmarkRoom(b, conversationpolicy.RecommendedSettings(), 5000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		msgAt := now.Add(time.Duration(i+1) * time.Second)
+		if _, err := s.UpsertMessage(&store.Message{
+			SourceID:        srcID,
+			ConversationID:  room,
+			SourceMessageID: fmt.Sprintf("live-%d", i),
+			MessageType:     "slack",
+			SentAt:          sql.NullTime{Time: msgAt, Valid: true},
+			IsFromMe:        true,
+		}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := s.RefreshConversationPolicy(b.Context(), []int64{room}, msgAt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkRefreshConversationPolicyDefaultLimit(b *testing.B) {
+	s, srcID, room, now := seedBenchmarkRoom(b, conversationpolicy.DefaultSettings(), 5000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		msgAt := now.Add(time.Duration(i+1) * time.Second)
+		if _, err := s.UpsertMessage(&store.Message{
+			SourceID:        srcID,
+			ConversationID:  room,
+			SourceMessageID: fmt.Sprintf("def-%d", i),
+			MessageType:     "slack",
+			SentAt:          sql.NullTime{Time: msgAt, Valid: true},
+			IsFromMe:        true,
+		}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := s.RefreshConversationPolicy(b.Context(), []int64{room}, msgAt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

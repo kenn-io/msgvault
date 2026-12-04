@@ -91,6 +91,10 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 			return fmt.Errorf("tier %s requires retention/purge support, which is not enabled", tier)
 		}
 	}
+	now := time.Now()
+	if tier == "" && writableSnapshot(ctx, s.db.DB) == nil {
+		return s.clearConversationPolicyOverrideTwoPhase(ctx, sourceID, providerID, now)
+	}
 	return s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
 		scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
 		var id int64
@@ -126,10 +130,147 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 		if err != nil {
 			return err
 		}
-		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now(), conversationPolicyRefreshPlan{
+		dirty, err := s.claimConversationPolicyActivityDirtyTx(ctx, tx, []int64{id})
+		if err != nil {
+			return err
+		}
+		if conversationpolicy.Supported(sourceType) {
+			if tier == "" {
+				dirty[id] = conversationPolicyDirtyHint{kind: conversationPolicyDirtyFull}
+			} else if err := s.setConversationPolicyActivityDeferredTx(ctx, tx, id, true); err != nil {
+				return err
+			}
+		}
+		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
 			ids:             []int64{id},
 			settingsChanged: true,
+			dirtyHints:      dirty,
 		})
 		return err
 	})
+}
+
+func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sourceID int64, providerID string, now time.Time) error {
+	for attempt := range maxPolicySnapshotAttempts {
+		var targetID int64
+		var sourceType string
+		var snap policyRefreshSnapshot
+		var noop bool
+		err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+			scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
+			err := tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id, src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&targetID, &sourceType)
+			if err != nil {
+				return fmt.Errorf("find policy conversation: %w", err)
+			}
+			var current sql.NullString
+			err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), targetID).Scan(&current)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if current.String == "" {
+				noop = true
+				return nil
+			}
+			snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			snap.attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, tx)
+			if err != nil {
+				return err
+			}
+			snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, tx, []int64{targetID})
+			if err != nil {
+				return err
+			}
+			snap.nextEligible, err = s.loadConversationPolicyActivityNextWith(ctx, tx, []int64{targetID})
+			if err != nil {
+				return err
+			}
+			snap.deferred, err = s.loadConversationPolicyActivityDeferredWith(ctx, tx, []int64{targetID})
+			if err != nil {
+				return err
+			}
+			if !conversationpolicy.Supported(sourceType) {
+				return nil
+			}
+			candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, snap.settings, []int64{targetID})
+			if err != nil || len(candidates) == 0 {
+				return err
+			}
+			c := candidates[0]
+			c.row.Override = ""
+			if !conversationPolicyTierDependsOnActivity(c, snap.settings) {
+				return nil
+			}
+			room := c.activityRoom()
+			computed, err := s.computeConversationActivitiesWith(ctx, tx, []conversationPolicyActivityRoom{room}, now)
+			if err != nil {
+				return err
+			}
+			snap.actions = map[int64]candidateActivityAction{targetID: candidateActivityFull}
+			snap.rooms = map[int64]conversationPolicyActivityRoom{targetID: room}
+			snap.precomputed = map[int64]conversationPolicyActivityResult{targetID: computed[targetID]}
+			return nil
+		})
+		if err != nil || noop {
+			return err
+		}
+
+		err = s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+			scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
+			var id int64
+			var curSourceType string
+			err := tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id, src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&id, &curSourceType)
+			if err != nil {
+				return fmt.Errorf("find policy conversation: %w", err)
+			}
+			var current sql.NullString
+			err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), id).Scan(&current)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if current.String == "" {
+				return nil
+			}
+			curSettings, curRaw, err := s.conversationPolicySettingsTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			curAttr, _, _, err := s.readPolicyAttributionMetaWith(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if attempt < maxPolicySnapshotAttempts-1 && (id != targetID || curRaw != snap.settingsRaw || curAttr != snap.attribution) {
+				return errPolicySnapshotStale
+			}
+			previous := conversationpolicy.Full
+			if conversationpolicy.Supported(curSourceType) {
+				previous = conversationpolicy.Cold
+			}
+			_, err = tx.ExecContext(ctx, s.Rebind(`INSERT INTO conversation_policy(conversation_id,override_tier,effective_tier) VALUES(?,?,?)
+   ON CONFLICT(conversation_id) DO UPDATE SET override_tier=excluded.override_tier`), id, nil, string(previous))
+			if err != nil {
+				return fmt.Errorf("save conversation override: %w", err)
+			}
+			if conversationpolicy.Supported(curSourceType) {
+				// Ensure the commit phase treats this cleared override as
+				// needing full activity whenever tier depends on activity.
+				if err := s.setConversationPolicyActivityDeferredTx(ctx, tx, id, true); err != nil {
+					return err
+				}
+				if snap.deferred == nil {
+					snap.deferred = make(map[int64]bool)
+				}
+				snap.deferred[id] = true
+			}
+			_, err = s.commitPolicySnapshotTx(ctx, tx, []int64{id}, curSettings, now, true, false, &snap, attempt < maxPolicySnapshotAttempts-1, false)
+			return err
+		})
+		if errors.Is(err, errPolicySnapshotStale) {
+			continue
+		}
+		return err
+	}
+	return errors.New("clear conversation policy override: exhausted snapshot retries")
 }

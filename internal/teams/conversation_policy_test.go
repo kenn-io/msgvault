@@ -242,3 +242,34 @@ func TestImporterStopsWhenRosterCannotBeRecorded(t *testing.T) {
 	requirements.ErrorContains(err, "synthetic roster write failure")
 	assert.Zero(t, sum.MessagesProcessed, "messages are not imported against unrecorded membership")
 }
+
+// A quiet repeat Teams sync with unchanged roster and no new messages must
+// leave zero dirty hints and skip the exclusive policy fence.
+func TestImporterIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	srv := coldPolicyGraph(t, 25, "")
+	defer srv.Close()
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, "cold-chat"))
+
+	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	requirements.NoError(err)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = imp.Import(ctx, ImportOptions{Email: "user-0@example.test"})
+	requirements.NoError(err)
+
+	var dirtyCount int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
+}

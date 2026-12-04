@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/assert"
@@ -288,11 +289,20 @@ func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {
 	assertions.Equal(1, sum.MessagesProcessed)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
 
-	// An idle incremental sync with no new messages must preserve the cold tier.
-	sum, err = imp.Import(t.Context(), opts)
+	// An idle incremental sync with no new messages must preserve the cold tier,
+	// leave zero dirty hints, and avoid taking the exclusive policy fence.
+	release, err := imp.store.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	requirements.NoError(err)
+	idleCtx, cancelIdle := context.WithTimeout(t.Context(), 5*time.Second)
+	sum, err = imp.Import(idleCtx, opts)
+	cancelIdle()
+	release()
 	requirements.NoError(err)
 	assertions.Zero(sum.MessagesProcessed)
 	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, imp.store, c.ID))
+	var dirtyCount int
+	requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
 
 	// A later own message must still trigger the post-fetch refresh and promote the room.
 	c.Msgs = append(c.Msgs, fakeMsg{TS: tsFresh(0), User: "UME", Text: "owner replies"})

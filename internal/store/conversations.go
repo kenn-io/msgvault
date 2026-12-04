@@ -528,13 +528,33 @@ func (s *Store) SetConversationMetadata(conversationID int64, metadata sql.NullS
 
 // SetConversationMetadataContext honors cancellation during SetConversationMetadata.
 func (s *Store) SetConversationMetadataContext(ctx context.Context, conversationID int64, metadata sql.NullString) error {
-	err := s.withConversationPolicyActivityWriteContext(ctx, conversationID, func(q querier) error {
-		_, err := q.Exec(fmt.Sprintf(`
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
+			return err
+		}
+		var prior sql.NullString
+		err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`, conversationID).Scan(&prior)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		res, err := q.Exec(fmt.Sprintf(`
 			UPDATE conversations
 			SET metadata = %s
 			WHERE id = ? AND %s
 		`, s.dialect.JSONBindExpr(), s.dialect.JSONIsDistinctExpr("metadata")), metadata, conversationID, metadata)
-		return err
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil || affected == 0 {
+			return err
+		}
+		kind := conversationMetadataDirtyKind(prior.String, metadata.String, time.Now().UTC())
+		return markConversationPolicyDirtyForKindWith(q, conversationID, kind)
 	})
 	if err != nil {
 		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
@@ -681,7 +701,7 @@ func (s *Store) updateConversationMetadataWith(
 		return fmt.Errorf("encode conversation metadata (id=%d): %w", conversationID, err)
 	}
 	next := sql.NullString{String: string(encoded), Valid: len(metadata) != 0}
-	_, err = q.Exec(fmt.Sprintf(`
+	res, err := q.Exec(fmt.Sprintf(`
 		UPDATE conversations
 		SET metadata = %s
 		WHERE id = ? AND %s
@@ -689,9 +709,14 @@ func (s *Store) updateConversationMetadataWith(
 	if err != nil {
 		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
 	}
-	// Roster and route metadata feed the room's tier; the guarded refresh
-	// re-evaluates it.
-	return markConversationPolicyActivityDirtyWith(q, conversationID)
+	affected, err := res.RowsAffected()
+	if err != nil || affected == 0 {
+		return err
+	}
+	// Roster changes need only a tier re-evaluation; self-proof changes need
+	// activity recomputation; freshness-only route updates need neither.
+	kind := conversationMetadataDirtyKind(stored.String, next.String, time.Now().UTC())
+	return markConversationPolicyDirtyForKindWith(q, conversationID, kind)
 }
 
 // ConversationMetadataRow carries one archived conversation's ID and metadata

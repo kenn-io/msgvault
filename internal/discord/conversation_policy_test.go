@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -135,4 +136,45 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			assertions.Equal(2, count)
 		})
 	}
+}
+
+// An idle Discord sync must leave zero dirty hints and skip the exclusive
+// policy fence; a guild member-count shift must not scan message history.
+func TestImporterIdleSyncSkipsExclusiveFenceAndFloorShiftSkipsHistoryScan(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+	api := newImporterFakeAPI(importerTestChannel("301", "room"))
+	api.guildMembers = 50
+	api.messages["301"] = []Message{importerTestMessage("1001", "301", "retained text")}
+	imp := newTestImporter(st, api)
+
+	_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, "301"))
+
+	// Hold the shared policy fence during an idle repeat sync.
+	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	requirements.NoError(err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	sum, err := imp.Import(ctx, ImportOptions{GuildID: "200"})
+	cancel()
+	release()
+	requirements.NoError(err)
+	assertions.Zero(sum.MessagesAdded)
+
+	var dirtyCount int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
+
+	// Shift guild member count from 50 -> 51 (still Cold): must not scan messages.
+	api.guildMembers = 51
+	_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, "301"))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
 }

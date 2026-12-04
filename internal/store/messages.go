@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/zlib"
 	"context"
 	"crypto/sha256"
@@ -1671,6 +1672,7 @@ type bodylessMessageJournalState struct {
 	receivedAt     sql.NullTime
 	internalDate   sql.NullTime
 	senderID       sql.NullInt64
+	sourceIsFromMe bool
 	subject        sql.NullString
 	journaled      bool
 	hasBody        bool
@@ -1678,31 +1680,45 @@ type bodylessMessageJournalState struct {
 }
 
 func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, error) {
+	id, _, err := upsertMessageStateWith(q, d, msg)
+	return id, err
+}
+
+func upsertMessageStateWith(q querier, d Dialect, msg *Message) (int64, bool, error) {
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
 		err := q.QueryRow(`
 			SELECT m.id, m.message_type, m.conversation_id, m.sent_at, m.received_at, m.internal_date,
-			       m.sender_id, m.subject,
+			       m.sender_id, COALESCE(m.source_is_from_me, FALSE), m.subject,
 			       EXISTS (SELECT 1 FROM embedding_changes ec WHERE ec.message_id = m.id),
 			       EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id),
 			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL)
 			FROM messages m WHERE m.source_id = ? AND m.source_message_id = ?`,
 			msg.SourceID, msg.SourceMessageID).Scan(
 			&prior.id, &prior.messageType, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
-			&prior.internalDate, &prior.senderID, &prior.subject, &prior.journaled, &prior.hasBody, &prior.deleted)
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.subject, &prior.journaled, &prior.hasBody, &prior.deleted)
 		switch {
 		case err == nil:
 			prior.found = true
 		case errors.Is(err, sql.ErrNoRows):
 		default:
-			return 0, fmt.Errorf("read bodyless message journal state: %w", err)
+			return 0, false, fmt.Errorf("read bodyless message journal state: %w", err)
 		}
 	}
 	if !journalCandidate {
-		err := q.QueryRow(`SELECT conversation_id FROM messages WHERE source_id=? AND source_message_id=?`, msg.SourceID, msg.SourceMessageID).Scan(&prior.conversationID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return 0, err
+		err := q.QueryRow(`
+			SELECT id, conversation_id, sent_at, received_at, internal_date, sender_id, COALESCE(source_is_from_me, FALSE)
+			FROM messages WHERE source_id=? AND source_message_id=?`,
+			msg.SourceID, msg.SourceMessageID).Scan(
+			&prior.id, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe)
+		switch {
+		case err == nil:
+			prior.found = true
+		case errors.Is(err, sql.ErrNoRows):
+		default:
+			return 0, false, err
 		}
 	}
 	sql := upsertMessageSQL(d.Now())
@@ -1728,26 +1744,26 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, error) {
 	if err != nil {
 		// SQLite < 3.35 does not support RETURNING. Fall back to an Exec + SELECT.
 		if !d.IsReturningError(err) {
-			return 0, err
+			return 0, false, err
 		}
 
 		if _, execErr := q.Exec(sql, args...); execErr != nil {
-			return 0, execErr
+			return 0, false, execErr
 		}
 
 		if err := q.QueryRow(
 			`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
 			msg.SourceID, msg.SourceMessageID,
 		).Scan(&id); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	if journalCandidate && needsBodylessMessageJournal(prior, msg) {
 		if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if err := coalesceLatestMessageChanges(q, d, id); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	// Fresh SQLite message inserts intentionally have no activity INSERT
@@ -1757,20 +1773,31 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, error) {
 	// (which has already advanced an existing row) and with archives that still
 	// carry the old INSERT trigger during migration.
 	if err := enqueueActivityProjectionMessage(q, d, id); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := enqueueChatMembers(q, msg.ConversationID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if journalCandidate && !prior.found && d.DriverName() != postgresDriverName {
 		if err := appendPersonSweepMessageInsert(q, d, id); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
-		return 0, err
+	if !prior.found {
+		if err := markConversationPolicyActivityIncrementalWith(q, msg.ConversationID, id); err != nil {
+			return 0, false, err
+		}
+	} else if prior.conversationID != nullInt64(msg.ConversationID) ||
+		prior.senderID != msg.SenderID ||
+		prior.sourceIsFromMe != sourceIsFromMe ||
+		!nullTimeEqual(prior.sentAt, msg.SentAt) ||
+		!nullTimeEqual(prior.receivedAt, msg.ReceivedAt) ||
+		!nullTimeEqual(prior.internalDate, msg.InternalDate) {
+		if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
+			return 0, false, err
+		}
 	}
-	return id, nil
+	return id, !prior.found, nil
 }
 
 func needsBodylessMessageJournal(prior bodylessMessageJournalState, msg *Message) bool {
@@ -2698,7 +2725,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, err := upsertMessageWith(q, s.dialect, message)
+	messageID, isNewMessage, err := upsertMessageStateWith(q, s.dialect, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
@@ -2741,7 +2768,7 @@ func (s *Store) persistMessageWith(
 	}
 
 	for _, rs := range data.Recipients {
-		if err := replaceMessageRecipientsTx(q, messageID, rs); err != nil {
+		if err := replaceMessageRecipientsActivityTx(ctx, tx, message.ConversationID, messageID, isNewMessage, rs); err != nil {
 			return 0, fmt.Errorf("store %s recipients: %w", rs.Type, err)
 		}
 	}
@@ -2981,7 +3008,7 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 			return err
 		}
-		if err := replaceMessageRecipientsTx(boundQuerier{ctx: ctx, q: tx}, messageID, RecipientSet{
+		if err := replaceMessageRecipientsActivityTx(ctx, tx, 0, messageID, false, RecipientSet{
 			Type:           recipientType,
 			ParticipantIDs: participantIDs,
 			DisplayNames:   displayNames,
@@ -2996,14 +3023,88 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 				return err
 			}
 		}
-		if _, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{}); err != nil {
+		_, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{})
+		return err
+	})
+}
+
+func replaceMessageRecipientsActivityTx(ctx context.Context, tx *loggedTx, conversationID, messageID int64, isNewMessage bool, rs RecipientSet) error {
+	q := boundQuerier{ctx: ctx, q: tx}
+	if (rs.Type != recipientTypeFrom && rs.Type != "mention") || isNewMessage {
+		return replaceMessageRecipientsTx(q, messageID, rs)
+	}
+	type recipientKey struct {
+		participantID int64
+		email         string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT participant_id, LOWER(COALESCE(email_address, '')) FROM message_recipients WHERE message_id = ? AND recipient_type = ?`, messageID, rs.Type)
+	if err != nil {
+		return err
+	}
+	var existing []recipientKey
+	for rows.Next() {
+		var k recipientKey
+		if err = rows.Scan(&k.participantID, &k.email); err != nil {
+			break
+		}
+		existing = append(existing, k)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(existing, func(a, b recipientKey) int {
+		return cmp.Or(cmp.Compare(a.participantID, b.participantID), cmp.Compare(a.email, b.email))
+	})
+
+	if err := replaceMessageRecipientsTx(q, messageID, rs); err != nil {
+		return err
+	}
+
+	nextRows := normalizedMessageRecipients(rs)
+	next := make([]recipientKey, len(nextRows))
+	hasNonEmptyEmail := false
+	for i, row := range nextRows {
+		if strings.TrimSpace(row.email) != "" {
+			hasNonEmptyEmail = true
+		}
+		next[i] = recipientKey{participantID: row.participantID, email: strings.ToLower(row.email)}
+	}
+	slices.SortFunc(next, func(a, b recipientKey) int {
+		return cmp.Or(cmp.Compare(a.participantID, b.participantID), cmp.Compare(a.email, b.email))
+	})
+	if slices.Equal(existing, next) {
+		return nil
+	}
+	if conversationID <= 0 {
+		var room sql.NullInt64
+		err := q.QueryRow(`SELECT conversation_id FROM messages WHERE id = ?`, messageID).Scan(&room)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if recipientType == recipientTypeFrom || recipientType == "mention" {
-			return markMessageConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, messageID)
+		conversationID = room.Int64
+	}
+	if len(existing) == 0 {
+		if rs.Type == "mention" {
+			return markConversationPolicyActivityIncrementalWith(q, conversationID, messageID)
 		}
-		return nil
-	})
+		if !hasNonEmptyEmail {
+			var hasReplies bool
+			if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE reply_to_message_id = ?)`, messageID).Scan(&hasReplies); err != nil {
+				return err
+			}
+			if !hasReplies {
+				return markConversationPolicyActivityIncrementalWith(q, conversationID, messageID)
+			}
+		}
+	}
+	return markConversationPolicyActivityDirtyWith(q, conversationID)
 }
 
 func (s *Store) lockMessageForRecipientWrite(q querier, messageID int64) error {
@@ -3818,6 +3919,9 @@ func (s *Store) SetReplyToContext(ctx context.Context, sourceID int64, childSour
 		if _, err := q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, parentID, child); err != nil {
 			return err
 		}
+		if !currentParent.Valid && parentID.Valid {
+			return markConversationPolicyActivityIncrementalWith(q, convID.Int64, child)
+		}
 		return markConversationPolicyActivityDirtyWith(q, convID.Int64)
 	})
 }
@@ -3899,11 +4003,24 @@ func (s *Store) SetMessageReplyContext(ctx context.Context, messageID, replyToMe
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
-		_, err := q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, replyToMessageID, messageID)
+		var convID, currentParent sql.NullInt64
+		err := q.QueryRow(`SELECT conversation_id, reply_to_message_id FROM messages WHERE id=?`, messageID).Scan(&convID, &currentParent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		return markMessageConversationPolicyActivityDirtyWith(q, messageID)
+		if currentParent.Valid && currentParent.Int64 == replyToMessageID {
+			return nil
+		}
+		if _, err := q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, replyToMessageID, messageID); err != nil {
+			return err
+		}
+		if !currentParent.Valid {
+			return markConversationPolicyActivityIncrementalWith(q, convID.Int64, messageID)
+		}
+		return markConversationPolicyActivityDirtyWith(q, convID.Int64)
 	})
 }
 
@@ -5559,6 +5676,9 @@ func (s *Store) MergeParticipantsContext(ctx context.Context, oldID, newID int64
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 			return err
 		}
+		if err := s.markConversationPolicyDirtyForParticipantTx(ctx, tx, newID); err != nil {
+			return err
+		}
 		if err := rewritePersonMergeParticipantLineageTx(
 			ctx, tx, oldID, newID,
 		); err != nil {
@@ -5697,7 +5817,7 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 			if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 				return err
 			}
-			return nil
+			return s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, legacyValue)
 		}
 
 		if _, err := tx.ExecContext(ctx, `UPDATE participant_identifiers
@@ -5707,6 +5827,12 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 			return fmt.Errorf("migrate legacy participant identifier: %w", err)
 		}
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, legacyValue); err != nil {
+			return err
+		}
+		if err := s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, scopedValue); err != nil {
 			return err
 		}
 		adoptedID = legacyID
@@ -5844,6 +5970,9 @@ func (s *Store) SetParticipantIdentifierContext(ctx context.Context, participant
 			return fmt.Errorf("set participant identifier: %w", setErr)
 		}
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, identifierValue); err != nil {
 			return err
 		}
 		var ownerEvidence bool
@@ -6110,7 +6239,10 @@ func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedT
 			return participantID, fmt.Errorf("insert participant identifier: %w", err)
 		}
 	}
-	return participantID, s.bumpParticipantIdentifierRevision(ctx, tx)
+	if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
+		return participantID, err
+	}
+	return participantID, s.markConversationPolicyDirtyForParticipantIdentifierTx(ctx, tx, identifierType, identifierValue)
 }
 
 // UpdateParticipantDisplayNameByPhone updates the display_name for an existing

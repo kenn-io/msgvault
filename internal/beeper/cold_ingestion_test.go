@@ -1,6 +1,7 @@
 package beeper
 
 import (
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"github.com/stretchr/testify/assert"
@@ -245,4 +246,41 @@ func assertColdPolicyAccountScope(t *testing.T, st *store.Store, sourceType, pro
 		}
 	}
 	require.FailNow(t, "missing other-account policy")
+}
+
+// A quiet repeat Beeper sync refreshes ObservedAt on unchanged route evidence
+// without marking activity dirty, scanning messages, or taking the exclusive
+// conversation policy fence.
+func TestImporterQuietRepeatSyncSkipsActivityDirtyAndExclusiveFence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newFakeBeeper(t)
+	ch := coldPolicyChat(25)
+	f.addChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+	opts := ImportOptions{AccountID: "signal", AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{MaxParticipants: 20}}
+
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, ch.ID))
+
+	// Hold the shared policy fence during a quiet repeat sync so any exclusive
+	// policy lock acquisition would block and time out.
+	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+	requirements.NoError(err)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sum, err := imp.Import(ctx, opts)
+	requirements.NoError(err)
+	assertions.Zero(sum.MessagesProcessed)
+
+	var dirtyCount int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount, "quiet repeat Beeper sync must leave zero dirty policy hints")
 }
