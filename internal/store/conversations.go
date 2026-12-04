@@ -528,13 +528,34 @@ func (s *Store) SetConversationMetadata(conversationID int64, metadata sql.NullS
 
 // SetConversationMetadataContext honors cancellation during SetConversationMetadata.
 func (s *Store) SetConversationMetadataContext(ctx context.Context, conversationID int64, metadata sql.NullString) error {
-	err := s.withConversationPolicyActivityWriteContext(ctx, conversationID, func(q querier) error {
-		_, err := q.Exec(fmt.Sprintf(`
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
+			return err
+		}
+		var previous sql.NullString
+		if err := q.QueryRow(`SELECT metadata FROM conversations WHERE id = ?`, conversationID).Scan(&previous); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		res, err := q.Exec(fmt.Sprintf(`
 			UPDATE conversations
 			SET metadata = %s
 			WHERE id = ? AND %s
 		`, s.dialect.JSONBindExpr(), s.dialect.JSONIsDistinctExpr("metadata")), metadata, conversationID, metadata)
-		return err
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return nil
+		}
+		return markConversationPolicyMetadataDirtyWith(q, conversationID, previous.String, metadata.String)
 	})
 	if err != nil {
 		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
@@ -689,9 +710,8 @@ func (s *Store) updateConversationMetadataWith(
 	if err != nil {
 		return fmt.Errorf("set conversation metadata (id=%d): %w", conversationID, err)
 	}
-	// Roster and route metadata feed the room's tier; the guarded refresh
-	// re-evaluates it.
-	return markConversationPolicyActivityDirtyWith(q, conversationID)
+	// Only roster/tier changes or Beeper self-proof changes need a policy hint.
+	return markConversationPolicyMetadataDirtyWith(q, conversationID, stored.String, next.String)
 }
 
 // ConversationMetadataRow carries one archived conversation's ID and metadata

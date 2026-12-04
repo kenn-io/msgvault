@@ -330,8 +330,12 @@ func (s *Store) ApplySenderRepairContext(
 			recipientSet.DisplayNames[i] = addr.displayName
 			recipientSet.EmailAddresses[i] = addr.email
 		}
-		if err := replaceMessageRecipientsTx(q, messageID, recipientSet); err != nil {
+		if activityChanged, err := replaceMessageRecipientsTx(ctx, tx, messageID, recipientSet); err != nil {
 			return fmt.Errorf("replace message %d From recipient: %w", messageID, err)
+		} else if activityChanged {
+			if err := markMessageConversationPolicyMutationDirtyWith(q, messageID); err != nil {
+				return fmt.Errorf("mark message %d conversation policy dirty: %w", messageID, err)
+			}
 		}
 		if err := refreshMessageAttributionWith(q, messageID); err != nil {
 			return fmt.Errorf("refresh message %d attribution: %w", messageID, err)

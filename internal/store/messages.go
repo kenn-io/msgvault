@@ -1660,6 +1660,7 @@ type bodylessMessageJournalState struct {
 	receivedAt     sql.NullTime
 	internalDate   sql.NullTime
 	senderID       sql.NullInt64
+	sourceIsFromMe bool
 	subject        sql.NullString
 	journaled      bool
 	hasBody        bool
@@ -1672,14 +1673,14 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, error) {
 	if journalCandidate {
 		err := q.QueryRow(`
 			SELECT m.id, m.message_type, m.conversation_id, m.sent_at, m.received_at, m.internal_date,
-			       m.sender_id, m.subject,
+			       m.sender_id, COALESCE(m.source_is_from_me, FALSE), m.subject,
 			       EXISTS (SELECT 1 FROM embedding_changes ec WHERE ec.message_id = m.id),
 			       EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id),
 			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL)
 			FROM messages m WHERE m.source_id = ? AND m.source_message_id = ?`,
 			msg.SourceID, msg.SourceMessageID).Scan(
 			&prior.id, &prior.messageType, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
-			&prior.internalDate, &prior.senderID, &prior.subject, &prior.journaled, &prior.hasBody, &prior.deleted)
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.subject, &prior.journaled, &prior.hasBody, &prior.deleted)
 		switch {
 		case err == nil:
 			prior.found = true
@@ -1689,8 +1690,16 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, error) {
 		}
 	}
 	if !journalCandidate {
-		err := q.QueryRow(`SELECT conversation_id FROM messages WHERE source_id=? AND source_message_id=?`, msg.SourceID, msg.SourceMessageID).Scan(&prior.conversationID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		err := q.QueryRow(`
+			SELECT conversation_id, sent_at, received_at, internal_date, sender_id, COALESCE(source_is_from_me, FALSE)
+			FROM messages WHERE source_id=? AND source_message_id=?`,
+			msg.SourceID, msg.SourceMessageID).Scan(
+			&prior.conversationID, &prior.sentAt, &prior.receivedAt, &prior.internalDate, &prior.senderID, &prior.sourceIsFromMe)
+		switch {
+		case err == nil:
+			prior.found = true
+		case errors.Is(err, sql.ErrNoRows):
+		default:
 			return 0, err
 		}
 	}
@@ -1756,10 +1765,25 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, error) {
 			return 0, err
 		}
 	}
-	if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
-		return 0, err
+	if !prior.found {
+		if err := markConversationPolicyActivitySinceWith(q, msg.ConversationID, id); err != nil {
+			return 0, err
+		}
+	} else if upsertMessageActivityChanged(prior, msg, sourceIsFromMe) {
+		if err := markConversationPolicyActivitiesDirtyWith(q, []int64{prior.conversationID.Int64, msg.ConversationID}); err != nil {
+			return 0, err
+		}
 	}
 	return id, nil
+}
+
+func upsertMessageActivityChanged(prior bodylessMessageJournalState, msg *Message, sourceIsFromMe bool) bool {
+	return prior.conversationID != nullInt64(msg.ConversationID) ||
+		!nullTimeEqual(prior.sentAt, msg.SentAt) ||
+		!nullTimeEqual(prior.receivedAt, msg.ReceivedAt) ||
+		!nullTimeEqual(prior.internalDate, msg.InternalDate) ||
+		prior.senderID != msg.SenderID ||
+		prior.sourceIsFromMe != sourceIsFromMe
 }
 
 func needsBodylessMessageJournal(prior bodylessMessageJournalState, msg *Message) bool {
@@ -2730,8 +2754,14 @@ func (s *Store) persistMessageWith(
 	}
 
 	for _, rs := range data.Recipients {
-		if err := replaceMessageRecipientsTx(q, messageID, rs); err != nil {
+		activityChanged, err := replaceMessageRecipientsTx(ctx, tx, messageID, rs)
+		if err != nil {
 			return 0, fmt.Errorf("store %s recipients: %w", rs.Type, err)
+		}
+		if activityChanged {
+			if err := markConversationPolicyMessageMutationDirtyWith(q, message.ConversationID, messageID); err != nil {
+				return 0, fmt.Errorf("mark conversation policy dirty after %s recipients: %w", rs.Type, err)
+			}
 		}
 	}
 
@@ -2970,11 +3000,12 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 			return err
 		}
-		if err := replaceMessageRecipientsTx(boundQuerier{ctx: ctx, q: tx}, messageID, RecipientSet{
+		activityChanged, err := replaceMessageRecipientsTx(ctx, tx, messageID, RecipientSet{
 			Type:           recipientType,
 			ParticipantIDs: participantIDs,
 			DisplayNames:   displayNames,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
 		if recipientType == recipientTypeFrom {
@@ -2988,7 +3019,10 @@ func (s *Store) ReplaceMessageRecipientsContext(ctx context.Context, messageID i
 		if _, err := s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{}); err != nil {
 			return err
 		}
-		return markMessageConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, messageID)
+		if activityChanged {
+			return markMessageConversationPolicyMutationDirtyWith(boundQuerier{ctx: ctx, q: tx}, messageID)
+		}
+		return nil
 	})
 }
 
@@ -3007,24 +3041,35 @@ func (s *Store) lockMessageForRecipientWrite(q querier, messageID int64) error {
 	return nil
 }
 
-func replaceMessageRecipientsTx(tx querier, messageID int64, rs RecipientSet) error {
-	_, err := tx.Exec(`
+func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int64, rs RecipientSet) (bool, error) {
+	q := boundQuerier{ctx: ctx, q: tx}
+	recipients := normalizedMessageRecipients(rs)
+	existing, err := loadMessageRecipientRowsTx(ctx, tx, messageID, rs.Type)
+	if err != nil {
+		return false, err
+	}
+	if sameMessageRecipientRows(existing, recipients) {
+		return false, nil
+	}
+
+	_, err = q.Exec(`
 		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = ?
 	`, messageID, rs.Type)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	if len(rs.ParticipantIDs) == 0 {
-		return nil
+	activityChanged := (rs.Type == recipientTypeFrom || rs.Type == "mention") &&
+		!sameRecipientActivitySet(existing, recipients)
+
+	if len(recipients) == 0 {
+		return activityChanged, nil
 	}
-	if err := enqueueChatMembersForMessage(tx, messageID); err != nil {
-		return err
+	if err := enqueueChatMembersForMessage(q, messageID); err != nil {
+		return false, err
 	}
 
-	recipients := normalizedMessageRecipients(rs)
-
-	return insertInChunks(tx, chunkInsert{
+	err = insertInChunks(q, chunkInsert{
 		totalRows:    len(recipients),
 		valuesPerRow: 6,
 		prefix:       "INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address, is_relayed) VALUES ",
@@ -3038,6 +3083,72 @@ func replaceMessageRecipientsTx(tx querier, messageID int64, rs RecipientSet) er
 		}
 		return values, args
 	})
+	return activityChanged, err
+}
+
+func loadMessageRecipientRowsTx(ctx context.Context, tx *loggedTx, messageID int64, recipientType string) ([]messageRecipientRow, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT participant_id, COALESCE(display_name, ''), COALESCE(email_address, ''), COALESCE(is_relayed, FALSE)
+		FROM message_recipients
+		WHERE message_id = ? AND recipient_type = ?
+	`, messageID, recipientType)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []messageRecipientRow
+	for rows.Next() {
+		var row messageRecipientRow
+		if err := rows.Scan(&row.participantID, &row.displayName, &row.email, &row.isRelayed); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func sameMessageRecipientRows(a, b []messageRecipientRow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	counts := make(map[messageRecipientRow]int, len(a))
+	for _, r := range a {
+		counts[r]++
+	}
+	for _, r := range b {
+		if counts[r] == 0 {
+			return false
+		}
+		counts[r]--
+	}
+	return true
+}
+
+func sameRecipientActivitySet(a, b []messageRecipientRow) bool {
+	type activityKey struct {
+		participantID int64
+		email         string
+	}
+	setA := make(map[activityKey]struct{}, len(a))
+	for _, r := range a {
+		setA[activityKey{r.participantID, strings.ToLower(strings.TrimSpace(r.email))}] = struct{}{}
+	}
+	setB := make(map[activityKey]struct{}, len(b))
+	for _, r := range b {
+		setB[activityKey{r.participantID, strings.ToLower(strings.TrimSpace(r.email))}] = struct{}{}
+	}
+	if len(setA) != len(setB) {
+		return false
+	}
+	for k := range setA {
+		if _, ok := setB[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 type messageRecipientRow struct {
@@ -3777,19 +3888,31 @@ func (s *Store) SetReplyTo(sourceID int64, childSourceMessageID, parentSourceMes
 func (s *Store) SetReplyToContext(ctx context.Context, sourceID int64, childSourceMessageID, parentSourceMessageID string) error {
 	return s.withConversationPolicyReplyTx(ctx, sourceID, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
-		_, err := q.Exec(`UPDATE messages SET reply_to_message_id=(SELECT parent.id FROM messages parent WHERE parent.source_id=messages.source_id AND parent.source_message_id=?) WHERE source_id=? AND source_message_id=?`, parentSourceMessageID, sourceID, childSourceMessageID)
-		if err != nil {
-			return err
-		}
 		var child int64
-		err = q.QueryRow(`SELECT id FROM messages WHERE source_id=? AND source_message_id=?`, sourceID, childSourceMessageID).Scan(&child)
+		var convID, priorReply sql.NullInt64
+		err := q.QueryRow(`SELECT id, conversation_id, reply_to_message_id FROM messages WHERE source_id=? AND source_message_id=?`, sourceID, childSourceMessageID).Scan(&child, &convID, &priorReply)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return markMessageConversationPolicyActivityDirtyWith(q, child)
+		var parent sql.NullInt64
+		err = q.QueryRow(`SELECT id FROM messages WHERE source_id=? AND source_message_id=?`, sourceID, parentSourceMessageID).Scan(&parent)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if priorReply == parent {
+			return nil
+		}
+		_, err = q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, parent, child)
+		if err != nil {
+			return err
+		}
+		if !priorReply.Valid && parent.Valid {
+			return markConversationPolicyMessageMutationDirtyWith(q, convID.Int64, child)
+		}
+		return markConversationPolicyActivityDirtyWith(q, convID.Int64)
 	})
 }
 
@@ -3870,11 +3993,25 @@ func (s *Store) SetMessageReplyContext(ctx context.Context, messageID, replyToMe
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
-		_, err := q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, replyToMessageID, messageID)
+		var convID, priorReply sql.NullInt64
+		err := q.QueryRow(`SELECT conversation_id, reply_to_message_id FROM messages WHERE id=?`, messageID).Scan(&convID, &priorReply)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		return markMessageConversationPolicyActivityDirtyWith(q, messageID)
+		if priorReply.Valid && priorReply.Int64 == replyToMessageID {
+			return nil
+		}
+		_, err = q.Exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, replyToMessageID, messageID)
+		if err != nil {
+			return err
+		}
+		if !priorReply.Valid {
+			return markConversationPolicyMessageMutationDirtyWith(q, convID.Int64, messageID)
+		}
+		return markConversationPolicyActivityDirtyWith(q, convID.Int64)
 	})
 }
 
@@ -3886,12 +4023,8 @@ func (s *Store) ClearMessageRepliesContext(ctx context.Context, sourceID int64, 
 		return nil
 	}
 	return s.withConversationPolicyReplyTx(ctx, sourceID, func(tx *loggedTx) error {
-		if err := execInChunksContext(ctx, tx, messageIDs, []any{sourceID},
-			`UPDATE messages SET reply_to_message_id = NULL WHERE source_id = ? AND id IN (%s)`); err != nil {
-			return err
-		}
 		var rooms []int64
-		if err := queryInChunksContext(ctx, tx, messageIDs, []any{sourceID}, `SELECT conversation_id FROM messages WHERE source_id=? AND id IN (%s) GROUP BY conversation_id`, func(rows *loggedRows) error {
+		if err := queryInChunksContext(ctx, tx, messageIDs, []any{sourceID}, `SELECT conversation_id FROM messages WHERE source_id=? AND reply_to_message_id IS NOT NULL AND id IN (%s) GROUP BY conversation_id`, func(rows *loggedRows) error {
 			var room sql.NullInt64
 			if err := rows.Scan(&room); err != nil {
 				return err
@@ -3899,6 +4032,13 @@ func (s *Store) ClearMessageRepliesContext(ctx context.Context, sourceID int64, 
 			rooms = append(rooms, room.Int64)
 			return nil
 		}); err != nil {
+			return err
+		}
+		if len(rooms) == 0 {
+			return nil
+		}
+		if err := execInChunksContext(ctx, tx, messageIDs, []any{sourceID},
+			`UPDATE messages SET reply_to_message_id = NULL WHERE source_id = ? AND reply_to_message_id IS NOT NULL AND id IN (%s)`); err != nil {
 			return err
 		}
 		return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, rooms)

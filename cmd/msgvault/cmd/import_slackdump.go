@@ -75,9 +75,6 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		return err
 	}
 	defer cleanup()
-	if _, err := st.ConfigureConversationPolicy(cmd.Context(), cfg.ConversationPolicySettings(), time.Now()); err != nil {
-		return err
-	}
 
 	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Stopping Slackdump import...")
 	defer stop()

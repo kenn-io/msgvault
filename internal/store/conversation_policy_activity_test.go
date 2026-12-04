@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -1234,4 +1235,227 @@ func TestRefreshConversationPolicyIfNeededSkipsSteadyStateExclusiveLock(t *testi
 	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow.Add(181*24*time.Hour))
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Cold, tier())
+}
+
+// Unrelated identity_revision bumps, idempotent message/recipient re-upserts,
+// tier-preserving member-count updates, and Beeper ObservedAt-only evidence
+// refreshes must not force RefreshConversationPolicyIfNeeded onto the exclusive
+// policy lock.
+func TestRefreshConversationPolicyIfNeededSurvivesUnrelatedIdentityAndNoiseWrites(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+
+	slackSrc, err := s.GetOrCreateSource("slack", "T88:UOWNER")
+	requirements.NoError(err)
+	beeperSrc, err := s.GetOrCreateSource("beeper", "acct-beeper")
+	requirements.NoError(err)
+	otherPID, err := s.EnsureParticipant("other@example.test", "Other", "example.test")
+	requirements.NoError(err)
+	beeperSelf, err := s.EnsureParticipant("beeper-self@example.test", "Beeper Self", "example.test")
+	requirements.NoError(err)
+
+	slackRoom, err := s.EnsureConversationWithType(slackSrc.ID, "C-NOISE", "channel", "Noise")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), slackRoom, 25))
+	msgAt := activityNow.Add(-2 * time.Minute)
+	msgID, err := s.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID: slackSrc.ID, ConversationID: slackRoom, SourceMessageID: "overlap-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+		SentAt: sql.NullTime{Time: msgAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "from", []int64{otherPID}, []string{"Other"}))
+
+	beeperRoom, err := s.EnsureConversationWithType(beeperSrc.ID, "!room:example.test", "group_chat", "Beeper Room")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), beeperRoom, 25))
+	proofAt := time.Now().UTC().Add(-2 * time.Minute)
+	proof := store.MessagingRouteEvidence{
+		ChatID: "!room:example.test", AccountID: "acct-beeper", Network: "signal",
+		ProviderType: "group", ObservedAt: proofAt, MembershipComplete: true,
+		ParticipantIDs: []int64{beeperSelf, otherPID}, SelfParticipantIDs: []int64{beeperSelf},
+	}
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), beeperRoom, proof))
+
+	_, err = s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{slackRoom, beeperRoom}, activityNow)
+	requirements.NoError(err)
+
+	// 1. Unrelated identity_revision bump (non-self participant identifier / person).
+	unrelatedA, err := s.EnsureParticipant("unrelated-a@example.test", "Unrelated A", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.SetParticipantIdentifier(unrelatedA, "slack", "T88:UUNRELATED"))
+	_, err = s.DB().ExecContext(t.Context(), `INSERT INTO archive_metadata(key, value) VALUES('identity_revision', '999') ON CONFLICT(key) DO UPDATE SET value='999'`)
+	requirements.NoError(err)
+
+	// 2. Identical message re-upsert and identical recipient / 'to' recipient rewrite.
+	_, err = s.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID: slackSrc.ID, ConversationID: slackRoom, SourceMessageID: "overlap-1",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: otherPID, Valid: true},
+		SentAt: sql.NullTime{Time: msgAt, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "from", []int64{otherPID}, []string{"Other"}))
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), msgID, "to", []int64{unrelatedA}, []string{"Unrelated A"}))
+
+	// 3. Tier-preserving member-count increase (25 -> 26, still Cold).
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), slackRoom, 26))
+
+	// 4. Beeper ObservedAt-only route evidence refresh on unchanged self proof.
+	proof.ObservedAt = proofAt.Add(time.Minute)
+	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), beeperRoom, proof))
+
+	func() {
+		rowsMeta, queryErr := s.DB().QueryContext(t.Context(), `SELECT key, value FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' OR key LIKE 'conversation_policy_future_activity:%'`)
+		requirements.NoError(queryErr)
+		defer func() { _ = rowsMeta.Close() }()
+		for rowsMeta.Next() {
+			var k, v string
+			requirements.NoError(rowsMeta.Scan(&k, &v))
+			requirements.Equal("tier", v, "unexpected non-tier dirty key %s=%s", k, v)
+		}
+		requirements.NoError(rowsMeta.Err())
+	}()
+
+	// Hold the shared policy fence: RefreshConversationPolicyIfNeeded must skip
+	// the exclusive lock for both rooms.
+	var release func()
+	if s.IsPostgreSQL() {
+		tx, txErr := s.DB().BeginTx(t.Context(), nil)
+		requirements.NoError(txErr)
+		requirements.NoError(s.LockPostgresConversationPolicyTx(t.Context(), tx, store.ConversationPolicyShared))
+		release = func() { _ = tx.Rollback() }
+	} else {
+		var fenceErr error
+		release, fenceErr = s.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyShared)
+		requirements.NoError(fenceErr)
+	}
+	defer release()
+
+	boundedCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	_, err = s.RefreshConversationPolicyIfNeeded(boundedCtx, []int64{slackRoom, beeperRoom}, activityNow)
+	cancel()
+	requirements.NoError(err, "noise writes and unrelated identity bumps must not acquire the exclusive policy fence")
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	byRoom := make(map[int64]store.ConversationPolicy, len(rows))
+	for _, row := range rows {
+		byRoom[row.ConversationID] = row
+	}
+	assertions.Equal(conversationpolicy.Cold, byRoom[slackRoom].EffectiveTier)
+	assertions.Equal(conversationpolicy.Cold, byRoom[beeperRoom].EffectiveTier)
+}
+
+// Brand-new messages record a 'since:<id>' incremental dirty hint so normal
+// syncs evaluate only newly added messages (and their direct reply parents)
+// while withdrawals and edits to older messages upgrade to a full recompute.
+func TestRefreshConversationPolicyDeltaSinceIDIncrementalAndWithdrawal(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	f := newActivityFixture(t)
+	oldOwnAt := activityNow.AddDate(-2, 0, 0)
+	f.message(t, "old-own", oldOwnAt, true)
+	f.message(t, "old-other", activityNow.Add(-24*time.Hour), false)
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, f.tier(t))
+
+	dirtyKey := "conversation_policy_activity_dirty:" + strconv.FormatInt(f.room, 10)
+	readDirty := func() string {
+		t.Helper()
+		var val string
+		scanErr := f.s.DB().QueryRowContext(t.Context(), f.s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`), dirtyKey).Scan(&val)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return ""
+		}
+		requirements.NoError(scanErr)
+		return val
+	}
+
+	// Brand-new reply to an old own parent uses 'since:<id>' and stays incremental
+	// through SetReplyToContext.
+	replyAt := activityNow.Add(-30 * time.Minute)
+	replyID := f.message(t, "new-reply", replyAt, false)
+	assertions.Equal("since:"+strconv.FormatInt(replyID, 10), readDirty())
+	requirements.NoError(f.s.SetReplyToContext(t.Context(), f.source, "new-reply", "old-own"))
+	assertions.Equal("since:"+strconv.FormatInt(replyID, 10), readDirty())
+
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
+	assertions.Equal(replyAt, f.activity(t, activityNow))
+	assertions.Empty(readDirty())
+
+	// A later non-own message keeps 'since:<id>' and preserves the monotonic
+	// last_activity_at timestamp from the earlier reply.
+	botID := f.message(t, "new-bot", activityNow.Add(-5*time.Minute), false)
+	assertions.Equal("since:"+strconv.FormatInt(botID, 10), readDirty())
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Full, f.tier(t))
+	assertions.Equal(replyAt, f.activity(t, activityNow))
+
+	// Clearing the reply upgrades to 'full' and demotes the room back to Cold.
+	requirements.NoError(f.s.ClearMessageRepliesContext(t.Context(), f.source, []int64{replyID}))
+	assertions.Equal("full", readDirty())
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Cold, f.tier(t))
+	assertions.Equal(oldOwnAt, f.activity(t, activityNow))
+}
+
+// RefreshConversationPolicyIfNeeded must revisit rooms whose previously
+// future-dated messages have crossed into the present, without waiting for
+// ExpireConversationPolicy.
+func TestRefreshConversationPolicyIfNeededRevisitsFutureActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		own     bool
+		newRoom bool
+	}{
+		{name: "own post", own: true},
+		{name: "explicit mention"},
+		{name: "brand-new room with future own post", own: true, newRoom: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+
+			f := newActivityFixture(t)
+			_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+			requirements.NoError(err)
+
+			if tc.newRoom {
+				f.room, err = f.s.EnsureConversation(t.Context(), f.source, "brand-new-future-room", "Brand new room")
+				requirements.NoError(err)
+			}
+
+			future := activityNow.Add(time.Minute)
+			id := f.message(t, "future-ifneeded", future, tc.own)
+			if !tc.own {
+				requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, []string{"Self"}))
+			}
+
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Cold, f.tier(t))
+
+			// Before the future timestamp arrives, the room stays steady-state.
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, future.Add(-time.Second))
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Cold, f.tier(t))
+
+			// Once now passes the future timestamp, RefreshConversationPolicyIfNeeded
+			// promotes the room directly.
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, future.Add(time.Second))
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Full, f.tier(t))
+			assertions.Equal(future, f.activity(t, future.Add(time.Second)))
+		})
+	}
 }

@@ -117,23 +117,40 @@ func TestConversationPolicyActivityQueryPlansStayRoomBounded(t *testing.T) {
 		}
 	}
 
-	// Target small Slack room with 20 messages and 1 owner mention.
-	var targetRoom int64
+	// Target small Slack room with 20 messages, 1 owner message, 1 reply, and 1 owner mention.
+	var targetRoom, secondTargetRoom int64
 	err = tx.QueryRowContext(ctx, st.Rebind(
 		`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES(?, 'C_TARGET', 'channel', 'target') RETURNING id`,
 	), slackSrc.ID).Scan(&targetRoom)
 	requirements.NoError(err)
+	err = tx.QueryRowContext(ctx, st.Rebind(
+		`INSERT INTO conversations(source_id, source_conversation_id, conversation_type, title) VALUES(?, 'C_TARGET_2', 'channel', 'target-2') RETURNING id`,
+	), slackSrc.ID).Scan(&secondTargetRoom)
+	requirements.NoError(err)
+
+	var firstTargetMsgID, deltaSinceID int64
 	for j := range 20 {
 		var msgID int64
+		fromMe := j == 10
+		var replyTo any
+		if j == 1 {
+			replyTo = firstTargetMsgID
+		}
 		err = tx.QueryRowContext(ctx, st.Rebind(
-			`INSERT INTO messages(source_id, source_message_id, conversation_id, sender_id, message_type, sent_at, source_is_from_me) VALUES(?, ?, ?, ?, 'slack', ?, FALSE) RETURNING id`,
-		), slackSrc.ID, fmt.Sprintf("target-%02d", j), targetRoom, otherPIDs[j%len(otherPIDs)], now.Add(-time.Duration(j+1)*time.Hour)).Scan(&msgID)
+			`INSERT INTO messages(source_id, source_message_id, conversation_id, sender_id, reply_to_message_id, message_type, sent_at, source_is_from_me) VALUES(?, ?, ?, ?, ?, 'slack', ?, ?) RETURNING id`,
+		), slackSrc.ID, fmt.Sprintf("target-%02d", j), targetRoom, otherPIDs[j%len(otherPIDs)], replyTo, now.Add(-time.Duration(20-j)*time.Hour), fromMe).Scan(&msgID)
 		requirements.NoError(err)
+		if j == 0 {
+			firstTargetMsgID = msgID
+		}
+		if j == 15 {
+			deltaSinceID = msgID
+		}
 		_, err = tx.ExecContext(ctx, st.Rebind(
 			`INSERT INTO message_recipients(message_id, participant_id, recipient_type) VALUES(?, ?, 'from')`,
 		), msgID, otherPIDs[j%len(otherPIDs)])
 		requirements.NoError(err)
-		if j == 0 {
+		if j == 19 {
 			_, err = tx.ExecContext(ctx, st.Rebind(
 				`INSERT INTO message_recipients(message_id, participant_id, recipient_type) VALUES(?, ?, 'mention')`,
 			), msgID, ownerPID)
@@ -145,28 +162,40 @@ func TestConversationPolicyActivityQueryPlansStayRoomBounded(t *testing.T) {
 	_, err = st.db.ExecContext(ctx, `ANALYZE`)
 	requirements.NoError(err)
 
+	manySelfIDs := make([]int64, 0, 210)
+	manySelfIDs = append(manySelfIDs, ownerPID, altSelf1, altSelf2)
+	for i := range 207 {
+		manySelfIDs = append(manySelfIDs, otherPIDs[i%len(otherPIDs)]+100000+int64(i))
+	}
+
 	cases := []struct {
 		name         string
+		rooms        []int64
 		hasConfirmed bool
 		selfIDs      []int64
+		sinceID      int64
 	}{
-		{name: "self-only-1", hasConfirmed: false, selfIDs: []int64{ownerPID}},
-		{name: "self-only-3", hasConfirmed: false, selfIDs: []int64{ownerPID, altSelf1, altSelf2}},
-		{name: "confirmed-and-self", hasConfirmed: true, selfIDs: []int64{ownerPID}},
+		{name: "self-only-1", rooms: []int64{targetRoom}, hasConfirmed: false, selfIDs: []int64{ownerPID}},
+		{name: "self-only-3", rooms: []int64{targetRoom}, hasConfirmed: false, selfIDs: []int64{ownerPID, altSelf1, altSelf2}},
+		{name: "self-only-210", rooms: []int64{targetRoom}, hasConfirmed: false, selfIDs: manySelfIDs},
+		{name: "confirmed-only", rooms: []int64{targetRoom}, hasConfirmed: true, selfIDs: nil},
+		{name: "confirmed-and-self", rooms: []int64{targetRoom}, hasConfirmed: true, selfIDs: []int64{ownerPID}},
+		{name: "multi-room-chunk", rooms: []int64{targetRoom, secondTargetRoom}, hasConfirmed: true, selfIDs: []int64{ownerPID}},
+		{name: "delta-since-id", rooms: []int64{targetRoom}, hasConfirmed: true, selfIDs: []int64{ownerPID}, sinceID: deltaSinceID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			query, args := st.conversationsLastActivityQuery(slackSrc.ID, []int64{targetRoom}, tc.hasConfirmed, tc.selfIDs, now)
+			query, args := st.conversationsLastActivityQuery(slackSrc.ID, tc.rooms, tc.hasConfirmed, tc.selfIDs, now, tc.sinceID)
 			if st.IsPostgreSQL() {
-				checkPostgresConversationPolicyActivityPlan(t, st, query, args)
+				checkPostgresConversationPolicyActivityPlan(t, st, query, args, tc.sinceID > 0)
 			} else {
-				checkSQLiteConversationPolicyActivityPlan(t, st, query, args)
+				checkSQLiteConversationPolicyActivityPlan(t, st, query, args, tc.sinceID > 0)
 			}
 		})
 	}
 }
 
-func checkSQLiteConversationPolicyActivityPlan(t *testing.T, st *Store, query string, args []any) {
+func checkSQLiteConversationPolicyActivityPlan(t *testing.T, st *Store, query string, args []any, isDelta bool) {
 	t.Helper()
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -189,17 +218,19 @@ func checkSQLiteConversationPolicyActivityPlan(t *testing.T, st *Store, query st
 	assertions.NotContains(joined, "idx_message_recipients_email_from", "must not scan archive-wide email from-envelopes:\n%s", joined)
 	assertions.NotContains(joined, "SCAN mr", "must not sequentially scan message_recipients:\n%s", joined)
 	assertions.NotContains(joined, "SCAN m ", "must not sequentially scan messages:\n%s", joined)
-	assertions.NotContains(joined, "SEARCH m USING INTEGER PRIMARY KEY", "must not probe messages_pkey across rooms:\n%s", joined)
+	if !isDelta {
+		assertions.NotContains(joined, "SEARCH m USING INTEGER PRIMARY KEY", "must not probe messages_pkey across rooms:\n%s", joined)
+	}
 	assertions.Contains(joined, "message_id=?", "message_recipients lookups must be keyed by message_id:\n%s", joined)
 }
 
-func checkPostgresConversationPolicyActivityPlan(t *testing.T, st *Store, query string, args []any) {
+func checkPostgresConversationPolicyActivityPlan(t *testing.T, st *Store, query string, args []any, isDelta bool) {
 	t.Helper()
-	requirements := require.New(t)
 
 	rebound := st.Rebind(query)
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		t.Run(mode, func(t *testing.T) {
+			requirements := require.New(t)
 			assertions := assert.New(t)
 			tx, err := st.db.BeginTx(t.Context(), nil)
 			requirements.NoError(err)
@@ -218,6 +249,13 @@ func checkPostgresConversationPolicyActivityPlan(t *testing.T, st *Store, query 
 				case int64:
 					paramTypes[i] = "bigint"
 					execParams[i] = strconv.FormatInt(v, 10)
+				case []int64:
+					paramTypes[i] = "bigint[]"
+					elems := make([]string, len(v))
+					for j, id := range v {
+						elems[j] = strconv.FormatInt(id, 10)
+					}
+					execParams[i] = fmt.Sprintf("ARRAY[%s]::bigint[]", strings.Join(elems, ","))
 				case time.Time:
 					paramTypes[i] = "timestamptz"
 					execParams[i] = fmt.Sprintf("'%s'::timestamptz", v.UTC().Format(time.RFC3339Nano))
@@ -250,20 +288,38 @@ func checkPostgresConversationPolicyActivityPlan(t *testing.T, st *Store, query 
 				indexName, _ := node["Index Name"].(string)
 				indexCond, _ := node["Index Cond"].(string)
 				recheckCond, _ := node["Recheck Cond"].(string)
+				cteName, _ := node["CTE Name"].(string)
+				parentRel, _ := node["Parent Relationship"].(string)
 				cond := indexCond
 				if nodeType == "Bitmap Heap Scan" {
 					cond = recheckCond
 				}
 
-				assertions.NotEqual("messages_pkey", indexName, "plan must not probe messages_pkey:\n%s", raw)
+				if !isDelta {
+					assertions.NotEqual("messages_pkey", indexName, "full-room plan must not probe messages_pkey:\n%s", raw)
+				}
+				assertions.NotEqual("idx_messages_deleted", indexName, "plan must not scan source-wide idx_messages_deleted:\n%s", raw)
+				assertions.NotEqual("idx_messages_source", indexName, "plan must not scan source-wide idx_messages_source:\n%s", raw)
 				assertions.NotEqual("idx_message_recipients_participant", indexName, "plan must not scan archive-wide owner participant rows:\n%s", raw)
-				assertions.NotEqual("idx_message_recipients_email_from", indexName, "plan must not scan archive-wide email from rows:\n%s", raw)
+				if indexName == "idx_message_recipients_email_from" {
+					assertions.Contains(cond, "message_id =", "email_from index probe must be bound by message_id:\n%s", raw)
+				}
+				if parentRel == "SubPlan" && cteName == "active_reply_parents" {
+					assertions.Fail("active_reply_parents must not be scanned via a correlated SubPlan", "plan:\n%s", raw)
+				}
+				if nodeType == "Values Scan" {
+					assertions.Fail("PostgreSQL plan must not rely on a VALUES scan for self_participants", "plan:\n%s", raw)
+				}
 
 				switch relation {
 				case "messages":
 					msgScans++
 					assertions.NotEqual("Seq Scan", nodeType, "messages must not be sequentially scanned:\n%s", raw)
-					assertions.Contains(cond, "conversation_id =", "messages scan must be scoped by conversation_id:\n%s", raw)
+					if isDelta && indexName == "messages_pkey" {
+						assertions.Contains(cond, "id =", "delta parent fetch via messages_pkey must be keyed by id:\n%s", raw)
+					} else {
+						assertions.Contains(cond, "conversation_id =", "messages scan must be scoped by conversation_id:\n%s", raw)
+					}
 				case "message_recipients":
 					mrScans++
 					assertions.NotEqual("Seq Scan", nodeType, "message_recipients must not be sequentially scanned:\n%s", raw)
@@ -278,7 +334,12 @@ func checkPostgresConversationPolicyActivityPlan(t *testing.T, st *Store, query 
 				}
 			}
 			walk(parsed[0].Plan)
-			assertions.Equal(1, msgScans, "messages should be scanned once into room_messages:\n%s", raw)
+			if isDelta {
+				assertions.GreaterOrEqual(msgScans, 1, "delta query should scan messages at least once:\n%s", raw)
+				assertions.LessOrEqual(msgScans, 2, "delta query should scan only delta_messages and direct parents:\n%s", raw)
+			} else {
+				assertions.Equal(1, msgScans, "messages should be scanned once into room_messages:\n%s", raw)
+			}
 			assertions.Positive(mrScans, "message_recipients should be probed by target message_id:\n%s", raw)
 		})
 	}
