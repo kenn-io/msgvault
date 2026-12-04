@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -438,7 +439,7 @@ func TestImportDirectoryRecordsMessageLookupFailure(t *testing.T) {
 				return nil
 			}))
 			require.NoError(t, conn.Close())
-			require.ErrorContains(t, importErr, filename)
+			require.ErrorContains(t, importErr, strconv.Quote(filename))
 			if lookup == "raw" {
 				require.ErrorContains(t, importErr, "check existing directory message")
 			} else {
@@ -450,7 +451,7 @@ func TestImportDirectoryRecordsMessageLookupFailure(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, filename, items[0].SourceMessageID)
-			assert.Contains(t, items[0].ErrorMessage, filename)
+			assert.Contains(t, items[0].ErrorMessage, strconv.Quote(filename))
 			_, err = ImportEMLDir(t.Context(), st, root, opts)
 			require.NoError(t, err)
 			items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), source.ID, "import-eml")
