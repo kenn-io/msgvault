@@ -663,8 +663,14 @@ func (s *Store) updateConversationMetadataContext(
 	conversationID int64,
 	mutate func(map[string]jsontext.Value) (bool, error),
 ) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, mutate)
+	// The read-modify-write locks the row on PostgreSQL so a concurrent
+	// update cannot be lost or classified against stale metadata. On SQLite a
+	// writer that commits between the read and the UPDATE fails the snapshot
+	// upgrade with SQLITE_BUSY, which only a retry recovers.
+	return retryContendedWriteErr(ctx, s, "update conversation metadata", func() error {
+		return s.withTxContext(ctx, func(tx *loggedTx) error {
+			return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, mutate)
+		})
 	})
 }
 
@@ -678,7 +684,7 @@ func (s *Store) updateConversationMetadataWith(
 	if checkSyncSource && s.syncGeneration != nil {
 		var sourceID int64
 		if err := q.QueryRow(
-			`SELECT source_id, metadata FROM conversations WHERE id = ?`, conversationID,
+			`SELECT source_id, metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID,
 		).Scan(&sourceID, &stored); err != nil {
 			return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
 		}
@@ -687,7 +693,7 @@ func (s *Store) updateConversationMetadataWith(
 		}
 	} else {
 		if err := q.QueryRow(
-			`SELECT metadata FROM conversations WHERE id = ?`, conversationID,
+			`SELECT metadata FROM conversations WHERE id = ?`+s.dialect.SelectForUpdate(), conversationID,
 		).Scan(&stored); err != nil {
 			return fmt.Errorf("get conversation metadata (id=%d): %w", conversationID, err)
 		}

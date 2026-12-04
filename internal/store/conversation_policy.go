@@ -233,7 +233,7 @@ func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sou
 		if err != nil {
 			return err
 		}
-		_, skipped, err = s.commitPolicySnapshotTx(ctx, tx, []int64{id}, settings, now, true, false, &snap, id != targetID || attribution != snap.attribution)
+		_, skipped, err = s.commitPolicySnapshotTx(ctx, tx, []int64{id}, settings, now, true, false, &snap, id != targetID || attribution != snap.attribution, false)
 		return err
 	})
 	if err != nil || len(skipped) == 0 {

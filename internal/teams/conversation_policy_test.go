@@ -33,6 +33,9 @@ func coldPolicyTier(t *testing.T, st *store.Store, providerID string) conversati
 
 func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 	t.Helper()
+	// Fixed per server so a repeat sync sees unchanged messages, as it would
+	// from the real service.
+	now := time.Now()
 	var serverURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
@@ -53,7 +56,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 		case strings.Contains(r.URL.Path, "/messages"):
-			msg := map[string]any{"id": "recent", "createdDateTime": time.Now().Add(-time.Hour).Format(time.RFC3339), "lastModifiedDateTime": time.Now().Add(-time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-1@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "html", "content": `retained text<img src="` + serverURL + `/chats/cold-chat/messages/recent/hostedContents/image/$value">`}}
+			msg := map[string]any{"id": "recent", "createdDateTime": now.Add(-time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-1@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "html", "content": `retained text<img src="` + serverURL + `/chats/cold-chat/messages/recent/hostedContents/image/$value">`}}
 			if signal == "own" {
 				msg["from"] = map[string]any{"user": map[string]any{"id": "user-0@example.test", "userIdentityType": "emailUser"}}
 			}
@@ -63,7 +66,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 			msgs := []any{msg}
 			if signal == "reply" {
 				msg["replyToId"] = "parent"
-				msgs = append(msgs, map[string]any{"id": "parent", "createdDateTime": time.Now().Add(-181 * 24 * time.Hour).Format(time.RFC3339), "lastModifiedDateTime": time.Now().Add(-181 * 24 * time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-0@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}})
+				msgs = append(msgs, map[string]any{"id": "parent", "createdDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-0@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": msgs})
 		default:

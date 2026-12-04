@@ -284,6 +284,11 @@ func TestConversationPolicyFirstFullOverrideReplaysExcludedActivity(t *testing.T
 	requirements.NoError(err)
 
 	requirements.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "new-room", conversationpolicy.Full))
+	// The tier change marks the room; the projection worker expands the
+	// marker into its messages outside the policy lock.
+	expanded, err := st.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+	requirements.NoError(err)
+	requirements.True(expanded)
 	queued, err := st.ListActivityProjectionQueueContext(ctx, 10)
 	requirements.NoError(err)
 	ids := make([]int64, 0, len(queued))

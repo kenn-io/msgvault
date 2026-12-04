@@ -412,6 +412,11 @@ func (s *Store) addAccountIdentityConfirmationChunkOnce(
 		if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
 			return err
 		}
+		// A confirmed address can make the source's earlier messages own
+		// activity, as AddAccountIdentity does for one address.
+		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
+			return err
+		}
 		if err := refreshIdentityMessageAttributionContext(ctx, tx, sourceID, addedAddresses, ""); err != nil {
 			return err
 		}

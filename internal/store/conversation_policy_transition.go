@@ -198,7 +198,7 @@ func (s *Store) configureConversationPolicyTwoPhase(
 				}
 				targetIDs = slices.Sorted(maps.Keys(curDirty))
 			}
-			result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, targetIDs, settings, now, curChanged, curSelfChanged, &snap, stale)
+			result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, targetIDs, settings, now, curChanged, curSelfChanged, &snap, stale, false)
 			if err != nil {
 				return err
 			}
@@ -571,11 +571,14 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 		if err != nil {
 			return ConversationPolicyRefresh{}, nil, err
 		}
+		if snap.selfPending, err = s.conversationPolicySelfAttributionPendingWith(ctx, s.db); err != nil {
+			return ConversationPolicyRefresh{}, nil, err
+		}
 		snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, s.db, ids)
 		if err != nil {
 			return ConversationPolicyRefresh{}, nil, err
 		}
-		if _, _, err = s.planPolicySnapshotRoomsWith(ctx, s.db, ids, snap.settings, now, false, false, &snap); err != nil {
+		if _, _, err = s.planPolicySnapshotRoomsWith(ctx, s.db, ids, snap.settings, now, false, snap.selfPending, &snap); err != nil {
 			return ConversationPolicyRefresh{}, nil, err
 		}
 		if !snap.hasWork {
@@ -599,6 +602,11 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 			if err != nil {
 				return err
 			}
+			if ids != nil {
+				if snap.selfPending, err = s.conversationPolicySelfAttributionPendingWith(ctx, tx); err != nil {
+					return err
+				}
+			}
 			snap.dirtyHints, err = s.loadConversationPolicyDirtyHintsWith(ctx, tx, ids)
 			if err != nil {
 				return err
@@ -608,7 +616,7 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 					return err
 				}
 			}
-			if err = s.preparePolicySnapshotWith(ctx, tx, ids, snap.settings, now, false, false, &snap); err != nil {
+			if err = s.preparePolicySnapshotWith(ctx, tx, ids, snap.settings, now, false, snap.selfPending, &snap); err != nil {
 				return err
 			}
 			if ids != nil && !snap.hasWork {
@@ -626,7 +634,7 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 	var result ConversationPolicyRefresh
 	var skipped []int64
 	err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
-		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
+		settings, settingsRaw, err := s.conversationPolicySettingsTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -635,12 +643,22 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 			return err
 		}
 		// Settings do not change activity. A self-attribution change can, so
-		// then no precomputed room is trusted.
-		result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, ids, settings, now, false, false, &snap, attribution != snap.attribution)
+		// then no precomputed room is trusted. The snapshot's work set holds
+		// only while settings and attribution are unchanged; otherwise the
+		// commit falls back to every managed room.
+		attributionChanged := attribution != snap.attribution
+		scopeToWork := settingsRaw == snap.settingsRaw && !attributionChanged
+		result, skipped, err = s.commitPolicySnapshotTx(ctx, tx, ids, settings, now, false, snap.selfPending, &snap, attributionChanged, scopeToWork)
 		if err != nil || ids != nil {
 			return err
 		}
-		if snap.backfill && !slices.ContainsFunc(skipped, func(id int64) bool { return snap.fullIDs[id] }) {
+		if snap.backfill && slices.ContainsFunc(skipped, func(id int64) bool { return snap.fullIDs[id] }) {
+			// The backfill bounds its scan by the expiry checkpoint. Advancing
+			// the checkpoint now would hide the skipped rooms' activity from
+			// the next backfill pass.
+			return nil
+		}
+		if snap.backfill {
 			if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityNextBackfillKey, "1"); err != nil {
 				return err
 			}
@@ -738,6 +756,30 @@ type policyRefreshSnapshot struct {
 	precomputed map[int64]conversationPolicyActivityResult
 	rooms       map[int64]conversationPolicyActivityRoom
 	hasWork     bool
+	// workIDs are the rooms a whole-archive pass must touch: rooms it
+	// recomputes, rooms whose tier changes, rooms with a pending hint, and
+	// rooms whose next key outlived them. Rooms outside it need no write, and
+	// a writer that changes one after the snapshot leaves a hint for the next
+	// refresh, so the exclusive commit reloads only these rooms.
+	workIDs []int64
+	// selfPending reports that identity changes since the last configure
+	// changed self attribution, so a scoped refresh recomputes its rooms in
+	// full instead of trusting their saved activity.
+	selfPending bool
+}
+
+// conversationPolicySelfAttributionPendingWith reports whether self
+// attribution changed after configure last applied it. Configure records the
+// identity revisions and self fingerprint it applied; until it runs again, a
+// changed fingerprint means saved activity may count the wrong messages as
+// the archive owner's.
+func (s *Store) conversationPolicySelfAttributionPendingWith(ctx context.Context, q accountIdentityQuerier) (bool, error) {
+	attribution, previous, previousFingerprint, err := s.readPolicyAttributionMetaWith(ctx, q)
+	if err != nil || previous == "" || previousFingerprint == "" || attribution == previous {
+		return false, err
+	}
+	fingerprint, err := s.conversationPolicySelfFingerprintWith(ctx, q)
+	return err == nil && fingerprint != previousFingerprint, err
 }
 
 func (s *Store) planPolicySnapshotRoomsWith(
@@ -771,6 +813,8 @@ func (s *Store) planPolicySnapshotRoomsWith(
 	var activityRooms []conversationPolicyActivityRoom
 	candidateByID := make(map[int64]conversationPolicyCandidate, len(candidates))
 	snap.hasWork = len(snap.dirtyHints) > 0 || settingsChanged
+	wholeArchive := ids == nil
+	var work []int64
 	for _, c := range candidates {
 		id := c.row.ConversationID
 		candidateByID[id] = c
@@ -785,17 +829,31 @@ func (s *Store) planPolicySnapshotRoomsWith(
 				room.messageIDs = snap.dirtyHints[id].messageIDs
 			}
 			activityRooms = append(activityRooms, room)
+			work = append(work, id)
 		case candidateActivityKeep:
-			if !snap.hasWork {
+			if !snap.hasWork || wholeArchive {
 				tier, override, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
 				if evalErr != nil {
 					return nil, nil, evalErr
 				}
 				if c.old != string(tier) && (c.old != "" || conversationpolicy.Supported(c.row.SourceType) || override != "") {
 					snap.hasWork = true
+					work = append(work, id)
 				}
 			}
 		}
+	}
+	if wholeArchive {
+		for id := range snap.dirtyHints {
+			work = append(work, id)
+		}
+		for id := range snap.nextEligible {
+			if _, exists := candidateByID[id]; !exists {
+				work = append(work, id)
+			}
+		}
+		slices.Sort(work)
+		snap.workIDs = append(make([]int64, 0, len(work)), slices.Compact(work)...)
 	}
 	return activityRooms, candidateByID, nil
 }
@@ -865,16 +923,27 @@ func (s *Store) commitPolicySnapshotTx(
 	settingsChanged, recomputeAll bool,
 	snap *policyRefreshSnapshot,
 	invalidate bool,
+	scopeToWork bool,
 ) (ConversationPolicyRefresh, []int64, error) {
-	curDirty, err := s.loadConversationPolicyDirtyHintsWith(ctx, tx, ids)
+	// A whole-archive pass keeps whole-archive planning (plan.ids stays nil)
+	// but reloads only the rooms its snapshot found work for, so the exclusive
+	// commit is bounded by changed rooms rather than archive size.
+	loadIDs := ids
+	if ids == nil && scopeToWork {
+		loadIDs = snap.workIDs
+		if loadIDs == nil {
+			loadIDs = []int64{}
+		}
+	}
+	curDirty, err := s.loadConversationPolicyDirtyHintsWith(ctx, tx, loadIDs)
 	if err != nil {
 		return ConversationPolicyRefresh{}, nil, err
 	}
-	curNext, err := s.loadConversationPolicyActivityNextWith(ctx, tx, ids)
+	curNext, err := s.loadConversationPolicyActivityNextWith(ctx, tx, loadIDs)
 	if err != nil {
 		return ConversationPolicyRefresh{}, nil, err
 	}
-	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids)
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, loadIDs)
 	if err != nil {
 		return ConversationPolicyRefresh{}, nil, err
 	}
@@ -890,7 +959,12 @@ func (s *Store) commitPolicySnapshotTx(
 	expectedTokens := make(map[int64]string, len(curDirty))
 	valid := make(map[int64]conversationPolicyActivityResult, len(snap.precomputed))
 	skipped := make(map[int64]bool)
-	var unhinted []int64
+	// needFull are skipped rooms this pass meant to recompute in full. The
+	// reason can be transient (a settings or identity change, the upgrade
+	// backfill), so a pending tier or incremental hint alone would let the
+	// next refresh read too little. They get a full hint.
+	var needFull []int64
+	fullPlanned := make(map[int64]bool)
 	candidateByID := make(map[int64]conversationPolicyCandidate, len(candidates))
 	for _, c := range candidates {
 		id := c.row.ConversationID
@@ -898,6 +972,9 @@ func (s *Store) commitPolicySnapshotTx(
 		curHint := curDirty[id]
 		drifted := curHint.raw != snap.dirtyHints[id].raw
 		action := planCandidateActivity(c, now, plan)
+		if action == candidateActivityFull {
+			fullPlanned[id] = true
+		}
 		if action == candidateActivityFull || action == candidateActivityIncremental {
 			pre, ok := snap.precomputed[id]
 			snapAction := snap.actions[id]
@@ -914,8 +991,8 @@ func (s *Store) commitPolicySnapshotTx(
 			// Computing the room here would read its history under the
 			// exclusive lock. Leave it dirty for a later pass instead.
 			skipped[id] = true
-			if curHint.raw == "" {
-				unhinted = append(unhinted, id)
+			if curHint.raw == "" || (action == candidateActivityFull && curHint.kind != conversationPolicyDirtyFull) {
+				needFull = append(needFull, id)
 			}
 			continue
 		}
@@ -944,9 +1021,12 @@ func (s *Store) commitPolicySnapshotTx(
 			// between the read and the delete. Its newer hint survives.
 			skipped[id] = true
 			delete(valid, id)
+			if fullPlanned[id] {
+				needFull = append(needFull, id)
+			}
 		}
 	}
-	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, unhinted); err != nil {
+	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, needFull); err != nil {
 		return ConversationPolicyRefresh{}, nil, err
 	}
 	result, err := s.applyConversationPolicyCandidatesTx(ctx, tx, settings, now, candidates, plan, valid, skipped)
@@ -1127,8 +1207,12 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 	return candidates, nil
 }
 
-// refreshConversationPolicyTx always queries the unscoped archive; plan.ids
-// narrows explicit refresh work only. Nil is private whole-archive maintenance.
+// refreshConversationPolicyTx re-evaluates tiers inside the caller's exclusive
+// policy transaction and never reads room history there. A room whose activity
+// needs a read gets a full dirty hint instead, and the next refresh computes
+// it in a read snapshot outside the lock. Until then it keeps its tier and
+// saved activity; a room with no policy row is classified from its roster
+// alone. plan.ids narrows the rooms; nil is whole-archive maintenance.
 func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, now time.Time, plan conversationPolicyRefreshPlan) (ConversationPolicyRefresh, error) {
 	if now.IsZero() {
 		return ConversationPolicyRefresh{}, errors.New("policy time must be set")
@@ -1144,32 +1228,22 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 	if err != nil {
 		return ConversationPolicyRefresh{}, err
 	}
-	var activityRooms []conversationPolicyActivityRoom
-	actions := make(map[int64]candidateActivityAction, len(candidates))
-	candidateByID := make(map[int64]conversationPolicyCandidate, len(candidates))
+	var deferred []int64
+	keepTier := make(map[int64]bool)
 	for _, c := range candidates {
+		if planCandidateActivity(c, now, plan) == candidateActivityKeep {
+			continue
+		}
 		id := c.row.ConversationID
-		candidateByID[id] = c
-		action := planCandidateActivity(c, now, plan)
-		actions[id] = action
-		switch action {
-		case candidateActivityKeep:
-		case candidateActivityFull:
-			activityRooms = append(activityRooms, c.activityRoom())
-		case candidateActivityIncremental:
-			room := c.activityRoom()
-			room.messageIDs = plan.dirtyHints[id].messageIDs
-			activityRooms = append(activityRooms, room)
+		deferred = append(deferred, id)
+		if c.old != "" {
+			keepTier[id] = true
 		}
 	}
-	var activityResults map[int64]conversationPolicyActivityResult
-	if len(activityRooms) > 0 {
-		activityResults, err = s.computeCandidateActivitiesWith(ctx, tx, activityRooms, actions, candidateByID, plan.nextEligible, now)
-		if err != nil {
-			return ConversationPolicyRefresh{}, err
-		}
+	if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, deferred); err != nil {
+		return ConversationPolicyRefresh{}, err
 	}
-	return s.applyConversationPolicyCandidatesTx(ctx, tx, settings, now, candidates, plan, activityResults, nil)
+	return s.applyConversationPolicyCandidatesTx(ctx, tx, settings, now, candidates, plan, nil, keepTier)
 }
 
 func (s *Store) applyConversationPolicyCandidatesTx(

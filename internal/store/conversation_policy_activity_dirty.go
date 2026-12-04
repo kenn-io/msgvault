@@ -331,8 +331,6 @@ func (s *Store) beginConversationPolicyIdentifierChangeTx(
 			return change, err
 		}
 	}
-	slices.Sort(change.sourceIDs)
-	change.sourceIDs = slices.Compact(change.sourceIDs)
 	change.slack = identifierType == sourceTypeSlack && len(change.sourceIDs) > 0
 	if change.slack {
 		current, err := s.conversationPolicySelfFingerprintCurrentTx(ctx, tx)
@@ -349,6 +347,8 @@ func (s *Store) beginConversationPolicyIdentifierChangeTx(
 func (s *Store) finishConversationPolicyOwnerChangeTx(
 	ctx context.Context, tx *loggedTx, change conversationPolicyOwnerChange,
 ) error {
+	slices.Sort(change.sourceIDs)
+	change.sourceIDs = slices.Compact(change.sourceIDs)
 	for _, sourceID := range change.sourceIDs {
 		if err := s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID); err != nil {
 			return err
@@ -438,8 +438,6 @@ func (s *Store) finishConversationPolicyParticipantMergeTx(
 	if err := s.conversationPolicyParticipantOwnerSourcesTx(ctx, tx, newID, &change); err != nil {
 		return err
 	}
-	slices.Sort(change.sourceIDs)
-	change.sourceIDs = slices.Compact(change.sourceIDs)
 	return s.finishConversationPolicyOwnerChangeTx(ctx, tx, change)
 }
 

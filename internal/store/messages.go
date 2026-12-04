@@ -1903,16 +1903,17 @@ func enqueueActivityProjectionMessage(q querier, d Dialect, messageID int64) err
 	return nil
 }
 
+// enqueueConversationActivityProjectionTx marks one conversation for the
+// activity projection. The marker commits with the caller's change, and the
+// projection worker expands it into message rows in bounded chunks, so the
+// caller's transaction never reads the room's history.
 func (s *Store) enqueueConversationActivityProjectionTx(ctx context.Context, tx *loggedTx, conversationID int64) error {
 	if conversationID <= 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, fmt.Sprintf(`
-		INSERT INTO activity_projection_queue (message_id, revision, processed_revision, queued_at)
-		SELECT id, 1, 0, %s FROM messages WHERE conversation_id = ?
-		ON CONFLICT (message_id) DO UPDATE SET
-			revision = activity_projection_queue.revision + 1,
-			queued_at = excluded.queued_at`, s.dialect.Now()), conversationID)
+	_, err := tx.ExecContext(ctx, s.dialect.Rebind(`
+		INSERT INTO activity_projection_conversation_queue (conversation_id) VALUES (?)
+		ON CONFLICT (conversation_id) DO UPDATE SET after_message_id = 0`), conversationID)
 	return err
 }
 
@@ -5379,8 +5380,24 @@ func (s *Store) ensureParticipantByPhoneTx(
 		}
 		finish := func(result sql.Result) error {
 			if result != nil {
+				written, err := result.RowsAffected()
+				if err != nil {
+					return fmt.Errorf("check participant identifier change: %w", err)
+				}
 				if err := s.bumpParticipantIdentifierRevisionIfChanged(ctx, tx, result); err != nil {
 					return err
+				}
+				if written > 0 {
+					// Owner attribution matches identifier values, so a new
+					// phone identifier can make this participant's messages
+					// own activity in a chat source confirmed for the number.
+					policyChange, err := s.beginConversationPolicyIdentifierChangeTx(ctx, tx, identifierType, phone)
+					if err != nil {
+						return err
+					}
+					if err := s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange); err != nil {
+						return err
+					}
 				}
 			}
 			if identifierType != PhoneIdentifierType {
@@ -6034,6 +6051,15 @@ func (s *Store) RepairParticipantEmailAddresses(ctx context.Context, repairs []P
 		return nil
 	}
 	return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+		// A repaired address can start or stop matching a confirmed account
+		// identity, so the chat sources it owned before or owns after the
+		// repair need their room activity recomputed.
+		var policyChange conversationPolicyOwnerChange
+		for _, repair := range repairs {
+			if err := s.conversationPolicyParticipantOwnerSourcesTx(ctx, tx, repair.ParticipantID, &policyChange); err != nil {
+				return err
+			}
+		}
 		participantIDs := make([]int64, 0, len(repairs))
 		for _, repair := range repairs {
 			result, err := tx.ExecContext(
@@ -6071,6 +6097,19 @@ func (s *Store) RepairParticipantEmailAddresses(ctx context.Context, repairs []P
 		}
 		if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
 			return err
+		}
+		if len(participantIDs) > 0 {
+			for _, participantID := range participantIDs {
+				if err := s.conversationPolicyParticipantOwnerSourcesTx(ctx, tx, participantID, &policyChange); err != nil {
+					return err
+				}
+			}
+			// An email repair never changes a Slack owner mapping, so the
+			// stored self-attribution fingerprint is left for configure.
+			policyChange.slack = false
+			if err := s.finishConversationPolicyOwnerChangeTx(ctx, tx, policyChange); err != nil {
+				return err
+			}
 		}
 		return s.invalidateParticipantPersonEnrichmentTx(
 			ctx, tx, participantIDs...)

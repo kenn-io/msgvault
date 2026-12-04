@@ -305,6 +305,9 @@ func TestColdPolicyHidesProjectedActivityBeforeRetractionCompletes(t *testing.T)
 	assertions := assert.New(t)
 	f := newActivityFixture(t)
 	requirements.NoError(f.s.SetConversationPolicyOverride(t.Context(), f.source, "room", conversationpolicy.Full))
+	// The projector expands the tier change's room marker before projecting.
+	_, err := f.s.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+	requirements.NoError(err)
 	person, _, err := f.s.CreatePersonFromParticipant(f.other)
 	requirements.NoError(err)
 	occurredAt := activityNow.Add(-time.Hour)
@@ -1580,8 +1583,9 @@ func TestConversationPolicyExpiryBackfillFindsActivityThatBecameCurrentBeforeUpg
 	assertions.True(due)
 	_, err = f.s.ExpireConversationPolicy(t.Context(), upgradedAt)
 	requirements.NoError(err)
-	assertions.Equal(conversationpolicy.Full, f.tier(t))
-	assertions.Equal(futureAt, f.activity(t, upgradedAt))
+	got := f.policyOf(t)
+	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
+	assertions.True(futureAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
 }
 
 // Metadata-only writes (member count shifts, no-op SetConversationMetadata,
