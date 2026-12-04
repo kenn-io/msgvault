@@ -171,7 +171,7 @@ func TestPostgresFTSSaturatedPhrases(t *testing.T) {
 	{
 		id := f.NewMessage().WithSourceMessageID("position-saturated").Create(t, f.Store)
 		var body strings.Builder
-		for i := range 17000 {
+		for i := range 17000 { //nolint:kennlint // benchtest: PostgreSQL tsvector hard MAXENTRYPOS=16383 requires >16383 tokens to saturate lexeme positions
 			fmt.Fprintf(&body, "word%d ", i)
 		}
 		body.WriteString("alice@example.com")

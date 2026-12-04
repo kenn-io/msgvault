@@ -326,6 +326,9 @@ func repairEncoding(ctx context.Context, s *store.Store, logger *slog.Logger) (r
 	return reembedNeededIDs, nil
 }
 
+// repairEncodingBatchSize controls how many message repairs commit per transaction.
+var repairEncodingBatchSize = 1000
+
 func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats, logger *slog.Logger) (reembedNeededIDs []int64, err error) {
 	logger = repairLogger(logger)
 	fmt.Println("Scanning messages for invalid UTF-8...")
@@ -351,7 +354,7 @@ func repairMessageFields(ctx context.Context, s *store.Store, stats *repairStats
 		newSubject, newBody, newHTML, newSnippet sql.NullString
 	}
 
-	const batchSize = 1000
+	batchSize := repairEncodingBatchSize
 	var repairs []messageRepair
 	scanned := 0
 	totalRepaired := 0
@@ -705,7 +708,7 @@ func repairDisplayNameTable(ctx context.Context, s *store.Store, tableName, quer
 	}
 
 	// Write phase: apply repairs in batches with the cursor released.
-	const batchSize = 1000
+	batchSize := repairEncodingBatchSize
 	totalRepaired := 0
 	for start := 0; start < len(repairs); start += batchSize {
 		end := min(start+batchSize, len(repairs))
@@ -898,7 +901,7 @@ func repairOtherStringColumn(ctx context.Context, s *store.Store, tableName, col
 	}
 
 	// Write phase: apply repairs in batches with the cursor released.
-	const batchSize = 1000
+	batchSize := repairEncodingBatchSize
 	totalRepaired := 0
 	for start := 0; start < len(repairs); start += batchSize {
 		end := min(start+batchSize, len(repairs))

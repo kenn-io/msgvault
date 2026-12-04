@@ -75,16 +75,57 @@ func WithMaxCommandsPerMinute(commands int) Option {
 	}
 }
 
+// SetCommandClockForTest replaces the clock and sleep used by the command rate
+// limiter in tests so pacing can be verified deterministically without real sleeps.
+func (c *Client) SetCommandClockForTest(now func() time.Time, sleep func(context.Context, time.Duration) error) {
+	c.commandNow = now
+	c.commandSleep = sleep
+}
+
 func (c *Client) waitCommand(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.commandLimiter != nil {
-		if err := c.commandLimiter.Wait(ctx); err != nil {
+	if c.commandLimiter == nil {
+		return nil
+	}
+	// Reserve and sleep through injectable seams so tests can verify pacing
+	// on a fake clock; with the defaults this matches rate.Limiter.Wait.
+	nowFn := c.commandNow
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	sleep := c.commandSleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	now := nowFn()
+	reservation := c.commandLimiter.ReserveN(now, 1)
+	if !reservation.OK() {
+		return errors.New("wait for IMAP command: rate limit burst exceeded")
+	}
+	if delay := reservation.DelayFrom(now); delay > 0 {
+		if deadline, ok := ctx.Deadline(); ok && now.Add(delay).After(deadline) {
+			reservation.CancelAt(now)
+			return errors.New("wait for IMAP command: rate limit delay exceeds context deadline")
+		}
+		if err := sleep(ctx, delay); err != nil {
+			reservation.CancelAt(nowFn())
 			return fmt.Errorf("wait for IMAP command: %w", err)
 		}
 	}
 	return ctx.Err()
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // errNoConnection reports a command issued after a failed reconnect left the

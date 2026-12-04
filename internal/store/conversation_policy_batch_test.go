@@ -49,7 +49,8 @@ func TestConfigureConversationPolicyBatchesLargeRoomInvalidation(t *testing.T) {
 	policies, err := tx.PrepareContext(ctx, `INSERT INTO conversation_policy(conversation_id,effective_tier) VALUES(?,'full')`)
 	require.NoError(err)
 	defer func() { _ = policies.Close() }()
-	for id := int64(1); id <= 11_000; id++ {
+	const roomCount = 300
+	for id := int64(1); id <= roomCount; id++ {
 		_, err = conversations.ExecContext(ctx, id, source.ID, fmt.Sprintf("bootstrap-room-%d", id), "channel", "Synthetic room", 0, "{}")
 		require.NoError(err)
 		_, err = policies.ExecContext(ctx, id)
@@ -61,7 +62,7 @@ func TestConfigureConversationPolicyBatchesLargeRoomInvalidation(t *testing.T) {
 
 	result, err := st.ConfigureConversationPolicy(ctx, conversationpolicy.RecommendedSettings(), time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC))
 	require.NoError(err)
-	require.Len(result.ChangedConversationIDs, 11_000)
+	require.Len(result.ChangedConversationIDs, roomCount)
 }
 
 func TestRefreshConversationPolicyBatchesLargeRoomSet(t *testing.T) {

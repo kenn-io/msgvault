@@ -418,20 +418,21 @@ func TestDocbankAttachmentRetryPagesAtScale(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	f.Store.SetDocbankAttachmentPageSizeForTest(5)
 	mid := f.CreateMessage("retry queue")
 	hashSQL := "printf('%064x',i)"
 	if f.Store.IsPostgreSQL() {
 		hashSQL = "lpad(to_hex(i),64,'0')"
 	}
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<5000) INSERT INTO attachments(message_id,content_hash,storage_path,attachment_state) SELECT ?,`+hashSQL+`,SUBSTR(`+hashSQL+`,1,2)||'/'||`+hashSQL+`,'stored' FROM ids`), mid)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<50) INSERT INTO attachments(message_id,content_hash,storage_path,attachment_state) SELECT ?,`+hashSQL+`,SUBSTR(`+hashSQL+`,1,2)||'/'||`+hashSQL+`,'stored' FROM ids`), mid)
 	require.NoError(err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `INSERT INTO docbank_attachment_deliveries(destination_key,content_hash,upload_name,mime_type,state,endpoint,folder,attempts) SELECT 'dest',content_hash,'file.pdf','application/pdf','sending','','',1 FROM attachments ORDER BY id LIMIT 5000`)
+	_, err = f.Store.DB().ExecContext(t.Context(), `INSERT INTO docbank_attachment_deliveries(destination_key,content_hash,upload_name,mime_type,state,endpoint,folder,attempts) SELECT 'dest',content_hash,'file.pdf','application/pdf','sending','','',1 FROM attachments ORDER BY id LIMIT 50`)
 	require.NoError(err)
 	seen := make(map[string]bool)
 	for range 10 {
 		page, err := f.Store.SendingDocbankAttachments(t.Context(), "dest")
 		require.NoError(err)
-		require.Len(page, 500)
+		require.Len(page, 5)
 		var args []any
 		for _, d := range page {
 			assert.False(seen[d.ContentHash], "retry pages must advance")
@@ -441,7 +442,7 @@ func TestDocbankAttachmentRetryPagesAtScale(t *testing.T) {
 		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE docbank_attachment_deliveries SET attempts=attempts+1 WHERE content_hash IN (?`+strings.Repeat(",?", len(args)-1)+`)`), args...)
 		require.NoError(err)
 	}
-	assert.Len(seen, 5000)
+	assert.Len(seen, 50)
 }
 
 func TestDocbankAttachmentDeletedAfterIntent(t *testing.T) {

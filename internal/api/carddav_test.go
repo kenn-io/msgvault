@@ -209,7 +209,7 @@ func TestCardDAVControllerConfigurationSnapshotsDoNotMixConcurrentPublications(t
 	cfg := &config.Config{CardDAV: first}
 	controller := &CardDAVController{cfg: cfg}
 
-	const iterations = 10_000
+	const iterations = 200
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

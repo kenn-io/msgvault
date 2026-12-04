@@ -78,9 +78,9 @@ func TestMessageTagsClientPreservesLargePartialError(t *testing.T) {
 				Tags: []string{"INBOX", "Label_42"}, Before: []string{"INBOX"}, Verified: tc.verified,
 			}
 			// A valid label catalog can exceed the daemon client's 64 KiB error-body cap.
-			for i := range 1000 {
+			for i := range 200 {
 				observed.AvailableTags = append(observed.AvailableTags, emailtags.MessageTag{
-					ID: fmt.Sprintf("Label_%d", i), Name: strings.Repeat("Example label ", 8),
+					ID: fmt.Sprintf("Label_%d", i), Name: strings.Repeat("Example label ", 32),
 				})
 			}
 			st := &nativeTagsStore{
@@ -101,7 +101,7 @@ func TestMessageTagsClientPreservesLargePartialError(t *testing.T) {
 			assert.Equal([]string{"INBOX", "Label_42"}, result.Tags)
 			assert.Equal([]string{"INBOX"}, result.Before)
 			assert.Equal(tc.verified, result.Verified)
-			assert.Len(observed.AvailableTags, 1000, "writing an error must preserve the provider's result")
+			assert.Len(observed.AvailableTags, 200, "writing an error must preserve the provider's result")
 		})
 	}
 }

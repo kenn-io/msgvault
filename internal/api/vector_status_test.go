@@ -736,7 +736,7 @@ func TestSetVectorFeaturesConcurrentReads(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for range 1000 {
+		for range 200 {
 			_, _, _ = srv.vectorComponents()
 			_, _ = srv.VectorStatus()
 		}

@@ -140,6 +140,16 @@ type Store struct {
 	// accountRepairPageSizeOverride shrinks account-attribution repair pages in tests.
 	accountRepairPageSizeOverride     int
 	rfc822IDBackfillBatchSizeOverride int
+	// Zero means "use the production limit"; tests shrink these so paging and
+	// cap paths run against small fixtures.
+	filenameDiscoveryBatchSizeOverride    int
+	activityContactLockChunkOverride      int
+	docbankAttachmentPageSizeOverride     int
+	maxMeetingRawBytesOverride            int64
+	meetingSuggestionCandidateCapOverride int
+	personNetworkMaxNodesOverride         int
+	personNetworkMaxEdgesOverride         int
+	maxSenderRelationshipMessagesOverride int
 }
 
 // Hot import writes carry trigger programs whose compilation dominated CPU time.
@@ -579,6 +589,22 @@ func OpenPostgresDB(dbURL string) (*sql.DB, func(), error) {
 
 const sqliteOptimizeTimeout = time.Second
 
+// sqliteSampledAnalysisLimit bounds the rows a sampled ANALYZE reads per index.
+var sqliteSampledAnalysisLimit = 1000
+
+// OverrideSampledAnalysisLimitForTest lowers the sampled ANALYZE limit so a
+// small fixture still yields statistics that differ from a full ANALYZE. It
+// returns a function that restores the previous limit.
+func OverrideSampledAnalysisLimitForTest(limit int) func() {
+	previous := sqliteSampledAnalysisLimit
+	sqliteSampledAnalysisLimit = limit
+	return func() { sqliteSampledAnalysisLimit = previous }
+}
+
+func sampledAnalysisLimitPragma() string {
+	return fmt.Sprintf("PRAGMA analysis_limit=%d", sqliteSampledAnalysisLimit)
+}
+
 // Close checkpoints the WAL (unless read-only) and closes the database.
 func (s *Store) Close() error {
 	if !s.readOnly {
@@ -588,7 +614,7 @@ func (s *Store) Close() error {
 			ctx, cancel := context.WithTimeout(context.Background(), sqliteOptimizeTimeout)
 			conn, err := s.db.Conn(ctx)
 			if err == nil {
-				_, err = conn.ExecContext(ctx, "PRAGMA analysis_limit=1000")
+				_, err = conn.ExecContext(ctx, sampledAnalysisLimitPragma())
 				if err == nil {
 					err = optimizeSQLiteStatistics(ctx, conn)
 				}
@@ -701,7 +727,7 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	// Bound each ANALYZE to a sample so a large archive refreshes its
 	// statistics in milliseconds rather than scanning every index.
 	for _, conn := range connections {
-		if _, err := conn.ExecContext(ctx, "PRAGMA analysis_limit=1000"); err != nil {
+		if _, err := conn.ExecContext(ctx, sampledAnalysisLimitPragma()); err != nil {
 			return errors.Join(result, fmt.Errorf("limit SQLite planner statistics analysis: %w", err))
 		}
 	}

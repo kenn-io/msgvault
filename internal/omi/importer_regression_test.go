@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -118,7 +119,7 @@ func TestFullImportProgressAcrossMidPagePauses(t *testing.T) {
 				// second row, leaving its maintenance retriable on the next pass.
 				_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET message_count = 0`)
 				require.NoError(err)
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER synthetic_full_scan_pause BEFORE UPDATE OF message_count ON conversations BEGIN SELECT CASE WHEN synthetic_full_scan_pause() = 1 THEN (WITH RECURSIVE steps(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM steps WHERE x < 1000000000) SELECT SUM(x) FROM steps) ELSE 0 END; END`)
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER synthetic_full_scan_pause BEFORE UPDATE OF message_count ON conversations BEGIN SELECT CASE WHEN synthetic_full_scan_pause() = 1 THEN (WITH RECURSIVE steps(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM steps WHERE synthetic_full_scan_yield() = 1) SELECT SUM(x) FROM steps) ELSE 0 END; END`)
 				require.NoError(err)
 				for pass := range passes {
 					calls = 0
@@ -129,6 +130,12 @@ func TestFullImportProgressAcrossMidPagePauses(t *testing.T) {
 					require.NoError(conn.Raw(func(driverConn any) error {
 						sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
 						require.True(ok)
+						if err := sqlite.RegisterFunc("synthetic_full_scan_yield", func() int {
+							runtime.Gosched()
+							return 1
+						}, false); err != nil {
+							return fmt.Errorf("register synthetic_full_scan_yield: %w", err)
+						}
 						return sqlite.RegisterFunc("synthetic_full_scan_pause", func() int {
 							calls++
 							if calls == 2 {

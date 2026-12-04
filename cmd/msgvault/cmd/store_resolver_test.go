@@ -1076,9 +1076,11 @@ func TestOpenHTTPStoreRejectsLegacyLocalDaemonAfterServerAPIKeyRemoved(t *testin
 }
 
 func TestProbeLocalDaemonAuthDoesNotWaitForStats(t *testing.T) {
+	var healthCalled atomic.Bool
 	var statsCalled atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		healthCalled.Store(true)
 		assert.Equal(t, "secret", r.Header.Get("X-Api-Key"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
@@ -1094,9 +1096,8 @@ func TestProbeLocalDaemonAuthDoesNotWaitForStats(t *testing.T) {
 	c := lifecycleTestConfig(t.TempDir())
 	c.Server.APIKey = "secret"
 
-	start := time.Now()
 	require.NoError(t, probeLocalDaemonAuth(t.Context(), rt, c))
-	assert.Less(t, time.Since(start), localDaemonAuthProbeTimeout)
+	assert.True(t, healthCalled.Load(), "auth probe checks the lightweight health endpoint")
 	assert.False(t, statsCalled.Load(), "auth probe never performs archive statistics")
 }
 

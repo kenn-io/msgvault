@@ -1559,6 +1559,11 @@ func makeMediaRetryDue(t *testing.T, s *store.Store, messageID int64) {
 }
 
 func TestImportLegacyMediaDiscoveryResumesBudget(t *testing.T) {
+	const budget = 100
+	oldBudget := legacyMediaDiscoveryBudget
+	legacyMediaDiscoveryBudget = budget
+	t.Cleanup(func() { legacyMediaDiscoveryBudget = oldBudget })
+
 	for _, scenario := range []string{"complete", "temporary", "scope", "full"} {
 		t.Run(scenario, func(t *testing.T) {
 			req, check := require.New(t), assert.New(t)
@@ -1569,7 +1574,7 @@ func TestImportLegacyMediaDiscoveryResumesBudget(t *testing.T) {
 			tx, err := f.store.DB().BeginTx(t.Context(), nil)
 			req.NoError(err)
 			defer func() { _ = tx.Rollback() }()
-			for i := range legacyMediaDiscoveryBudget + 1 {
+			for i := range budget + 1 {
 				eventID := fmt.Sprintf("$legacy%d", i)
 				var messageID int64
 				req.NoError(tx.QueryRowContext(t.Context(), f.store.Rebind(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type) VALUES (?, ?, ?, ?) RETURNING id`), f.sourceID, room, eventID, SourceType).Scan(&messageID))

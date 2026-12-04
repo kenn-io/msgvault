@@ -213,9 +213,14 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 			endExpr = startExpr + " + (" + duration + ") / 86400.0"
 			startBound, endBound = "julianday(?) + 1.0 / 86400", "julianday(?) - 1.0 / 86400"
 		}
+		candidateCap := 2000
+		if s.meetingSuggestionCandidateCapOverride > 0 {
+			candidateCap = s.meetingSuggestionCandidateCapOverride
+		}
 		values := []any{*seed.End, *seed.Start}
 		values = append(values, args...)
-		rows, err := r.QueryContext(ctx, `SELECT m.id FROM messages m LEFT JOIN meeting_details d ON d.message_id=m.id WHERE m.message_type='meeting_transcript' AND m.deleted_at IS NULL AND `+duration+` > 0 AND `+startExpr+` < `+startBound+` AND `+endExpr+` > `+endBound+scope+` ORDER BY m.id LIMIT 2001`, values...)
+		values = append(values, candidateCap+1)
+		rows, err := r.QueryContext(ctx, `SELECT m.id FROM messages m LEFT JOIN meeting_details d ON d.message_id=m.id WHERE m.message_type='meeting_transcript' AND m.deleted_at IS NULL AND `+duration+` > 0 AND `+startExpr+` < `+startBound+` AND `+endExpr+` > `+endBound+scope+` ORDER BY m.id LIMIT ?`, values...)
 		if err != nil {
 			return page, err
 		}
@@ -231,7 +236,7 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return page, err
 		}
-		if len(ids) > 2000 {
+		if len(ids) > candidateCap {
 			return page, ErrQueryTooBroad
 		}
 		for i := 0; i < len(ids); i += 400 {

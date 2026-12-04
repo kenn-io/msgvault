@@ -924,49 +924,51 @@ func TestCodexCleanupKillsEOFIgnoringProcessAndClosesStreams(t *testing.T) {
 }
 
 func TestCodexCleanupPreservesNaturalNonzeroExitWhenKillReportsAlreadyFinished(t *testing.T) {
-	checks := assert.New(t)
-	must := require.New(t)
-	const secret = "natural-exit-race-secret"
-	naturalExit := make(chan struct{})
-	var releaseOnce sync.Once
-	transcript := &codexTranscript{}
-	baseScript := successfulCodexScript(t, transcript, "gpt-test", []string{"high"}, nil, `{"claims":[]}`)
-	starter := &recordingCodexStarter{t: t, scripts: []func(*bufio.Reader, io.Writer, io.Writer) error{
-		func(reader *bufio.Reader, stdout, stderr io.Writer) error {
-			if err := baseScript(reader, stdout, stderr); err != nil {
-				return err
-			}
-			<-naturalExit
-			return errors.New(secret)
-		},
-	}}
-	starter.configureProcess = func(process *pipeRPCProcess) {
-		process.killErr = os.ErrProcessDone
-		process.onKill = func() { releaseOnce.Do(func() { close(naturalExit) }) }
-	}
-	transport, err := peoplesweep.NewCodexAppServerDriver(codexTestConfig(), starter, &recordingCodexGate{})
-	must.NoError(err)
-	profile := codexTestProfile(t)
-	prepared, err := transport.Prepare(profile, codexTestRequest())
-	must.NoError(err)
-	startedAt := time.Now()
-	_, err = transport.GeneratePrepared(t.Context(), profile, peoplesweep.Credential{}, prepared)
-	must.Error(err)
-	checks.Less(time.Since(startedAt), 500*time.Millisecond)
-	checks.NotContains(err.Error(), secret)
-	must.Len(starter.records, 1)
-	process := starter.records[0].process
-	checks.Equal(int64(1), process.kills.Load())
-	checks.Equal(int64(1), process.waits.Load())
-	checks.True(process.stdinClosed.Load())
-	checks.True(process.stdoutClosed.Load())
-	checks.True(process.stderrClosed.Load())
-	select {
-	case <-process.done:
-	default:
-		checks.Fail("naturally exited process was not joined")
-	}
-	checks.NoDirExists(starter.records[0].dir)
+	synctest.Test(t, func(t *testing.T) {
+		checks := assert.New(t)
+		must := require.New(t)
+		const secret = "natural-exit-race-secret"
+		naturalExit := make(chan struct{})
+		var releaseOnce sync.Once
+		transcript := &codexTranscript{}
+		baseScript := successfulCodexScript(t, transcript, "gpt-test", []string{"high"}, nil, `{"claims":[]}`)
+		starter := &recordingCodexStarter{t: t, scripts: []func(*bufio.Reader, io.Writer, io.Writer) error{
+			func(reader *bufio.Reader, stdout, stderr io.Writer) error {
+				if err := baseScript(reader, stdout, stderr); err != nil {
+					return err
+				}
+				<-naturalExit
+				return errors.New(secret)
+			},
+		}}
+		starter.configureProcess = func(process *pipeRPCProcess) {
+			process.killErr = os.ErrProcessDone
+			process.onKill = func() { releaseOnce.Do(func() { close(naturalExit) }) }
+		}
+		transport, err := peoplesweep.NewCodexAppServerDriver(codexTestConfig(), starter, &recordingCodexGate{})
+		must.NoError(err)
+		profile := codexTestProfile(t)
+		prepared, err := transport.Prepare(profile, codexTestRequest())
+		must.NoError(err)
+		startedAt := time.Now()
+		_, err = transport.GeneratePrepared(t.Context(), profile, peoplesweep.Credential{}, prepared)
+		must.Error(err)
+		checks.Less(time.Since(startedAt), 500*time.Millisecond)
+		checks.NotContains(err.Error(), secret)
+		must.Len(starter.records, 1)
+		process := starter.records[0].process
+		checks.Equal(int64(1), process.kills.Load())
+		checks.Equal(int64(1), process.waits.Load())
+		checks.True(process.stdinClosed.Load())
+		checks.True(process.stdoutClosed.Load())
+		checks.True(process.stderrClosed.Load())
+		select {
+		case <-process.done:
+		default:
+			checks.Fail("naturally exited process was not joined")
+		}
+		checks.NoDirExists(starter.records[0].dir)
+	})
 }
 
 func TestCodexCleanupReturnsBoundedSafeErrorWhenKillFailsAndWaitBlocks(t *testing.T) {

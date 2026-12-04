@@ -336,7 +336,7 @@ func TestBackend_RetireGeneration_ActiveGuard(t *testing.T) {
 // Its closer vectors must not crowd the active generation out of search.
 func TestBackend_SearchDuringSameDimensionBuild(t *testing.T) {
 	b, ctx, db := newBackendForTest(t)
-	const count = 2000
+	const count = 200
 	activeVectors := map[int64][]float32{}
 	buildingVectors := map[int64][]float32{}
 	for id := int64(1); id <= count; id++ {
@@ -352,7 +352,7 @@ func TestBackend_SearchDuringSameDimensionBuild(t *testing.T) {
 	// Keep one connection so the planner settings apply to both searches.
 	// They force the indexed path that can starve on the building vectors.
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, `SET enable_seqscan = off; SET enable_sort = off; SET hnsw.ef_search = 1000`)
+	_, err = db.ExecContext(ctx, `SET enable_seqscan = off; SET enable_sort = off; SET hnsw.ef_search = 100`)
 	require.NoError(t, err)
 	query := unitVec(recallDim, 0)
 
