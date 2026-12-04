@@ -65,12 +65,9 @@ type RoomState struct {
 }
 
 const mediaDiscoveryVersion = 1
-const matrixCheckpointVersion = 2
 
 type SyncState struct {
-	// Released readers reject newer values under this original wire key.
-	CheckpointVersion        int                   `json:"media_discovery_version"`
-	MediaDiscoveryVersion    int                   `json:"media_scan_version,omitzero"`
+	MediaDiscoveryVersion    int                   `json:"media_discovery_version,omitzero"`
 	MediaDiscoveryScope      string                `json:"media_discovery_scope,omitempty"`
 	MediaDiscoveryAfter      int64                 `json:"media_discovery_after,omitzero"`
 	MediaDiscoveryIncomplete bool                  `json:"media_discovery_incomplete,omitzero"`
@@ -123,12 +120,6 @@ func loadSyncState(blob string) (*SyncState, error) {
 		if err := json.Unmarshal([]byte(blob), state); err != nil {
 			return nil, fmt.Errorf("decode Matrix sync state: %w", err)
 		}
-		if state.CheckpointVersion > matrixCheckpointVersion {
-			return nil, fmt.Errorf("unsupported Matrix checkpoint version %d", state.CheckpointVersion)
-		}
-		if state.CheckpointVersion < matrixCheckpointVersion {
-			state.MediaDiscoveryVersion = state.CheckpointVersion
-		}
 		if state.MediaDiscoveryVersion > mediaDiscoveryVersion {
 			return nil, fmt.Errorf("unsupported Matrix media discovery version %d", state.MediaDiscoveryVersion)
 		}
@@ -140,7 +131,6 @@ func loadSyncState(blob string) (*SyncState, error) {
 }
 
 func (s *SyncState) marshal() (string, error) {
-	s.CheckpointVersion = matrixCheckpointVersion
 	b, err := json.Marshal(s, json.Deterministic(true))
 	return string(b), err
 }
@@ -600,9 +590,6 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 			return err
 		}
 		gapTo, rs.SyncedTo, rs.GapFrom, rs.GapTo = rs.GapTo, rs.GapTo, "", ""
-		if err := saveProgress(""); err != nil {
-			return err
-		}
 	}
 	if gapTo != "" && (hadGap || room.Timeline.Limited) {
 		// The previous sync token stops the walk where this room's archive ends.
@@ -1278,7 +1265,7 @@ func (imp *Importer) restoreAfterEditRedaction(ctx context.Context, sourceID int
 	for {
 		page, err := imp.runtime.Client.GetRelations(ctx, roomID, original.ID, &mautrix.ReqGetRelations{RelationType: event.RelReplace, From: from})
 		if err != nil {
-			return fmt.Errorf("list Matrix room %s edits of %s: %w", roomID, original.ID, roomRequestError(err))
+			return fmt.Errorf("list Matrix edits of %s: %w", original.ID, err)
 		}
 		type candidate struct {
 			event      *event.Event

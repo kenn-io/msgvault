@@ -15,7 +15,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -131,20 +130,6 @@ func TestMatrixSyncSummaryMediaOutput(t *testing.T) {
 	check.Contains(out.String(), "1 media pending, 1 media failed")
 }
 
-func newMatrixRefusalSync(t *testing.T, mux *http.ServeMux) (*store.Store, *config.Config, matrixsource.Credentials) {
-	t.Helper()
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	s := testutil.NewTestStore(t)
-	home := t.TempDir()
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
-	creds := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "ARCHIVE", AccessToken: "token"}
-	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), creds))
-	_, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
-	require.NoError(t, err)
-	return s, cfg, creds
-}
-
 func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
@@ -155,41 +140,19 @@ func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
 	})
-	s, cfg, creds := newMatrixRefusalSync(t, mux)
-	var err error
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	s := testutil.NewTestStore(t)
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	creds := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "ARCHIVE", AccessToken: "token"}
+	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), creds))
+	_, err := s.GetOrCreateSource(sourceTypeMatrix, creds.UserID)
+	require.NoError(t, err)
 	var out bytes.Buffer
-	var captured []string
-	inv := newInvocation()
-	inv.syncFailures = &telemetry.SyncFailures{Capture: func(event string, _ map[string]any) error {
-		captured = append(captured, event)
-		return nil
-	}}
-	err = runMatrixSync(withInvocation(t.Context(), inv), s, cfg, creds.UserID, false, true, nil, nil, &out)
+	err = runMatrixSync(t.Context(), s, cfg, creds.UserID, false, true, nil, nil, &out)
 	require.ErrorContains(t, err, "!room:example.org")
 	require.ErrorContains(t, err, "M_FORBIDDEN")
 	require.ErrorContains(t, err, "!other:example.org")
-	assert.Equal(t, []string{telemetry.EventSyncFailed}, captured)
 	assert.Contains(t, out.String(), "Matrix @archive:example.org: 0 rooms")
-}
-
-func TestMatrixSyncRefusalBeforeFatalRoom(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!a:example.org":{},"!b:example.org":{}}}}`))
-	})
-	mux.HandleFunc("GET /_matrix/client/v3/user/{user}/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("room") == "!a:example.org" {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"denied"}`))
-			return
-		}
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`))
-	})
-	s, cfg, creds := newMatrixRefusalSync(t, mux)
-	var out bytes.Buffer
-	err := runMatrixSync(t.Context(), s, cfg, creds.UserID, false, true, nil, nil, &out)
-	require.ErrorContains(t, err, "!a:example.org")
-	require.ErrorContains(t, err, "expired")
 }
