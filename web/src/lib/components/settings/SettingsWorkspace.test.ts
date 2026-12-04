@@ -831,7 +831,7 @@ it.each([
 it('creates a Context.dev provider with disabled defaults and a stable name', async () => {
   const doc = settingsDoc({ person_enrichment_providers: [] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'enrichment' });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
 
   await fireEvent.click(await screen.findByRole('button', { name: 'Add Context.dev' }));
   await fireEvent.input(screen.getByLabelText('Context.dev name'), { target: { value: 'context-primary' } });
