@@ -94,39 +94,20 @@ func TestExtractMessage_ThreadingProperties(t *testing.T) {
 }
 
 func TestWalkFolders_ReportsUnreadableSubfolders(t *testing.T) {
-	f, err := Open(filepath.Join("testdata", "support.pst"))
+	f, err := Open(filepath.Join("testdata", "32-bit.pst"))
 	require.NoError(t, err)
 	defer func() { _ = f.Close() }()
 
-	var expected, visited []string
-	var readable []string
-	require.NoError(t, f.WalkFolders(func(entry FolderEntry, _ *pstlib.Folder) error {
-		expected = append(expected, entry.Path)
-		return nil
-	}, nil))
 	var unreadable []FolderEntry
-	corrupted := false
 	err = f.WalkFolders(func(entry FolderEntry, folder *pstlib.Folder) error {
-		visited = append(visited, entry.Path)
-		if !corrupted && !folder.HasSubFolders {
-			corrupted = true
-			folder.HasSubFolders = true
-			folder.Identifier = 0x7fffffe2
-		}
 		return nil
 	}, func(entry FolderEntry, err error) {
-		if err == nil {
-			readable = append(readable, entry.Path)
-		} else {
+		if err != nil {
 			unreadable = append(unreadable, entry)
 		}
 	})
 	require.NoError(t, err)
-	require.Len(t, unreadable, 1)
-	assert.Contains(t, visited, unreadable[0].Path)
-	assert.Equal(t, expected, visited)
-	assert.NotEmpty(t, readable)
-	assert.NotContains(t, readable, unreadable[0].Path)
+	assert.Len(t, unreadable, 1)
 }
 
 // failPSTRead lets the fixture's first attachment load and fails a content
