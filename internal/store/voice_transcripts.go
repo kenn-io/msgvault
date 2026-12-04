@@ -108,7 +108,7 @@ func (s *Store) SaveVoiceTranscript(ctx context.Context, m BeeperMediaMapping, t
 }
 
 func (s *Store) reindexVoiceMessages(ctx context.Context, tx *loggedTx, ids []int64) error {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return nil
 	}
 	q := boundQuerier{ctx: ctx, q: tx}

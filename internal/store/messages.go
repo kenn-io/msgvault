@@ -688,7 +688,7 @@ func (s *Store) messageContentMatches(
 	if storedText != bodyText || storedHTML.Valid {
 		return false, nil
 	}
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return true, nil
 	}
 	q := boundQuerier{ctx: ctx, q: s.db}
@@ -1912,7 +1912,7 @@ func (s *Store) UpsertMessageBodyContext(ctx context.Context, messageID int64, b
 				return err
 			}
 		}
-		return upsertMessageBody(q, s.dialect, s.fts5Available, messageID, bodyText, bodyHTML)
+		return upsertMessageBody(q, s.dialect, s.FTS5Available(), messageID, bodyText, bodyHTML)
 	})
 }
 
@@ -2714,7 +2714,7 @@ func (s *Store) persistMessageWith(
 	}
 
 	if err := upsertMessageBody(
-		q, s.dialect, s.fts5Available, messageID, data.BodyText, data.BodyHTML,
+		q, s.dialect, s.FTS5Available(), messageID, data.BodyText, data.BodyHTML,
 	); err != nil {
 		return 0, fmt.Errorf("upsert body: %w", err)
 	}
@@ -2778,7 +2778,7 @@ func (s *Store) persistMessageWith(
 	if err := s.refreshAccountAttributionAfterWriteTx(ctx, tx, messageID, delivery); err != nil {
 		return 0, err
 	}
-	if data.FTS != nil && s.fts5Available {
+	if data.FTS != nil && s.FTS5Available() {
 		fts := *data.FTS
 		fts.MessageID = messageID
 		if _, err := s.upsertFTSOrUnsearchable(q, fts); err != nil {
@@ -4337,7 +4337,7 @@ func (s *Store) UpsertFTSContext(ctx context.Context, messageID int64, subject, 
 		CcAddrs:   ccAddrs,
 	}
 	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
-		if !s.fts5Available {
+		if !s.FTS5Available() {
 			return nil
 		}
 		return s.dialect.FTSUpsert(q, doc)
@@ -4351,7 +4351,7 @@ func (s *Store) UpsertFTSContext(ctx context.Context, messageID int64, subject, 
 // savepoint/terminal policy of PersistMessageContext; callers own any warning.
 func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) error {
 	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
-		if !s.fts5Available {
+		if !s.FTS5Available() {
 			return nil
 		}
 		row, err := s.loadDerivedEmailText(q, messageID)
@@ -4389,10 +4389,16 @@ func (s *Store) BackfillFTSContext(
 	ctx context.Context,
 	progress func(done, total int64),
 ) (int64, error) {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return 0, nil
 	}
+	return s.backfillFTSMissingContext(ctx, progress)
+}
 
+func (s *Store) backfillFTSMissingContext(
+	ctx context.Context,
+	progress func(done, total int64),
+) (int64, error) {
 	minID, maxID, err := s.messageIDRangeContext(ctx)
 	if err != nil {
 		return 0, err
@@ -4443,7 +4449,7 @@ func (s *Store) RebuildFTSContext(
 		return 0, err
 	}
 	if maxID == 0 {
-		s.fts5Available = true
+		s.setFTS5Available(true)
 		return 0, nil
 	}
 
@@ -4451,7 +4457,7 @@ func (s *Store) RebuildFTSContext(
 	if err != nil {
 		return indexed, err
 	}
-	s.fts5Available = true
+	s.setFTS5Available(true)
 	return indexed, nil
 }
 
@@ -7841,7 +7847,7 @@ func (s *Store) derivedEmailTextMatchesContext(ctx context.Context, row derivedE
 	if !row.matches(bodyText, bodyHTML, snippet) {
 		return false, nil
 	}
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return true, nil
 	}
 	q := boundQuerier{ctx: ctx, q: s.db}
@@ -7909,13 +7915,13 @@ func (s *Store) lockArchivedEmailTextContext(ctx context.Context, tx *loggedTx, 
 }
 
 func (s *Store) updateMessageDerivedText(q querier, messageID int64, bodyText, bodyHTML, snippet sql.NullString, fts FTSDoc, upsertFTS func(querier, FTSDoc) error) error {
-	if err := upsertMessageBody(q, s.dialect, s.fts5Available, messageID, bodyText, bodyHTML); err != nil {
+	if err := upsertMessageBody(q, s.dialect, s.FTS5Available(), messageID, bodyText, bodyHTML); err != nil {
 		return fmt.Errorf("update derived message body: %w", err)
 	}
 	if _, err := q.Exec(`UPDATE messages SET snippet = ? WHERE id = ?`, snippet, messageID); err != nil {
 		return fmt.Errorf("update derived message snippet: %w", err)
 	}
-	if s.fts5Available {
+	if s.FTS5Available() {
 		if err := upsertFTS(q, fts); err != nil {
 			return fmt.Errorf("update derived message FTS: %w", err)
 		}

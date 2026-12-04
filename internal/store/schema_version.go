@@ -94,63 +94,102 @@ func (s *Store) initCurrentSchemaContext(ctx context.Context, deferred *[]func(c
 	return s.EnsureDefaultCollectionContext(ctx)
 }
 
-func (s *Store) ensureSQLiteFTSSchemaContext(ctx context.Context) error {
+func (s *Store) ensureSQLiteFTSSchemaContext(ctx context.Context) (bool, error) {
 	ftsFile := s.dialect.SchemaFTS()
 	if ftsFile == "" {
-		return nil
+		return s.FTS5Available(), nil
 	}
 	ftsSchema, err := schemaFS.ReadFile(ftsFile)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", ftsFile, err)
+		return false, fmt.Errorf("read %s: %w", ftsFile, err)
 	}
 	if _, err := s.db.ExecContext(ctx, string(ftsSchema)); err != nil {
 		if !s.dialect.IsNoSuchModuleError(err) {
-			return fmt.Errorf("init FTS schema: %w", err)
+			return false, fmt.Errorf("init FTS schema: %w", err)
 		}
 	}
 	available, err := s.dialect.FTSAvailable(ctx, ReadDBContext(ctx, s.db.DB))
 	if err != nil {
-		return fmt.Errorf("probe FTS availability: %w", err)
+		return false, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
-	return nil
+	return available, nil
 }
 
 // reconcileSQLiteFTSCapabilityContext reconciles FTS5 virtual tables and
 // metadata trigram indexes on a current-version SQLite archive when reopening
 // across builds with different FTS5 support. Steady-state restarts run only
 // read-only probes. Removing stale triggers in a non-FTS5 build runs
-// synchronously so live writes do not fail; when deferred is non-nil, full
-// 3-table metadata FTS rebuilds append to deferred.
+// synchronously so live writes do not fail. When FTS5 support returns and
+// messages_fts needs population, s.fts5Available stays false until backfill
+// finishes so search keeps using the subject/snippet fallback.
 func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferred *[]func(context.Context) error) error {
 	if s.IsPostgreSQL() {
 		return nil
 	}
-	if !s.fts5Available {
-		if err := s.ensureSQLiteFTSSchemaContext(ctx); err != nil {
+	ftsCreatedNow := false
+	available := s.FTS5Available()
+	if !available {
+		var err error
+		available, err = s.ensureSQLiteFTSSchemaContext(ctx)
+		if err != nil {
 			return err
 		}
+		ftsCreatedNow = available
 	}
-	needsWork, err := s.metadataFTSNeedsWork(ctx, s.fts5Available)
+	needsMetadata, err := s.metadataFTSNeedsWork(ctx, available)
 	if err != nil {
 		return fmt.Errorf("initialize metadata substring index: %w", err)
 	}
-	if !needsWork {
-		return nil
-	}
-	if !s.fts5Available || deferred == nil {
-		if err := s.ensureMetadataFTS(ctx, s.fts5Available); err != nil {
+	if !available {
+		s.setFTS5Available(false)
+		if !needsMetadata {
+			return nil
+		}
+		if err := s.ensureMetadataFTS(ctx, false); err != nil {
 			return fmt.Errorf("initialize metadata substring index: %w", err)
 		}
 		return nil
 	}
-	*deferred = append(*deferred, func(ctx context.Context) error {
-		if err := s.ensureMetadataFTS(ctx, true); err != nil {
-			return fmt.Errorf("initialize metadata substring index: %w", err)
+	// Check whether messages_fts still needs backfill whenever it was just
+	// created or metadata FTS reconciliation is incomplete (for example after an
+	// interrupted capability switch). Healthy steady-state restarts skip this.
+	needsFTSBackfill := false
+	if ftsCreatedNow || needsMetadata {
+		needsFTSBackfill, err = s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
+		if err != nil {
+			return fmt.Errorf("probe FTS backfill state: %w", err)
 		}
-		s.optimizeSQLiteBestEffort(ctx, "metadata FTS reconciliation", false)
+	}
+	if !needsFTSBackfill {
+		s.setFTS5Available(true)
+	} else {
+		// Keep search on subject/snippet fallback until messages_fts is filled.
+		s.setFTS5Available(false)
+	}
+	if !needsFTSBackfill && !needsMetadata {
 		return nil
-	})
+	}
+	reconcile := func(ctx context.Context) error {
+		if needsFTSBackfill {
+			if _, err := s.backfillFTSMissingContext(ctx, nil); err != nil {
+				return fmt.Errorf("backfill full-text search index: %w", err)
+			}
+			s.setFTS5Available(true)
+		}
+		if needsMetadata {
+			if err := s.ensureMetadataFTS(ctx, true); err != nil {
+				return fmt.Errorf("initialize metadata substring index: %w", err)
+			}
+		}
+		if deferred != nil {
+			s.optimizeSQLiteBestEffort(ctx, "metadata FTS reconciliation", false)
+		}
+		return nil
+	}
+	if deferred == nil {
+		return reconcile(ctx)
+	}
+	*deferred = append(*deferred, reconcile)
 	return nil
 }
 
@@ -393,37 +432,43 @@ func isCreateTriggerHeader(words []string) bool {
 	return false
 }
 
-// hasSQLTokens reports whether stmt contains any token outside whitespace and
-// SQL comments, preventing comment-only fragments from being executed.
-func hasSQLTokens(stmt string) bool {
-	for i := 0; i < len(stmt); {
-		c := stmt[i]
+// skipSQLTrivia advances i past ASCII whitespace, line comments (-- ...), and
+// block comments (/* ... */), returning the index of the next SQL token.
+func skipSQLTrivia(s string, i int) int {
+	for i < len(s) {
+		c := s[i]
 		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
 			i++
 			continue
 		}
-		if c == '-' && i+1 < len(stmt) && stmt[i+1] == '-' {
+		if c == '-' && i+1 < len(s) && s[i+1] == '-' {
 			i += 2
-			for i < len(stmt) && stmt[i] != '\n' {
+			for i < len(s) && s[i] != '\n' {
 				i++
 			}
 			continue
 		}
-		if c == '/' && i+1 < len(stmt) && stmt[i+1] == '*' {
+		if c == '/' && i+1 < len(s) && s[i+1] == '*' {
 			i += 2
-			for i+1 < len(stmt) && (stmt[i] != '*' || stmt[i+1] != '/') {
+			for i+1 < len(s) && (s[i] != '*' || s[i+1] != '/') {
 				i++
 			}
-			if i+1 < len(stmt) {
+			if i+1 < len(s) {
 				i += 2
 			} else {
-				i = len(stmt)
+				i = len(s)
 			}
 			continue
 		}
-		return true
+		break
 	}
-	return false
+	return i
+}
+
+// hasSQLTokens reports whether stmt contains any token outside whitespace and
+// SQL comments, preventing comment-only fragments from being executed.
+func hasSQLTokens(stmt string) bool {
+	return skipSQLTrivia(stmt, 0) < len(stmt)
 }
 
 // isDeferrableCreateIndex reports whether stmt starts with a non-unique
@@ -431,31 +476,8 @@ func hasSQLTokens(stmt string) bool {
 func isDeferrableCreateIndex(stmt string) bool {
 	words := make([]string, 0, 5)
 	for i := 0; i < len(stmt) && len(words) < 5; {
-		c := stmt[i]
-		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-			i++
-			continue
-		}
-		if c == '-' && i+1 < len(stmt) && stmt[i+1] == '-' {
-			i += 2
-			for i < len(stmt) && stmt[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(stmt) && stmt[i+1] == '*' {
-			i += 2
-			for i+1 < len(stmt) && (stmt[i] != '*' || stmt[i+1] != '/') {
-				i++
-			}
-			if i+1 < len(stmt) {
-				i += 2
-			} else {
-				i = len(stmt)
-			}
-			continue
-		}
-		if !isSQLWordStart(c) {
+		i = skipSQLTrivia(stmt, i)
+		if i >= len(stmt) || !isSQLWordStart(stmt[i]) {
 			return false
 		}
 		j := i + 1

@@ -1695,3 +1695,54 @@ func TestCardDAVUnpublishReturnsDesiredFalseWhenPublicationIsGone(t *testing.T) 
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	assert.JSONEq(t, `{"person_id":11,"state":"unpublished","desired":false}`, resp.Body.String())
 }
+
+func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
+	t.Parallel()
+	pending := true
+	controller := &CardDAVController{service: cardDAVErrorFixture{
+		publication: &carddav.PublicationView{PersonID: 11, State: carddav.PublicationUnpublished},
+		preview: &carddav.PublicationPreview{
+			PersonID: 11, Kind: carddav.PublicationReviewCurrent,
+			AddressBook: carddav.AddressBookIdentity{ID: 2, Name: "Personal"},
+		},
+	}}
+	srv := NewServerWithOptions(ServerOptions{
+		Config:                &config.Config{},
+		Store:                 &mockStore{},
+		Logger:                testLogger(),
+		CardDAV:               controller,
+		ArchiveUpgradePending: func() bool { return pending },
+	})
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/v1/carddav/publications/11", ""},
+		{http.MethodDelete, "/api/v1/carddav/publications/11", ""},
+		{http.MethodGet, "/api/v1/carddav/publications/11/preview", ""},
+		{http.MethodPost, "/api/v1/carddav/publications/11/approve", `{"approval_token":"tok"}`},
+		{http.MethodPost, "/api/v1/carddav/conflicts/7/resolve", `{"choice":"keep_local"}`},
+		{http.MethodPatch, "/api/v1/carddav/books/2", `{"is_write_target":true}`},
+		{http.MethodPost, "/api/v1/carddav/sync", `{}`},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "archive upgrade")
+		})
+	}
+
+	// Clearing upgradePending re-enables CardDAV endpoints immediately.
+	pending = false
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/carddav/publications/11", nil)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}

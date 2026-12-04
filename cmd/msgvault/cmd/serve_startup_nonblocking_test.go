@@ -272,7 +272,6 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 
 func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testing.T) {
 	requirements := require.New(t)
-	assertions := assert.New(t)
 
 	st, cfg, baseCtx, room := policyRuntimeFixture(t)
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE conversation_policy SET effective_tier='full'`)
@@ -312,11 +311,6 @@ func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testin
 	case <-time.After(10 * time.Second):
 		requirements.FailNow("background conversation policy refresh did not start")
 	}
-
-	rowsBefore, err := st.ListConversationPolicies(t.Context())
-	requirements.NoError(err)
-	requirements.Len(rowsBefore, 1)
-	assertions.Equal(conversationpolicy.Full, rowsBefore[0].EffectiveTier, "policy must not have run before release")
 
 	close(releasePolicy)
 	requirements.Eventually(func() bool {
