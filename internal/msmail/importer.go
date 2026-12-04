@@ -92,6 +92,15 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		mergeCursors(cursors, cp.CursorBefore.String)
 	}
 
+	openItems, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	if err != nil {
+		return sum, fmt.Errorf("list unresolved mail items: %w", err)
+	}
+	openErrors := make(map[string]bool, len(openItems))
+	for _, item := range openItems {
+		openErrors[item.SourceMessageID] = true
+	}
+
 	rederive.Heal(ctx, log, st, src)
 	syncID, err := st.StartSync(src.ID, SourceType)
 	if err != nil {
@@ -114,7 +123,7 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		}
 	}()
 
-	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors}
+	s := &syncer{st: st, c: c, opts: opts, log: log, sourceID: src.ID, syncID: syncID, sum: sum, cursors: cursors, openErrors: openErrors}
 	folders, err := c.ListFolders(ctx)
 	if err != nil {
 		return sum, fmt.Errorf("list mail folders: %w", err)
@@ -248,7 +257,8 @@ func mergeCursors(dst map[string]string, blob string) {
 type syncer struct {
 	// cursors is the saved state: folder ID -> delta link, and
 	// retryPrefix + message ID -> folder ID for messages to download again.
-	cursors map[string]string
+	cursors    map[string]string
+	openErrors map[string]bool
 
 	st       *store.Store
 	c        *Client
@@ -358,7 +368,7 @@ func (s *syncer) applyPage(ctx context.Context, folderID string, items []DeltaMe
 		if err := s.setFolder(ctx, id, folderLabel, m.Categories); err != nil {
 			return err
 		}
-		if seen == nil || (s.drafts != "" && folderID == s.drafts) {
+		if seen == nil || s.openErrors[m.ID] || (s.drafts != "" && folderID == s.drafts) {
 			m.archiveID = id
 			todo = append(todo, m)
 		}
@@ -642,6 +652,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.log.Warn("message download failed, retrying on the next sync", "id", r.msg.ID, "error", r.err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+			s.openErrors[r.msg.ID] = true
 			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_download", ErrorMessage: r.err.Error()}); err != nil {
 				storeErr = fmt.Errorf("record download failure: %w", err)
 				cancel()
@@ -664,6 +675,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			storeErr = fmt.Errorf("store message %s: %w", r.msg.ID, err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+			s.openErrors[r.msg.ID] = true
 			// Record the failed item even when cancellation interrupted storage.
 			if recordErr := s.st.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "ingest_error", ErrorMessage: err.Error()}); recordErr != nil {
 				storeErr = errors.Join(storeErr, fmt.Errorf("record storage failure: %w", recordErr))
@@ -676,17 +688,19 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			s.log.Warn("processing after message storage failed, retrying on the next sync", "id", r.msg.ID, "error", err)
 			s.sum.Errors++
 			s.cursors[retryPrefix+r.msg.ID] = folderID
+			s.openErrors[r.msg.ID] = true
 			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "msmail_attachment", ErrorMessage: err.Error()}); err != nil {
 				storeErr = fmt.Errorf("record attachment failure: %w", err)
 				cancel()
 			}
-		} else if _, retrying := s.cursors[retryPrefix+r.msg.ID]; retrying {
+		} else if s.openErrors[r.msg.ID] || s.cursors[retryPrefix+r.msg.ID] != "" {
 			if err := s.st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: s.syncID, SourceMessageID: r.msg.ID, Phase: "fetch", Status: store.SyncRunItemStatusResolved, ErrorKind: "msmail_download"}); err != nil {
 				storeErr = fmt.Errorf("record download recovery: %w", err)
 				cancel()
 				continue
 			}
 			delete(s.cursors, retryPrefix+r.msg.ID)
+			delete(s.openErrors, r.msg.ID)
 		}
 		if r.msg.archiveID == 0 {
 			s.sum.Added++

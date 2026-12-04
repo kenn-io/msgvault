@@ -570,7 +570,11 @@ func ImportMbox(
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("mbox read error", "error", err, "next_offset", nextOffset)
-			if err := readErrors.record(readSeq, err.Error()); err != nil {
+			location := fmt.Sprintf("%s, message %d", ident, readSeq)
+			if ident != cpFile {
+				location = fmt.Sprintf("%s, member %s, message %d", ident, filepath.Base(cpFile), readSeq)
+			}
+			if err := readErrors.record(readSeq, fmt.Sprintf("%s: %v", location, err)); err != nil {
 				return summary, err
 			}
 			continue

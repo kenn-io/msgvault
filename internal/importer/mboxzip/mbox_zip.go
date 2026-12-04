@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -581,10 +582,18 @@ func zipMboxDisambiguateName(zipEntryName string, outName string, seen map[strin
 	base := strings.TrimSuffix(outName, filepath.Ext(outName))
 	hashSuffix := hex.EncodeToString(sum[:4])
 	for i := 0; ; i++ {
-		candidate := fmt.Sprintf("%s_%s%s", base, hashSuffix, ext)
+		suffix := "_" + hashSuffix
 		if i > 0 {
-			candidate = fmt.Sprintf("%s_%s_%d%s", base, hashSuffix, i, ext)
+			suffix += fmt.Sprintf("_%d", i)
 		}
+		shortBase := base
+		if limit := 255 - len(suffix) - len(ext); len(shortBase) > limit {
+			shortBase = shortBase[:limit]
+			for !utf8.ValidString(shortBase) {
+				shortBase = shortBase[:len(shortBase)-1]
+			}
+		}
+		candidate := shortBase + suffix + ext
 		candidateKey := strings.ToLower(candidate)
 		if _, exists := seen[candidateKey]; !exists {
 			seen[candidateKey] = struct{}{}

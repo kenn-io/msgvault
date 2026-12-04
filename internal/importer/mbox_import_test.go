@@ -986,6 +986,9 @@ func TestImportMboxReadErrorIdentityAcrossExtraction(t *testing.T) {
 	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, opts.Export)
+	assert.Contains(t, items[0].ErrorMessage, filepath.Base(firstPath))
+	assert.Contains(t, items[0].ErrorMessage, "message 2")
 	other := opts
 	other.Export = filepath.Join(dir, "other.zip")
 	writeZip(other.Export, first+strings.Repeat("z", 200)+"\n")

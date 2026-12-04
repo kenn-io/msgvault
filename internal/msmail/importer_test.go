@@ -1093,3 +1093,21 @@ func TestImportGoneMessageClearsUnresolvedRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestImportRecoversRecordedErrorWithoutRetryCursor(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("m1", "inbox")
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	run, err := st.StartSync(sum.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: "m1", Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "ingest_error", ErrorMessage: "interrupted"}))
+	require.NoError(t, st.FailSync(run, "interrupted before checkpoint"))
+	f.expired["inbox"] = true
+	_, err = f.sync(t, st)
+	require.NoError(t, err)
+	total, _, err := st.ListUnresolvedSyncItems(t.Context(), sum.SourceID, 0, 100, false)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+}
