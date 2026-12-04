@@ -74,14 +74,27 @@ func decodeTime(raw jsontext.Value) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("%w: unrecognized timestamp", ErrContract)
 }
 
+// decodeNotes reads the note tabs of a recording. Plaud has returned the
+// inventory both as a bare array keyed by "id" and as {"notes": [...]} keyed
+// by "data_id"; both are accepted.
 func decodeNotes(raw jsontext.Value) ([]Note, error) {
-	var items []struct {
+	type note struct {
 		ID      string `json:"id"`
+		DataID  string `json:"data_id"`
 		Type    string `json:"data_type"`
 		Content string `json:"data_content"`
 		Failure string `json:"data_content_error"`
 	}
-	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+	var items []note
+	if raw.Kind() == '{' {
+		var v struct {
+			Notes []note `json:"notes"`
+		}
+		if err := json.Unmarshal(raw, &v); err != nil || v.Notes == nil {
+			return nil, fmt.Errorf("%w: invalid notes inventory", ErrContract)
+		}
+		items = v.Notes
+	} else if err := json.Unmarshal(raw, &items); err != nil || items == nil {
 		return nil, fmt.Errorf("%w: invalid notes inventory", ErrContract)
 	}
 	out := make([]Note, 0, len(items))
@@ -92,6 +105,9 @@ func decodeNotes(raw jsontext.Value) ([]Note, error) {
 		}
 		if item.Type == "" {
 			return nil, fmt.Errorf("%w: untyped note", ErrContract)
+		}
+		if item.ID == "" {
+			item.ID = item.DataID
 		}
 		if item.ID != "" && seen[item.ID] {
 			return nil, fmt.Errorf("%w: duplicate note identity", ErrContract)
