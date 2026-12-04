@@ -3584,17 +3584,17 @@ func (f *teamsDeletionFixture) position(t *testing.T) string {
 	return state.ChannelDelta("team1/chan1")
 }
 
-func (f *teamsDeletionFixture) messageID(id string) string {
+func (f *teamsDeletionFixture) messageID() string {
 	if f.kind == "chat" {
-		return chatSourceMessageID("chat1", id)
+		return chatSourceMessageID("chat1", "m2")
 	}
-	return channelSourceMessageID("team1", "chan1", id)
+	return channelSourceMessageID("team1", "chan1", "m2")
 }
 
-func (f *teamsDeletionFixture) deleted(t *testing.T, id string) bool {
+func (f *teamsDeletionFixture) deleted(t *testing.T) bool {
 	t.Helper()
 	var deleted sql.NullTime
-	err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), f.messageID(id)).Scan(&deleted)
+	err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), f.messageID()).Scan(&deleted)
 	require.NoError(t, err)
 	return deleted.Valid
 }
@@ -3637,21 +3637,21 @@ func TestTeamsRetriesFailedDeletion(t *testing.T) {
 			items, err := f.st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 100)
 			require.NoError(t, err)
 			require.Len(t, items, 1)
-			assert.Equal(t, f.messageID("m2"), items[0].SourceMessageID)
+			assert.Equal(t, f.messageID(), items[0].SourceMessageID)
 			assert.Contains(t, items[0].ErrorMessage, "m2")
 			assert.Contains(t, items[0].ErrorMessage, "delete blocked")
 			assert.Equal(t, initial, f.position(t))
-			assert.False(t, f.deleted(t, "m2"))
+			assert.False(t, f.deleted(t))
 			sum, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, sum.Errors)
 			assert.Equal(t, initial, f.position(t))
-			assert.False(t, f.deleted(t, "m2"))
+			assert.False(t, f.deleted(t))
 			f.unblockDeletion(t)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
 			assert.NotEqual(t, initial, f.position(t))
-			assert.True(t, f.deleted(t, "m2"))
+			assert.True(t, f.deleted(t))
 		})
 	}
 }
@@ -3661,7 +3661,7 @@ func TestTeamsKeepsDeletionMarkWhenLegacyIDCoexists(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := newTeamsDeletionFixture(t, kind)
 			var conversationID int64
-			err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID("m2")).Scan(&conversationID)
+			err := f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT conversation_id FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&conversationID)
 			require.NoError(t, err)
 			_, err = f.st.UpsertMessage(&store.Message{
 				ConversationID: conversationID, SourceID: f.sourceID, SourceMessageID: "m2", MessageType: "teams",
@@ -3675,7 +3675,7 @@ func TestTeamsKeepsDeletionMarkWhenLegacyIDCoexists(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, sum.Errors)
 			var deletedAt sql.NullTime
-			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID("m2")).Scan(&deletedAt)
+			err = f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(`SELECT deleted_from_source_at FROM messages WHERE source_id = ? AND source_message_id = ?`), f.sourceID, f.messageID()).Scan(&deletedAt)
 			require.NoError(t, err)
 			require.True(t, deletedAt.Valid)
 			assert.True(t, markedAt.Equal(deletedAt.Time))
@@ -3718,7 +3718,7 @@ func TestTeamsRetriesDeletionAfterInterruptedFullSync(t *testing.T) {
 			f.unblockDeletion(t)
 			_, err = f.imp.Import(t.Context(), f.opts)
 			require.NoError(t, err)
-			assert.True(t, f.deleted(t, "m2"), "an interrupted full sync must retry the missed deletion")
+			assert.True(t, f.deleted(t), "an interrupted full sync must retry the missed deletion")
 		})
 	}
 }
