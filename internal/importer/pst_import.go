@@ -87,12 +87,7 @@ type PstImportSummary struct {
 	FailedItems       []string
 }
 
-// pstCheckpoint tracks resume state for PST imports. ArchiveID is the
-// content-based fingerprint from pstArchiveFingerprint and is the
-// authoritative identity check during resume — path/inode comparisons
-// can match a replaced file (same path, same inode after copy-over)
-// whose bytes have changed, which would silently skip messages at the
-// resumed offset.
+// pstCheckpoint tracks resume state using the full archive fingerprint.
 type pstCheckpoint struct {
 	File        string `json:"file"`
 	ArchiveID   string `json:"archive_id,omitempty"`
@@ -160,6 +155,14 @@ func importPstWithBatchSize(
 	archiveID, err := pstArchiveFingerprint(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint pst: %w", err)
+	}
+	warningID, err := pstWarningFingerprint(ctx, absPath)
+	if err != nil {
+		if ctx.Err() != nil {
+			summary.Duration = time.Since(start)
+			return summary, nil
+		}
+		return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
 	}
 	// Build skip-folder set (case-insensitive).
 	skipFolders := make(map[string]bool, len(opts.SkipFolders))
@@ -232,12 +235,12 @@ func importPstWithBatchSize(
 					// skip everything before it. Treat as a user-
 					// initiated restart: drop the offsets, log loudly,
 					// and re-import from the beginning.
-					archiveChanged := saved.ArchiveID != "" && saved.ArchiveID != archiveID
+					archiveChanged := saved.ArchiveID != warningID
 					if sameFile && archiveChanged {
 						log.Warn("pst archive fingerprint changed since last checkpoint; restarting from the beginning",
 							"file", absPath,
 							"saved_archive_id", saved.ArchiveID,
-							"current_archive_id", archiveID,
+							"current_archive_id", warningID,
 						)
 						summary.WasResumed = false
 					} else if sameFile {
@@ -270,7 +273,7 @@ func importPstWithBatchSize(
 	}
 
 	if !summary.WasResumed {
-		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, 0, "", 0, &cp); err != nil {
+		if err := savePstCheckpoint(st, syncID, cpFile, warningID, 0, "", 0, &cp); err != nil {
 			failSync(err.Error())
 			return nil, fmt.Errorf("save initial checkpoint: %w", err)
 		}
@@ -291,15 +294,6 @@ func importPstWithBatchSize(
 		if messageID, _, ok := strings.Cut(item.SourceMessageID, "#"); ok {
 			heldAttachments[messageID] = append(heldAttachments[messageID], item)
 		}
-	}
-	warningID, err := pstWarningFingerprint(ctx, absPath)
-	if err != nil {
-		if ctx.Err() != nil {
-			summary.Duration = time.Since(start)
-			return summary, nil
-		}
-		failSync(err.Error())
-		return nil, fmt.Errorf("fingerprint pst warnings: %w", err)
 	}
 	var checkpointBlocked, hardErrors bool
 	var ledgerErr error
@@ -432,7 +426,7 @@ func importPstWithBatchSize(
 		if checkpointBlocked {
 			return
 		}
-		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, fi, fp, mi, &cp); err != nil {
+		if err := savePstCheckpoint(st, syncID, cpFile, warningID, fi, fp, mi, &cp); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
