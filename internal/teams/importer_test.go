@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"golang.org/x/oauth2"
 )
 
 type recordingEnqueuer struct {
@@ -3429,6 +3430,11 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 			if !tt.roster {
 				run, err := st.GetLastSuccessfulSync(sum.SourceID)
 				require.NoError(t, err)
+				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, "members", items[0].Phase)
+				assert.Contains(t, items[0].ErrorMessage, "this chat's member list")
 				state, err := LoadSyncState(run.CursorAfter.String)
 				require.NoError(t, err)
 				assert.Empty(t, state.ChatCursor(SelfChatID), "retry messages after the roster resolves")
@@ -3574,7 +3580,7 @@ func TestChatMemberAndMessageReadFailures(t *testing.T) {
 				case "/me/chats/meeting-a/messages":
 					w.WriteHeader(tt.messageStatus)
 					if tt.messageStatus == http.StatusOK {
-						_, _ = fmt.Fprint(w, `{"value":[]}`)
+						_, _ = fmt.Fprint(w, `{"value":[{"id":"m1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","body":{"contentType":"text","content":"hello"}}]}`)
 					}
 				default:
 					http.NotFound(w, r)
@@ -3587,6 +3593,9 @@ func TestChatMemberAndMessageReadFailures(t *testing.T) {
 			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 			require.NoError(t, err)
 			assert.EqualValues(t, tt.wantErrors, sum.Errors)
+			if tt.messageStatus == http.StatusOK {
+				assert.EqualValues(t, 1, sum.MessagesAdded)
+			}
 			run, err := st.GetLastSuccessfulSync(sum.SourceID)
 			require.NoError(t, err)
 			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
@@ -3597,10 +3606,50 @@ func TestChatMemberAndMessageReadFailures(t *testing.T) {
 				assert.Contains(t, item.ErrorMessage, "meeting meeting-a:")
 				assert.Contains(t, item.ErrorMessage, "msgvault add-teams me@example.com")
 				assert.Contains(t, strings.Join(progress, "\n"), item.ErrorMessage)
+				if item.Phase == "members" {
+					assert.Contains(t, item.ErrorMessage, "this chat's member list")
+				} else {
+					assert.Equal(t, "fetch", item.Phase)
+				}
 			}
 			if tt.wantErrors == 2 {
 				assert.ElementsMatch(t, []string{"teams_chat_forbidden", "teams_chat_unauthorized"}, []string{items[0].ErrorKind, items[1].ErrorKind})
+				assert.ElementsMatch(t, []string{"members", "fetch"}, []string{items[0].Phase, items[1].Phase})
 			}
+		})
+	}
+}
+
+func TestChatTokenRefreshFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name, kind, text string
+		err              error
+	}{
+		{name: "invalid grant", err: fmt.Errorf("refresh: %w", &oauth2.RetrieveError{ErrorCode: "invalid_grant"}), kind: "teams_chat_unauthorized", text: "msgvault add-teams me@example.com"},
+		{name: "temporary failure", err: fmt.Errorf("refresh: %w", context.DeadlineExceeded), kind: "teams_chat_read_error", text: "next sync retries it"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprint(w, `{"value":[]}`)
+			}))
+			t.Cleanup(srv.Close)
+			calls := 0
+			imp := NewImporter(testutil.NewTestStore(t), NewClient(srv.URL, func(context.Context) (string, error) {
+				calls++
+				if calls > 1 {
+					return "", tt.err
+				}
+				return "t", nil
+			}, 1000))
+			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+			require.NoError(t, err)
+			run, err := imp.store.GetLastSuccessfulSync(sum.SourceID)
+			require.NoError(t, err)
+			items, err := imp.store.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, tt.kind, items[0].ErrorKind)
+			assert.Contains(t, items[0].ErrorMessage, tt.text)
 		})
 	}
 }

@@ -6,15 +6,17 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/msgraph"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -211,6 +213,17 @@ func chatQuerySince(cursor string) string {
 }
 
 func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts ImportOptions, state *SyncState, sum *ImportSummary) error {
+	recordFailure := func(ch Chat, phase string, readErr error, prefix string) error {
+		message, err := imp.recordChatReadError(ctx, syncID, ch, opts.Email, phase, readErr)
+		if err != nil {
+			return err
+		}
+		sum.Errors++
+		if opts.Progress != nil {
+			opts.Progress(prefix + message)
+		}
+		return nil
+	}
 	chats, err := imp.client.ListChats(ctx)
 	if err != nil {
 		return err
@@ -220,13 +233,8 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		return ctx.Err()
 	}
 	if err != nil {
-		sum.Errors++
-		message, recordErr := imp.recordChatReadError(ctx, syncID, Chat{ID: SelfChatID, ChatType: "oneOnOne"}, opts.Email, err)
-		if recordErr != nil {
-			return recordErr
-		}
-		if opts.Progress != nil {
-			opts.Progress(message)
+		if err := recordFailure(Chat{ID: SelfChatID, ChatType: "oneOnOne"}, "fetch", err, ""); err != nil {
+			return err
 		}
 	}
 	chats = append(chats, selfChat...)
@@ -273,13 +281,8 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			}
 		} else {
 			chatComplete = false
-			sum.Errors++
-			message, recordErr := imp.recordChatReadError(ctx, syncID, ch, opts.Email, merr)
-			if recordErr != nil {
-				return recordErr
-			}
-			if opts.Progress != nil {
-				opts.Progress(message)
+			if err := recordFailure(ch, "members", merr, ""); err != nil {
+				return err
 			}
 		}
 		chatOpts := opts
@@ -291,17 +294,10 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		since := state.ChatCursor(ch.ID)
 		msgs, pageTruncated, err := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			sum.Errors++
 			chatComplete = false
-			message, recordErr := imp.recordChatReadError(ctx, syncID, ch, opts.Email, err)
-			if recordErr != nil {
-				return recordErr
-			}
-			if opts.Progress != nil {
-				opts.Progress(fmt.Sprintf("chat %d/%d: stopped after %s, %s", idx+1, total, messageCount(len(msgs)), message))
+			prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(len(msgs)))
+			if err := recordFailure(ch, "fetch", err, prefix); err != nil {
+				return err
 			}
 			if len(msgs) == 0 {
 				continue
@@ -395,18 +391,26 @@ func chatLabel(ch Chat) string {
 	return chatType + " " + textutil.SanitizeTerminal(ch.ID)
 }
 
-func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email string, readErr error) (string, error) {
+func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email, phase string, readErr error) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	object := "this chat"
+	if phase == "members" {
+		object = "this chat's member list"
+	}
 	kind := "teams_chat_read_error"
-	message := chatLabel(ch) + ": couldn't read this chat. The next sync retries it."
+	message := fmt.Sprintf("%s: couldn't read %s. The next sync retries it.", chatLabel(ch), object)
+	var tokenErr *oauth2.RetrieveError
 	if errors.Is(readErr, msgraph.ErrForbidden) {
 		kind = "teams_chat_forbidden"
-		message = fmt.Sprintf("%s: MsgVault isn't allowed to read this chat. Check the connected account is still in it and has chat access, run msgvault add-teams %s again, then sync again.", chatLabel(ch), textutil.SanitizeTerminal(email))
-	} else if errors.Is(readErr, msgraph.ErrUnauthorized) {
+		message = fmt.Sprintf("%s: MsgVault isn't allowed to read %s. Check the connected account is still in it and has chat access, run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
+	} else if errors.Is(readErr, msgraph.ErrUnauthorized) || (errors.As(readErr, &tokenErr) && tokenErr.ErrorCode == "invalid_grant") {
 		kind = "teams_chat_unauthorized"
-		message = fmt.Sprintf("%s: Teams authorization failed. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), textutil.SanitizeTerminal(email))
+		message = fmt.Sprintf("%s: Teams authorization failed while reading %s. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
 	}
 	err := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
-		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: "fetch", Status: store.SyncRunItemStatusError,
+		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: phase, Status: store.SyncRunItemStatusError,
 		ErrorKind: kind, ErrorMessage: message,
 	})
 	return message, err
