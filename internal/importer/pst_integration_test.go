@@ -603,7 +603,7 @@ func TestImportPst_ReportsIngestFailures(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, summary.HardErrors)
-	_, unresolved, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	_, unresolved, err := st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100, false)
 	require.NoError(t, err)
 	require.Len(t, unresolved, 1)
 	for _, item := range unresolved {
@@ -615,7 +615,7 @@ func TestImportPst_ReportsIngestFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, retry.WasResumed)
 	require.Zero(t, retry.Errors)
-	_, unresolved, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100)
+	_, unresolved, err = st.ListUnresolvedSyncItems(t.Context(), summary.SourceID, 0, 100, false)
 	require.NoError(t, err)
 	assert.Empty(t, unresolved)
 }
@@ -644,7 +644,7 @@ func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
 	}, 1)
 	require.NoError(t, err)
 	require.True(t, first.HardErrors)
-	_, before, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100)
+	_, before, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100, false)
 	require.NoError(t, err)
 	var oversizedItem *store.SyncRunItem
 	for _, item := range before {
@@ -666,7 +666,7 @@ func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
 	retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "retry@example.test"})
 	require.NoError(t, err)
 	require.True(t, retry.WasResumed)
-	_, after, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100)
+	_, after, err := st.ListUnresolvedSyncItems(t.Context(), first.SourceID, 0, 100, false)
 	require.NoError(t, err)
 	var oversizedAfter int
 	for _, item := range after {
@@ -773,7 +773,7 @@ func TestImportPst_RecoveryPreservesSizeLimitAndLabels(t *testing.T) {
 	require.Len(t, unresolvedPstItems(t, st, first.SourceID), 2)
 	labelID, err := st.EnsureLabel(t.Context(), first.SourceID, "extra", "extra", "user")
 	require.NoError(t, err)
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_id = ?`, first.SourceID)
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ?`), first.SourceID)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var ids []int64
@@ -813,7 +813,7 @@ func TestImportPst_PartialRetryPreservesArchivedAttachments(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, unresolvedPstItems(t, st, first.SourceID))
 
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_id = ?`, first.SourceID)
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ?`), first.SourceID)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var ids []int64
@@ -978,7 +978,7 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 20000}
 	first, err := ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT id, source_message_id FROM messages WHERE source_id = ?`, first.SourceID)
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id, source_message_id FROM messages WHERE source_id = ?`), first.SourceID)
 	require.NoError(t, err)
 	type savedMessage struct {
 		id  int64

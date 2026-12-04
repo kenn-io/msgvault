@@ -865,7 +865,7 @@ func listPstUnresolved(ctx context.Context, st *store.Store, sourceID int64) ([]
 	var items []store.SyncRunItem
 	var before int64
 	for {
-		_, page, err := st.ListUnresolvedSyncItems(ctx, sourceID, before, 100)
+		_, page, err := st.ListUnresolvedSyncItems(ctx, sourceID, before, 100, false)
 		if err != nil {
 			return nil, err
 		}
