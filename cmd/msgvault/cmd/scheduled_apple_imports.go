@@ -115,17 +115,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
-	summary, err := importImessageRecorded(ctx, s, client, src.ID, func(_ *imessage.ImportSummary, importErr error) {
-		if importErr != nil && !attachmentImportOnly(importErr) {
-			return
-		}
-		// The import committed; refresh titles even when a stop request arrives now.
-		if count, err := s.RetitleImessageChats(context.WithoutCancel(ctx)); err != nil {
-			state.logger.Warn("could not refresh iMessage chat titles", "error", err)
-		} else if count > 0 {
-			state.logger.Info("imessage chat titles refreshed", "count", count)
-		}
-	})
+	summary, err := importImessageRecorded(ctx, s, client, src.ID)
 	if err == nil && summary.Errors() == 0 {
 		encoded, marshalErr := json.Marshal(imessageCursor{Version: imessageCursorVersion, FullReadDay: today, ROWID: summary.LastROWID, GUID: summary.LastGUID})
 		if marshalErr == nil {
@@ -141,6 +131,12 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 		return fmt.Errorf("imessage import: %w", err)
 	}
 	state.logger.Info("imessage import finished", "imported", summary.MessagesImported, "added", summary.MessagesAdded, "updated", summary.MessagesUpdated)
+	// The import committed; refresh titles even when a stop request arrives now.
+	if count, err := s.RetitleImessageChats(context.WithoutCancel(ctx)); err != nil {
+		state.logger.Warn("could not refresh iMessage chat titles", "error", err)
+	} else if count > 0 {
+		state.logger.Info("imessage chat titles refreshed", "count", count)
+	}
 	return nil
 }
 

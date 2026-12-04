@@ -18,23 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestFinishImessageNamesAfterCancellation(t *testing.T) {
-	st := testutil.NewSQLiteTestStore(t)
-	participantID, err := st.EnsureParticipant("peer@example.test", "", "example.test")
-	require.NoError(t, err)
-	contacts := filepath.Join(t.TempDir(), "contacts.vcf")
-	require.NoError(t, os.WriteFile(contacts, []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Example Person\nEMAIL:peer@example.test\nEND:VCARD\n"), 0600))
-	previousContacts := importImessageContacts
-	importImessageContacts = contacts
-	t.Cleanup(func() { importImessageContacts = previousContacts })
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	assert.True(t, finishImessageNames(ctx, st))
-	var name string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM participants WHERE id = ?`, participantID).Scan(&name))
-	assert.Equal(t, "Example Person", name)
-}
-
 func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
 	local := time.Local
 	time.Local = time.FixedZone("test eastern", -5*60*60)
@@ -48,21 +31,18 @@ func TestScheduledIMessageReportsUnreadableText(t *testing.T) {
 	cfg.IMessage.DBPath = path
 	_, err := chat.ExecContext(t.Context(), `CREATE TABLE attachment (filename TEXT);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
-INSERT INTO chat VALUES ('any;-;peer', NULL, 'peer@example.test');
+INSERT INTO chat VALUES (NULL, 'Example group', 'peer@example.test');
 INSERT INTO chat_handle_join VALUES (1,1);
 INSERT INTO message (guid, date, attributedBody) VALUES ('old-message', 725853600, ?);
 INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	require.NoError(err)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	_, err = st.EnsureParticipant("peer@example.test", "Alice Example", "example.test")
-	require.NoError(err)
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	src, err := resolveImessageSource(st)
 	require.NoError(err)
 	oldCursor, err := json.Marshal(imessageCursor{Version: 1, FullReadDay: time.Now().Format(time.DateOnly), ROWID: 1, GUID: "old-message"})
 	require.NoError(err)
 	require.NoError(st.UpdateSourceSyncCursor(src.ID, string(oldCursor)))
-	// The first run must name the chat after it is retitled from the participant.
 	for range 2 {
 		require.NoError(runScheduledIMessage(ctx, st, cfg.IMessage))
 		run, err := st.GetLatestSync(src.ID)
@@ -72,7 +52,7 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 		require.NoError(err)
 		require.Len(items, 1)
 		assert.Equal("1", items[0].SourceMessageID)
-		assert.Equal("Couldn't read the text of a message in Alice Example on 2024-01-01", items[0].ErrorMessage)
+		assert.Equal("Couldn't read the text of a message in Example group on 2024-01-01", items[0].ErrorMessage)
 	}
 	_, err = chat.ExecContext(t.Context(), `UPDATE message SET text = 'Repaired' WHERE ROWID = 1`)
 	require.NoError(err)
@@ -92,16 +72,16 @@ INSERT INTO chat_message_join VALUES (1,1)`, []byte("invalid"))
 	items, err = st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 	require.NoError(err)
 	require.Len(items, 1)
-	assert.Equal("Couldn't read the text of a message in Alice Example", items[0].ErrorMessage)
+	assert.Equal("Couldn't read the text of a message", items[0].ErrorMessage)
 	_, err = chat.ExecContext(t.Context(), `INSERT INTO message (date, attributedBody) VALUES (725760001, ?)`, []byte("invalid"))
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_item BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id = '2' BEGIN SELECT RAISE(ABORT, 'synthetic item failure'); END`)
 	require.NoError(err)
 	err = runScheduledIMessage(ctx, st, cfg.IMessage)
-	require.ErrorContains(err, "synthetic item failure")
+	require.NoError(err)
 	run, err = st.GetLatestSync(src.ID)
 	require.NoError(err)
-	assert.Equal("failed", run.Status)
+	assert.Equal("completed", run.Status)
 	assert.Equal(int64(2), run.ErrorsCount)
 	assert.Equal(int64(1), run.MessagesAdded)
 	items, err = st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
@@ -370,7 +350,7 @@ func TestImportImessageRecordedPreservesCountersAfterCheckpointFailure(t *testin
 	client, err := imessage.NewClient(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID, func(*imessage.ImportSummary, error) {})
+	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
 	require.ErrorContains(err, "synthetic checkpoint failure")
 	run, err := st.GetLatestSync(src.ID)
 	require.NoError(err)
@@ -401,7 +381,7 @@ func TestImportImessageRecordedPreservesPartialCounters(t *testing.T) {
 	client, err := imessage.NewClient(t.Context(), path, imessage.WithAttachments(t.TempDir(), root, config.IMessageConfig{}.MediaPolicy()))
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID, func(*imessage.ImportSummary, error) {})
+	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
 	require.ErrorContains(err, "synthetic fatal failure")
 	run, err := st.GetLatestSync(src.ID)
 	require.NoError(err)
@@ -465,7 +445,7 @@ func TestImportImessageRecordedRecordsWarningsAndFailures(t *testing.T) {
 	client, err := imessage.NewClient(t.Context(), path, imessage.WithAttachments(dest, root, config.IMessageConfig{}.MediaPolicy()))
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID, func(*imessage.ImportSummary, error) {})
+	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
 	require.ErrorIs(err, imessage.ErrAttachmentImport)
 	run, err := st.GetLatestSync(src.ID)
 	require.NoError(err)
@@ -492,7 +472,7 @@ func TestImportImessageRecordedRecordsWarningsAndFailures(t *testing.T) {
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment BEFORE INSERT ON attachments BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`)
 	require.NoError(err)
-	_, err = importImessageRecorded(t.Context(), st, client, src.ID, func(*imessage.ImportSummary, error) {})
+	_, err = importImessageRecorded(t.Context(), st, client, src.ID)
 	require.ErrorIs(err, imessage.ErrAttachmentImport)
 	require.ErrorContains(err, "synthetic archive failure")
 	run, err = st.GetLatestSync(src.ID)
@@ -534,7 +514,7 @@ func TestScheduledIMessageIncremental(t *testing.T) {
 	client, err := imessage.NewClient(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
-	summary, err := importImessageRecorded(t.Context(), st, client, src.ID, func(*imessage.ImportSummary, error) {})
+	summary, err := importImessageRecorded(t.Context(), st, client, src.ID)
 	require.NoError(err)
 	assert.Equal(3, summary.MessagesImported+summary.Skipped)
 	after, err := st.GetSourceByID(src.ID)

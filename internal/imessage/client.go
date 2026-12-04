@@ -526,14 +526,15 @@ func (c *Client) importMessage(
 			}
 		}
 		summary.BodiesUndecoded++
-		if len(summary.Unreadable) == store.SyncRunItemErrorDisplayLimit {
-			summary.Unreadable = summary.Unreadable[1:]
+		if len(summary.Unreadable) < store.SyncRunItemErrorDisplayLimit {
+			item := UnreadableMessage{RowID: msg.ROWID, Date: msgDate}
+			if msg.ChatDisplayName != nil && *msg.ChatDisplayName != "" {
+				item.ChatName = *msg.ChatDisplayName
+			} else if msg.ChatIdentifier != nil {
+				item.ChatName = *msg.ChatIdentifier
+			}
+			summary.Unreadable = append(summary.Unreadable, item)
 		}
-		item := UnreadableMessage{RowID: msg.ROWID, Date: msgDate, ChatGUID: chatGUID}
-		if msg.ChatIdentifier != nil {
-			item.ChatIdentifier = *msg.ChatIdentifier
-		}
-		summary.Unreadable = append(summary.Unreadable, item)
 		// Warn once per run and count the rest.
 		level := slog.LevelDebug
 		if summary.BodiesUndecoded == 1 {

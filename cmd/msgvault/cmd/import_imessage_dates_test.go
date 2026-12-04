@@ -134,15 +134,30 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	// already cancelled; the cache refresh must still run.
 	interrupted, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(finishImessageImport(interrupted, state, summary, false))
+	require.NoError(finishImessageImport(interrupted, st, state, summary))
 	assert.Equal(0, cachedMessages("1"), "the cache must drop the message whose date was cleared")
 }
 
 func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
+	src, err := resolveImessageSource(st)
+	require.NoError(err)
+	participantID, err := st.EnsureParticipant("peer@example.test", "Synthetic Person", "example.test")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(
+		src.ID, "synthetic-chat", "direct_chat", "peer@example.test",
+	)
+	require.NoError(err)
+	require.NoError(st.EnsureConversationParticipant(conversationID, participantID, "member"))
+
 	cfg := config.NewDefaultConfig()
 	cfg.Data.DatabaseURL = "postgres://user:pass@example.test:5432/msgvault"
 	state := &invocation{cfg: cfg}
-	require.NoError(t, finishImessageImport(t.Context(), state, &imessage.ImportSummary{}, true))
+	require.NoError(finishImessageImport(t.Context(), st, state, &imessage.ImportSummary{}))
+	var title string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE id = ?`, conversationID).Scan(&title))
+	assert.Equal("Synthetic Person", title)
 }
 
 func TestPrintImessageSummaryReportsCountersAndClearedDates(t *testing.T) {
@@ -150,7 +165,7 @@ func TestPrintImessageSummaryReportsCountersAndClearedDates(t *testing.T) {
 	done := captureStdout(t)
 	printImessageSummary(&imessage.ImportSummary{BodiesUndecoded: 2, DatesCleared: 2, MessagesImported: 3, MessagesAdded: 1, MessagesUpdated: 2}, time.Now())
 	output := done()
-	assert.Contains(output, "iMessage import summary")
+	assert.Contains(output, "iMessage import complete!")
 	assert.Contains(output, "  Unreadable text:  2 errors\n")
 	assert.Contains(output, "  Dates cleared:    2\n")
 	assert.Contains(output, "3 imported, 1 added, 2 updated")

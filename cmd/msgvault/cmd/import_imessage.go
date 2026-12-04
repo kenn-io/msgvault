@@ -167,42 +167,50 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 
-	var namesChanged, finish bool
-	summary, err := importImessageRecorded(ctx, s, client, src.ID, func(summary *imessage.ImportSummary, importErr error) {
-		if importErr == nil || ctx.Err() != nil || errors.Is(importErr, imessage.ErrAttachmentImport) {
-			if ctx.Err() != nil {
-				fmt.Println("\nImport interrupted.")
-			}
+	summary, err := importImessageRecorded(ctx, s, client, src.ID)
+	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Println("\nImport interrupted.")
 			printImessageSummary(summary, startTime)
-			namesChanged, finish = finishImessageNames(ctx, s), true
+			return finishImessageImport(ctx, s, state, summary)
 		}
-	})
-	if !finish {
+		if errors.Is(err, imessage.ErrAttachmentImport) {
+			printImessageSummary(summary, startTime)
+			finishErr := finishImessageImport(ctx, s, state, summary)
+			importErr := fmt.Errorf("import failed: %w", err)
+			if finishErr != nil {
+				return errors.Join(importErr, fmt.Errorf("finish iMessage import: %w", finishErr))
+			}
+			return importErr
+		}
 		return fmt.Errorf("import failed: %w", err)
 	}
-	finishErr := finishImessageImport(ctx, state, summary, namesChanged)
-	if err != nil && ctx.Err() == nil {
-		return errors.Join(fmt.Errorf("import failed: %w", err), finishErr)
-	}
-	return finishErr
+
+	printImessageSummary(summary, startTime)
+	return finishImessageImport(ctx, s, state, summary)
 }
 
-func finishImessageNames(ctx context.Context, s *store.Store) bool {
-	// Committed rows need names even after the import is canceled.
-	ctx = context.WithoutCancel(ctx)
-	mutated := false
-	if importImessageContacts != "" && applyImessageContacts(ctx, s, importImessageContacts) {
-		mutated = true
-	}
-	return retitleImessageChats(ctx, s) || mutated
-}
-
-// finishImessageImport refreshes the analytics cache after the run closes.
-func finishImessageImport(ctx context.Context, state *invocation, summary *imessage.ImportSummary, mutated bool) error {
-	// Refresh the cache even after the import is canceled.
+// finishImessageImport runs the post-import name backfill, refreshes
+// generated chat titles, and rebuilds the analytics cache when those changes
+// affect existing rows inside the published message boundary.
+func finishImessageImport(ctx context.Context, s *store.Store, state *invocation, summary *imessage.ImportSummary) error {
+	// An interrupted import still committed rows; finish the name backfill,
+	// retitling, and cache refresh for them instead of failing on the
+	// cancelled context.
 	ctx = context.WithoutCancel(ctx)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
+	}
+	mutated := false
+
+	if importImessageContacts != "" {
+		if applyImessageContacts(ctx, s, importImessageContacts) {
+			mutated = true
+		}
+	}
+
+	if retitleImessageChats(ctx, s) {
+		mutated = true
 	}
 
 	cfg := state.cfg
@@ -347,7 +355,7 @@ func defaultChatDBPath() (string, error) {
 }
 
 // importImessageRecorded preserves partial progress even when an import fails.
-func importImessageRecorded(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64, finish func(*imessage.ImportSummary, error)) (summary *imessage.ImportSummary, retErr error) {
+func importImessageRecorded(ctx context.Context, s *store.Store, client *imessage.Client, sourceID int64) (summary *imessage.ImportSummary, retErr error) {
 	syncID, err := s.StartSync(sourceID, "imessage_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
@@ -358,7 +366,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 	}
 	defer func() {
 		if summary != nil {
-			retErr = errors.Join(retErr, recordUnreadable(ctx, scoped, sourceID, syncID, summary.Unreadable))
+			recordUnreadable(ctx, scoped, syncID, summary.Unreadable)
 			if err := record(*summary); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
 			}
@@ -375,33 +383,18 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 			retErr = errors.Join(retErr, fmt.Errorf("complete sync: %w", err))
 		}
 	}()
-	summary, retErr = client.ImportWithProgress(ctx, scoped, sourceID, func(sum imessage.ImportSummary) {
+	return client.ImportWithProgress(ctx, scoped, sourceID, func(sum imessage.ImportSummary) {
 		_ = record(sum)
 	})
-	finish(summary, retErr)
-	return summary, retErr
 }
 
-func recordUnreadable(ctx context.Context, s *store.Store, sourceID, syncID int64, items []imessage.UnreadableMessage) error {
+func recordUnreadable(ctx context.Context, s *store.Store, syncID int64, items []imessage.UnreadableMessage) {
 	// Preserve run details even when the import was canceled.
 	ctx = context.WithoutCancel(ctx)
-	ids := make([]string, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ChatGUID)
-	}
-	titles, err := s.ConversationTitlesBatchContext(ctx, sourceID, ids)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to look up unreadable message chats", "error", err)
-	}
-	var writeErr error
 	for _, item := range items {
 		message := "Couldn't read the text of a message"
-		title := titles[item.ChatGUID]
-		if title == "" {
-			title = item.ChatIdentifier
-		}
-		if title != "" {
-			message += " in " + title
+		if item.ChatName != "" {
+			message += " in " + item.ChatName
 		}
 		if !item.Date.IsZero() {
 			message += " on " + item.Date.Local().Format("2006-01-02")
@@ -411,10 +404,9 @@ func recordUnreadable(ctx context.Context, s *store.Store, sourceID, syncID int6
 			Phase: "ingest", Status: store.SyncRunItemStatusError,
 			ErrorKind: "imessage_text_unreadable", ErrorMessage: message,
 		}); err != nil {
-			writeErr = errors.Join(writeErr, fmt.Errorf("record unreadable message: %w", err))
+			slog.WarnContext(ctx, "failed to record unreadable message", "error", err)
 		}
 	}
-	return writeErr
 }
 
 // attachmentImportOnly excludes cancellation and archive failures joined with the warning.
@@ -505,7 +497,7 @@ func printImessageSummary(
 	}
 	elapsed := time.Since(startTime)
 	fmt.Println()
-	fmt.Println("iMessage import summary")
+	fmt.Println("iMessage import complete!")
 	fmt.Printf("  Duration:         %s\n", elapsed.Round(time.Second))
 	fmt.Printf("  Messages:         %d imported, %d added, %d updated\n", summary.MessagesImported, summary.MessagesAdded, summary.MessagesUpdated)
 	fmt.Printf("  Conversations:    %d\n", summary.ConversationsImported)

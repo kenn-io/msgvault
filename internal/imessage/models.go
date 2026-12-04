@@ -6,10 +6,9 @@ import "time"
 
 // UnreadableMessage identifies a message whose attributed body could not be decoded.
 type UnreadableMessage struct {
-	RowID          int64
-	ChatGUID       string
-	ChatIdentifier string
-	Date           time.Time
+	RowID    int64
+	ChatName string
+	Date     time.Time
 }
 
 // messageRow holds a row from the iMessage chat.db message table
