@@ -304,6 +304,69 @@ func TestLiveExploreSearchSharesSnapshot(t *testing.T) {
 	assertions.Equal("Newest", page.Rows[0].Title)
 	requirements.NotNil(page.TotalCount)
 	assertions.Equal(int64(2), *page.TotalCount)
+
+	t.Run("keeps fallback search when FTS backfill finishes mid-request", func(t *testing.T) {
+		testutil.SkipIfPostgres(t, "SQLite-specific deferred FTS search readiness test")
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+
+		dbPath := filepath.Join(t.TempDir(), "live-explore-fts-readiness.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		_, err = seed.DB().ExecContext(ctx, `
+			INSERT INTO sources(id,source_type,identifier) VALUES(1,'gmail','explore-fts@example.test');
+			INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(1,1,'thread-fts','email_thread');
+			INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,snippet,sent_at)
+			VALUES(1,1,'msg-fts',1,'email','ExploreFallbackSubject','ExploreFallbackSnippet','2026-07-02T00:00:00Z');
+			INSERT INTO message_bodies(message_id,body_text) VALUES(1,'ExploreBodyOnlyNeedle');
+			DROP TABLE IF EXISTS messages_fts;
+			DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
+		`)
+		require.NoError(err)
+		require.NoError(seed.Close())
+
+		archive, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		t.Cleanup(func() { require.NoError(archive.Close()) })
+		finish, err := archive.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish)
+		require.False(archive.FTSSearchReady())
+
+		engine := query.NewLiveExploreEngine(archive.DB(), dbPath)
+		engine.SetFTSSearchReady(archive.FTSSearchReady)
+		t.Cleanup(func() { require.NoError(engine.Close()) })
+
+		ftsSrv := newTestServerWithEngine(t, engine)
+		ftsSrv.SetAnalyticsEngine(engine, AnalyticsModeSQLFallback)
+		ftsMock, ok := ftsSrv.store.(*mockStore)
+		require.True(ok)
+		ftsSearchStore := &liveExploreSearchStore{mockStore: ftsMock, archive: archive}
+		ftsSrv.store = ftsSearchStore
+		ftsSearchStore.beforeCandidates = func() {
+			// Finish deferred FTS backfill after BeginExploreSnapshot pinned the
+			// pre-backfill WAL snapshot and before SearchMessageIDsQueryContext runs.
+			require.NoError(finish(ctx))
+			require.True(archive.FTSSearchReady())
+			ftsSearchStore.beforeCandidates = nil
+		}
+
+		spanning := postExploreJSON(t, ftsSrv, "/api/v1/explore", `{"query":"ExploreFallbackSubject","search_mode":"full_text","limit":10}`)
+		require.Equal(http.StatusOK, spanning.Code, spanning.Body.String())
+		var spanningPage ExploreHTTPResponse
+		require.NoError(json.Unmarshal(spanning.Body.Bytes(), &spanningPage))
+		require.Len(spanningPage.Rows, 1, "in-flight live Explore search spanning FTS completion must keep fallback search")
+		assert.Equal("ExploreFallbackSubject", spanningPage.Rows[0].Title)
+
+		after := postExploreJSON(t, ftsSrv, "/api/v1/explore", `{"query":"ExploreBodyOnlyNeedle","search_mode":"full_text","limit":10}`)
+		require.Equal(http.StatusOK, after.Code, after.Body.String())
+		var afterPage ExploreHTTPResponse
+		require.NoError(json.Unmarshal(after.Body.Bytes(), &afterPage))
+		require.Len(afterPage.Rows, 1, "subsequent live Explore search after backfill finishes must use FTS5")
+		assert.Equal("ExploreFallbackSubject", afterPage.Rows[0].Title)
+	})
 }
 
 func TestExploreUnavailableUsesRequestInitializationSnapshot(t *testing.T) {
