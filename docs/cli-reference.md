@@ -593,7 +593,7 @@ confirmed response, the archive stores the Gmail draft with its `DRAFT` label.
 
 ## draft-compose
 
-Create a new plain-text IMAP draft on one selected live source. Pass at least
+Create a new plain-text IMAP or Gmail draft on one selected live source. Pass at least
 one `--to`, `--cc`, or `--bcc` value; these flags are repeatable and keep their
 envelope roles.
 
@@ -610,6 +610,10 @@ confirmed identity check, delegated sender grant, UIDPLUS requirement, and
 structured provider outcomes as `draft-reply`. It stores the Bcc envelope in the
 draft so your mail application can use it, and it never sends the message or
 validates provider send-as rights.
+
+On a Gmail source, the draft is created through the Gmail API in a new thread.
+The source needs an enabled `[[gmail.drafts]]` entry, and the From address must
+be a confirmed identity that Gmail lists as an accepted send-as address.
 
 ### Draft to a person
 
@@ -674,7 +678,7 @@ means Beeper Desktop or its saved token cannot be reached, and
 
 ## draft-forward
 
-Create an IMAP draft that forwards an archived message and reuses its retained
+Create an IMAP or Gmail draft that forwards an archived message and reuses its retained
 attachment files. Select exactly one destination with `--account` or
 `--source-id`, and pass at least one explicit `--to`, `--cc`, or `--bcc`. The
 command never copies the parent message's Bcc recipients. This command requires
@@ -694,8 +698,9 @@ MIME. Empty attachment parts need no stored file.
 
 Any pending, skipped, failed, unavailable, missing, unreadable, or unsupported
 occurrence stops the command before `APPEND`, and it never creates a partial
-draft. The IMAP source must have an enabled `[[imap.drafts]]` entry, and the
-selected sender must be a confirmed identity on that source.
+draft. An IMAP source must have an enabled `[[imap.drafts]]` entry and a Gmail
+source an enabled `[[gmail.drafts]]` entry, and the selected sender must be a
+confirmed identity on that source. A Gmail forward starts a new thread.
 
 The draft contains two inline plain-text parts: your editable note, followed by a
 `---------- Forwarded message ----------` separator with the original headers
@@ -783,7 +788,7 @@ with `not_supported` for the owner and `not_permitted` for delegated tokens.
 The delegated refusal does not reveal whether the draft exists. Gmail reconciliation works through
 edit and delete retries instead.
 
-Delegated tokens with `draft.create` can create Gmail reply drafts. For a Gmail
+Delegated tokens with `draft.create` can create Gmail reply and compose drafts. For a Gmail
 or IMAP draft, delegated `draft-get` accepts `draft.create`, `draft.edit`, or
 `draft.delete`, while `draft-edit` requires `draft.edit` and `draft-delete`
 requires `draft.delete`. Every command requires the source's exact type and
