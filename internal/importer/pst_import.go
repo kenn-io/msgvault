@@ -548,7 +548,7 @@ func importPstWithBatchSize(
 					log.Warn("repair PST message headers", "error", err)
 					continue
 				}
-				if ledgerErr != nil || resolve(p.ItemKey) != nil {
+				if resolve(p.ItemKey) != nil {
 					continue
 				}
 				if sameAttachments && len(p.Notes) == 0 {
