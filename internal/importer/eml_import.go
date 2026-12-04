@@ -279,6 +279,15 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		failures = append(failures, failure)
 		return recordItem(filename, phase, store.SyncRunItemStatusError, kind, failure)
 	}
+	lookupFailure := func(filename, operation string, cause error) error {
+		failure := fmt.Errorf("%s %q: %w", operation, filename, cause)
+		if err := rememberFailure(filename, "ingest", "directory_ingest_error", failure.Error()); err != nil {
+			failSync(err.Error())
+			return fmt.Errorf("record directory lookup failure: %w", err)
+		}
+		failSync(failure.Error())
+		return failure
+	}
 	for filename := range saved.FailedFiles {
 		if seen[filename] {
 			continue
@@ -358,8 +367,10 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			sourceMessageID := layout.sourceType + "-" + rawHash
 			existing, err := st.MessageExistsWithRawBatchContext(ctx, source.ID, []string{sourceMessageID})
 			if err != nil {
-				failSync(err.Error())
-				return nil, fmt.Errorf("check existing directory message: %w", err)
+				if ctx.Err() != nil {
+					break
+				}
+				return nil, lookupFailure(filename, "check existing directory message", err)
 			}
 			if messageID, ok := existing[sourceMessageID]; ok {
 				if err := st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
@@ -370,8 +381,10 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			} else {
 				existingAny, err := st.MessageExistsBatchContext(ctx, source.ID, []string{sourceMessageID})
 				if err != nil {
-					failSync(err.Error())
-					return nil, fmt.Errorf("check directory message metadata: %w", err)
+					if ctx.Err() != nil {
+						break
+					}
+					return nil, lookupFailure(filename, "check directory message metadata", err)
 				}
 				_, updating := existingAny[sourceMessageID]
 				if err := ingestFn(
