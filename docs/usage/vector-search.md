@@ -64,7 +64,7 @@ setup.
 
 If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
-**Settings** shows the server's address. When the server's model changes,
+**Settings** shows the server's address. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
 
 If Ollama already serves `nomic-embed-text`, **Turn on** uses it, and an

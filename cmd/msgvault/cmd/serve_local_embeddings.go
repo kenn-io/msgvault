@@ -34,6 +34,10 @@ type localEmbeddingsController struct {
 	install   func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error)
 	choice    func() (bool, error)
 	serverFor func(app string) (embedlocal.Server, bool, error)
+	// followed is the endpoint of the named server the live settings came
+	// from, guarded by handle.mu. Settings report it until restart, even
+	// after the shared choice changes.
+	followed string
 }
 
 // sharedServerApp is msgvault's name in the shared choice's app list.
@@ -72,6 +76,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if c.handle.vf != nil {
 		cfg = c.handle.vf.Cfg
 	}
+	followed := c.followed
 	c.handle.mu.Unlock()
 	if missingRuntime {
 		snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
@@ -101,7 +106,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		switch {
 		case cfg.Embeddings.LocalOnly:
 			provider = "builtin"
-		case c.followsNamedServer(ctx, cfg):
+		case cfg.Enabled && followed != "" && cfg.Embeddings.Endpoint == followed:
 			provider, server = "server", embeddingServerHost(cfg.Embeddings.Endpoint)
 		case cfg.Enabled && isOllamaEmbeddingEndpoint(ctx, cfg.Embeddings.Endpoint):
 			provider = "ollama"
@@ -114,16 +119,6 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
 		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
-}
-
-// followsNamedServer reports whether the live text settings came from the
-// named server rather than msgvault's saved provider.
-func (c *localEmbeddingsController) followsNamedServer(ctx context.Context, cfg vector.Config) bool {
-	if !cfg.Enabled || textProviderConfigured(c.state.cfg.Vector) {
-		return false
-	}
-	named := c.namedServer(ctx)
-	return named != nil && cfg.Embeddings.Endpoint == named.URL && cfg.Embeddings.Model == named.Model
 }
 
 func embeddingServerHost(endpoint string) string {
@@ -325,7 +320,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil {
 		return err
 	}
-	var activeExists, buildingExists, otherModel bool
+	var activeExists, buildingExists bool
 	if startup {
 		closeNew := func() {
 			if live == nil {
@@ -344,9 +339,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 		activeExists, buildingExists = activeErr == nil, building != nil
 		fingerprint := vf.Cfg.GenerationFingerprint()
-		otherModel = (activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint)
-		// The named server's model changes without the user here, so rebuild for it.
-		if otherModel && named == nil {
+		// The named server's model changes without the user here, so its
+		// build picks the generation below instead.
+		if named == nil && ((activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint)) {
 			closeNew()
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
@@ -364,6 +359,10 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	c.handle.mu.Lock()
 	c.handle.vf = vf
+	c.followed = ""
+	if named != nil {
+		c.followed = vf.Cfg.Embeddings.Endpoint
+	}
 	c.handle.mu.Unlock()
 	publicationErr := publishTextVectorFeatures(nextCtx, c.store, c.server, c.scheduler, vf, &state)
 	if live == nil {
@@ -391,7 +390,12 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
 		return fmt.Errorf("read active index: %w", err)
 	}
-	if (startup && (otherModel || (!activeExists && !buildingExists))) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)) {
+	switch {
+	case named != nil:
+		// Resume or top up a matching index, retire an older unfinished one,
+		// and keep one from a newer msgvault, as setup does.
+		args = append(args, "--setup-if-needed")
+	case (startup && !activeExists && !buildingExists) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)):
 		args = append(args, "--full-rebuild")
 	}
 	return run(args...)
