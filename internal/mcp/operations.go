@@ -41,13 +41,12 @@ func (e *OperationRefusalError) Error() string { return e.Code }
 type OperationFamily string
 
 const (
-	OperationFamilySources            OperationFamily = "sources"
-	OperationFamilyRecords            OperationFamily = "records"
-	OperationFamilyLoops              OperationFamily = "loops"
-	OperationFamilyEnrichmentSettings OperationFamily = "enrichment_settings"
-	OperationFamilyImports            OperationFamily = "imports"
-	OperationFamilyCurated            OperationFamily = "curated"
-	OperationFamilyAttributes         OperationFamily = "attributes"
+	OperationFamilySources    OperationFamily = "sources"
+	OperationFamilyRecords    OperationFamily = "records"
+	OperationFamilyLoops      OperationFamily = "loops"
+	OperationFamilyImports    OperationFamily = "imports"
+	OperationFamilyCurated    OperationFamily = "curated"
+	OperationFamilyAttributes OperationFamily = "attributes"
 )
 
 type operationalDefinition struct {
