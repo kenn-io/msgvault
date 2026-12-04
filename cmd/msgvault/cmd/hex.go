@@ -155,7 +155,9 @@ Examples:
 				options.AccountEmail, _ = source.EffectiveAccountEmail()
 				options.Full, options.Limit, options.StartedAfter = syncHexFull, syncHexLimit, after
 				options.Progress = func(line string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "  "+line) }
-				return hex.NewImporter(st).Import(ctx, options)
+				summary, err := hex.NewImporter(st).Import(ctx, options)
+				writeFailedHexSync(cmd.OutOrStdout(), summary, err)
+				return summary, err
 			}, func(s *hex.ImportSummary) int64 { return s.MeetingsAdded + s.MeetingsUpdated }, writeHexSummary, rebuildHexCacheAfterWrite)
 	},
 }
@@ -175,6 +177,16 @@ func logHexIssues(log *slog.Logger, identifier string, summary *hex.ImportSummar
 	var out strings.Builder
 	writeHexIssues(&out, summary)
 	log.Warn("Hex meetings not archived in full", "source", identifier, "meetings", len(summary.Issues), "details", strings.TrimSpace(out.String()))
+}
+
+// writeFailedHexSync shows a failed sync's incompletely archived meetings
+// before its error, without the success heading. A failed sync is when they
+// matter most, and the summary is never printed for one.
+func writeFailedHexSync(out io.Writer, summary *hex.ImportSummary, err error) {
+	if err == nil || summary == nil {
+		return
+	}
+	writeHexIssues(out, summary)
 }
 
 // maxHexIssueLines keeps a sync over a damaged folder readable.

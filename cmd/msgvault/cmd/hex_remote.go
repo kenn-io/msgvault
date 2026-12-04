@@ -85,7 +85,9 @@ func newHexRemoteRun(cmd *cobra.Command, cfg *config.Config, after time.Time, sk
 			return r.client.ImportHex(ctx, req)
 		}
 		summary, err := hex.ScanRemote(ctx, opts, sender)
-		if summary != nil {
+		if err != nil {
+			writeFailedHexSync(cmd.OutOrStdout(), summary, err)
+		} else if summary != nil {
 			writeHexSummary(cmd.OutOrStdout(), summary)
 		}
 		var sourceID int64

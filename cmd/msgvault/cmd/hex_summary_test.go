@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -55,4 +56,19 @@ func TestScheduledHexSyncLogsMeetingsNotArchivedInFull(t *testing.T) {
 	check.Contains(buf.String(), "source=recorder")
 	check.Contains(buf.String(), `\"m1\": meeting details unreadable; skipped this run`)
 	check.Contains(buf.String(), "Keep their Hex folders")
+}
+
+func TestFailedHexSyncStillNamesMeetingsNotArchivedInFull(t *testing.T) {
+	check := assert.New(t)
+	var out bytes.Buffer
+	summary := &hex.ImportSummary{Issues: []hex.Issue{{Meeting: "m1", Problem: hex.ProblemTranscriptUnreadable}}}
+	writeFailedHexSync(&out, summary, nil)
+	check.Empty(out.String(), "a successful sync leaves this to its summary")
+	writeFailedHexSync(&out, summary, errors.New("hex meeting m2: disk full"))
+	check.Contains(out.String(), `"m1": transcript unreadable; skipped this run`)
+	check.Contains(out.String(), "Keep their Hex folders")
+	check.NotContains(out.String(), "sync complete")
+	out.Reset()
+	writeFailedHexSync(&out, nil, errors.New("boom"))
+	check.Empty(out.String())
 }
