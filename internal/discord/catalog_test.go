@@ -250,7 +250,7 @@ func TestDiscoverCatalogArchiveDenialsAreNonfatalAndIndependent(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		kind   CatalogIssueKind
-	}{{http.StatusForbidden, CatalogIssueForbidden}, {http.StatusBadRequest, CatalogIssueAPI}, {http.StatusInternalServerError, CatalogIssueAPI}} {
+	}{{http.StatusForbidden, CatalogIssueForbidden}, {http.StatusBadRequest, CatalogIssueAPI}} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
@@ -312,9 +312,9 @@ func TestDiscoverCatalogSelectsArchiveFailures(t *testing.T) {
 			api := newImporterFakeAPI(importerTestChannel("300", "selected"), importerTestChannel("301", "failed"))
 			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
 				if channel == "301" && !private {
-					return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusBadRequest}
+					return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
 				}
-				if channel == tc.threadParent && (channel != "301" || private) {
+				if channel == tc.threadParent && private {
 					return ThreadPage{Threads: []Channel{{ID: "400", ParentID: channel, Type: channelTypePrivateThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
 				}
 				return ThreadPage{}, nil

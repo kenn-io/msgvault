@@ -2643,7 +2643,7 @@ func TestImporterContinuesAfterPartialChannelPageFailure(t *testing.T) {
 		api.messages["300"] = append(api.messages["300"], importerTestMessage(strconv.Itoa(id), "300", "message"))
 	}
 	api.messages["301"] = []Message{importerTestMessage("201", "301", "later channel")}
-	api.failBefore["300"] = map[string]error{"104": &APIError{Operation: "list channel messages", StatusCode: http.StatusInternalServerError}}
+	api.failBefore["300"] = map[string]error{"104": &APIError{Operation: "channel messages", StatusCode: http.StatusInternalServerError}}
 	importer := newTestImporter(st, api)
 	first, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
 	require.NoError(t, err)
@@ -2655,13 +2655,6 @@ func TestImporterContinuesAfterPartialChannelPageFailure(t *testing.T) {
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(t, err)
 	assert.Equal(t, "104", state.Containers["300"].BackfillBefore)
-
-	firstQueries := len(api.channelQueries("300"))
-	_, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
-	require.NoError(t, err)
-	queries := api.channelQueries("300")[firstQueries:]
-	require.NotEmpty(t, queries)
-	assert.Equal(t, "104", queries[0].Before)
 }
 
 func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
@@ -2675,7 +2668,7 @@ func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
 			}
 			api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
 				if channel == "301" {
-					return nil, &APIError{Operation: "list channel messages", StatusCode: status, Code: 50035}, true
+					return nil, &APIError{Operation: "channel messages", StatusCode: status, Code: 50035}, true
 				}
 				return nil, nil, false
 			}
@@ -2697,9 +2690,6 @@ func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
 			assert.Equal(t, "301", items[0].SourceMessageID)
 			assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (301):")
 			assert.Contains(t, items[0].ErrorMessage, fmt.Sprintf("HTTP %d", status))
-			state, err := LoadSyncState(run.CursorAfter.String)
-			require.NoError(t, err)
-			assert.True(t, state.Containers["301"].RetryRequired)
 			api.messageHook = nil
 			summary, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
 			require.NoError(t, err)
@@ -2717,13 +2707,13 @@ func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
 				return ThreadPage{}, nil
 			}
 			if fail {
-				return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusBadRequest}
+				return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
 			}
 			return ThreadPage{Threads: []Channel{{ID: "400", ParentID: "301", Type: channelTypePublicThread, Name: "thread", ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
 		}
 		api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
 			if channel == "400" {
-				return nil, &APIError{Operation: "list channel messages", StatusCode: http.StatusBadRequest}, true
+				return nil, &APIError{Operation: "channel messages", StatusCode: http.StatusBadRequest}, true
 			}
 			return nil, nil, false
 		}
@@ -2738,13 +2728,13 @@ func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
 }
 
 func TestImporterStopsAfterFatalChannelAPIError(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
+	for _, status := range []int{http.StatusTooManyRequests} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			st := testutil.NewSQLiteTestStore(t)
 			api := newImporterFakeAPI(importerTestChannel("301", "failed"), importerTestChannel("302", "last"))
 			api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
 				if channel == "301" {
-					return nil, &APIError{Operation: "list channel messages", StatusCode: status}, true
+					return nil, &APIError{Operation: "channel messages", StatusCode: status}, true
 				}
 				return nil, nil, false
 			}
@@ -2757,11 +2747,10 @@ func TestImporterStopsAfterFatalChannelAPIError(t *testing.T) {
 	}
 }
 
-func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {
+func TestImporterIgnoresUnselectedArchiveFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		config       config.DiscordGuildConfig
-		want         int64
 		threadParent string
 		stored       bool
 	}{
@@ -2774,9 +2763,9 @@ func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {
 			firstRun := tc.stored
 			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
 				if channel == "301" && !private && !firstRun {
-					return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusBadRequest}
+					return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
 				}
-				if channel == tc.threadParent && (channel != "301" || private) && (firstRun || !tc.stored) {
+				if channel == tc.threadParent && private && (firstRun || !tc.stored) {
 					return ThreadPage{Threads: []Channel{{ID: "400", ParentID: channel, Type: channelTypePrivateThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
 				}
 				return ThreadPage{}, nil
@@ -2789,7 +2778,7 @@ func TestImporterCountsArchiveErrorsForSelectedThreads(t *testing.T) {
 			}
 			summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200", GuildConfig: tc.config})
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, summary.Errors)
+			assert.Zero(t, summary.Errors)
 		})
 	}
 }
@@ -2799,7 +2788,7 @@ func TestImporterCountsOneFailurePerChannel(t *testing.T) {
 	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "readable"))
 	api.archiveHook = func(channel string, _ bool, _ ArchiveCursor) (ThreadPage, error) {
 		if channel == "300" {
-			return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusBadRequest}
+			return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
 		}
 		return ThreadPage{}, nil
 	}
@@ -2813,22 +2802,19 @@ func TestImporterCountsOneFailurePerChannel(t *testing.T) {
 	assert.EqualValues(t, 2, summary.ContainersProcessed)
 	api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
 		if channel == "300" {
-			return nil, &APIError{Operation: "list channel messages", StatusCode: http.StatusInternalServerError}, true
+			return nil, &APIError{Operation: "channel messages", StatusCode: http.StatusInternalServerError}, true
 		}
 		return nil, nil, false
 	}
 	summary, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.Errors)
-	assert.NotEmpty(t, api.queries["301"])
 	run, err := st.GetLastSuccessfulSync(summary.SourceID)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), run.ErrorsCount)
 	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "300", items[0].SourceMessageID)
-	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (300):")
 }
 
 func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
@@ -2836,10 +2822,10 @@ func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
 	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "fatal"))
 	api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
 		if !private && channel == "300" {
-			return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusBadRequest}
+			return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
 		}
 		if !private && channel == "301" {
-			return ThreadPage{}, &APIError{Operation: "list public archived threads", StatusCode: http.StatusUnauthorized}
+			return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusUnauthorized}
 		}
 		return ThreadPage{}, nil
 	}

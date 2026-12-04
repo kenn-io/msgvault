@@ -258,7 +258,8 @@ describe('SourcesWorkspace', () => {
       }]
     });
     const fetchFn = api([source({
-      source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest
+      source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest,
+      last_successful_sync: run('completed', 4, { id: 8, started_at: '2026-07-18T08:00:00Z', completed_at: '2026-07-18T08:15:00Z' })
     })]);
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
@@ -272,55 +273,23 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    await fireEvent.click(screen.getByText('1 item failed'));
-    expect(screen.getByText('Malformed MIME header')).toBeDefined();
-  });
-
-  it('shows failed items inside the latest run row, not after an older successful run', async () => {
-    const latest = run('completed', 10, {
-      errors_count: 1,
-      item_errors: [{
-        source_message_id: 'm-1', phase: 'ingest', error_kind: 'mime_error',
-        error_message: 'Malformed MIME header', created_at: '2026-07-19T10:01:00Z'
-      }]
-    });
-    const previous = run('completed', 4, { id: 8, started_at: '2026-07-18T08:00:00Z', completed_at: '2026-07-18T08:15:00Z' });
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [source({ latest_sync: latest, last_successful_sync: previous })] }));
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     const runs = within(screen.getByRole('region', { name: 'Runs' }));
     const latestRow = runs.getByText('10 processed · 10 added · 1 error').closest('li')!;
     const previousRow = runs.getByText('4 processed · 4 added').closest('li')!;
     expect(within(latestRow).getByText('1 item failed')).toBeDefined();
+    await fireEvent.click(within(latestRow).getByText('1 item failed'));
     expect(within(latestRow).getByText('Malformed MIME header')).toBeDefined();
     expect(within(previousRow).queryByText('1 item failed')).toBeNull();
   });
 
   it('explains a failed Discord channel without repeating the count or the backend error', async () => {
     const latest = run('completed', 2, {
-      errors_count: 1,
+      errors_count: 2,
       item_errors: [{
         source_message_id: '301', phase: 'fetch', error_kind: 'discord_fetch_error',
-        error_message: 'Discord channel announcements (301): fetch channel 301 messages: discord get messages: HTTP 400 (Discord code 50001)',
+        error_message: 'Discord channel announcements (301): page backward before 100: discord channel messages: HTTP 400 (Discord code 50035)',
         created_at: '2026-07-19T10:01:00Z'
-      }]
-    });
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'discord', latest_sync: latest })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const row = within(screen.getByRole('region', { name: 'Runs' })).getByText('2 processed · 2 added').closest('li')!;
-    expect(within(row).getAllByText(/1 channel failed/)).toHaveLength(1);
-    await fireEvent.click(within(row).getByText('1 channel failed'));
-    expect(within(row).getByText('Discord channel announcements (ID 301)').tagName).toBe('STRONG');
-    expect(within(row).getByText(/Some of its content couldn't be fetched this sync\. The next sync will try again\. Discord error code 50001\./)).toBeDefined();
-    expect(within(row).queryByText(/messages were skipped/)).toBeNull();
-    expect(within(row).queryByText(/discord get messages/)).toBeNull();
-  });
-
-  it('keeps the general wording when archived threads fail after channel messages were imported', async () => {
-    const latest = run('completed', 5, {
-      errors_count: 1,
-      item_errors: [{
+      }, {
         source_message_id: '302', phase: 'fetch', error_kind: 'discord_fetch_error',
         error_message: 'Discord channel general (302): discord public archived threads: HTTP 503',
         created_at: '2026-07-19T10:02:00Z'
@@ -328,11 +297,14 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'discord', latest_sync: latest })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    const row = within(screen.getByRole('region', { name: 'Runs' })).getByText('5 processed · 5 added').closest('li')!;
-    await fireEvent.click(within(row).getByText('1 channel failed'));
+    const row = within(screen.getByRole('region', { name: 'Runs' })).getByText('2 processed · 2 added').closest('li')!;
+    expect(within(row).getAllByText(/2 channels failed/)).toHaveLength(1);
+    await fireEvent.click(within(row).getByText('2 channels failed'));
+    expect(within(row).getByText('Discord channel announcements (ID 301)').tagName).toBe('STRONG');
+    expect(within(row).getByText(/Some of its content couldn't be fetched this sync\. The next sync will try again\. Discord error code 50035\./)).toBeDefined();
     expect(within(row).getByText('Discord channel general (ID 302)').tagName).toBe('STRONG');
-    expect(within(row).getByText(/Some of its content couldn't be fetched this sync\. The next sync will try again\./)).toBeDefined();
-    expect(within(row).queryByText(/messages were skipped/)).toBeNull();
+    expect(within(row).getByText(/Discord returned HTTP 503\./)).toBeDefined();
+    expect(within(row).queryByText(/discord channel messages/)).toBeNull();
   });
 
   it('shows the last successful sync with a readable full date in its tooltip', async () => {
