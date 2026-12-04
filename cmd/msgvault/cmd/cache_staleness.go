@@ -96,8 +96,13 @@ func deletedSinceBuildCountSQL() string {
 // unpublished rows a sync has added. SQLite otherwise prefers the seq key.
 func coveredRelatedChangesSQL() string {
 	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
-		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
-		WHERE seq > ? AND message_id <= ?`
+		FROM cache_related_change_journal AS j INDEXED BY idx_cache_related_change_message
+		WHERE j.seq > ? AND j.message_id <= ?
+		  AND (j.dataset <> 'mailbox_state' OR j.message_id = 0 OR EXISTS (
+			SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
+			WHERE m.id = j.message_id AND ` + exportableMessageWhere("m") + `
+			  AND NOT (` + store.UnsentMessageSQL() + `)
+		  ))`
 }
 
 // Pending rows can become exportable below the committed ID boundary. A child
@@ -292,6 +297,11 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot verify cache status")
 	}
+	var hasMessagesBeyondBoundary bool
+	if err := db.DB().QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM messages WHERE id > ?)`, state.LastMessageID).Scan(&hasMessagesBeyondBoundary); err != nil {
+		return cacheStalenessFailure(ctx, "cannot verify message boundary")
+	}
 
 	// Collect staleness signals without short-circuiting so a mixed
 	// add+delete sync correctly triggers a full rebuild.
@@ -368,6 +378,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		return cacheStalenessFailure(ctx, "related-change journal is missing")
 	}
 	var coveredAdditionReason string
+	var hasPendingRelatedMessage bool
 	if ctx.Err() != nil {
 		return cacheStaleness{}
 	}
@@ -438,11 +449,20 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			result.FullRebuild = true
 			reasons = append(reasons, "related-change journal moved backwards")
 		} else if latestSeq > state.LastRelatedChangeSeq {
+			if err := db.DB().QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM cache_related_change_journal
+					WHERE seq > ? AND message_id > ?
+				)`, state.LastRelatedChangeSeq, state.LastMessageID).Scan(&hasPendingRelatedMessage); err != nil {
+				return cacheStalenessFailure(ctx, "cannot inspect pending related messages")
+			}
 			var coveredChanges, messageFactsChanged bool
-			err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
-				state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
-			if err != nil {
-				return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
+			if !hasMessagesBeyondBoundary {
+				err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
+					state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
+				if err != nil {
+					return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
+				}
 			}
 			if coveredChanges {
 				result.HasRelatedRowDrift = true
@@ -580,7 +600,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		reasons = append(reasons, "person display names changed")
 	}
 
-	if full && (!indexedFirst || len(reasons) == 0) {
+	if full && !hasMessagesBeyondBoundary && !hasPendingRelatedMessage && (!indexedFirst || len(reasons) == 0) {
 		if ctx.Err() != nil {
 			return cacheStaleness{}
 		}
