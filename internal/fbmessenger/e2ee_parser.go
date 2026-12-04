@@ -139,6 +139,7 @@ func ParseE2EEJSONFile(rootDir, filePath string) (*Thread, error) {
 			msg.SentAt = time.UnixMilli(m.Timestamp).UTC()
 		}
 		msg.Body = renderE2EEBody(m)
+		msg.IdentityBody = msg.Body
 		msg.Attachments = resolveE2EEAttachments(absMediaDir, m)
 		for _, r := range m.Reactions {
 			msg.Reactions = append(msg.Reactions, Reaction{

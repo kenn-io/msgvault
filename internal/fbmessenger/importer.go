@@ -506,6 +506,12 @@ func writeThreadToStore(
 	// Raw bytes format tag.
 	rawFormat := "fbmessenger_" + thread.Format
 
+	keyPrefix := threadKey + "__" + prefix
+	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, thread.Format, thread.Messages)
+	if err != nil {
+		return err
+	}
+
 	// Iterate messages.
 	for mi, m := range thread.Messages {
 		if ctx.Err() != nil {
@@ -515,6 +521,9 @@ func writeThreadToStore(
 			return errLimitReached
 		}
 		summary.MessagesProcessed++
+		if preserve[mi] {
+			continue
+		}
 
 		// Resolve sender.
 		senderName := m.SenderName
@@ -546,9 +555,7 @@ func writeThreadToStore(
 			}
 		}
 
-		// Build the source_message_id. Section-qualified to avoid
-		// collisions across sections with the same thread basename.
-		srcMsgID := fmt.Sprintf("%s__%s%d", threadKey, prefix, m.Index)
+		srcMsgID := assigned[mi]
 
 		// If we couldn't resolve a sender this run but a previous import
 		// of the same message already recorded one, preserve it — the
@@ -703,8 +710,8 @@ func writeThreadToStore(
 			if !storedContent && existingContentHash == "" {
 				existingContentHash = hashAttachmentSource(att)
 			}
-			if !storedContent && existingContentHash != "" {
-				stored, err := hasStoredAttachment(ctx, st, messageID, existingContentHash)
+			if !storedContent {
+				stored, err := hasStoredAttachment(ctx, st, messageID, existingContentHash, syntheticHash)
 				if err != nil {
 					logger.Warn("fbmessenger: check stored attachment", "err", err)
 				} else if stored {
@@ -907,17 +914,17 @@ func deleteFailedStoredAttachmentByMetadata(
 	return st.DeleteUnstoredAttachmentByMetadataContext(ctx, messageID, filename, mimeType)
 }
 
-func hasStoredAttachment(ctx context.Context, st *store.Store, messageID int64, contentHash string) (bool, error) {
+func hasStoredAttachment(ctx context.Context, st *store.Store, messageID int64, contentHash, sourcePartKey string) (bool, error) {
 	var stored bool
 	err := st.DB().QueryRowContext(ctx, st.Rebind(`
 		SELECT EXISTS (
 			SELECT 1
 			FROM attachments
 			WHERE message_id = ?
-			  AND content_hash = ?
+			  AND ((? <> '' AND content_hash = ?) OR (? = '' AND source_part_key = ? AND content_hash <> ''))
 			  AND storage_path <> ''
 		)
-	`), messageID, contentHash).Scan(&stored)
+	`), messageID, contentHash, contentHash, contentHash, sourcePartKey).Scan(&stored)
 	return stored, err
 }
 

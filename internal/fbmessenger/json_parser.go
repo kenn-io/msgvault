@@ -198,6 +198,7 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 			msg.SentAt = time.UnixMilli(m.TimestampMs).UTC()
 		}
 		msg.Body = renderJSONBody(m)
+		msg.IdentityBody = msg.Body
 		msg.Attachments = resolveAttachments(absRoot, m)
 		for _, r := range m.Reactions {
 			msg.Reactions = append(msg.Reactions, Reaction{
