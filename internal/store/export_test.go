@@ -60,7 +60,7 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 // to exercise the guarantee that RebuildFTS works even when FTS5 looks
 // unavailable — the symptom that motivates a rebuild in the first place.
 func SetFTS5AvailableForTest(s *Store, v bool) {
-	s.fts5Available = v
+	s.setFTS5Available(v)
 }
 
 // SetSenderRepairMessageLockHookForTest pauses sender repair immediately after

@@ -151,7 +151,7 @@ func (s *Store) purgeChannelExec(ctx context.Context, q purgeQuerier, purge chan
 	if err != nil {
 		return err
 	}
-	if !s.IsPostgreSQL() && s.fts5Available {
+	if !s.IsPostgreSQL() && s.FTS5Available() {
 		// FTS rows use the message ID as their rowid; message_id itself is
 		// unindexed, so filtering on it would scan the whole index.
 		if _, err := q.ExecContext(ctx, s.dialect.Rebind(

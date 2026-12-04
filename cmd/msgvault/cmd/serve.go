@@ -514,7 +514,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("configure CardDAV: %w", err)
 	}
 	cardDAVController.SetConnectionScheduleReconciler(func(name string, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations) error {
-		return reconcileCardDAVSchedulerJob(sched, cardDAVConfig, service, logger, name, state)
+		return reconcileCardDAVSchedulerJobWithPending(sched, cardDAVConfig, service, logger, name, state, upgradePending.Load)
 	})
 
 	// Add all scheduled accounts
@@ -1317,16 +1317,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 		policyDone = policyCh
 		go func() {
 			defer close(policyCh)
-			policyTicks := time.NewTicker(time.Minute)
-			defer policyTicks.Stop()
 			lastPolicyRevision, revErr := s.ConversationPolicyRevision(ctx)
 			havePolicyRevision := revErr == nil
 			if revErr != nil && ctx.Err() == nil {
 				logger.Warn("read initial conversation policy revision failed", "error", revErr)
 			}
-			runConversationPolicyBackground(ctx, s, cfg, idleTracker, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), policyTicks.C, func(err error) {
+			runConversationPolicyBackground(ctx, s, cfg, idleTracker, upgradeReady, policyReady, currentConversationPolicySettingsSource(state), nil, func(err error) {
 				if err != nil && ctx.Err() == nil {
-					logger.Warn("conversation policy refresh incomplete; the next tick retries", "error", err)
+					logger.Warn("conversation policy refresh failed; retrying in 1 minute", "error", err)
 				}
 				// Existing cache admission rejects stale revisions while this rebuild runs.
 				if ctx.Err() == nil {
@@ -1345,6 +1343,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 		cardDAVReconcileDone = cardDAVCh
 		go func() {
 			defer close(cardDAVCh)
+			select {
+			case <-ctx.Done():
+				return
+			case <-upgradeReady:
+			}
 			runCardDAVScheduleReconcile(ctx, cardDAVController.ReconcileSchedule, logger)
 		}()
 		if analyticsAsync {
@@ -1563,6 +1566,10 @@ func runCardDAVScheduleReconcile(ctx context.Context, reconcile func(context.Con
 }
 
 func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations, logger *slog.Logger, name string, state *invocation) error {
+	return reconcileCardDAVSchedulerJobWithPending(sched, cardDAVConfig, service, logger, name, state, nil)
+}
+
+func reconcileCardDAVSchedulerJobWithPending(sched *scheduler.Scheduler, cardDAVConfig config.CardDAVConfig, service api.CardDAVOperations, logger *slog.Logger, name string, state *invocation, upgradePending func() bool) error {
 	jobName := api.CardDAVJobNameForConnection(name)
 	if !cardDAVConfig.Enabled || cardDAVConfig.Schedule == "" {
 		sched.RemoveJob(jobName)
@@ -1588,6 +1595,10 @@ func reconcileCardDAVSchedulerJob(sched *scheduler.Scheduler, cardDAVConfig conf
 	if err := sched.AddJob(scheduler.Job{
 		Name: jobName, Schedule: cardDAVConfig.Schedule,
 		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			if upgradePending != nil && upgradePending() {
+				logger.Warn("skipping scheduled CardDAV sync while archive upgrade is pending", "connection", name)
+				return nil
+			}
 			_, err := service.Sync(ctx, carddav.SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
 			// Completed books remain committed after cancellation.
 			if refreshErr := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), jobName); refreshErr != nil {

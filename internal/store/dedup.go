@@ -201,11 +201,7 @@ func rfc822MessageIDStorageForms(id string) []string {
 // regression tests can EXPLAIN the production statement rather than a copy
 // that would silently drift from it — the GROUP BY expression must match the
 // idx_messages_rfc822_message_id_canonical expression index byte for byte.
-func (s *Store) findDuplicatesByRFC822IDQuery(sourceIDs []int64) (string, []any) {
-	return s.findDuplicatesByRFC822IDQueryWithIndex(sourceIDs, !s.IsPostgreSQL())
-}
-
-func (s *Store) findDuplicatesByRFC822IDQueryWithIndex(sourceIDs []int64, useCanonicalIndex bool) (string, []any) {
+func (s *Store) findDuplicatesByRFC822IDQuery(sourceIDs []int64, useCanonicalIndex bool) (string, []any) {
 	canonicalID := s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")
 	from := "messages"
 	if len(sourceIDs) > 0 && useCanonicalIndex {
@@ -248,7 +244,7 @@ func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64
 			return nil, fmt.Errorf("check canonical rfc822 index: %w", err)
 		}
 	}
-	query, args := s.findDuplicatesByRFC822IDQueryWithIndex(sourceIDs, useCanonicalIndex)
+	query, args := s.findDuplicatesByRFC822IDQuery(sourceIDs, useCanonicalIndex)
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {

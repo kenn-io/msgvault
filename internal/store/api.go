@@ -563,7 +563,7 @@ func (s *Store) SearchMessagesQuery(
 func (s *Store) SearchMessagesQueryContext(
 	ctx context.Context, q *search.Query, offset, limit int,
 ) ([]APIMessage, int64, error) {
-	return s.searchMessagesQueryImpl(ctx, q, offset, limit, s.fts5Available)
+	return s.searchMessagesQueryImpl(ctx, q, offset, limit, s.FTS5Available())
 }
 
 type searchOperator struct {

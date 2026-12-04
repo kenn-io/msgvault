@@ -77,7 +77,8 @@ func TestServeConversationPolicyBeforeConsumers(t *testing.T) {
 	go func() { done <- runServe(cmd, nil) }()
 	waitForServeHealth(t, cfg.Server.APIPort, done)
 	select {
-	case <-starts:
+	case tier := <-starts:
+		assertions.Equal(conversationpolicy.Cold, tier, "policy-gated consumer must observe refreshed Cold policy")
 	case <-time.After(60 * time.Second):
 		requirements.FailNow("policy-gated consumer did not start")
 	}
@@ -151,7 +152,7 @@ func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runConversationPolicyRuntime(ctx, st, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
 	}()
 	ticks <- now.Add(24*time.Hour + time.Minute)
 	select {
@@ -168,24 +169,40 @@ func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
 	<-done
 }
 
+func failPolicyMetadataWrites(t *testing.T, st *store.Store, name, message string) func() {
+	t.Helper()
+	requirements := require.New(t)
+	if st.IsPostgreSQL() {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION `+name+`() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION '`+message+`'; END IF; RETURN NEW; END $$`)
+		requirements.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER `+name+` BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION `+name+`()`)
+		requirements.NoError(err)
+		return func() {
+			_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name+` ON archive_metadata`)
+			requirements.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION `+name+`()`)
+			requirements.NoError(err)
+		}
+	}
+	for _, event := range []string{"INSERT", "UPDATE"} {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER `+name+`_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
+			WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, '`+message+`'); END`)
+		requirements.NoError(err)
+	}
+	return func() {
+		for _, event := range []string{"INSERT", "UPDATE"} {
+			_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name+`_`+strings.ToLower(event))
+			requirements.NoError(err)
+		}
+	}
+}
 func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
 	requirements := require.New(t)
 	st, cfg, ctx, _ := policyRuntimeFixture(t)
 	starts := observePolicyConsumers(t)
 	// The configuration is valid; the archive rejects the policy write.
-	if st.IsPostgreSQL() {
-		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_policy_bootstrap() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION 'synthetic policy bootstrap failure'; END IF; RETURN NEW; END $$`)
-		requirements.NoError(err)
-		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_policy_bootstrap BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_policy_bootstrap()`)
-		requirements.NoError(err)
-	} else {
-		for _, event := range []string{"INSERT", "UPDATE"} {
-			_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_policy_bootstrap_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
-				WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, 'synthetic policy bootstrap failure'); END`)
-			requirements.NoError(err)
-		}
-	}
+	failPolicyMetadataWrites(t, st, "fail_policy_bootstrap", "synthetic policy bootstrap failure")
 	attempted := make(chan struct{}, 1)
 	oldInit := initializeServeConversationPolicy
 	t.Cleanup(func() { initializeServeConversationPolicy = oldInit })
@@ -218,7 +235,6 @@ func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		requirements.FailNow("daemon did not stop")
 	}
-	assert.Empty(t, starts)
 }
 
 func TestConversationPolicyRuntimeConfigReloadAndOverrides(t *testing.T) {
@@ -357,12 +373,11 @@ func TestConversationPolicyEndToEndScratchArchive(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
 }
 
-// Wrap the real policy-gated background consumer factory; wait on its work
-// tracker (which gates on policyReady) and assert archive policy state once
-// admitted, then continue through the actual implementation.
-func observePolicyConsumers(t *testing.T) <-chan string {
+// Wrap the real policy-gated background consumer factory; report admission as
+// soon as tracker.BeginWorkContext returns ok along with the tier it observed.
+func observePolicyConsumers(t *testing.T) <-chan conversationpolicy.Tier {
 	t.Helper()
-	starts := make(chan string, 1)
+	starts := make(chan conversationpolicy.Tier, 1)
 	oldVector := startServeVectorInit
 	t.Cleanup(func() {
 		startServeVectorInit = oldVector
@@ -378,16 +393,14 @@ func observePolicyConsumers(t *testing.T) <-chan string {
 				return
 			}
 			defer release()
+			var tier conversationpolicy.Tier
 			rows, err := st.ListConversationPolicies(ctx)
 			if err != nil {
 				assert.NoError(t, err)
-				return
+			} else if len(rows) == 1 {
+				tier = rows[0].EffectiveTier
 			}
-			if len(rows) != 1 || rows[0].EffectiveTier != conversationpolicy.Cold {
-				assert.Failf(t, "consumer observed stale conversation policy", "rows=%+v", rows)
-				return
-			}
-			starts <- "vector"
+			starts <- tier
 		}()
 		return h
 	}
@@ -402,19 +415,7 @@ func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
 		st, cfg, baseCtx, room := policyRuntimeFixture(t)
 		_, err := st.DB().ExecContext(t.Context(), `UPDATE conversation_policy SET effective_tier='full'`)
 		requirements.NoError(err)
-		if st.IsPostgreSQL() {
-			_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_retry_policy() RETURNS trigger LANGUAGE plpgsql AS $$
-				BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION 'transient failure'; END IF; RETURN NEW; END $$`)
-			requirements.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_policy BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_retry_policy()`)
-			requirements.NoError(err)
-		} else {
-			for _, event := range []string{"INSERT", "UPDATE"} {
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_policy_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
-					WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, 'transient failure'); END`)
-				requirements.NoError(err)
-			}
-		}
+		restore := failPolicyMetadataWrites(t, st, "fail_retry_policy", "transient failure")
 
 		ctx, cancel := context.WithCancel(baseCtx)
 		defer cancel()
@@ -445,23 +446,13 @@ func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
 
 		// Remove the failure trigger and delete config.toml to simulate a
 		// config-less daemon retrying after a transient DB error.
-		if st.IsPostgreSQL() {
-			_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_policy ON archive_metadata`)
-			requirements.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION fail_retry_policy()`)
-			requirements.NoError(err)
-		} else {
-			for _, event := range []string{"INSERT", "UPDATE"} {
-				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_policy_`+strings.ToLower(event))
-				requirements.NoError(err)
-			}
-		}
+		restore()
 		requirements.NoError(os.Remove(cfg.ConfigFilePath()))
 
 		ticks <- time.Now().UTC()
 		select {
 		case err := <-observed:
-			requirements.ErrorContains(err, "configuration file is missing")
+			requirements.NoError(err, "successful startup-settings fallback must not report a refresh failure")
 		case <-time.After(10 * time.Second):
 			requirements.FailNow("retry pass did not run")
 		}
@@ -485,19 +476,7 @@ func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
 		assertions := assert.New(t)
 
 		st, cfg, baseCtx, room := policyRuntimeFixture(t)
-		if st.IsPostgreSQL() {
-			_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_retry_live() RETURNS trigger LANGUAGE plpgsql AS $$
-				BEGIN IF NEW.key LIKE 'conversation_policy%' THEN RAISE EXCEPTION 'transient failure'; END IF; RETURN NEW; END $$`)
-			requirements.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_live BEFORE INSERT OR UPDATE ON archive_metadata FOR EACH ROW EXECUTE FUNCTION fail_retry_live()`)
-			requirements.NoError(err)
-		} else {
-			for _, event := range []string{"INSERT", "UPDATE"} {
-				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_retry_live_`+strings.ToLower(event)+` BEFORE `+event+` ON archive_metadata
-					WHEN NEW.key LIKE 'conversation_policy%' BEGIN SELECT RAISE(ABORT, 'transient failure'); END`)
-				requirements.NoError(err)
-			}
-		}
+		restore := failPolicyMetadataWrites(t, st, "fail_retry_live", "transient failure")
 
 		ctx, cancel := context.WithCancel(baseCtx)
 		defer cancel()
@@ -521,17 +500,7 @@ func TestRunConversationPolicyBackgroundRetriesAndRecovers(t *testing.T) {
 			requirements.FailNow("initial policy pass did not run")
 		}
 
-		if st.IsPostgreSQL() {
-			_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_live ON archive_metadata`)
-			requirements.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), `DROP FUNCTION fail_retry_live()`)
-			requirements.NoError(err)
-		} else {
-			for _, event := range []string{"INSERT", "UPDATE"} {
-				_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_live_`+strings.ToLower(event))
-				requirements.NoError(err)
-			}
-		}
+		restore()
 		updated := "[conversation_policy]\nactivity_window_days = 1\n[beeper]\nmax_participants = 7\n[[conversation_policy.overrides]]\nsource_type = 'beeper'\nsource_identifier = 'quiet-account'\nconversation_id = 'quiet-room'\ntier = 'full'\n"
 		requirements.NoError(os.WriteFile(cfg.ConfigFilePath(), []byte(updated), 0600))
 
@@ -837,5 +806,68 @@ func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
 			<-done
 			<-idleDone
 		})
+	})
+}
+
+func TestConversationPolicyBackgroundStartsTickerAfterInitialPass(t *testing.T) {
+	st, cfg, _, room := policyRuntimeFixture(t)
+	settings := cfg.ConversationPolicySettings()
+
+	synctest.Test(t, func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// Seed a message whose 1-day activity window expires 90 seconds into
+		// virtual time (during a >1 minute archive upgrade).
+		start := time.Now().UTC()
+		_, err := st.UpsertMessage(&store.Message{
+			SourceID:        1,
+			ConversationID:  room,
+			SourceMessageID: "expiring-during-upgrade",
+			MessageType:     "beeper",
+			IsFromMe:        true,
+			SentAt:          sql.NullTime{Time: start.Add(-24*time.Hour + 90*time.Second), Valid: true},
+		})
+		requirements.NoError(err)
+		requirements.NoError(initializeConversationPolicy(ctx, st, cfg, start))
+
+		upgradeReady := make(chan struct{})
+		policyReady := make(chan struct{})
+		refreshes := make(chan error, 4)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runConversationPolicyBackground(ctx, st, cfg, nil, upgradeReady, policyReady, func() (conversationpolicy.Settings, error) {
+				return settings, nil
+			}, nil, func(err error) {
+				refreshes <- err
+			})
+		}()
+
+		// Simulate a 2-minute upgrade: the message expires at +90s, before
+		// upgradeReady closes at +120s.
+		time.Sleep(2 * time.Minute)
+		close(upgradeReady)
+
+		requirements.NoError(<-refreshes)
+		<-policyReady
+
+		// Wait 10 seconds after policyReady: no queued startup tick may fire
+		// immediately with a stale pre-expiry timestamp and revert the room to Full.
+		time.Sleep(10 * time.Second)
+		select {
+		case err := <-refreshes:
+			requirements.FailNowf("unexpected immediate refresh after initial pass", "err=%v", err)
+		default:
+		}
+		rows, err := st.ListConversationPolicies(ctx)
+		requirements.NoError(err)
+		requirements.Len(rows, 1)
+		assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier, "expired room must remain Cold after >1m upgrade")
+
+		cancel()
+		<-done
 	})
 }

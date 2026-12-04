@@ -13,7 +13,7 @@ import (
 func (s *Store) SearchMessageIDsQueryContext(
 	ctx context.Context, q *search.Query, limit int,
 ) ([]int64, int64, error) {
-	return s.searchMessageIDsQuery(ctx, q, limit, s.fts5Available)
+	return s.searchMessageIDsQuery(ctx, q, limit, s.FTS5Available())
 }
 
 func (s *Store) searchMessageIDsQuery(

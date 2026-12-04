@@ -124,13 +124,21 @@ func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) 
 }
 
 func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, afterRefresh func(error)) {
+	runConversationPolicyRuntimeWithClock(ctx, st, idle, source, ticks, nil, afterRefresh)
+}
+
+func runConversationPolicyRuntimeWithClock(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now, ok := <-ticks:
+		case tickTime, ok := <-ticks:
 			if !ok {
 				return
+			}
+			now := tickTime
+			if nowFunc != nil {
+				now = nowFunc()
 			}
 			if !withMaintenanceWork(ctx, idle, func() {
 				// Refresh first so due hints, revisits and expiries are applied
@@ -172,6 +180,9 @@ var initializeServeConversationPolicy = initializeConversationPolicy
 // embeddings wait on policyReady while HTTP readiness answers immediately.
 // Each active refresh acquires maintenance work on idle so autostarted daemons
 // do not idle out mid-refresh while allowing idle shutdown between ticks.
+// When ticks is nil, a one-minute ticker starts after the initial pass finishes
+// and refreshes evaluate against time.Now() so queued ticks cannot mimic a
+// clock rollback.
 func runConversationPolicyBackground(
 	ctx context.Context,
 	st *store.Store,
@@ -200,8 +211,17 @@ func runConversationPolicyBackground(
 	}) {
 		return
 	}
+
+	var nowFunc func() time.Time
+	if ticks == nil {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		ticks = ticker.C
+		nowFunc = time.Now
+	}
+
 	if initialized {
-		runConversationPolicyRuntime(ctx, st, idle, source, ticks, afterRefresh)
+		runConversationPolicyRuntimeWithClock(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
 		return
 	}
 
@@ -209,9 +229,13 @@ func runConversationPolicyBackground(
 		select {
 		case <-ctx.Done():
 			return
-		case now, ok := <-ticks:
+		case tickTime, ok := <-ticks:
 			if !ok {
 				return
+			}
+			now := tickTime
+			if nowFunc != nil {
+				now = nowFunc()
 			}
 			if !withMaintenanceWork(ctx, idle, func() {
 				settings, reloadErr := source()
@@ -232,14 +256,15 @@ func runConversationPolicyBackground(
 					afterRefresh(errors.Join(fmt.Errorf("reload conversation policy: %w", reloadErr), err))
 					return
 				}
-				afterRefresh(fmt.Errorf("reload conversation policy: %w", reloadErr))
+				loggerFromContext(ctx).Warn("could not reload config.toml; applied conversation policy settings loaded at startup", "error", reloadErr)
+				afterRefresh(nil)
 				close(policyReady)
 				initialized = true
 			}) {
 				return
 			}
 			if initialized {
-				runConversationPolicyRuntime(ctx, st, idle, source, ticks, afterRefresh)
+				runConversationPolicyRuntimeWithClock(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
 				return
 			}
 		}

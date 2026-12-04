@@ -237,7 +237,7 @@ func (s *Store) ExecuteGCContext(
 			return fmt.Errorf("list conversations affected by archive GC: %w", err)
 		}
 
-		if s.fts5Available {
+		if s.FTS5Available() {
 			if _, err := q.Exec(`
 				DELETE FROM messages_fts
 				WHERE rowid IN (

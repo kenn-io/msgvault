@@ -1507,7 +1507,18 @@ func cardDAVPositivePathID(r *http.Request, name string) (int64, error) {
 	}
 	return id, nil
 }
+func (s *Server) rejectCardDAVDuringArchiveUpgrade(w http.ResponseWriter) bool {
+	if !s.archiveUpgradePending() {
+		return false
+	}
+	writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV exports are unavailable while the archive upgrade finishes")
+	return true
+}
+
 func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) {
+	if s.rejectCardDAVDuringArchiveUpgrade(w) {
+		return
+	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1576,6 +1587,9 @@ func (s *Server) handleCardDAVPublication(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, publicationResponse(p))
 }
 func (s *Server) mutatePublication(w http.ResponseWriter, r *http.Request, mutate func(CardDAVOperations, int64) error) {
+	if s.rejectCardDAVDuringArchiveUpgrade(w) {
+		return
+	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1617,6 +1631,9 @@ func (s *Server) handleCardDAVPublicationApprove(w http.ResponseWriter, r *http.
 	})
 }
 func (s *Server) handleCardDAVPublicationPreview(w http.ResponseWriter, r *http.Request) {
+	if s.rejectCardDAVDuringArchiveUpgrade(w) {
+		return
+	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1693,6 +1710,9 @@ func (s *Server) handleCardDAVConflict(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, conflictDetailResponse(*conflict))
 }
 func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
+	if s.rejectCardDAVDuringArchiveUpgrade(w) {
+		return
+	}
 	svc := s.cardDAVService(w)
 	if svc == nil {
 		return
@@ -1714,6 +1734,9 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, CardDAVConflictResolutionResponse{ID: id, Status: store.CardDAVConflictResolved, Resolution: req.Choice})
 }
 func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
+	if s.rejectCardDAVDuringArchiveUpgrade(w) {
+		return
+	}
 	if s.cardDAV == nil {
 		writeError(w, 503, "carddav_unavailable", "CardDAV settings are unavailable")
 		return

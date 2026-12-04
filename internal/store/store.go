@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,8 +51,8 @@ type Store struct {
 	dbPath               string
 	sqliteFilesystemPath string
 	dialect              Dialect
-	readOnly             bool // Opened via OpenReadOnly; skips WAL checkpoint on close
-	fts5Available        bool // Whether FTS5 is available for full-text search
+	readOnly             bool        // Opened via OpenReadOnly; skips WAL checkpoint on close
+	fts5Available        atomic.Bool // Whether FTS5 is available for full-text search
 	closeCleanup         func()
 	// directoryProjectionReady becomes true only after InitSchema has created
 	// the projection tables and dirty-marking triggers. Every writable Store
@@ -302,7 +303,7 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		_ = db.Close()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -376,7 +377,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 		cleanup()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		cleanup()
@@ -470,7 +471,7 @@ func OpenReadOnlyContext(ctx context.Context, dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -525,7 +526,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 		cleanup()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		cleanup()
@@ -1552,7 +1553,18 @@ func (s *Store) Rebind(query string) string {
 
 // FTS5Available returns whether FTS5 full-text search is available.
 func (s *Store) FTS5Available() bool {
-	return s.fts5Available
+	if s.syncBase != nil {
+		return s.syncBase.fts5Available.Load()
+	}
+	return s.fts5Available.Load()
+}
+
+func (s *Store) setFTS5Available(available bool) {
+	if s.syncBase != nil {
+		s.syncBase.fts5Available.Store(available)
+		return
+	}
+	s.fts5Available.Store(available)
 }
 
 // IsBusyError reports whether err indicates another process holds the
@@ -1817,11 +1829,16 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	); err != nil {
 		return fmt.Errorf("erase person fact evidence of deleted messages: %w", err)
 	}
-	if err := s.runOnceMigration(
-		ctx, migrationMatrixEncryptedEventsV1, 1, false,
-		s.registerLegacyMatrixPlaceholders,
-	); err != nil {
-		return fmt.Errorf("register Matrix placeholders: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationMatrixEncryptedEventsV1, 1, false,
+			s.registerLegacyMatrixPlaceholders,
+		); err != nil {
+			return fmt.Errorf("register Matrix placeholders: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if err := s.ensureDirectoryProjectionInfrastructure(ctx); err != nil {
 		return err
@@ -2890,7 +2907,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err != nil {
 		return fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.ensureMetadataFTS(ctx, available); err != nil {
@@ -3329,13 +3346,13 @@ func (s *Store) ensureAttachmentOccurrenceUniqueIndexes(ctx context.Context) err
 // Callers on hot request paths must not invoke it per request — see the
 // server-level memoization in handleCLISearch.
 func (s *Store) NeedsFTSBackfill() bool {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return false
 	}
 	return s.dialect.FTSNeedsBackfill(s.db.DB)
 }
 func (s *Store) NeedsFTSBackfillContext(ctx context.Context) (bool, error) {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return false, nil
 	}
 	return s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
@@ -3351,7 +3368,7 @@ func (s *Store) NeedsFTSBackfillQuick() bool {
 // NeedsFTSBackfillQuickContext is the request-aware form of
 // NeedsFTSBackfillQuick.
 func (s *Store) NeedsFTSBackfillQuickContext(ctx context.Context) bool {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return false
 	}
 	return s.dialect.FTSNeedsBackfillQuick(ctx, s.db.DB)

@@ -790,7 +790,8 @@ func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
 			'directory_projection_v1',
 			'meeting_projection_v1',
 			'calendar_event_projection_v1',
-			'attachment_bytes_hash_v1'
+			'attachment_bytes_hash_v1',
+			'matrix_encrypted_events_v1'
 		);
 		DROP TABLE source_message_counts;
 		DROP TABLE chat_members;
@@ -826,9 +827,15 @@ func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
 	version, err := s.SchemaVersionContext(ctx)
 	require.NoError(err)
 	assert.Equal(store.SchemaVersion-1, version)
+	matrixAppliedBefore, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
+	require.NoError(err)
+	assert.False(matrixAppliedBefore, "Matrix placeholder migration must be deferred")
 
 	// Running finish completes all deferred indexes, backfills, and stamps SchemaVersion.
 	require.NoError(finish(ctx))
+	matrixAppliedAfter, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
+	require.NoError(err)
+	assert.True(matrixAppliedAfter, "Matrix placeholder migration must run during finish")
 	for _, idx := range deferredIndexes {
 		var count int
 		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
@@ -919,23 +926,23 @@ func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
 	})
 	require.NoError(err)
 
-	// Simulate an upgrade missing ON CONFLICT unique indexes plus a later
-	// failure in metadata_fts so the first finish pass fails partway through.
+	// Simulate an upgrade missing ON CONFLICT unique indexes plus a failing
+	// deferred schema-file index (a conflicting table blocks CREATE INDEX IF
+	// NOT EXISTS idx_attachments_storage_path). If deferred schema indexes ran
+	// before the unique-index migrations, finish would fail before installing
+	// the ON CONFLICT targets and writers below would fail.
 	_, err = s.DB().ExecContext(ctx, `
 		DROP INDEX IF EXISTS idx_attachments_msg_source_part;
 		DROP INDEX IF EXISTS idx_attachments_msg_content_hash;
 		DROP INDEX IF EXISTS idx_participants_phone;
-		DROP INDEX IF EXISTS idx_messages_source_sent_at;
+		DROP INDEX IF EXISTS idx_attachments_storage_path;
+		CREATE TABLE idx_attachments_storage_path (id INTEGER PRIMARY KEY);
 		DELETE FROM applied_migrations WHERE name IN (
 			'attachments_content_hash_unique_index',
 			'attachment_occurrence_unique_indexes_v1',
 			'participants_phone_unique_index'
 		);
-		UPDATE archive_metadata SET value = '1' WHERE key = 'metadata_fts_version';
 		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
-		CREATE TRIGGER fail_retry_metadata BEFORE DELETE ON archive_metadata
-		WHEN old.key = 'metadata_fts_version'
-		BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;
 	`, strconv.Itoa(store.SchemaVersion-1))
 	require.NoError(err)
 
@@ -943,16 +950,17 @@ func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(finish)
 
-	// First pass fails on metadata_fts, after structural ON CONFLICT unique indexes ran.
-	require.ErrorContains(finish(ctx), "injected metadata failure")
+	// First pass fails inside the deferred schema-file index step, after
+	// structural ON CONFLICT unique indexes have already run.
+	require.ErrorContains(finish(ctx), "idx_attachments_storage_path")
 
 	// Writers running between retry attempts must succeed without ON CONFLICT errors.
 	require.NoError(s.UpsertAttachment(ctx, msgID, "doc.txt", "text/plain", "aa/hash1", "hash1", 5))
 	_, err = s.EnsureParticipantByPhone(ctx, "+15550100001", "Synthetic Phone", "phone")
 	require.NoError(err)
 
-	// Clearing the failure lets the retry finish and certify SchemaVersion.
-	_, err = s.DB().ExecContext(ctx, `DROP TRIGGER fail_retry_metadata`)
+	// Clearing the conflicting table lets the retry finish and certify SchemaVersion.
+	_, err = s.DB().ExecContext(ctx, `DROP TABLE idx_attachments_storage_path`)
 	require.NoError(err)
 	require.NoError(finish(ctx))
 	version, err := s.SchemaVersionContext(ctx)
@@ -975,7 +983,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		require.NoError(err)
 		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-cap", "FTS Capability")
 		require.NoError(err)
-		_, err = seed.UpsertMessage(&store.Message{
+		msgID, err := seed.UpsertMessage(&store.Message{
 			SourceID:        src.ID,
 			ConversationID:  convID,
 			SourceMessageID: "msg-fts-cap",
@@ -983,6 +991,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 			Subject:         sql.NullString{String: "Capability Restore Subject", Valid: true},
 		})
 		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "CapabilityBodyOnlyNeedle appears only in the body", Valid: true}, sql.NullString{}))
 
 		// Simulate a current-version archive created by a build without FTS5:
 		// messages_fts and metadata FTS objects are absent while schema_version
@@ -1008,7 +1017,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		return dbPath
 	}
 
-	t.Run("InitSchemaUnlessCurrentContext restores messages_fts and metadata FTS", func(t *testing.T) {
+	t.Run("InitSchemaUnlessCurrentContext restores and backfills messages_fts and metadata FTS", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		ctx := t.Context()
@@ -1020,18 +1029,23 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
 
 		require.NoError(reopened.InitSchemaUnlessCurrentContext(ctx))
-		assert.True(reopened.FTS5Available(), "messages_fts must be restored on an FTS5-capable build")
+		assert.True(reopened.FTS5Available(), "messages_fts must be restored and populated on an FTS5-capable build")
 
 		var ftsTable int
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages_fts'`).Scan(&ftsTable))
 		assert.Equal(1, ftsTable)
+
+		// Body-only search must find the pre-existing message with no manual CLI backfill.
+		matches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(matches, 1, "body-only term must be searchable immediately after direct reconciliation")
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
 		assert.Equal("2", metaVersion)
 	})
 
-	t.Run("PrepareSchemaForDaemonContext restores messages_fts synchronously and defers metadata FTS rebuild", func(t *testing.T) {
+	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		ctx := t.Context()
@@ -1044,14 +1058,26 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
 		require.NoError(err)
-		require.NotNil(finish, "metadata FTS rebuild must be deferred into background upgrade work")
-		assert.True(reopened.FTS5Available(), "messages_fts virtual table must be restored before HTTP starts")
+		require.NotNil(finish, "FTS backfill and metadata FTS rebuild must be deferred into background upgrade work")
+		assert.False(reopened.FTS5Available(), "FTS5 must stay off until finish backfills messages_fts so search keeps subject/snippet fallback")
+
+		// Subject search still finds existing messages via the fallback before finish runs.
+		fallbackMatches, _, err := reopened.SearchMessagesContext(ctx, "Capability Restore Subject", 0, 10)
+		require.NoError(err)
+		assert.Len(fallbackMatches, 1, "subject fallback search must find existing messages while FTS backfill is deferred")
 
 		var metaVersionCount int
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersionCount))
 		assert.Zero(metaVersionCount, "3-table metadata FTS rebuild must stay deferred until finish runs")
 
 		require.NoError(finish(ctx))
+		assert.True(reopened.FTS5Available(), "FTS5 must become available once finish backfills messages_fts")
+
+		// Body-only search must find the pre-existing message after finish completes.
+		bodyMatches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(bodyMatches, 1, "body-only term must be searchable after deferred finish completes")
+
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
 		assert.Equal("2", metaVersion)
