@@ -42,7 +42,7 @@ func TestImportPst_SupportPST(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	})
 	require.NoError(t, err, "ImportPst")
@@ -201,7 +201,7 @@ func TestImportPst_SupportPST_Idempotent(t *testing.T) {
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 	opts := PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	}
 
@@ -279,7 +279,7 @@ func TestImportPst_SupportPST_CrossFolderLabels(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	})
 	require.NoError(t, err, "ImportPst")
@@ -302,7 +302,7 @@ func TestImportPst_SupportPST_SkipFolder(t *testing.T) {
 
 	// Skip Drafts (6 messages) — should only import Sent Messages (11).
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier:  "support@hackingteam.com",
+		Identifier:  "pst@example.test",
 		SkipFolders: []string{"Drafts"},
 		NoResume:    true,
 	})
@@ -328,7 +328,7 @@ func TestImportPst_SupportPST_ContextCancelled(t *testing.T) {
 	cancel()
 
 	summary, err := ImportPst(ctx, st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
+		Identifier: "pst@example.test",
 		NoResume:   true,
 	})
 
@@ -540,6 +540,34 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	const limit int64 = 4600
 	const subject = "IMPORTANT: Support portal downtime for maintenance"
 
+	f, err := pstreader.Open(pstPath)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	var attachmentNames []string
+	err = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+		iter, err := folder.GetMessageIterator()
+		if err != nil {
+			return nil //nolint:nilerr // empty folders have no message iterator
+		}
+		for iter.Next() {
+			msg := iter.Value()
+			entry := pstreader.ExtractMessage(msg, entry.Path)
+			if entry == nil || entry.Subject != subject {
+				continue
+			}
+			_, omitted, err := pstreader.ReadAttachments(msg, limit)
+			if err != nil {
+				return err
+			}
+			for _, attachment := range omitted {
+				attachmentNames = append(attachmentNames, attachment.Filename)
+			}
+		}
+		return iter.Err()
+	}, nil)
+	require.NoError(t, err)
+	require.Len(t, attachmentNames, 2)
+
 	st := testutil.NewTestStore(t)
 	attachmentsDir := t.TempDir()
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
@@ -556,7 +584,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	for _, attachment := range []struct {
 		name string
 		size uint64
-	}{{"support@hackingteam.it.asc", 6000}, {"ATT00001.htm", 317}} {
+	}{{attachmentNames[0], 6000}, {attachmentNames[1], 317}} {
 		var found bool
 		for _, item := range items {
 			if strings.Contains(item.ErrorMessage, attachment.name) {
