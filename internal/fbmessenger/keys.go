@@ -71,9 +71,18 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 		}
 	}
 	storedCounts := make(map[string]int)
+	legacyCounts := make(map[int64]int)
+	incomingCounts := make(map[int64]int)
+	for _, m := range messages {
+		incomingCounts[messageStamp(m.SentAt)]++
+	}
 	for key := range stored {
 		base, ok := strings.CutPrefix(key, prefix)
 		if !ok {
+			continue
+		}
+		if _, err := strconv.Atoi(base); err == nil {
+			legacyCounts[messageStamp(stored[key].Time)]++
 			continue
 		}
 		ordinal := ""
@@ -91,6 +100,11 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	for i, key := range keys {
 		_, exists := stored[key]
 		preserve[i] = exists && storedCounts[bases[i]] > counts[bases[i]]
+		// Positional keys cannot distinguish senderless rows at the same time.
+		if exists && messages[i].SenderName == "" && key == prefix+strconv.Itoa(messages[i].Index) {
+			stamp := messageStamp(messages[i].SentAt)
+			preserve[i] = preserve[i] || legacyCounts[stamp] > incomingCounts[stamp]
+		}
 	}
 	return keys, preserve, nil
 }
