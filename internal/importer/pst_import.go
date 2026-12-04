@@ -470,11 +470,10 @@ func importPstWithBatchSize(
 				}
 			}
 			var archivedNames map[string]int
-			var sameAttachments bool
 			var missingAttachments []pstAttachment
 			if exists {
 				var canRecover bool
-				archivedNames, missingAttachments, canRecover, sameAttachments, err = pstCompareAttachments(ctx, st, existingID, p.Raw, p.Attachments)
+				archivedNames, missingAttachments, canRecover, err = pstCompareAttachments(ctx, st, existingID, p.Raw, p.Attachments)
 				if err != nil {
 					_ = recordItem(p.ItemKey, "pst_ingest_failed", fmt.Sprintf("%s: compare archived attachments: %v", p.Description, err))
 					checkpointBlocked, hardErrors = true, true
@@ -525,13 +524,6 @@ func importPstWithBatchSize(
 				}
 				if resolve(p.ItemKey) != nil {
 					continue
-				}
-				if sameAttachments && len(p.Notes) == 0 {
-					for _, item := range heldAttachments[p.ItemKey] {
-						if resolve(item.SourceMessageID) != nil {
-							break
-						}
-					}
 				}
 				summary.MessagesSkipped++
 				if p.LabelID != 0 {
@@ -908,21 +900,21 @@ func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived m
 }
 
 // pstCompareAttachments compares physical MIME parts with the current PST read.
-func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64, raw []byte, incoming []pstAttachment) (map[string]int, []pstAttachment, bool, bool, error) {
+func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64, raw []byte, incoming []pstAttachment) (map[string]int, []pstAttachment, bool, error) {
 	archivedRaw, err := st.GetMessageRawContext(ctx, messageID)
 	if err != nil {
-		return nil, nil, false, false, err
+		return nil, nil, false, err
 	}
 	archived, err := mime.ParseAttachmentParts(archivedRaw)
 	if err != nil {
-		return nil, nil, false, false, fmt.Errorf("parse archived message: %w", err)
+		return nil, nil, false, fmt.Errorf("parse archived message: %w", err)
 	}
 	parts, err := mime.ParseAttachmentParts(raw)
 	if err != nil {
-		return nil, nil, false, false, fmt.Errorf("parse incoming message: %w", err)
+		return nil, nil, false, fmt.Errorf("parse incoming message: %w", err)
 	}
 	if len(parts) != len(incoming) {
-		return nil, nil, false, false, fmt.Errorf("incoming message has %d attachment parts, expected %d", len(parts), len(incoming))
+		return nil, nil, false, fmt.Errorf("incoming message has %d attachment parts, expected %d", len(parts), len(incoming))
 	}
 	type attachmentKey struct{ name, hash string }
 	counts := make(map[attachmentKey]int, len(archived))
@@ -945,7 +937,7 @@ func pstCompareAttachments(ctx context.Context, st *store.Store, messageID int64
 		}
 	}
 	allMatched := matched == len(archived)
-	return names, missing, allMatched && len(missing) > 0, allMatched && len(missing) == 0, nil
+	return names, missing, allMatched && len(missing) > 0, nil
 }
 
 // pstArchiveFingerprint returns a short stable identifier for a PST file,
