@@ -109,6 +109,32 @@ func Parse(raw []byte) (*Message, error) {
 	return parse(raw, nil)
 }
 
+// ParseAttachmentParts returns explicit attachment and inline MIME parts,
+// including unnamed text parts that the message parser treats as body text.
+func ParseAttachmentParts(raw []byte) ([]Attachment, error) {
+	var parts []Attachment
+	msg, err := parse(raw, func(root *enmime.Part) {
+		var visit func(*enmime.Part)
+		visit = func(part *enmime.Part) {
+			if part.Disposition == "attachment" || part.Disposition == "inline" {
+				parts = append(parts, makeAttachment(part, part.Disposition == "inline"))
+				return
+			}
+			for child := part.FirstChild; child != nil; child = child.NextSibling {
+				visit(child)
+			}
+		}
+		visit(root)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if msg.Incomplete {
+		return nil, fmt.Errorf("message is incomplete")
+	}
+	return parts, nil
+}
+
 func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	root, err := envelopeParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
