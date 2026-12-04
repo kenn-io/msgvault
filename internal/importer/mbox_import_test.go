@@ -1057,6 +1057,36 @@ func TestImportMboxReconcilesReadErrorsAfterMessagesRemoved(t *testing.T) {
 	assert.Empty(t, items)
 }
 
+func TestImportMboxRetriesStoredMessageAfterIncrementalSync(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nSubject: Example\n\nBody\n"), 0600))
+	opts := MboxImportOptions{SourceType: "gmail", Identifier: "user@example.com", NoResume: true}
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
+		return errors.New("unfinished processing")
+	}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	runID, err := st.StartSync(summary.SourceID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(runID, "gmail-cursor"))
+	var retried bool
+	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		retried = true
+		return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+	}
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.True(t, retried)
+	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}
+
 func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

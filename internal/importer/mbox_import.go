@@ -162,7 +162,7 @@ func ImportMbox(
 	if err := execution.RejectConflictingOperation(ownershipCtx); err != nil {
 		return nil, fmt.Errorf("check sync operation: %w", err)
 	}
-	openItems, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	openItems, err := st.ListUnresolvedDirectoryItemErrors(ctx, src.ID, "import-mbox")
 	if err != nil {
 		return nil, fmt.Errorf("list unresolved import items: %w", err)
 	}
