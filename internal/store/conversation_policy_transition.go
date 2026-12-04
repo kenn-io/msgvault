@@ -258,18 +258,9 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	}
 	selfChanged := previousFingerprint != fingerprint
 	changed := old != raw || selfChanged
-	dirty, err := s.drainConversationPolicyActivityDirtyTx(ctx, tx)
+	dirty, err := s.claimConversationPolicyActivityDirtyTx(ctx, tx, nil)
 	if err != nil {
 		return err
-	}
-	if selfChanged {
-		if err = s.refreshConversationActivityTx(ctx, tx, nil, now); err != nil {
-			return err
-		}
-	} else if len(dirty) > 0 {
-		if err = s.refreshConversationActivityTx(ctx, tx, dirty, now); err != nil {
-			return err
-		}
 	}
 	if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", attribution); err != nil {
 		return err
@@ -281,7 +272,10 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 	}
 	if !changed {
 		if len(dirty) > 0 {
-			*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, dirty, now, false)
+			*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
+				ids:         dirty,
+				activityIDs: dirty,
+			})
 			return err
 		}
 		return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&result.Revision)
@@ -294,10 +288,11 @@ func (s *Store) configureConversationPolicyTx(ctx context.Context, tx *loggedTx,
 			return err
 		}
 	}
-	if err = s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", attribution); err != nil {
-		return err
-	}
-	*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, nil, now, true)
+	*result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
+		settingsChanged: true,
+		recomputeAll:    selfChanged,
+		activityIDs:     dirty,
+	})
 	if err != nil {
 		return err
 	}
@@ -363,13 +358,11 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 		if err != nil {
 			return err
 		}
-		var dirtyActivityIDs []int64
+		activityIDs, err := s.claimConversationPolicyActivityDirtyTx(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
 		if ids == nil {
-			dirty, drainErr := s.drainConversationPolicyActivityDirtyTx(ctx, tx)
-			if drainErr != nil {
-				return drainErr
-			}
-			dirtyActivityIDs = dirty
 			window := time.Duration(settings.ActivityWindowDays) * 24 * time.Hour
 			since, checkpointErr := s.conversationPolicyActivityExpiryStartTx(ctx, tx, now, window)
 			if checkpointErr != nil {
@@ -379,33 +372,12 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 			if intervalErr != nil {
 				return intervalErr
 			}
-			dirtyActivityIDs = append(dirtyActivityIDs, intervalIDs...)
-			slices.Sort(dirtyActivityIDs)
-			dirtyActivityIDs = slices.Compact(dirtyActivityIDs)
-			if len(dirtyActivityIDs) > 0 {
-				if err = s.refreshConversationActivityTx(ctx, tx, dirtyActivityIDs, now); err != nil {
-					return err
-				}
-			}
-		} else {
-			claimed, claimErr := s.claimConversationPolicyActivityDirtyTx(ctx, tx, ids)
-			if claimErr != nil {
-				return claimErr
-			}
-			backward, backwardErr := s.conversationPolicyClockBackwardIDsTx(ctx, tx, ids, now)
-			if backwardErr != nil {
-				return backwardErr
-			}
-			claimed = append(claimed, backward...)
-			slices.Sort(claimed)
-			claimed = slices.Compact(claimed)
-			if len(claimed) > 0 {
-				if err = s.refreshConversationActivityTx(ctx, tx, claimed, now); err != nil {
-					return err
-				}
-			}
+			activityIDs = append(activityIDs, intervalIDs...)
 		}
-		result, err = s.refreshConversationPolicyTx(ctx, tx, settings, ids, now, false, dirtyActivityIDs...)
+		result, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, conversationPolicyRefreshPlan{
+			ids:         ids,
+			activityIDs: activityIDs,
+		})
 		if err != nil {
 			return err
 		}
@@ -417,9 +389,33 @@ func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now 
 	return result, err
 }
 
+type conversationPolicyRefreshPlan struct {
+	ids             []int64
+	settingsChanged bool
+	recomputeAll    bool
+	activityIDs     []int64
+}
+
 type conversationPolicyCandidate struct {
-	row ConversationPolicy
-	old string
+	row              ConversationPolicy
+	old              string
+	conversationType string
+	metadata         string
+	routeFailure     string
+	savedActivity    nullableTimestamp
+}
+
+func (c conversationPolicyCandidate) activityRoom() conversationPolicyActivityRoom {
+	return conversationPolicyActivityRoom{
+		id:               c.row.ConversationID,
+		sourceID:         c.row.SourceID,
+		sourceType:       c.row.SourceType,
+		identifier:       c.row.SourceIdentifier,
+		providerID:       c.row.ProviderID,
+		conversationType: c.conversationType,
+		metadata:         c.metadata,
+		failure:          c.routeFailure,
+	}
 }
 
 func evaluateConversationPolicyCandidate(c conversationPolicyCandidate, settings conversationpolicy.Settings, now time.Time) (conversationpolicy.Tier, conversationpolicy.Tier, error) {
@@ -458,8 +454,10 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 	q accountIdentityQuerier,
 	settings conversationpolicy.Settings,
 	ids []int64,
-	selected map[int64]bool,
 ) ([]conversationPolicyCandidate, error) {
+	if ids != nil && len(ids) == 0 {
+		return nil, nil
+	}
 	var candidates []conversationPolicyCandidate
 	queryCandidates := func(roomIDs []int64) error {
 		var filter string
@@ -489,27 +487,22 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 			filterBuilder.WriteByte(')')
 			filter = filterBuilder.String()
 		}
-		rows, err := q.QueryContext(ctx, s.Rebind(`SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),COALESCE(c.participant_count,0),(SELECT COUNT(DISTINCT cp.participant_id) FROM conversation_participants cp WHERE cp.conversation_id=c.id),COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(p.effective_tier,''),COALESCE(p.override_tier,''),p.last_activity_at FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN conversation_policy p ON p.conversation_id=c.id`+filter+` ORDER BY c.id`), args...)
+		rows, err := q.QueryContext(ctx, s.Rebind(`SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(c.participant_count,0),(SELECT COUNT(DISTINCT cp.participant_id) FROM conversation_participants cp WHERE cp.conversation_id=c.id),COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(srf.failure,''),COALESCE(p.effective_tier,''),COALESCE(p.override_tier,''),p.last_activity_at FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN conversation_policy p ON p.conversation_id=c.id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id`+filter+` ORDER BY c.id`), args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var c conversationPolicyCandidate
 			var observed int
-			var metadata string
-			var activity nullableTimestamp
-			if err := rows.Scan(&c.row.ConversationID, &c.row.SourceID, &c.row.SourceType, &c.row.SourceIdentifier, &c.row.ProviderID, &c.row.Participants, &observed, &metadata, &c.old, &c.row.Override, &activity); err != nil {
+			if err := rows.Scan(&c.row.ConversationID, &c.row.SourceID, &c.row.SourceType, &c.row.SourceIdentifier, &c.row.ProviderID, &c.conversationType, &c.row.Participants, &observed, &c.metadata, &c.routeFailure, &c.old, &c.row.Override, &c.savedActivity); err != nil {
 				_ = rows.Close()
 				return err
 			}
-			if ids != nil && !selected[c.row.ConversationID] {
-				continue
-			}
-			record := decodeMembershipRecord(metadata)
+			record := decodeMembershipRecord(c.metadata)
 			c.row.KnownSize = record.counted && !record.unknown && !record.repairPending && record.memberCount >= 0
-			c.row.Participants = max(0, attachmentPolicyParticipantCount(c.row.SourceType, max(c.row.Participants, observed), metadata))
-			if activity.Valid {
-				c.row.LastActivity = activity.Time
+			c.row.Participants = max(0, attachmentPolicyParticipantCount(c.row.SourceType, max(c.row.Participants, observed), c.metadata))
+			if c.savedActivity.Valid {
+				c.row.LastActivity = c.savedActivity.Time
 			}
 			candidates = append(candidates, c)
 		}
@@ -546,11 +539,7 @@ func (s *Store) refreshConversationPolicyDueWith(ctx context.Context, q accountI
 	if err != nil {
 		return true, 0, err
 	}
-	selected := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
-	}
-	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, ids, selected)
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, q, settings, ids)
 	if err != nil {
 		return true, 0, err
 	}
@@ -576,55 +565,84 @@ func (s *Store) refreshConversationPolicyDueWith(ctx context.Context, q accountI
 	return false, revision, nil
 }
 
-// refreshConversationPolicyTx always queries the unscoped archive; ids narrows
-// explicit refresh work only. Nil is private whole-archive maintenance.
-func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, ids []int64, now time.Time, settingsChanged bool, dirtyActivityIDs ...int64) (ConversationPolicyRefresh, error) {
+// refreshConversationPolicyTx always queries the unscoped archive; plan.ids
+// narrows explicit refresh work only. Nil is private whole-archive maintenance.
+func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, now time.Time, plan conversationPolicyRefreshPlan) (ConversationPolicyRefresh, error) {
 	result := ConversationPolicyRefresh{}
 	if now.IsZero() {
 		return result, errors.New("policy time must be set")
 	}
-	selected := map[int64]bool{}
-	for _, id := range ids {
-		selected[id] = true
-	}
-	// Expiry may initialize an interrupted Persist's dirty room, while quiet
-	// missing rows still initialize cold without a historical scan.
-	for _, id := range dirtyActivityIDs {
-		selected[id] = true
-	}
-	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, ids, selected)
+	candidates, err := s.loadConversationPolicyCandidatesWith(ctx, tx, settings, plan.ids)
 	if err != nil {
 		return result, err
 	}
-	var missingActivityIDs []int64
-	for _, c := range candidates {
-		if c.old == "" && conversationpolicy.Supported(c.row.SourceType) && (settingsChanged || selected[c.row.ConversationID]) {
-			missingActivityIDs = append(missingActivityIDs, c.row.ConversationID)
+	var activitySet map[int64]bool
+	if len(plan.activityIDs) > 0 {
+		activitySet = make(map[int64]bool, len(plan.activityIDs))
+		for _, id := range plan.activityIDs {
+			activitySet[id] = true
 		}
 	}
-	var missingActivities map[int64]time.Time
-	if len(missingActivityIDs) > 0 {
-		missingActivities, err = s.computeMissingConversationActivitiesTx(ctx, tx, missingActivityIDs, now)
+	var activityRooms []conversationPolicyActivityRoom
+	var recomputed map[int64]bool
+	for _, c := range candidates {
+		if !conversationpolicy.Supported(c.row.SourceType) {
+			continue
+		}
+		// Expiry may initialize an interrupted Persist's dirty room, while
+		// quiet missing rows still initialize cold without a historical scan.
+		needActivity := plan.recomputeAll ||
+			activitySet[c.row.ConversationID] ||
+			(c.old == "" && (plan.settingsChanged || plan.ids != nil)) ||
+			(c.old != "" && !c.row.LastActivity.IsZero() && c.row.LastActivity.After(now))
+		if needActivity {
+			if recomputed == nil {
+				recomputed = make(map[int64]bool)
+			}
+			activityRooms = append(activityRooms, c.activityRoom())
+			recomputed[c.row.ConversationID] = true
+		}
+	}
+	var latestActivities map[int64]time.Time
+	if len(activityRooms) > 0 {
+		latestActivities, err = s.computeConversationActivitiesTx(ctx, tx, activityRooms, now)
 		if err != nil {
 			return result, err
 		}
 	}
 	for _, c := range candidates {
-		if c.old == "" && conversationpolicy.Supported(c.row.SourceType) && (settingsChanged || selected[c.row.ConversationID]) {
-			c.row.LastActivity = missingActivities[c.row.ConversationID]
+		activityChanged := false
+		if recomputed[c.row.ConversationID] {
+			nextActivity := latestActivities[c.row.ConversationID]
+			activityChanged = !conversationActivityUnchanged(c.savedActivity, nextActivity)
+			c.row.LastActivity = nextActivity
 		}
 		tier, override, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
 		if evalErr != nil {
 			return result, evalErr
 		}
-		if c.old == string(tier) || (c.old == "" && !conversationpolicy.Supported(c.row.SourceType) && override == "") {
+		tierChanged := c.old != string(tier) && (c.old != "" || conversationpolicy.Supported(c.row.SourceType) || override != "")
+		if !tierChanged {
+			if c.old != "" && activityChanged {
+				var activity any
+				if !c.row.LastActivity.IsZero() {
+					activity = c.row.LastActivity
+				}
+				if _, err = tx.ExecContext(ctx, `UPDATE conversation_policy SET last_activity_at=? WHERE conversation_id=?`, activity, c.row.ConversationID); err != nil {
+					return result, err
+				}
+			}
 			continue
 		}
-		var activity any
-		if !c.row.LastActivity.IsZero() {
-			activity = c.row.LastActivity
+		if c.old == "" || activityChanged {
+			var activity any
+			if !c.row.LastActivity.IsZero() {
+				activity = c.row.LastActivity
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO conversation_policy(conversation_id,effective_tier,last_activity_at) VALUES(?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET effective_tier=excluded.effective_tier, last_activity_at=excluded.last_activity_at`, c.row.ConversationID, tier, activity)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE conversation_policy SET effective_tier=? WHERE conversation_id=?`, tier, c.row.ConversationID)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_policy(conversation_id,effective_tier,last_activity_at) VALUES(?,?,?) ON CONFLICT(conversation_id) DO UPDATE SET effective_tier=excluded.effective_tier`, c.row.ConversationID, tier, activity)
 		if err != nil {
 			return result, err
 		}
@@ -633,7 +651,7 @@ func (s *Store) refreshConversationPolicyTx(ctx context.Context, tx *loggedTx, s
 		}
 		result.ChangedConversationIDs = append(result.ChangedConversationIDs, c.row.ConversationID)
 	}
-	if settingsChanged || len(result.ChangedConversationIDs) > 0 {
+	if plan.settingsChanged || len(result.ChangedConversationIDs) > 0 {
 		if err = s.bumpConversationPolicyRevision(ctx, tx); err != nil {
 			return result, err
 		}

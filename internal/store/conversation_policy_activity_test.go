@@ -1196,3 +1196,47 @@ func TestRefreshConversationPolicyBatchesMissingPolicyRows(t *testing.T) {
 	assertions.Equal(conversationpolicy.Cold, got[roomQuiet].EffectiveTier)
 	assertions.True(got[roomQuiet].LastActivity.IsZero())
 }
+
+// Renaming a chat source identifier changes its owner identity, so its rooms
+// must be marked dirty and re-evaluated even when clean refreshes skip scans.
+func TestUpdateSourceIdentifierRefreshesChatSelfActivity(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), now)
+	requirements.NoError(err)
+
+	src, err := s.GetOrCreateSource("slack", "T0RENAME:UALICE")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "chan", "channel", "Chan")
+	requirements.NoError(err)
+	bob, err := s.EnsureParticipant("bob@example.test", "Bob", "example.test")
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO participant_identifiers(participant_id, identifier_type, identifier_value, display_value) VALUES (?, 'slack', 'T0RENAME:UBOB', 'Bob')`), bob)
+	requirements.NoError(err)
+
+	sentAt := now.Add(-time.Hour)
+	_, err = s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: room, SourceMessageID: "bob-msg",
+		MessageType: "slack", SenderID: sql.NullInt64{Int64: bob, Valid: true},
+		SentAt: sql.NullTime{Time: sentAt, Valid: true},
+	})
+	requirements.NoError(err)
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, now)
+	requirements.NoError(err)
+
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	requirements.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+
+	requirements.NoError(s.UpdateSourceIdentifier(t.Context(), src.ID, "T0RENAME:UBOB"))
+
+	rows, err = s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
+	assertions.True(sentAt.Equal(rows[0].LastActivity))
+}

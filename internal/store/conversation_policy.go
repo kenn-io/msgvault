@@ -126,7 +126,10 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 		if err != nil {
 			return err
 		}
-		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, []int64{id}, time.Now(), true)
+		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now(), conversationPolicyRefreshPlan{
+			ids:             []int64{id},
+			settingsChanged: true,
+		})
 		return err
 	})
 }

@@ -35,7 +35,6 @@ type conversationPolicyActivityRoom struct {
 	conversationType string
 	metadata         string
 	failure          string
-	lastActivity     nullableTimestamp
 }
 
 type conversationPolicySourceSelf struct {
@@ -310,30 +309,6 @@ func (s *Store) conversationsLastActivityChunkWith(
 	return rows.Err()
 }
 
-// Claim keys before scanning, never after it. On PostgreSQL, a writer that
-// re-dirties a claimed key waits until commit and its new key survives. SQLite
-// already serializes these writes. Cancellation rolls claims and scans back.
-func (s *Store) drainConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' RETURNING key`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var key string
-		if err = rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("invalid activity dirty key: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids, rows.Err()
-}
 func (s *Store) hasConversationPolicyActivityDirtyWith(ctx context.Context, q accountIdentityQuerier, ids []int64) (bool, error) {
 	if len(ids) == 0 {
 		return false, nil
@@ -367,16 +342,11 @@ func (s *Store) hasConversationPolicyActivityDirtyWith(ctx context.Context, q ac
 // Claim keys before scanning, never after it. On PostgreSQL, a writer that
 // re-dirties a claimed key waits until commit and its new key survives. SQLite
 // already serializes these writes. Cancellation rolls claims and scans back.
+// A nil ids slice claims every pending dirty key; a non-nil slice claims only
+// the listed conversation IDs.
 func (s *Store) claimConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx, ids []int64) ([]int64, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
-	}
 	var claimed []int64
-	err := queryInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s) RETURNING key`, func(rows *loggedRows) error {
+	scanKey := func(rows *loggedRows) error {
 		var key string
 		if err := rows.Scan(&key); err != nil {
 			return err
@@ -387,35 +357,35 @@ func (s *Store) claimConversationPolicyActivityDirtyTx(ctx context.Context, tx *
 		}
 		claimed = append(claimed, id)
 		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+	if ids == nil {
+		rows, err := tx.QueryContext(ctx, `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' RETURNING key`)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			if err = scanKey(rows); err != nil {
+				return nil, err
+			}
+		}
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		if len(ids) == 0 {
+			return nil, nil
+		}
+		keys := make([]string, len(ids))
+		for i, id := range ids {
+			keys[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
+		}
+		if err := queryInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s) RETURNING key`, scanKey); err != nil {
+			return nil, err
+		}
 	}
 	slices.Sort(claimed)
 	return slices.Compact(claimed), nil
-}
-
-func (s *Store) conversationPolicyClockBackwardIDsTx(ctx context.Context, tx *loggedTx, ids []int64, now time.Time) ([]int64, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	var backward []int64
-	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT conversation_id,last_activity_at FROM conversation_policy WHERE conversation_id IN (%s) AND last_activity_at IS NOT NULL`, func(rows *loggedRows) error {
-		var id int64
-		var activity nullableTimestamp
-		if err := rows.Scan(&id, &activity); err != nil {
-			return err
-		}
-		if activity.Valid && activity.Time.After(now) {
-			backward = append(backward, id)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	slices.Sort(backward)
-	return slices.Compact(backward), nil
 }
 
 func (s *Store) computeConversationActivitiesTx(
@@ -475,105 +445,6 @@ func (s *Store) computeConversationActivitiesTx(
 		maps.Copy(latest, groupLatest)
 	}
 	return latest, nil
-}
-
-func (s *Store) computeMissingConversationActivitiesTx(
-	ctx context.Context,
-	tx *loggedTx,
-	ids []int64,
-	now time.Time,
-) (map[int64]time.Time, error) {
-	if now.IsZero() {
-		return nil, errors.New("policy time must be set")
-	}
-	if len(ids) == 0 {
-		return map[int64]time.Time{}, nil
-	}
-	roomIDs := slices.Clone(ids)
-	slices.Sort(roomIDs)
-	roomIDs = slices.Compact(roomIDs)
-	const roomColumns = `SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(srf.failure,'')` +
-		` FROM conversations c JOIN sources src ON src.id=c.source_id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id`
-	var rooms []conversationPolicyActivityRoom
-	err := queryInChunksContext(ctx, tx, roomIDs, nil, roomColumns+` WHERE c.id IN (%s) AND src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id`, func(rows *loggedRows) error {
-		var room conversationPolicyActivityRoom
-		if err := rows.Scan(&room.id, &room.sourceID, &room.sourceType, &room.identifier, &room.providerID, &room.conversationType, &room.metadata, &room.failure); err != nil {
-			return err
-		}
-		rooms = append(rooms, room)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return s.computeConversationActivitiesTx(ctx, tx, rooms, now)
-}
-
-func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx, ids []int64, now time.Time) error {
-	if now.IsZero() {
-		return errors.New("policy time must be set")
-	}
-	if ids != nil && len(ids) == 0 {
-		return nil
-	}
-	const roomColumns = `SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(srf.failure,''),policy.last_activity_at` +
-		` FROM conversations c JOIN sources src ON src.id=c.source_id JOIN conversation_policy policy ON policy.conversation_id=c.id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id`
-	var rooms []conversationPolicyActivityRoom
-	scanRoom := func(rows *loggedRows) error {
-		var room conversationPolicyActivityRoom
-		if err := rows.Scan(&room.id, &room.sourceID, &room.sourceType, &room.identifier, &room.providerID, &room.conversationType, &room.metadata, &room.failure, &room.lastActivity); err != nil {
-			return err
-		}
-		rooms = append(rooms, room)
-		return nil
-	}
-	if ids == nil {
-		rows, err := tx.QueryContext(ctx, roomColumns+` WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id`)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			if err = scanRoom(rows); err != nil {
-				break
-			}
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		_ = rows.Close()
-		if err != nil {
-			return err
-		}
-	} else {
-		roomIDs := slices.Clone(ids)
-		slices.Sort(roomIDs)
-		roomIDs = slices.Compact(roomIDs)
-		if err := queryInChunksContext(ctx, tx, roomIDs, nil, roomColumns+` WHERE c.id IN (%s) AND src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id`, scanRoom); err != nil {
-			return err
-		}
-	}
-	if len(rooms) == 0 {
-		return nil
-	}
-
-	latest, err := s.computeConversationActivitiesTx(ctx, tx, rooms, now)
-	if err != nil {
-		return err
-	}
-	for _, room := range rooms {
-		activity := latest[room.id]
-		if conversationActivityUnchanged(room.lastActivity, activity) {
-			continue
-		}
-		var value any
-		if !activity.IsZero() {
-			value = activity
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE conversation_policy SET last_activity_at=? WHERE conversation_id=?`, value, room.id); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func activityGroupKey(sourceID int64, hasConfirmed bool, selfIDs []int64) string {

@@ -4972,7 +4972,7 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 		if err != nil {
 			return err
 		}
-		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, []int64{id}, time.Now(), false)
+		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now(), conversationPolicyRefreshPlan{ids: []int64{id}})
 		return err
 	})
 	return id, err
