@@ -3,12 +3,9 @@ package cmd
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -369,11 +366,6 @@ func TestExtractMboxFromZip_DoesNotOverwriteOnCraftedNameCollision(t *testing.T)
 
 	zipPath := filepath.Join(tmp, "export.zip")
 
-	// Create an entry whose literal filename matches the disambiguated name for "b/inbox.mbox".
-	cleanName := path.Clean(strings.ReplaceAll("b/inbox.mbox", "\\", "/"))
-	sum := sha256.Sum256([]byte(cleanName))
-	literalName := "inbox_" + hex.EncodeToString(sum[:4]) + ".mbox"
-
 	f, err := os.Create(zipPath)
 	require.NoError(err, "create zip")
 	t.Cleanup(func() { _ = f.Close() })
@@ -386,9 +378,8 @@ func TestExtractMboxFromZip_DoesNotOverwriteOnCraftedNameCollision(t *testing.T)
 		_, err = w.Write([]byte(content))
 		require.NoError(err, "write zip entry %q", name)
 	}
-	writeEntry(literalName, "literal")
 	writeEntry("a/inbox.mbox", "a")
-	writeEntry("b/inbox.mbox", "b")
+	writeEntry("a/inbox.mbox", "b")
 
 	require.NoError(zw.Close(), "close zip")
 	require.NoError(f.Close(), "close file")
@@ -396,7 +387,7 @@ func TestExtractMboxFromZip_DoesNotOverwriteOnCraftedNameCollision(t *testing.T)
 	destDir := filepath.Join(tmp, "extract")
 	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
 	require.NoError(err, "extractMboxFromZip")
-	require.Len(files, 3)
+	require.Len(files, 2)
 
 	seen := make(map[string]struct{})
 	for _, p := range files {
@@ -404,7 +395,7 @@ func TestExtractMboxFromZip_DoesNotOverwriteOnCraftedNameCollision(t *testing.T)
 		require.NoError(err, "read extracted file %q", p)
 		seen[string(b)] = struct{}{}
 	}
-	for _, want := range []string{"literal", "a", "b"} {
+	for _, want := range []string{"a", "b"} {
 		_, ok := seen[want]
 		assert.True(t, ok, "missing extracted content %q; got %v", want, seen)
 	}

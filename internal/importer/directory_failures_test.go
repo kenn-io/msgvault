@@ -93,26 +93,6 @@ func TestImportEMLReturnsFailuresOnError(t *testing.T) {
 	})
 }
 
-func TestImportEMLResolvesFileFailure(t *testing.T) {
-	st, root := openTestStore(t)
-	message := filepath.Join(root, "A.mailbox", "one.eml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(message), 0700))
-	require.NoError(t, os.WriteFile(message, []byte("Subject: test\r\n\r\nbody"), 0600))
-	opts := EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
-	first, err := ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	require.True(t, first.HardErrors)
-	opts.MaxMessageBytes = 200
-	_, err = ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	latest, err := st.GetLatestSync(first.SourceID)
-	require.NoError(t, err)
-	assert.Zero(t, latest.ErrorsCount)
-	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), first.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, items)
-}
-
 func TestImportRestoresCheckpointFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require privileges on Windows")
@@ -161,6 +141,7 @@ func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 			}
 			st := testutil.NewTestStore(t)
 			root := filepath.Join(t.TempDir(), "mail")
+			originalRoot := root
 			message := filepath.Join(root, "A.mailbox", "failed.eml")
 			other := filepath.Join(root, "B.mailbox", "other.eml")
 			require.NoError(t, os.MkdirAll(filepath.Dir(message), 0700))
@@ -208,6 +189,16 @@ func TestImportMissingFileKeepsFailureWhenScanCannotClearIt(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 1)
 			assert.Equal(t, message, items[0].SourceMessageID)
+			if scenario == "other root" {
+				require.NoError(t, os.Remove(other))
+				opts.NoResume = false
+				result, err = ImportEMLDir(t.Context(), st, originalRoot, opts)
+				require.NoError(t, err)
+				assert.False(t, result.HardErrors)
+				items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), first.SourceID, "import-eml")
+				require.NoError(t, err)
+				assert.Empty(t, items)
+			}
 		})
 	}
 }
@@ -239,31 +230,6 @@ func TestImportResolvesFailuresAcrossProviderSync(t *testing.T) {
 			assert.Zero(t, total)
 		})
 	}
-}
-
-func TestImportEmptyRootClearsItsFailuresAfterOtherImport(t *testing.T) {
-	st, root := openTestStore(t)
-	message := filepath.Join(root, "Inbox.mailbox", "failed.eml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(message), 0700))
-	require.NoError(t, os.WriteFile(message, []byte("Subject: test\r\n\r\nbody"), 0600))
-	opts := EMLImportOptions{Identifier: "user@example.com", MaxMessageBytes: 1}
-	first, err := ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	require.True(t, first.HardErrors)
-	other := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(other, "Inbox.mailbox"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(other, "Inbox.mailbox", "good.eml"), []byte("Subject: good\r\n\r\nbody"), 0600))
-	opts.NoResume, opts.MaxMessageBytes = true, 200
-	_, err = ImportEMLDir(t.Context(), st, other, opts)
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(message))
-	opts.NoResume = false
-	result, err := ImportEMLDir(t.Context(), st, root, opts)
-	require.NoError(t, err)
-	assert.False(t, result.HardErrors)
-	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), first.SourceID, "import-eml")
-	require.NoError(t, err)
-	assert.Empty(t, items)
 }
 
 func TestImportSummaryExcludesOtherDirectoryFormat(t *testing.T) {

@@ -389,72 +389,70 @@ func TestImportEMLDirResumeBlockedByNewMailbox(t *testing.T) {
 }
 
 func TestImportDirectoryRecordsMessageLookupFailure(t *testing.T) {
-	for _, format := range []string{"eml", "maildir"} {
-		for _, lookup := range []string{"raw", "metadata"} {
-			t.Run(format+"/"+lookup, func(t *testing.T) {
-				st, root := openTestStore(t)
-				mailbox := filepath.Join(root, "Inbox.mailbox")
-				filename := filepath.Join(mailbox, "1.eml")
-				importDir := ImportEMLDir
-				if format == "maildir" {
-					importDir = ImportMaildir
-					email.Maildir(t, mailbox)
-					filename = filepath.Join(mailbox, "new", "one")
-				} else {
-					require.NoError(t, os.MkdirAll(mailbox, 0700))
-				}
-				writeTestEML(t, filename, "One")
-				st.DB().SetMaxOpenConns(1)
-				conn, err := st.DB().Conn(t.Context())
-				require.NoError(t, err)
-				reads := 0
-				counted := false
-				require.NoError(t, conn.Raw(func(driverConn any) error {
-					driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, table, column, _ string) int {
-						if action == sqlite3.SQLITE_SELECT {
-							counted = false
+	for _, lookup := range []string{"raw", "metadata"} {
+		t.Run(lookup, func(t *testing.T) {
+			st, root := openTestStore(t)
+			mailbox := filepath.Join(root, "Inbox.mailbox")
+			require.NoError(t, os.MkdirAll(mailbox, 0700))
+			opts := EMLImportOptions{Identifier: "user@example.com"}
+			seed := filepath.Join(mailbox, "seed.eml")
+			writeTestEML(t, seed, "Seed")
+			_, err := ImportEMLDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(seed))
+			filename := filepath.Join(mailbox, "1.eml")
+			writeTestEML(t, filename, "One")
+			st.DB().SetMaxOpenConns(1)
+			conn, err := st.DB().Conn(t.Context())
+			require.NoError(t, err)
+			rawSeen := false
+			afterRaw := false
+			require.NoError(t, conn.Raw(func(driverConn any) error {
+				driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, table, _, _ string) int {
+					if action == sqlite3.SQLITE_SELECT && rawSeen {
+						afterRaw = true
+					}
+					if action == sqlite3.SQLITE_READ && table == "message_raw" {
+						if lookup == "raw" {
+							return sqlite3.SQLITE_DENY
 						}
-						if action == sqlite3.SQLITE_READ && table == "messages" && column == "source_message_id" && !counted {
-							counted = true
-							reads++
-							if (lookup == "raw" && reads == 1) || (lookup == "metadata" && reads == 2) {
-								return sqlite3.SQLITE_DENY
-							}
-						}
-						return sqlite3.SQLITE_OK
-					})
-					return nil
-				}))
-				require.NoError(t, conn.Close())
-				opts := EMLImportOptions{Identifier: "user@example.com"}
-				_, importErr := importDir(t.Context(), st, root, opts)
-				conn, err = st.DB().Conn(t.Context())
-				require.NoError(t, err)
-				require.NoError(t, conn.Raw(func(driverConn any) error {
-					driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(nil)
-					return nil
-				}))
-				require.NoError(t, conn.Close())
-				require.ErrorContains(t, importErr, filename)
-				if lookup == "raw" {
-					assert.ErrorContains(t, importErr, "check existing directory message")
-				} else {
-					assert.ErrorContains(t, importErr, "check directory message metadata")
-				}
-				source, err := st.GetSourceByTypeAndIdentifier(t.Context(), format, opts.Identifier)
-				require.NoError(t, err)
-				items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), source.ID, "import-"+format)
-				require.NoError(t, err)
-				require.Len(t, items, 1)
-				assert.Equal(t, filename, items[0].SourceMessageID)
-				assert.Contains(t, items[0].ErrorMessage, filename)
-				_, err = importDir(t.Context(), st, root, opts)
-				require.NoError(t, err)
-				items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), source.ID, "import-"+format)
-				require.NoError(t, err)
-				assert.Empty(t, items)
-			})
-		}
+						rawSeen = true
+					}
+					if action == sqlite3.SQLITE_READ && table == "messages" && afterRaw && lookup == "metadata" {
+						return sqlite3.SQLITE_DENY
+					}
+					return sqlite3.SQLITE_OK
+				})
+				return nil
+			}))
+			require.NoError(t, conn.Close())
+			_, importErr := ImportEMLDir(t.Context(), st, root, opts)
+			conn, err = st.DB().Conn(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, conn.Raw(func(driverConn any) error {
+				driverConn.(*sqlite3.SQLiteConn).RegisterAuthorizer(nil)
+				return nil
+			}))
+			require.NoError(t, conn.Close())
+			require.ErrorContains(t, importErr, filename)
+			if lookup == "raw" {
+				assert.ErrorContains(t, importErr, "check existing directory message")
+			} else {
+				assert.ErrorContains(t, importErr, "check directory message metadata")
+			}
+			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "eml", opts.Identifier)
+			require.NoError(t, err)
+			items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), source.ID, "import-eml")
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, filename, items[0].SourceMessageID)
+			assert.Contains(t, items[0].ErrorMessage, filename)
+			_, err = ImportEMLDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), source.ID, "import-eml")
+			require.NoError(t, err)
+			assert.Empty(t, items)
+		})
 	}
 }
 

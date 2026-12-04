@@ -114,7 +114,7 @@ describe('SourcesWorkspace', () => {
     expect((await screen.findAllByText('second')).length).toBe(100);
     const readsBeforePoll = statusReads;
     const requestsBeforePoll = [...requested];
-    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.runOnlyPendingTimersAsync();
     expect(statusReads).toBeGreaterThan(readsBeforePoll);
     expect(requested).toEqual(requestsBeforePoll);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
@@ -148,7 +148,7 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByText('second page');
     current = source({ latest_sync: run('failed', 1, { id: 10 }) });
-    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersToNextTimerAsync();
     await screen.findByText('retry failure');
     expect(requested).toEqual(['first', '101', 'first']);
     await fireEvent.click(screen.getByRole('button', { name: 'Next page' }));

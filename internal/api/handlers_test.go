@@ -9782,26 +9782,6 @@ func TestCLIAccountsIncludeIMAPAuthMethod(t *testing.T) {
 	assert.Nil(t, methods["gmail@example.com"])
 }
 
-func TestDirectoryImportUnresolvedItemsForCustomSource(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
-	source, err := st.GetOrCreateSource("apple-mail", "user@example.com")
-	require.NoError(t, err)
-	run, err := st.StartSync(source.ID, "import-eml")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "failed.eml", Phase: "fetch", Status: "error"}))
-	path := fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var response UnresolvedSyncItemsResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
-	require.NotNil(t, response.Total)
-	assert.Equal(t, int64(1), *response.Total)
-	require.Len(t, response.Items, 1)
-	assert.Equal(t, "failed.eml", response.Items[0].SourceMessageID)
-}
-
 func TestHandleUnresolvedSyncItems(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
@@ -9832,16 +9812,35 @@ func TestHandleUnresolvedSyncItems(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&second))
 	assert.Len(t, second.Items, 1)
 	assert.Nil(t, second.NextBeforeID)
-	for _, sourceType := range []string{"imap", "pst", "eml", "maildir"} {
-		t.Run(sourceType, func(t *testing.T) {
-			source, err := st.GetOrCreateSource(sourceType, sourceType+"@example.com")
+
+	for _, tc := range []struct {
+		name, sourceType, runType string
+		wantTotal                 bool
+	}{
+		{name: "unsupported", sourceType: "imap"},
+		{name: "custom directory", sourceType: "apple-mail", runType: "import-eml", wantTotal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, err := st.GetOrCreateSource(tc.sourceType, tc.sourceType+"@example.com")
 			require.NoError(t, err)
+			if tc.runType != "" {
+				run, err := st.StartSync(source.ID, tc.runType)
+				require.NoError(t, err)
+				require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "failed.eml", Phase: "fetch", Status: "error"}))
+			}
 			w := get(fmt.Sprintf("/api/v1/sources/%d/unresolved-items", source.ID))
 			require.Equal(t, http.StatusOK, w.Code)
 			var result UnresolvedSyncItemsResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
-			assert.Nil(t, result.Total)
-			assert.Empty(t, result.Items)
+			if tc.wantTotal {
+				require.NotNil(t, result.Total)
+				assert.Equal(t, int64(1), *result.Total)
+				require.Len(t, result.Items, 1)
+				assert.Equal(t, "failed.eml", result.Items[0].SourceMessageID)
+			} else {
+				assert.Nil(t, result.Total)
+				assert.Empty(t, result.Items)
+			}
 			assert.Nil(t, result.NextBeforeID)
 		})
 	}

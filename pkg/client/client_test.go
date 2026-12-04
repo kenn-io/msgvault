@@ -19,7 +19,7 @@ import (
 )
 
 func TestGeneratedUnresolvedItemsNullableCounts(t *testing.T) {
-	for _, payload := range []string{`{"total":null,"items":[],"next_before_id":null}`, `{"total":0,"items":[],"next_before_id":0}`} {
+	for _, payload := range []string{`{"total":null,"items":[],"next_before_id":null}`, `{"total":1,"items":[],"next_before_id":42}`} {
 		var response generated.UnresolvedSyncItemsResponse
 		require.NoError(t, json.Unmarshal([]byte(payload), &response))
 		encoded, err := json.Marshal(response)
