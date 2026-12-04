@@ -499,10 +499,7 @@ func importPstWithBatchSize(
 				}
 			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
-			remaining, archived := reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], archivedNames)
-			for _, key := range archived {
-				_ = resolve(key)
-			}
+			remaining := reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], archivedNames)
 			for _, n := range remaining {
 				omittedKeys[n.key] = true
 				if recordItem(n.key, n.kind, n.text) != nil {
@@ -879,44 +876,31 @@ func resolvePstHeldAttachments(itemKey string, held []store.SyncRunItem, omitted
 	}
 }
 
-// reconcilePstOmissions keeps occurrence-specific warnings when names collide.
-func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived map[string]int) ([]pstNote, []string) {
+// reconcilePstOmissions preserves warnings until attachment content can be compared.
+// Matching filenames alone cannot prove an omitted attachment is archived.
+func reconcilePstOmissions(notes []pstNote, held []store.SyncRunItem, archived map[string]int) []pstNote {
 	for _, n := range notes {
 		if n.kind == "pst_attachments_unreadable" {
-			return notes, nil
+			return notes
 		}
 	}
 	previous := make(map[string]store.SyncRunItem, len(held))
 	for _, item := range held {
 		previous[item.SourceMessageID] = item
 	}
-	counts, unwarned := make(map[string]int), make(map[string]int)
+	counts := make(map[string]int)
 	for _, n := range notes {
 		counts[n.filename]++
-		if _, ok := previous[n.key]; !ok {
-			unwarned[n.filename]++
-		}
-	}
-	knownArchived := make(map[string]bool)
-	for name, count := range counts {
-		knownArchived[name] = unwarned[name] < count && archived[name] >= unwarned[name]
 	}
 	var remaining []pstNote
-	var resolved []string
 	for _, n := range notes {
 		old, wasWarned := previous[n.key]
-		unique := counts[n.filename] == 1
-		if archived[n.filename] > 0 && (unique || (!wasWarned && knownArchived[n.filename])) {
-			archived[n.filename]--
-			resolved = append(resolved, n.key)
-			continue
-		}
 		if archived != nil && counts[n.filename] > 1 && wasWarned {
 			n.kind, n.text = old.ErrorKind, old.ErrorMessage
 		}
 		remaining = append(remaining, n)
 	}
-	return remaining, resolved
+	return remaining
 }
 
 // pstCompareAttachments compares physical MIME parts with the current PST read.
