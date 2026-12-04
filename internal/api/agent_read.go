@@ -108,7 +108,7 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		boundary.release = release
 	}
 	if s.queryEngineForContext(readContext) != nil {
-		engine := newScopedSQLEngine(snapshotStore, snapshotStore.DB(), snapshotStore.IsPostgreSQL())
+		engine := newScopedSQLEngine(snapshotStore)
 		readContext = context.WithValue(readContext, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*req = *req.WithContext(readContext)

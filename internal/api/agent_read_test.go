@@ -1060,37 +1060,38 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 	_, token, _, err := srv.agentGrants.Issue("agent", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	requirements.NoError(err)
 
-	// While deferred FTS backfill is pending, an agent search must use the
-	// subject/snippet fallback and still find the message even though messages_fts is empty.
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/search?q=AgentFallbackSubject", nil)
+	// While deferred FTS backfill is pending, a delegated CLI search uses the
+	// per-request scoped SQLiteEngine (agent_read.go -> newScopedSQLEngine) and
+	// must fall back to subject/snippet matching while messages_fts is empty.
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentFallbackSubject", nil)
 	req.Header.Set(apiprotocol.AgentTokenHeader, token)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
 	var fallbackResp struct {
-		Messages []struct {
+		Results []struct {
 			ID int64 `json:"id"`
-		} `json:"messages"`
+		} `json:"results"`
 	}
 	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &fallbackResp))
-	requirements.Len(fallbackResp.Messages, 1, "agent search must find subject via fallback while messages_fts is empty")
-	assertions.Equal(msgID, fallbackResp.Messages[0].ID)
+	requirements.Len(fallbackResp.Results, 1, "agent CLI search must find subject via fallback while messages_fts is empty")
+	assertions.Equal(msgID, fallbackResp.Results[0].ID)
 
 	// After deferred backfill finishes, body-only terms become searchable.
 	requirements.NoError(finish(ctx))
 	requirements.True(st.FTSSearchReady())
 
-	req2 := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/search?q=AgentBodyOnlyNeedle", nil)
+	req2 := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentBodyOnlyNeedle", nil)
 	req2.Header.Set(apiprotocol.AgentTokenHeader, token)
 	w2 := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w2, req2)
 	requirements.Equal(http.StatusOK, w2.Code, w2.Body.String())
 	var ftsResp struct {
-		Messages []struct {
+		Results []struct {
 			ID int64 `json:"id"`
-		} `json:"messages"`
+		} `json:"results"`
 	}
 	requirements.NoError(json.Unmarshal(w2.Body.Bytes(), &ftsResp))
-	requirements.Len(ftsResp.Messages, 1, "agent search must switch to FTS once backfill finishes")
-	assertions.Equal(msgID, ftsResp.Messages[0].ID)
+	requirements.Len(ftsResp.Results, 1, "agent CLI search must switch to FTS once backfill finishes")
+	assertions.Equal(msgID, ftsResp.Results[0].ID)
 }

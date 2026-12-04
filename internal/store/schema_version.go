@@ -115,13 +115,47 @@ func (s *Store) ensureSQLiteFTSSchemaContext(ctx context.Context) (bool, error) 
 	return available, nil
 }
 
+const ftsRebuildRequiredMetadataKey = "fts_rebuild_required"
+
+func (s *Store) ftsRebuildRequiredContext(ctx context.Context) (bool, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`, ftsRebuildRequiredMetadataKey).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return val == "1", nil
+}
+
+func (s *Store) setFTSRebuildRequiredContext(ctx context.Context, required bool) error {
+	if required {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO archive_metadata (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+			ftsRebuildRequiredMetadataKey,
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`, ftsRebuildRequiredMetadataKey)
+	return err
+}
+
+func (s *Store) sqliteFTSTableExistsContext(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts')`).Scan(&exists)
+	return exists, err
+}
+
 // reconcileSQLiteFTSCapabilityContext reconciles FTS5 virtual tables and
 // metadata trigram indexes on a current-version SQLite archive when reopening
 // across builds with different FTS5 support. Steady-state restarts run only
 // read-only probes. Removing stale triggers in a non-FTS5 build runs
-// synchronously so live writes do not fail. When FTS5 support returns and
-// messages_fts or metadata FTS needs reconciliation, FTS write maintenance turns
-// on immediately while s.fts5SearchReady stays false until backfill finishes so
+// synchronously so live writes do not fail, and records fts_rebuild_required
+// when messages_fts is present so reopening on an FTS5 build rebuilds any rows
+// modified while FTS5 was absent. When FTS5 support returns and messages_fts or
+// metadata FTS needs reconciliation, FTS write maintenance turns on immediately
+// while s.fts5SearchReady stays false until backfill or rebuild finishes so
 // search keeps using the subject/snippet fallback and live writes keep
 // messages_fts current across retries.
 func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferred *[]func(context.Context) error) error {
@@ -142,8 +176,23 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 	if err != nil {
 		return fmt.Errorf("initialize metadata substring index: %w", err)
 	}
+	rebuildRequired, err := s.ftsRebuildRequiredContext(ctx)
+	if err != nil {
+		return fmt.Errorf("read FTS rebuild state: %w", err)
+	}
 	if !available {
 		s.setFTS5Available(false)
+		if !rebuildRequired {
+			hasFTSTable, err := s.sqliteFTSTableExistsContext(ctx)
+			if err != nil {
+				return fmt.Errorf("check messages_fts presence: %w", err)
+			}
+			if hasFTSTable {
+				if err := s.setFTSRebuildRequiredContext(ctx, true); err != nil {
+					return fmt.Errorf("record FTS rebuild marker: %w", err)
+				}
+			}
+		}
 		if !needsMetadata {
 			return nil
 		}
@@ -153,24 +202,36 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 		return nil
 	}
 	// Enable write maintenance immediately so live updates and deletes keep
-	// messages_fts current while backfill is pending or retrying, and defer the
-	// completeness scan plus backfill so daemon startup stays non-blocking.
+	// messages_fts current while backfill or rebuild is pending or retrying, and
+	// defer the completeness scan plus backfill/rebuild so daemon startup stays
+	// non-blocking.
 	s.setFTS5Available(true)
-	if !ftsCreatedNow && !needsMetadata {
+	if !ftsCreatedNow && !needsMetadata && !rebuildRequired {
 		return nil
 	}
 	s.setFTSSearchReady(false)
 	reconcile := func(ctx context.Context) error {
-		needsFTSBackfill, err := s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
-		if err != nil {
-			return fmt.Errorf("probe FTS backfill state: %w", err)
-		}
-		if needsFTSBackfill {
-			if _, err := s.backfillFTSMissingContext(ctx, nil); err != nil {
-				return fmt.Errorf("backfill full-text search index: %w", err)
+		if rebuildRequired {
+			s.setFTSSearchReady(false)
+			if _, err := s.RebuildFTSContext(ctx, nil); err != nil {
+				return fmt.Errorf("rebuild full-text search index: %w", err)
 			}
+			if err := s.setFTSRebuildRequiredContext(ctx, false); err != nil {
+				return fmt.Errorf("clear FTS rebuild marker: %w", err)
+			}
+			rebuildRequired = false
+		} else {
+			needsFTSBackfill, err := s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
+			if err != nil {
+				return fmt.Errorf("probe FTS backfill state: %w", err)
+			}
+			if needsFTSBackfill {
+				if _, err := s.backfillFTSMissingContext(ctx, nil); err != nil {
+					return fmt.Errorf("backfill full-text search index: %w", err)
+				}
+			}
+			s.setFTSSearchReady(true)
 		}
-		s.setFTSSearchReady(true)
 		if needsMetadata {
 			if err := s.ensureMetadataFTS(ctx, true); err != nil {
 				return fmt.Errorf("initialize metadata substring index: %w", err)

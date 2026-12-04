@@ -828,7 +828,7 @@ func (s *Server) setupRouter() http.Handler {
 	// unauthenticated requests do not register as waiters.
 	var h http.Handler = mux
 	h = s.analyticsEngineMiddleware(h)
-	h = operationGateMiddleware(s.operationGate, s.requestGateEligible)(h)
+	h = operationGateMiddlewareWithUpgradeFailed(s.operationGate, s.requestGateEligible, s.archiveUpgradeFailedFunc)(h)
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
 	h = s.requestSecurityMiddleware(h)

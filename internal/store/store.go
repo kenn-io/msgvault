@@ -2190,38 +2190,6 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}); err != nil {
 		return err
 	}
-	if err := runOrDefer(func(context.Context) error {
-		s.setSchemaWriteReady(true)
-		return nil
-	}); err != nil {
-		return err
-	}
-	// Schedule non-unique schema-file indexes after the ON CONFLICT unique
-	// index migrations above, with one maintenance transaction per statement
-	// so PostgreSQL releases each table's SHARE lock immediately.
-	if len(deferredSchemaIndexes) > 0 {
-		files := deferredSchemaIndexes
-		if err := runOrDefer(func(ctx context.Context) error {
-			for _, file := range files {
-				for _, stmt := range file.stmts {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-						if _, err := tx.ExecContext(ctx, stmt); err != nil {
-							return fmt.Errorf("execute deferred index from %s: %w", file.filename, err)
-						}
-						return nil
-					}); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
 
 	// Create the message watermark, contextual embedding journal, and attachment
 	// change journal triggers. This must run after the migration loop above,
@@ -2451,6 +2419,42 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+	// Mark schema writes ready only after required ON CONFLICT unique indexes,
+	// legacy attribution provenance, and account identity address keys are all
+	// installed so failed retries cannot expose writes to missing constraints
+	// or mislabeled message ownership.
+	if err := runOrDefer(func(context.Context) error {
+		s.setSchemaWriteReady(true)
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Schedule non-unique schema-file indexes after write-readiness prerequisites
+	// above, with one maintenance transaction per statement so PostgreSQL
+	// releases each table's SHARE lock immediately.
+	if len(deferredSchemaIndexes) > 0 {
+		files := deferredSchemaIndexes
+		if err := runOrDefer(func(ctx context.Context) error {
+			for _, file := range files {
+				for _, stmt := range file.stmts {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+						if _, err := tx.ExecContext(ctx, stmt); err != nil {
+							return fmt.Errorf("execute deferred index from %s: %w", file.filename, err)
+						}
+						return nil
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Identity discovery scans one source in message-ID order. On SQLite the
@@ -2958,6 +2962,43 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("probe FTS availability: %w", err)
 	}
 	s.setFTS5Available(available)
+	if !s.IsPostgreSQL() {
+		rebuildRequired, err := s.ftsRebuildRequiredContext(ctx)
+		if err != nil {
+			return fmt.Errorf("read FTS rebuild state: %w", err)
+		}
+		if !available {
+			if !rebuildRequired {
+				hasFTSTable, err := s.sqliteFTSTableExistsContext(ctx)
+				if err != nil {
+					return fmt.Errorf("check messages_fts presence: %w", err)
+				}
+				if hasFTSTable {
+					if err := s.setFTSRebuildRequiredContext(ctx, true); err != nil {
+						return fmt.Errorf("record FTS rebuild marker: %w", err)
+					}
+				}
+			}
+		} else if rebuildRequired {
+			s.setFTSSearchReady(false)
+			if err := runOrDefer(func(ctx context.Context) error {
+				if !rebuildRequired {
+					return nil
+				}
+				s.setFTSSearchReady(false)
+				if _, err := s.RebuildFTSContext(ctx, nil); err != nil {
+					return fmt.Errorf("rebuild full-text search index: %w", err)
+				}
+				if err := s.setFTSRebuildRequiredContext(ctx, false); err != nil {
+					return fmt.Errorf("clear FTS rebuild marker: %w", err)
+				}
+				rebuildRequired = false
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+	}
 
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.ensureMetadataFTS(ctx, available); err != nil {
