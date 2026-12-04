@@ -467,7 +467,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			// committed boundary. That row cannot be appended to the cache, but
 			// a covered mailbox change still needs a bounded child-data repair.
 			statement := coveredRelatedChangesSQL()
-			if hasMessagesBeyondBoundary {
+			if indexedFirst && result.HasNew {
 				statement = coveredRelatedChangesSQLWithoutMailboxFilter()
 			}
 			err = db.DB().QueryRowContext(ctx, statement,
@@ -611,7 +611,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		reasons = append(reasons, "person display names changed")
 	}
 
-	if full && !hasPendingMailboxMessage && (!indexedFirst || len(reasons) == 0) {
+	if full && (!indexedFirst || len(reasons) == 0) {
 		if ctx.Err() != nil {
 			return cacheStaleness{}
 		}
@@ -643,13 +643,15 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			result.HasConversationTypeDrift = true
 			reasons = append(reasons, "conversation metadata changed")
 		}
-		unsentFingerprint, err := messageIDsFingerprint(ctx, db.DB(), unsentMessagesSQL(state.LastMessageID))
-		if err != nil {
-			return cacheStalenessFailure(ctx, "cannot fingerprint unsent messages")
-		}
-		if unsentFingerprint != state.UnsentFingerprint {
-			result.HasUnsentDrift = true
-			reasons = append(reasons, "unsent messages changed")
+		if !hasPendingMailboxMessage {
+			unsentFingerprint, err := messageIDsFingerprint(ctx, db.DB(), unsentMessagesSQL(state.LastMessageID))
+			if err != nil {
+				return cacheStalenessFailure(ctx, "cannot fingerprint unsent messages")
+			}
+			if unsentFingerprint != state.UnsentFingerprint {
+				result.HasUnsentDrift = true
+				reasons = append(reasons, "unsent messages changed")
+			}
 		}
 	}
 
