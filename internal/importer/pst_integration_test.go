@@ -1068,7 +1068,7 @@ func TestPstCompareAttachments(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, ids, "pst-example")
 	withThreading := append([]byte("Message-ID: <example@example.com>\r\nIn-Reply-To: <parent@example.com>\r\nReferences: <parent@example.com>\r\n"), raw...)
-	_, missing, _, sameMessage, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withThreading, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	missing, _, sameMessage, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withThreading, []pstAttachment{{key: "#1"}, {key: "#2"}})
 	require.NoError(t, err)
 	assert.True(t, sameMessage, "new threading headers should repair the existing message")
 	assert.Empty(t, missing)
@@ -1078,10 +1078,8 @@ func TestPstCompareAttachments(t *testing.T) {
 	incoming := []pstreader.AttachmentEntry{{Filename: "new.txt", Content: []byte("new")}}
 	partial, err := pstreader.BuildRFC5322(entry, incoming)
 	require.NoError(t, err)
-	names, missing, canRecover, _, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], partial, []pstAttachment{{key: "#3"}})
+	missing, canRecover, _, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], partial, []pstAttachment{{key: "#3"}})
 	require.NoError(t, err)
-	assert.Equal(t, 1, names["report.pdf"])
-	assert.Equal(t, 1, names[""])
 	require.Len(t, missing, 1)
 	assert.Equal(t, "#3", missing[0].key)
 	assert.False(t, canRecover)
@@ -1090,7 +1088,7 @@ func TestPstCompareAttachments(t *testing.T) {
 	withoutInline, err := pstreader.BuildRFC5322(entry, archived[:1])
 	require.NoError(t, err)
 	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-example", "hash2", withoutInline, time.Time{}, slog.Default()))
-	_, missing, canRecover, _, err = pstCompareAttachments(t.Context(), st, ids["pst-example"], raw, []pstAttachment{{key: "#1"}, {key: "#2"}})
+	missing, canRecover, _, err = pstCompareAttachments(t.Context(), st, ids["pst-example"], raw, []pstAttachment{{key: "#1"}, {key: "#2"}})
 	require.NoError(t, err)
 	require.Len(t, missing, 1)
 	assert.Equal(t, "#2", missing[0].key)
@@ -1099,7 +1097,7 @@ func TestPstCompareAttachments(t *testing.T) {
 	entry.MessageID, entry.InReplyTo, entry.References = "id@example.test", "parent@example.test", "<parent@example.test>"
 	withHeaders, err := pstreader.BuildRFC5322(entry, archived[:1])
 	require.NoError(t, err)
-	_, missing, canRecover, same, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withHeaders, []pstAttachment{{key: "#1"}})
+	missing, canRecover, same, err := pstCompareAttachments(t.Context(), st, ids["pst-example"], withHeaders, []pstAttachment{{key: "#1"}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
 	assert.False(t, canRecover)
@@ -1177,36 +1175,6 @@ func TestImportPst_DifferentFingerprintKeepsOmissionWarnings(t *testing.T) {
 	_, err = ImportPst(t.Context(), st, otherPath, opts)
 	require.NoError(t, err)
 	assert.Equal(t, warnings, unresolvedPstItems(t, st, first.SourceID))
-}
-
-func TestReconcilePstOmissionsDuplicateNames(t *testing.T) {
-	for _, name := range []string{"report.pdf"} {
-		t.Run(name, func(t *testing.T) {
-			notes := []pstNote{
-				{key: "message#1", kind: "pst_attachment_omitted", text: "new budget", filename: name},
-				{key: "message#2", kind: "pst_attachment_omitted", text: "archived attachment", filename: name},
-			}
-			held := []store.SyncRunItem{{SourceMessageID: "message#1", ErrorKind: "pst_attachment_unreadable", ErrorMessage: "original read error and size"}}
-			remaining := reconcilePstOmissions(notes, held, map[string]int{name: 1})
-			require.Len(t, remaining, 2)
-			assert.Equal(t, "message#1", remaining[0].key)
-			assert.Equal(t, "pst_attachment_unreadable", remaining[0].kind)
-			assert.Equal(t, "original read error and size", remaining[0].text)
-
-			remaining = reconcilePstOmissions(notes, nil, map[string]int{name: 1})
-			assert.Equal(t, notes, remaining)
-		})
-	}
-}
-
-func TestReconcilePstOmissionsIncompleteAttachmentScan(t *testing.T) {
-	notes := []pstNote{
-		{key: "message#1", kind: "pst_attachment_unreadable", text: "read failed", filename: "report.pdf"},
-		{key: "message#attachments", kind: "pst_attachments_unreadable", text: "attachment scan failed"},
-	}
-	held := []store.SyncRunItem{{SourceMessageID: "message#1", ErrorKind: "pst_attachment_unreadable", ErrorMessage: "read failed"}}
-	remaining := reconcilePstOmissions(notes, held, map[string]int{"report.pdf": 1})
-	assert.Equal(t, notes, remaining)
 }
 
 func TestPstHeldWarningsAfterIngest(t *testing.T) {
