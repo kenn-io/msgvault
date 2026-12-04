@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
@@ -1064,6 +1065,22 @@ func TestImportPst_RetryAttachmentWarnings(t *testing.T) {
 	}
 }
 
+// pstEncrypt encodes plain bytes as the fixture's compressible encryption stores them.
+func pstEncrypt(plain ...byte) []byte {
+	alphabet := make([]byte, 256)
+	for i := range alphabet {
+		alphabet[i] = byte(i)
+	}
+	var inverse [256]byte
+	for encoded, decoded := range new(pstlib.HeapOnNodeReader).DecodeCompressibleEncryption(alphabet) {
+		inverse[decoded] = byte(encoded)
+	}
+	for i, b := range plain {
+		plain[i] = inverse[b]
+	}
+	return plain
+}
+
 func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	path := filepath.Join(pstTestdataDir, "support.pst")
 	st := testutil.NewTestStore(t)
@@ -1134,4 +1151,83 @@ func TestImportPst_PartialRetryReportsReadableMissingAttachment(t *testing.T) {
 	_, err = ImportPst(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	assert.Empty(t, unresolvedPstItems(t, st, first.SourceID))
+}
+
+func TestImportPst_RecoversReadableAttachmentWithOmission(t *testing.T) {
+	// Raise the second attachment's reported size to exercise a remaining omission.
+	data, err := os.ReadFile(filepath.Join(pstTestdataDir, "support.pst"))
+	require.NoError(t, err)
+	original := pstEncrypt(binary.LittleEndian.AppendUint32(nil, 317)...)
+	require.NotZero(t, bytes.Count(data, original))
+	data = bytes.ReplaceAll(data, original, pstEncrypt(binary.LittleEndian.AppendUint32(nil, 20000)...))
+	path := filepath.Join(t.TempDir(), "support.pst")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "retry@example.test", NoResume: true, MaxMessageBytes: 100000}
+	first, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT id, source_message_id FROM messages WHERE source_id = ?`), first.SourceID)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	type savedMessage struct {
+		id  int64
+		key string
+	}
+	var messages []savedMessage
+	for rows.Next() {
+		var message savedMessage
+		require.NoError(t, rows.Scan(&message.id, &message.key))
+		messages = append(messages, message)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	var message savedMessage
+	var parts []mime.Attachment
+	var originalRaw []byte
+	for _, candidate := range messages {
+		raw, err := st.GetMessageRaw(candidate.id)
+		require.NoError(t, err)
+		parts, _, err = mime.ParseMessageParts(raw)
+		require.NoError(t, err)
+		if len(parts) == 2 {
+			message = candidate
+			originalRaw = raw
+			break
+		}
+	}
+	require.NotZero(t, message.id)
+	// Model an earlier import that saved the message without its attachments.
+	_, bodies, err := mime.ParseMessageParts(originalRaw)
+	require.NoError(t, err)
+	headers, _, ok := bytes.Cut(originalRaw, []byte("\r\n\r\n"))
+	require.True(t, ok)
+	entry := &pstreader.MessageEntry{TransportHeaders: string(headers)}
+	for _, body := range bodies {
+		switch body.ContentType {
+		case "text/plain":
+			entry.BodyText = string(body.Content)
+		case "text/html":
+			entry.BodyHTML = string(body.Content)
+		}
+	}
+	partial, err := pstreader.BuildRFC5322(entry, nil)
+	require.NoError(t, err)
+	scopedKey := pstTestWarningKey(t, path, message.key)
+	require.NoError(t, pstMessageIngester(nil, nil)(t.Context(), st, first.SourceID, opts.Identifier, t.TempDir(), nil, message.key, "partial", partial, time.Time{}, slog.Default()))
+	warningKey := scopedKey + "#attachments"
+	failedPstRun(t, st, first.SourceID, map[string]string{warningKey: "pst_attachments_unreadable", scopedKey + "#1": "pst_attachment_omitted", scopedKey + "#2": "pst_attachment_omitted"})
+
+	opts.MaxMessageBytes = 10000
+	retry, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	items := unresolvedPstItems(t, st, first.SourceID)
+	assert.Equal(t, int64(1), retry.MessagesUpdated)
+	require.Len(t, items, 1)
+	assert.Equal(t, scopedKey+"#2", items[0].SourceMessageID)
+	stored, err := st.GetMessageRaw(message.id)
+	require.NoError(t, err)
+	recovered, _, err := mime.ParseMessageParts(stored)
+	require.NoError(t, err)
+	require.Len(t, recovered, 1)
+	assert.Equal(t, parts[0].Content, recovered[0].Content)
 }

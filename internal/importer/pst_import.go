@@ -493,7 +493,7 @@ func importPstWithBatchSize(
 					checkpointBlocked, hardErrors = true, true
 					continue
 				}
-				if canRecover && len(p.Notes) == 0 && int64(len(p.Raw)) <= opts.MaxMessageBytes {
+				if canRecover && int64(len(p.Raw)) <= opts.MaxMessageBytes {
 					exists = false
 				}
 			}
