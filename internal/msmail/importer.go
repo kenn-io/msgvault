@@ -92,7 +92,8 @@ func Import(ctx context.Context, st *store.Store, c *Client, opts Options, log *
 		mergeCursors(cursors, cp.CursorBefore.String)
 	}
 
-	openItems, err := st.ListUnresolvedSyncItemErrors(ctx, src.ID)
+	// This selector filters by sync type, keeping file-import IDs out of Graph retries.
+	openItems, err := st.ListUnresolvedDirectoryItemErrors(ctx, src.ID, SourceType)
 	if err != nil {
 		return sum, fmt.Errorf("list unresolved mail items: %w", err)
 	}

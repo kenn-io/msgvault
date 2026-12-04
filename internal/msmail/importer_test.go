@@ -1146,3 +1146,28 @@ func TestImportGoneRecordedErrorWithoutRetryCursor(t *testing.T) {
 		})
 	}
 }
+
+func TestImportLeavesFileImportFailuresUnresolved(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(SourceType, "me@example.com")
+	require.NoError(t, err)
+	for _, item := range []struct{ syncType, id string }{
+		{"import-eml", "message.eml"},
+		{"import-maildir", "maildir/new/message"},
+		{"import-mbox", "mbox-1234"},
+	} {
+		run, err := st.StartSync(source.ID, item.syncType)
+		require.NoError(t, err)
+		require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: item.id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "ingest_error"}))
+		require.NoError(t, st.CompleteSync(run, ""))
+	}
+	f := newFakeGraph(t)
+	sum, err := f.sync(t, st)
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	total, items, err := st.ListUnresolvedSyncItems(t.Context(), source.ID, 0, 10, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), total)
+	require.Len(t, items, 3)
+	assert.ElementsMatch(t, []string{"message.eml", "maildir/new/message", "mbox-1234"}, []string{items[0].SourceMessageID, items[1].SourceMessageID, items[2].SourceMessageID})
+}
