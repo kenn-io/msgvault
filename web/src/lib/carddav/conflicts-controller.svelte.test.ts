@@ -677,7 +677,9 @@ describe('CardDAVConflictsController', () => {
     expect(controller.unavailable).toBe(false);
     expect(controller.resolutionUnknown).toBe(false);
     expect(controller.announcement).toBeNull();
-    expect(controller.resolutionError).toBe('CardDAV changes are paused until the archive upgrade finishes. Try again then.');
+    expect(controller.resolutionError).toBe(
+      'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.'
+    );
     controller.destroy();
   });
 });

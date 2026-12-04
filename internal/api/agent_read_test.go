@@ -1020,3 +1020,77 @@ func TestAgentIncomingSenderScopesReads(t *testing.T) {
 		requirementsForTest.NotContains(w.Body.String(), tc.exclude)
 	}
 }
+
+func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite-specific deferred FTS search readiness test")
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	ctx := t.Context()
+
+	dbPath := filepath.Join(t.TempDir(), "agent-fts-readiness.db")
+	seed, err := store.OpenForTest(ctx, dbPath)
+	requirements.NoError(err)
+	requirements.NoError(seed.InitSchemaContext(ctx))
+	src, msgID, err := testutil.CreateIndexedSourceMessage(ctx, seed, "agent-fts@example.test", "msg-agent-fts", "AgentFallbackSubject", "AgentBodyOnlyNeedle")
+	requirements.NoError(err)
+	_, err = seed.DB().ExecContext(ctx, `
+		DROP TABLE IF EXISTS messages_fts;
+		DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
+	`)
+	requirements.NoError(err)
+	requirements.NoError(seed.Close())
+
+	st, err := store.OpenForTest(ctx, dbPath)
+	requirements.NoError(err)
+	defer func() { _ = st.Close() }()
+	finish, err := st.PrepareSchemaForDaemonContext(ctx)
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	requirements.False(st.FTSSearchReady())
+
+	eng := query.NewSQLiteEngine(st.DB())
+	eng.SetFTSSearchReady(st.FTSSearchReady)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}},
+		Store:  st,
+		Engine: eng,
+		Logger: testLogger(),
+	})
+	defer srv.agentGrants.Close()
+	_, token, _, err := srv.agentGrants.Issue("agent", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+	requirements.NoError(err)
+
+	// While deferred FTS backfill is pending, an agent search must use the
+	// subject/snippet fallback and still find the message even though messages_fts is empty.
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/search?q=AgentFallbackSubject", nil)
+	req.Header.Set(apiprotocol.AgentTokenHeader, token)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+	var fallbackResp struct {
+		Messages []struct {
+			ID int64 `json:"id"`
+		} `json:"messages"`
+	}
+	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &fallbackResp))
+	requirements.Len(fallbackResp.Messages, 1, "agent search must find subject via fallback while messages_fts is empty")
+	assertions.Equal(msgID, fallbackResp.Messages[0].ID)
+
+	// After deferred backfill finishes, body-only terms become searchable.
+	requirements.NoError(finish(ctx))
+	requirements.True(st.FTSSearchReady())
+
+	req2 := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/search?q=AgentBodyOnlyNeedle", nil)
+	req2.Header.Set(apiprotocol.AgentTokenHeader, token)
+	w2 := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w2, req2)
+	requirements.Equal(http.StatusOK, w2.Code, w2.Body.String())
+	var ftsResp struct {
+		Messages []struct {
+			ID int64 `json:"id"`
+		} `json:"messages"`
+	}
+	requirements.NoError(json.Unmarshal(w2.Body.Bytes(), &ftsResp))
+	requirements.Len(ftsResp.Messages, 1, "agent search must switch to FTS once backfill finishes")
+	assertions.Equal(msgID, ftsResp.Messages[0].ID)
+}

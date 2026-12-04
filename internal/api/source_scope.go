@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"sync"
 
@@ -9,6 +10,21 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+type ftsSearchReadinessChecker interface {
+	FTSSearchReady() bool
+}
+
+func newScopedSQLEngine(store any, db *sql.DB, isPostgres bool) query.Engine {
+	if isPostgres {
+		return query.NewEngine(db, true)
+	}
+	engine := query.NewSQLiteEngine(db)
+	if checker, ok := store.(ftsSearchReadinessChecker); ok {
+		engine.SetFTSSearchReady(checker.FTSSearchReady)
+	}
+	return engine
+}
 
 func sourceScopedOperation(r *http.Request, operation Operation) bool {
 	if operation.Method != http.MethodGet {
@@ -59,7 +75,7 @@ func (s *Server) beginCallerRead(r *http.Request) (func(), *apiHTTPError) {
 		boundary.release = release
 	}
 	if s.queryEngineForContext(ctx) != nil {
-		engine := query.NewEngine(reader.DB(), reader.IsPostgreSQL())
+		engine := newScopedSQLEngine(reader, reader.DB(), reader.IsPostgreSQL())
 		ctx = context.WithValue(ctx, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*r = *r.WithContext(ctx)

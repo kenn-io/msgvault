@@ -54,6 +54,7 @@ type Store struct {
 	readOnly             bool        // Opened via OpenReadOnly; skips WAL checkpoint on close
 	fts5Available        atomic.Bool // Whether messages_fts exists and writes should maintain it
 	fts5SearchReady      atomic.Bool // Whether messages_fts is populated for search reads
+	schemaWriteUnready   atomic.Bool // True while deferred ON CONFLICT uniqueness migrations have not completed
 	closeCleanup         func()
 	// directoryProjectionReady becomes true only after InitSchema has created
 	// the projection tables and dirty-marking triggers. Every writable Store
@@ -1589,6 +1590,24 @@ func (s *Store) setFTSSearchReady(ready bool) {
 	s.fts5SearchReady.Store(ready)
 }
 
+// SchemaWriteReady reports whether the uniqueness constraints required by live
+// ON CONFLICT write statements are installed. It is false on a legacy daemon
+// archive upgrade until the deferred uniqueness migrations complete.
+func (s *Store) SchemaWriteReady() bool {
+	if s.syncBase != nil {
+		return !s.syncBase.schemaWriteUnready.Load()
+	}
+	return !s.schemaWriteUnready.Load()
+}
+
+func (s *Store) setSchemaWriteReady(ready bool) {
+	if s.syncBase != nil {
+		s.syncBase.schemaWriteUnready.Store(!ready)
+		return
+	}
+	s.schemaWriteUnready.Store(!ready)
+}
+
 // IsBusyError reports whether err indicates another process holds the
 // database (SQLITE_BUSY or SQLITE_LOCKED). Callers running maintenance
 // operations that need exclusive access can use this to produce a
@@ -1892,6 +1911,9 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// hatch disables it for this transaction (finding S1). They share one tx
 	// so the index is built against the just-deduped table. No-op timeout
 	// reset on SQLite.
+	if deferred != nil {
+		s.setSchemaWriteReady(false)
+	}
 	if err := runOrDefer(func(ctx context.Context) error {
 		return s.runOnceMigration(
 			ctx, migrationAttachmentsContentHashUnique, 1, false,
@@ -2164,6 +2186,12 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
 			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
 		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(context.Context) error {
+		s.setSchemaWriteReady(true)
 		return nil
 	}); err != nil {
 		return err

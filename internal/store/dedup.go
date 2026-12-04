@@ -201,7 +201,15 @@ func rfc822MessageIDStorageForms(id string) []string {
 // regression tests can EXPLAIN the production statement rather than a copy
 // that would silently drift from it — the GROUP BY expression must match the
 // idx_messages_rfc822_message_id_canonical expression index byte for byte.
-func (s *Store) findDuplicatesByRFC822IDQuery(sourceIDs []int64, useCanonicalIndex bool) (string, []any) {
+func (s *Store) findDuplicatesByRFC822IDQuery(ctx context.Context, sourceIDs []int64) (string, []any, error) {
+	useCanonicalIndex := false
+	if len(sourceIDs) > 0 && !s.IsPostgreSQL() {
+		var err error
+		useCanonicalIndex, err = s.sqliteIndexExists(ctx, s.db, rfc822CanonicalIndexName)
+		if err != nil {
+			return "", nil, fmt.Errorf("check canonical rfc822 index: %w", err)
+		}
+	}
 	canonicalID := s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")
 	from := "messages"
 	if len(sourceIDs) > 0 && useCanonicalIndex {
@@ -232,19 +240,14 @@ func (s *Store) findDuplicatesByRFC822IDQuery(sourceIDs []int64, useCanonicalInd
 	query += `
 		GROUP BY ` + canonicalID + `
 		HAVING COUNT(*) > 1`
-	return query, args
+	return query, args, nil
 }
 
 func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64) ([]DuplicateGroupKey, error) {
-	useCanonicalIndex := false
-	if len(sourceIDs) > 0 && !s.IsPostgreSQL() {
-		var err error
-		useCanonicalIndex, err = s.sqliteIndexExists(ctx, s.db, rfc822CanonicalIndexName)
-		if err != nil {
-			return nil, fmt.Errorf("check canonical rfc822 index: %w", err)
-		}
+	query, args, err := s.findDuplicatesByRFC822IDQuery(ctx, sourceIDs)
+	if err != nil {
+		return nil, err
 	}
-	query, args := s.findDuplicatesByRFC822IDQuery(sourceIDs, useCanonicalIndex)
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {

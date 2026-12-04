@@ -963,13 +963,17 @@ it('reports carddav_paused_for_upgrade without reconciling on book role update a
   expect(bookReads).toBe(1);
   expect(controller.bookStatus).toBeNull();
   expect(controller.booksUnknown).toBe(false);
-  expect(controller.bookError).toBe('CardDAV changes are paused until the archive upgrade finishes. Try again then.');
+  expect(controller.bookError).toBe(
+    'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.'
+  );
 
   await controller.sync();
   expect(statusReads).toBe(1);
   expect(bookReads).toBe(1);
   expect(controller.syncStatus).toBeNull();
   expect(controller.syncUnknown).toBe(false);
-  expect(controller.syncError).toBe('CardDAV changes are paused until the archive upgrade finishes. Try again then.');
+  expect(controller.syncError).toBe(
+    'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.'
+  );
   controller.destroy();
 });
