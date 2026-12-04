@@ -3507,7 +3507,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		deletedIDs  []string
 	}{
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
-		{name: "refused delta", refuseDelta: true, wantLink: "/deltaA?$deltatoken=SECRET"},
+		{name: "refused delta", refuseDelta: true, wantLink: "/deltaA?$deltatoken=SECRET&$select=id"},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3521,7 +3521,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			var rereadCalls, retryCalls atomic.Int32
 			deltaAURL := "/deltaA"
 			if tc.refuseDelta {
-				deltaAURL += "?$deltatoken=SECRET"
+				deltaAURL += "?$deltatoken=SECRET&$select=id"
 			}
 			serverURL := ""
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3635,6 +3635,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				assert.EqualValues(t, 1, sum.ChannelsProcessed, "the other channel still syncs")
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta:")
 				assert.NotContains(t, strings.Join(progress, "\n"), "SECRET")
+				assert.Contains(t, strings.Join(progress, "\n"), "$select=id")
 			}
 			if tc.refuseReply {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read replies:")
@@ -3676,6 +3677,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					assert.Contains(t, items[0].ErrorMessage, "read delta:")
 					assert.Contains(t, items[0].ErrorMessage, "forbidden")
 					assert.NotContains(t, items[0].ErrorMessage, "SECRET")
+					assert.Contains(t, items[0].ErrorMessage, "$select=id")
 				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))

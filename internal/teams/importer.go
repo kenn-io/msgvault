@@ -496,7 +496,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
 				if derr != nil {
 					if !errors.Is(derr, msgraph.ErrGone) {
-						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", derr, opts.Progress, sum); err != nil {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", safeDeltaReadError(prevDelta, derr), opts.Progress, sum); err != nil {
 							return err
 						}
 						continue
@@ -675,6 +675,35 @@ func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, 
 		SyncRunID: syncID, SourceMessageID: key, Phase: phase,
 		Status: store.SyncRunItemStatusError, ErrorKind: "channel_sync_error", ErrorMessage: message,
 	})
+}
+
+func safeDeltaReadError(deltaLink string, cause error) error {
+	if cause == nil {
+		return nil
+	}
+	u, err := url.Parse(deltaLink)
+	if err != nil {
+		return errors.New("Graph failed to read the saved channel place")
+	}
+	message := cause.Error()
+	for _, part := range strings.Split(u.RawQuery, "&") {
+		key, rawValue, ok := strings.Cut(part, "=")
+		if !ok || rawValue == "" {
+			continue
+		}
+		key, err = url.QueryUnescape(key)
+		if err != nil || !strings.Contains(strings.ToLower(key), "token") {
+			continue
+		}
+		message = strings.ReplaceAll(message, rawValue, "[redacted]")
+		if value, err := url.QueryUnescape(rawValue); err == nil && value != rawValue {
+			message = strings.ReplaceAll(message, value, "[redacted]")
+		}
+	}
+	if message == cause.Error() {
+		return cause
+	}
+	return errors.New(message)
 }
 
 // memberRoster is a membership as resolved from Graph: the raw member count

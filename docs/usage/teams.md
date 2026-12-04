@@ -110,7 +110,7 @@ returned later is marked live again.
 If a channel's saved place has expired, msgvault rereads the whole channel.
 Any other error on the saved place adds one to the sync's error count, and the
 next sync starts from the same place.
-If the same place keeps failing, run `sync-teams --full` to reread the channel.
+If the same place keeps failing, `msgvault sync-teams <email> --full` re-fetches every Teams message.
 
 ## Inline media backfill
 
