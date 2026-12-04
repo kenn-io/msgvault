@@ -605,7 +605,14 @@ func importPstWithBatchSize(
 					exists = false
 				}
 			}
+			if !exists && int64(len(p.Raw)) > opts.MaxMessageBytes {
+				_ = recordItem(p.ItemKey, "pst_message_oversized", fmt.Sprintf("%s: size %s exceeds the %s limit", p.Description, humanize.IBytes(uint64(len(p.Raw))), humanize.IBytes(uint64(opts.MaxMessageBytes))))
+				continue
+			}
 			omittedKeys := make(map[string]bool, len(p.Notes))
+			if p.SourceMsgID != p.ItemKey {
+				archivedNames = nil
+			}
 			remaining, archived := reconcilePstOmissions(p.Notes, heldAttachments[p.ItemKey], archivedNames)
 			for _, key := range archived {
 				_ = resolve(key)
