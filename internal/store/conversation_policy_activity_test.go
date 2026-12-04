@@ -1773,6 +1773,13 @@ func TestConversationPolicySlackOwnerMappingKeepsPendingIdentityConfirmation(t *
 	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
 	requirements.NoError(err)
 	requirements.Equal(conversationpolicy.Cold, f.tier(t))
+	storedFingerprint := func() string {
+		var value string
+		requirements.NoError(f.s.DB().QueryRowContext(t.Context(), f.s.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`),
+			"conversation_policy_self_attribution_fingerprint").Scan(&value))
+		return value
+	}
+	applied := storedFingerprint()
 
 	_, err = f.s.AddAccountIdentitiesBatchContext(t.Context(), f.source, []store.IdentityConfirmation{{Identifier: "self@example.test", Signals: []string{"manual"}}})
 	requirements.NoError(err)
@@ -1783,6 +1790,9 @@ func TestConversationPolicySlackOwnerMappingKeepsPendingIdentityConfirmation(t *
 	otherOwner, err := f.s.EnsureParticipant("owner2@example.test", "Owner2", "example.test")
 	requirements.NoError(err)
 	requirements.NoError(f.s.SetParticipantIdentifierContext(t.Context(), otherOwner, "slack", "T2OWNER:U2OWNER"))
+	// Batch confirmation also queues the room, so the tier below cannot tell
+	// whether the mapping wrongly recorded the pending confirmation as applied.
+	assert.Equal(t, applied, storedFingerprint(), "an unrelated Slack mapping must not record the pending confirmation as applied")
 
 	_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
 	requirements.NoError(err)
@@ -1983,6 +1993,62 @@ func TestConversationPolicyTypeChangeRecomputesBeeperRoom(t *testing.T) {
 	due, err := s.ConversationPolicyRefreshDue(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
 	requirements.NoError(err)
 	assertions.False(due, "a title change must not queue a recompute")
+}
+
+// Teams moves messages to new keys and deletes the legacy copy. When only the
+// legacy copy held the room's latest own message, its saved activity must not
+// outlive the copy.
+func TestConversationPolicyMigratedLegacyCopyDropsItsActivity(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	src, err := s.GetOrCreateSource("teams", "self@example.test")
+	requirements.NoError(err)
+	room, err := s.EnsureConversationWithType(src.ID, "chat-1", "group_chat", "Chat")
+	requirements.NoError(err)
+	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(s.AddAccountIdentity(src.ID, "self@example.test", "manual"))
+	// Configure after identity setup, so later refreshes trust saved activity
+	// instead of recomputing for a pending attribution change.
+	settings := conversationpolicy.RecommendedSettings()
+	_, err = s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	// An edit moved the message to its new key without the mention; only the
+	// legacy copy still mentions the account.
+	mentionAt := activityNow.Add(-time.Hour)
+	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "chat:chat-1:m1", MessageType: "teams", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+	requirements.NoError(err)
+	legacy, err := s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "m1", MessageType: "teams", SentAt: sql.NullTime{Time: mentionAt, Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.ReplaceMessageRecipientsContext(t.Context(), legacy, "mention", []int64{self}, nil))
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	rows, err := s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	requirements.True(mentionAt.Equal(rows[0].LastActivity), "saved activity %s", rows[0].LastActivity)
+
+	existed, err := s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1")
+	requirements.NoError(err)
+	requirements.True(existed)
+	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	assertions.True(due, "deleting the legacy copy must queue a recompute")
+	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	rows, err = s.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.True(rows[0].LastActivity.IsZero(), "saved activity %s", rows[0].LastActivity)
+
+	// A reread whose legacy copy is already gone deletes nothing and stays clean.
+	_, err = s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1")
+	requirements.NoError(err)
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	requirements.NoError(err)
+	assertions.False(due, "an unchanged reread must not queue a recompute")
 }
 
 func TestConversationPolicyClearedMetadataDropsBeeperSelfProofActivity(t *testing.T) {

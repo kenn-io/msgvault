@@ -1394,6 +1394,11 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 				if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
 					return err
 				}
+				// The removed copy, and the replies repointed off it, may have
+				// held the room's latest activity.
+				if err := markConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, conversationID); err != nil {
+					return fmt.Errorf("mark migrated conversation policy activity: %w", err)
+				}
 			}
 			if legacyErr == nil && !s.IsPostgreSQL() {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', ?)`, legacyID); err != nil {
