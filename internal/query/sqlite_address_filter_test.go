@@ -66,13 +66,14 @@ func TestSearchCommonWordExcludesCutoffTies(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	_, err := env.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(x) AS (
-		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 3014
+		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 350
 	) INSERT INTO messages (id, source_message_id, source_id, conversation_id, message_type, sent_at, subject)
 	SELECT 100+x, 'window-' || x, 1, 1, 'email',
-		CASE WHEN x <= 3000 THEN '2025-01-01 00:00:00' ELSE '2025-02-01 00:00:00' END,
+		CASE WHEN x <= 336 THEN '2025-01-01 00:00:00' ELSE '2025-02-01 00:00:00' END,
 		'invoice' FROM seq`)
 	require.NoError(t, err)
 	env.EnableFTS()
+	env.Engine.searchWalkWindowOverride = 16
 	q := search.Parse("invoice")
 	conditions, args, ftsJoin := env.Engine.buildSearchQueryParts(env.Ctx, q)
 	for _, tc := range []struct {
@@ -107,7 +108,7 @@ func TestSearchCommonWordWindowExcludesColdRooms(t *testing.T) {
 		`INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title) VALUES (90, 90, 'cold-room', 'group_chat', 'Cold room')`,
 		`INSERT INTO conversation_policy (conversation_id, effective_tier) VALUES (90, 'cold')`,
 		// Alternate Cold-room and Full-room matches through the newest window.
-		`WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 2000)
+		`WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 250)
 		INSERT INTO messages (id, source_message_id, source_id, conversation_id, message_type, sent_at, subject)
 		SELECT 5000+x, 'mixed-' || x,
 			CASE WHEN x % 2 = 0 THEN 90 ELSE 1 END,
@@ -119,6 +120,7 @@ func TestSearchCommonWordWindowExcludesColdRooms(t *testing.T) {
 		require.NoError(err)
 	}
 	env.EnableFTS()
+	env.Engine.searchWalkWindowOverride = 16
 	q := search.Parse("invoice")
 	conditions, args, ftsJoin := env.Engine.buildSearchQueryParts(env.Ctx, q)
 	page, full, err := env.Engine.searchNewestFirst(env.Ctx, q, conditions, args, ftsJoin, 7, 0)
@@ -134,16 +136,17 @@ func TestSearchCommonWordPreservesPages(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	_, err := env.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(x) AS (
-		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 3000
+		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 300
 	) INSERT INTO messages (id, source_message_id, source_id, conversation_id, message_type, sent_at, subject, deleted_at, deleted_from_source_at)
 	SELECT 100+x, 'window-' || x, 1, 1, 'email',
 		datetime('2025-01-01', '+' || (x/5) || ' minutes'),
-		CASE WHEN x > 1000 THEN 'visibility' ELSE '' END,
-		CASE WHEN x > 1000 AND x % 10 BETWEEN 1 AND 4 THEN '2025-02-01' END,
-		CASE WHEN x > 1000 AND x % 10 BETWEEN 5 AND 9 THEN '2025-02-01' END
+		CASE WHEN x > 100 THEN 'visibility' ELSE '' END,
+		CASE WHEN x > 100 AND x % 10 BETWEEN 1 AND 4 THEN '2025-02-01' END,
+		CASE WHEN x > 100 AND x % 10 BETWEEN 5 AND 9 THEN '2025-02-01' END
 	FROM seq`)
 	require.NoError(t, err)
 	env.EnableFTS()
+	env.Engine.searchWalkWindowOverride = 8
 	for _, scope := range []search.DeletionScope{"", search.DeletionScopeActive, search.DeletionScopeAny} {
 		t.Run("visibility/"+string(scope), func(t *testing.T) {
 			assert := assert.New(t)

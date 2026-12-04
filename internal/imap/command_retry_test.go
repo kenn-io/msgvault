@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,6 +108,27 @@ func TestFailedSelectClearsPreviousMailbox(t *testing.T) {
 	assert.Equal(int32(3), selected.Load(), "the old mailbox must be selected again after a failed SELECT")
 }
 
+func withFakeIMAPCommandClock(client *Client) *time.Duration {
+	var mu sync.Mutex
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var waited time.Duration
+	client.SetCommandClockForTest(func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}, func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+		waited += d
+		return nil
+	})
+	return &waited
+}
+
 func TestCommandLimiterPacesRetries(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -123,13 +145,13 @@ func TestCommandLimiterPacesRetries(t *testing.T) {
 		return true
 	}})
 	client := newTestClient(t, addr, WithMaxCommandsPerMinute(600))
-	start := time.Now()
+	waited := withFakeIMAPCommandClock(client)
 	labels, err := client.ListLabels(t.Context())
 	require.NoError(err)
 	require.Len(labels, 1)
 	assert.Equal(int32(2), attempts.Load())
 	// LOGIN consumes the initial token; two LIST attempts each need another.
-	assert.GreaterOrEqual(time.Since(start), 200*time.Millisecond)
+	assert.GreaterOrEqual(*waited, 200*time.Millisecond)
 }
 
 func TestCommandLimiterCancellation(t *testing.T) {
@@ -157,13 +179,13 @@ func TestCommandLimiterSurvivesReconnect(t *testing.T) {
 	require := require.New(t)
 	addr, _ := startQresyncTestServer(t, qresyncServerConfig{capabilities: []string{"IMAP4rev1"}})
 	client := newTestClient(t, addr, WithMaxCommandsPerMinute(600))
-	start := time.Now()
+	waited := withFakeIMAPCommandClock(client)
 	require.NoError(connectRetryClient(t.Context(), t, client))
 	client.mu.Lock()
 	err := client.reconnect(t.Context())
 	client.mu.Unlock()
 	require.NoError(err)
-	assert.GreaterOrEqual(time.Since(start), 100*time.Millisecond, "replacement LOGIN must share the original client's command budget")
+	assert.GreaterOrEqual(*waited, 100*time.Millisecond, "replacement LOGIN must share the original client's command budget")
 }
 
 func TestLimitedFetchReconnectBudget(t *testing.T) {

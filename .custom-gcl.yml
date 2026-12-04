@@ -2,4 +2,4 @@ version: v2.14.0
 plugins:
   - module: "go.kenn.io/kit"
     import: "go.kenn.io/kit/lint/gclplugin"
-    version: "v0.47.2"
+    version: "v0.63.1-0.20261204120028-b78c0022f2f4"

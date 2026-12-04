@@ -180,8 +180,9 @@ func TestMeetingSuggestionsSecondLinkedOccurrence(t *testing.T) {
 func TestMeetingSuggestionsBroadWindow(t *testing.T) {
 	r := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
+	st.meetingSuggestionCandidateCapOverride = 10
 	calendar, event := calendarFixture(t, st, "broad-event", `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
-	for i := range 2001 {
+	for i := range 11 {
 		data, _ := projectionFixture(t, st, fmt.Sprintf("broad-note-%d", i), "meeting_json", `{}`)
 		data.Message.SentAt = sql.NullTime{Time: time.Date(2027, 3, 14, 10, 0, 0, 0, time.UTC), Valid: true}
 		_, err := st.UpsertMessage(data.Message)

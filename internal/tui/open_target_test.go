@@ -18,15 +18,25 @@ func TestOpenSystemTargetReturnsAfterLauncherStarts(t *testing.T) {
 	}
 
 	binDir := t.TempDir()
+	stateDir := t.TempDir()
+	release := filepath.Join(stateDir, "release")
+	exited := filepath.Join(stateDir, "exited")
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+
 	launcher := filepath.Join(binDir, "xdg-open")
-	require.NoError(t, os.WriteFile(launcher, []byte("#!/bin/sh\nsleep 2\n"), 0o700))
+	script := "#!/bin/sh\nwhile [ ! -f \"" + release + "\" ]; do sleep 0.05; done\n: > \"" + exited + "\"\n"
+	require.NoError(t, os.WriteFile(launcher, []byte(script), 0o700))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	started := time.Now()
 	err := openSystemTarget(t.Context(), "document.pdf")
 
 	require.NoError(t, err)
-	assert.Less(t, time.Since(started), time.Second, "launcher handoff must not wait for the opened application")
+	assert.NoFileExists(t, exited, "launcher handoff must return before the opened application exits")
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(exited)
+		return statErr == nil
+	}, 10*time.Second, 20*time.Millisecond, "released launcher process should exit cleanly")
 }
 
 func TestOpenSystemTargetLauncherSurvivesCallerCancellation(t *testing.T) {

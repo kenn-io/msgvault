@@ -34,6 +34,7 @@ type SQLiteEngine struct {
 	metadataFTSProbed bool
 
 	senderMessageBoundOverride int // test-only override for senderMessageBound when > 0
+	searchWalkWindowOverride   int // test-only override for searchWalkWindow when > 0
 }
 
 // The portable marker survives subsets that cannot retain full merge provenance.
@@ -2231,12 +2232,19 @@ const (
 	searchWalkMaxResults = 1000
 )
 
+func (e *SQLiteEngine) searchWalkWindowSize() int {
+	if e.searchWalkWindowOverride > 0 {
+		return e.searchWalkWindowOverride
+	}
+	return searchWalkWindow
+}
+
 func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, conditions []string, args []any, ftsJoin string, limit, offset int) ([]MessageSummary, bool, error) {
 	// Text-only means visibility, room policy, and the FTS match.
 	if ftsJoin == "" || len(conditions) != 3 || q.DeletionScope == search.DeletionScopeDeleted || limit <= 0 || limit+offset <= 0 || limit+offset > searchWalkMaxResults {
 		return nil, false, nil
 	}
-	window := searchWalkWindow * (limit + offset)
+	window := e.searchWalkWindowSize() * (limit + offset)
 	var hits int
 	if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits); err != nil {
 		return nil, false, fmt.Errorf("count search hits for newest-first page: %w", err)

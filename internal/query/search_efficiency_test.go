@@ -30,14 +30,15 @@ func observedSearchEngine(t *testing.T) (*SQLiteEngine, *sqlobserve.Observer) {
 func TestSearchCommonWordUsesDateWindow(t *testing.T) {
 	t.Parallel()
 	engine, observer := observedSearchEngine(t)
+	engine.searchWalkWindowOverride = 16
 	_, err := engine.db.ExecContext(t.Context(), `WITH RECURSIVE seq(x) AS (
-		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 3000
+		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 350
 	) INSERT INTO messages (id, source_message_id, source_id, conversation_id, message_type, sent_at, subject)
 	SELECT 100+x, 'window-' || x, 1, 1, 'email', datetime('2025-01-01', '+' || x || ' minutes'),
 		CASE WHEN x % 4 != 0 THEN 'invoice' ELSE 'budget' END ||
-		CASE WHEN x <= 1500 THEN ' oldest' ELSE '' END ||
-		CASE WHEN x <= 1279 THEN ' belowcap' ELSE '' END ||
-		CASE WHEN x <= 1280 THEN ' atcap' ELSE '' END FROM seq`)
+		CASE WHEN x <= 180 THEN ' oldest' ELSE '' END ||
+		CASE WHEN x <= 159 THEN ' belowcap' ELSE '' END ||
+		CASE WHEN x <= 160 THEN ' atcap' ELSE '' END FROM seq`)
 	require.NoError(t, err)
 	(&dbtest.TestDB{DB: engine.db, T: t}).EnableFTS()
 	for _, tc := range []struct {

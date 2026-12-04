@@ -246,11 +246,12 @@ func TestFilenameDiscoveryBootstrapResume(t *testing.T) {
 	require := require.New(t)
 
 	f := storetest.New(t)
+	f.Store.SetFilenameDiscoveryBatchSizeForTest(5)
 	message := f.CreateMessage("filename-bootstrap")
 	tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(err)
 	var initialMax, firstID int64
-	for i := range 1201 {
+	for i := range 13 {
 		var id int64
 		require.NoError(tx.QueryRowContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments
 			(message_id, filename, storage_path) VALUES(?,?, '') RETURNING id`),
@@ -263,19 +264,20 @@ func TestFilenameDiscoveryBootstrapResume(t *testing.T) {
 	require.NoError(tx.Commit())
 	first, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	require.NoError(err)
-	assert.Equal(500, first.Processed)
+	assert.Equal(5, first.Processed)
 	require.Equal(initialMax, first.Status.ScanEnd)
 	assert.Equal("bootstrap", first.Status.Phase)
 	assert.True(first.More)
-	assert.Equal(500, filenameEntries(t, f.Store, first.Status.Generation))
+	assert.Equal(5, filenameEntries(t, f.Store, first.Status.Generation))
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename=? WHERE id=?`), "changed.pdf", firstID)
 	require.NoError(err)
 	later := createJournalAttachment(t, f, message, "part:later", "a")
 	f.Store = filenameReopen(t, f.Store)
+	f.Store.SetFilenameDiscoveryBatchSizeForTest(5)
 	resumed, err := f.Store.FilenameDiscoveryStatusContext(t.Context())
 	require.NoError(err)
 	assert.Equal(first.Status, resumed, "reopen resumes the committed cursor/generation")
-	for _, want := range []int{500, 201} {
+	for _, want := range []int{5, 3} {
 		batch, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 		require.NoError(err)
 		assert.Equal(want, batch.Processed)
@@ -291,7 +293,7 @@ func TestFilenameDiscoveryBootstrapResume(t *testing.T) {
 	ready := filenameReady(t, f.Store)
 	assert.Equal("changed.pdf", filenameEntryName(t, f.Store, ready.Generation, firstID))
 	assert.Equal("synthetic.pdf", filenameEntryName(t, f.Store, ready.Generation, later))
-	assert.Equal(1202, filenameEntries(t, f.Store, ready.Generation))
+	assert.Equal(14, filenameEntries(t, f.Store, ready.Generation))
 	assert.GreaterOrEqual(ready.LastSequence, ready.CatchupFence)
 	empty, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 	require.NoError(err)
@@ -471,10 +473,11 @@ func TestFilenameDiscoveryBootstrapConcurrentAndResetGC(t *testing.T) {
 	require := require.New(t)
 
 	f := storetest.New(t)
+	f.Store.SetFilenameDiscoveryBatchSizeForTest(5)
 	message := f.CreateMessage("filename-concurrent-reset")
 	tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(err)
-	for i := range 1201 {
+	for i := range 13 {
 		_, err = tx.ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments
 			(message_id, filename, storage_path) VALUES(?,?, '')`), message, fmt.Sprintf("report-%04d.pdf", i))
 		require.NoError(err)
@@ -482,6 +485,7 @@ func TestFilenameDiscoveryBootstrapConcurrentAndResetGC(t *testing.T) {
 	require.NoError(tx.Commit())
 	second, err := store.OpenForTest(t.Context(), filenameLocation(t, f.Store))
 	require.NoError(err)
+	second.SetFilenameDiscoveryBatchSizeForTest(5)
 	t.Cleanup(func() { assert.NoError(second.Close()) })
 	start := make(chan struct{})
 	type result struct {
@@ -513,44 +517,44 @@ func TestFilenameDiscoveryBootstrapConcurrentAndResetGC(t *testing.T) {
 			retry = append(retry, got.worker)
 			continue
 		}
-		assert.Equal(500, got.batch.Processed)
+		assert.Equal(5, got.batch.Processed)
 		completed++
 	}
 	require.Positive(completed, "one independent worker must commit a bounded page")
 	status, err := f.Store.FilenameDiscoveryStatusContext(t.Context())
 	require.NoError(err)
-	assert.Equal(completed*500, filenameEntries(t, f.Store, status.Generation), "a timed-out worker commits no partial page")
+	assert.Equal(completed*5, filenameEntries(t, f.Store, status.Generation), "a timed-out worker commits no partial page")
 	// The real lock timeout is an allowed bounded outcome, not a throughput
 	// assertion. Once contention ends, retry each failed invocation only once.
 	for _, worker := range retry {
 		batch, err := worker.FilenameDiscoveryBatchContext(t.Context())
 		require.NoError(err)
-		assert.Equal(500, batch.Processed)
+		assert.Equal(5, batch.Processed)
 	}
 	status, err = f.Store.FilenameDiscoveryStatusContext(t.Context())
 	require.NoError(err)
-	assert.Equal(1000, filenameEntries(t, f.Store, status.Generation), "serialized invocations process separate pages")
+	assert.Equal(10, filenameEntries(t, f.Store, status.Generation), "serialized invocations process separate pages")
 	ready := filenameReady(t, f.Store)
 	require.NoError(f.Store.ResetFilenameDiscoveryContext(t.Context()))
 	reset, err := f.Store.FilenameDiscoveryStatusContext(t.Context())
 	require.NoError(err)
 	assert.Equal(ready.Generation+1, reset.Generation)
-	assert.Equal(1201, filenameEntries(t, f.Store, ready.Generation), "reset never clears a whole generation")
+	assert.Equal(13, filenameEntries(t, f.Store, ready.Generation), "reset never clears a whole generation")
 	newReady := filenameReady(t, f.Store)
-	assert.Equal(1201, filenameEntries(t, f.Store, newReady.Generation))
+	assert.Equal(13, filenameEntries(t, f.Store, newReady.Generation))
 	// Interleave a ready event with old-generation GC and require both to make
 	// progress through bounded invocations, without wall-clock thresholds.
 	var id int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT min(id) FROM attachments`).Scan(&id))
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET filename=? WHERE id=?`), "current.pdf", id)
 	require.NoError(err)
-	previous := 1201
+	previous := 13
 	for range 8 {
 		batch, err := f.Store.FilenameDiscoveryBatchContext(t.Context())
 		require.NoError(err)
-		assert.LessOrEqual(batch.Processed, 500)
+		assert.LessOrEqual(batch.Processed, 5)
 		remaining := filenameEntries(t, f.Store, ready.Generation)
-		assert.LessOrEqual(previous-remaining, 500, "one invocation cannot clear more than 500 old occurrences")
+		assert.LessOrEqual(previous-remaining, 5, "one invocation cannot clear more than 5 old occurrences")
 		previous = remaining
 	}
 	assert.Zero(previous)

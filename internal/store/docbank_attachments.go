@@ -83,6 +83,13 @@ var ErrDocbankAttachmentCursorChanged = errors.New("attachment mirror cursor cha
 // docbankAttachmentPageSize bounds the attachment IDs one discovery page examines.
 const docbankAttachmentPageSize = 500
 
+func (s *Store) docbankAttachmentPageLimit() int {
+	if s.docbankAttachmentPageSizeOverride > 0 {
+		return s.docbankAttachmentPageSizeOverride
+	}
+	return docbankAttachmentPageSize
+}
+
 // docbankReceiptChunk bounds the hashes in one receipt query below backend variable limits.
 const docbankReceiptChunk = 512
 
@@ -362,7 +369,7 @@ func (s *Store) SendingDocbankAttachments(ctx context.Context, destination strin
 		WHERE destination_key = ? AND state = 'sending'
 		  AND (next_action_at IS NULL OR next_action_at <= ?)
 		ORDER BY attempts, content_hash
-		LIMIT ?`), destination, s.timestampValue(time.Now().UTC()), docbankAttachmentPageSize)
+		LIMIT ?`), destination, s.timestampValue(time.Now().UTC()), s.docbankAttachmentPageLimit())
 	if err != nil {
 		return nil, fmt.Errorf("read attachment mirror intents: %w", err)
 	}

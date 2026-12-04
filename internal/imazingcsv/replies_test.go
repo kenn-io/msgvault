@@ -176,8 +176,8 @@ func TestRepliesLinkSparseCandidatesInLargeConversation(t *testing.T) {
 	// One large conversation where every message has a distinct rendered
 	// date and only a sparse subset carries reply evidence, each quoting one
 	// earlier message far back in the history.
-	const total = 1200
-	const step = 100
+	const total = 60
+	const step = 10
 	rows := make([][]string, 0, total)
 	type expectedLink struct {
 		childBody  string

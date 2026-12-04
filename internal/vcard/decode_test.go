@@ -180,14 +180,9 @@ func TestDecodeEnforcesPropertyLimitBoundary(t *testing.T) {
 }
 
 func TestDecodeEnforcesDefaultPropertyLimit(t *testing.T) {
-	var input strings.Builder
-	input.WriteString("BEGIN:VCARD\r\n")
-	for range 10_001 {
-		input.WriteString("X:\r\n")
-	}
-	input.WriteString("END:VCARD\r\n")
+	input := "BEGIN:VCARD\r\n" + strings.Repeat("X:\r\n", DefaultMaxPropertiesPerCard+1) + "END:VCARD\r\n"
 
-	_, err := Decode(strings.NewReader(input.String()))
+	_, err := Decode(strings.NewReader(input))
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "property count exceeds 10000")
 }

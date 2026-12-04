@@ -977,22 +977,26 @@ func TestBackend_Search_FilterIDsExceedSQLiteParamCap(t *testing.T) {
 	_, err := b.mainDB.ExecContext(ctx,
 		`DELETE FROM messages; DELETE FROM messages_fts; DELETE FROM message_recipients`)
 	require.NoError(err, "reset main")
-	insertMsg, err := b.mainDB.PrepareContext(ctx,
+	tx, err := b.mainDB.BeginTx(ctx, nil)
+	require.NoError(err, "begin seed tx")
+	defer func() { _ = tx.Rollback() }()
+	insertMsg, err := tx.PrepareContext(ctx,
 		`INSERT INTO messages (id) VALUES (?)`)
 	require.NoError(err, "prepare msg")
 	defer func() { _ = insertMsg.Close() }()
-	insertMR, err := b.mainDB.PrepareContext(ctx,
+	insertMR, err := tx.PrepareContext(ctx,
 		`INSERT INTO message_recipients (message_id, recipient_type, participant_id) VALUES (?, 'from', 42)`)
 	require.NoError(err, "prepare mr")
 	defer func() { _ = insertMR.Close() }()
-	vecs := make(map[int64][]float32, total)
-	for i := int64(1); i <= total; i++ {
+	for i := int64(1); i <= total; i++ { //nolint:kennlint // benchtest: SQLite's hard 999 bound-variable limit requires >999 matching IDs to prove the filter path avoids IN-list placeholder overflow
 		_, err := insertMsg.ExecContext(ctx, i)
 		require.NoErrorf(err, "insert %d", i)
 		_, err = insertMR.ExecContext(ctx, i)
 		require.NoErrorf(err, "insert mr %d", i)
-		vecs[i] = unitVec(768, 0)
 	}
+	require.NoError(insertMsg.Close(), "close msg stmt")
+	require.NoError(insertMR.Close(), "close mr stmt")
+	require.NoError(tx.Commit(), "commit seed tx")
 
 	gid, err := b.CreateGeneration(ctx, "m", 768, "")
 	require.NoError(err, "CreateGeneration")
@@ -1000,7 +1004,7 @@ func TestBackend_Search_FilterIDsExceedSQLiteParamCap(t *testing.T) {
 	// need all `total` embedded — the filter is what we're stressing.
 	chunks := make([]vector.Chunk, 0, 5)
 	for i := int64(1); i <= 5; i++ {
-		chunks = append(chunks, vector.Chunk{MessageID: i, Vector: vecs[i]})
+		chunks = append(chunks, vector.Chunk{MessageID: i, Vector: unitVec(768, 0)})
 	}
 	require.NoError(b.Upsert(ctx, gid, chunks), "Upsert")
 

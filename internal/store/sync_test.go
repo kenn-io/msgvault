@@ -168,7 +168,9 @@ func TestParseDBTime_MultipleFormats(t *testing.T) {
 	f := storetest.New(t)
 
 	// Start a sync (uses datetime('now') which go-sqlite3 normalizes to RFC3339)
+	before := time.Now().UTC().Truncate(time.Second)
 	syncID := f.StartSync()
+	after := time.Now().UTC().Add(time.Second)
 
 	// GetActiveSync should parse the RFC3339 timestamp successfully
 	run, err := f.Store.GetActiveSync(f.Source.ID)
@@ -177,10 +179,9 @@ func TestParseDBTime_MultipleFormats(t *testing.T) {
 	require.NotNil(run, "expected sync run, got nil")
 	assert.Equal(syncID, run.ID, "ID")
 
-	// StartedAt should be recent (within last minute)
-	age := time.Since(run.StartedAt)
-	assert.GreaterOrEqual(age, time.Duration(0), "StartedAt age = %v, expected recent time", age)
-	assert.LessOrEqual(age, time.Minute, "StartedAt age = %v, expected recent time", age)
+	// StartedAt should fall within the bracketing UTC timestamps.
+	assert.False(run.StartedAt.Before(before), "StartedAt %v should not precede %v", run.StartedAt, before)
+	assert.False(run.StartedAt.After(after), "StartedAt %v should not follow %v", run.StartedAt, after)
 }
 
 func TestStore_GetLatestSync(t *testing.T) {
@@ -242,7 +243,7 @@ func TestLastSuccessfulSyncLookupUsesCompletedIndex(t *testing.T) {
 	// Incremental syncs read the newest completed run before every pass, so
 	// the lookup must walk an index in order instead of sorting the history.
 	_, err := f.Store.DB().ExecContext(t.Context(), `
-		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
 		INSERT INTO sync_runs (source_id, sync_type, started_at, completed_at, status)
 		SELECT ?, 'incremental', datetime(i, 'unixepoch'), datetime(i + 5, 'unixepoch'),
 		       CASE WHEN i % 10 = 0 THEN 'failed' ELSE 'completed' END
@@ -1258,11 +1259,13 @@ func TestListSources_ParsesTimestamps(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	// Create a few sources
+	before := time.Now().UTC().Truncate(time.Second)
 	emails := []string{"user1@example.com", "user2@example.com", "user3@example.com"}
 	for _, email := range emails {
 		_, err := st.GetOrCreateSource("gmail", email)
 		require.NoError(err, "GetOrCreateSource")
 	}
+	after := time.Now().UTC().Add(time.Second)
 
 	// ListSources should parse timestamps correctly
 	sources, err := st.ListSources("gmail")
@@ -1271,10 +1274,8 @@ func TestListSources_ParsesTimestamps(t *testing.T) {
 	require.Len(sources, 3)
 
 	for _, src := range sources {
-		// CreatedAt should be recent
-		age := time.Since(src.CreatedAt)
-		assert.GreaterOrEqual(age, time.Duration(0), "source %d: CreatedAt age = %v, expected recent time", src.ID, age)
-		assert.LessOrEqual(age, time.Minute, "source %d: CreatedAt age = %v, expected recent time", src.ID, age)
+		assert.False(src.CreatedAt.Before(before), "source %d: CreatedAt %v should not precede %v", src.ID, src.CreatedAt, before)
+		assert.False(src.CreatedAt.After(after), "source %d: CreatedAt %v should not follow %v", src.ID, src.CreatedAt, after)
 	}
 }
 

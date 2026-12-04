@@ -251,7 +251,11 @@ FROM relationship_activity_expanded f
 WHERE ` + leading + ` AND ` + conditions + `
 GROUP BY f.message_id
 LIMIT ?`
-	args = append(args, MaxExploreCandidateMessageIDs+1)
+	maxCandidates := MaxExploreCandidateMessageIDs
+	if e.maxExploreCandidateMessageIDs > 0 {
+		maxCandidates = e.maxExploreCandidateMessageIDs
+	}
+	args = append(args, maxCandidates+1)
 
 	rows, err := e.db.QueryContext(ctx, queryText, args...)
 	if err != nil {
@@ -269,7 +273,7 @@ LIMIT ?`
 	if err := rows.Err(); err != nil {
 		return request, fmt.Errorf("iterate identity fact candidates: %w", err)
 	}
-	if len(messageIDs) > MaxExploreCandidateMessageIDs {
+	if len(messageIDs) > maxCandidates {
 		return request, nil
 	}
 

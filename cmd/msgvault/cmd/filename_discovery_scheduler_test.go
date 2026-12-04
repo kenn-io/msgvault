@@ -39,14 +39,15 @@ func (g *filenameSchedulerGate) BeginWorkContext(ctx context.Context) (func(), b
 	}
 }
 
-// A callback that drains bootstrap instead of yielding would produce1201
+// A callback that drains bootstrap instead of yielding would produce all 13
 // entries before returning to this gate, and would never queue a next pass.
 func TestFilenameDiscoverySchedulerOneBatch(t *testing.T) {
 	f := storetest.New(t)
+	f.Store.SetFilenameDiscoveryBatchSizeForTest(5)
 	message := f.CreateMessage("filename-scheduler-batches")
 	tx, err := f.Store.DB().BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	for i := range 1201 {
+	for i := range 13 {
 		_, err = tx.ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments
 			(message_id, filename, storage_path) VALUES (?, ?, '')`), message, fmt.Sprintf("report-%04d.pdf", i))
 		require.NoError(t, err)
@@ -70,14 +71,14 @@ func TestFilenameDiscoverySchedulerOneBatch(t *testing.T) {
 		gate.permit <- struct{}{}
 		<-gate.waiting // follow-up must release and reacquire the scheduler gate
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM filename_discovery_entries`).Scan(&count))
-		assert.Equal(500, count)
+		assert.Equal(5, count)
 		status, err := f.Store.FilenameDiscoveryStatusContext(t.Context())
 		require.NoError(err)
 		assert.Equal("bootstrap", status.Phase)
 		<-sched.Stop().Done()
 		synctest.Wait()
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM filename_discovery_entries`).Scan(&count))
-		assert.Equal(500, count, "shutdown cancels the queued next batch")
+		assert.Equal(5, count, "shutdown cancels the queued next batch")
 	})
 }
 

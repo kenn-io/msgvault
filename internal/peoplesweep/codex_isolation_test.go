@@ -317,12 +317,11 @@ func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	started := time.Now()
 	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
 	must.Error(err)
-	checks.Less(time.Since(started), 900*time.Millisecond)
 	checks.NotContains(err.Error(), secret)
 	checks.NotContains(err.Error(), executable)
+	checks.NoFileExists(lateMarker, "hanging version process must time out before its late write")
 	time.Sleep(700 * time.Millisecond) //nolint:kennlint // sleeptest: waits past the fixture process's late write
 	checks.NoFileExists(lateMarker, "timed-out version process group must be terminated")
 }
@@ -342,11 +341,10 @@ func TestCodexVersionTimeoutClosesDescendantStdout(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	started := time.Now()
 	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
 	must.Error(err)
-	checks.Less(time.Since(started), 900*time.Millisecond)
 	checks.NotContains(err.Error(), lateMarker)
+	checks.NoFileExists(lateMarker, "stdout-holding descendant must time out before its late write")
 	time.Sleep(time.Second) //nolint:kennlint // sleeptest: waits past the fixture process's late write
 	checks.NoFileExists(lateMarker, "stdout-holding descendant must be terminated")
 }
@@ -379,9 +377,8 @@ func TestCodexAppServerCleanupTerminatesDescendantProcess(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond) //nolint:kennlint // sleeptest: polls for the fixture process's ready file
 	}
-	started := time.Now()
 	must.NoError(finishCodexProcess(t.Context(), process, client, true))
-	checks.Less(time.Since(started), 900*time.Millisecond)
+	checks.NoFileExists(lateMarker, "cleanup must finish before the descendant's late write")
 	time.Sleep(1500 * time.Millisecond) //nolint:kennlint // sleeptest: waits past the fixture process's late write
 	checks.NoFileExists(lateMarker, "app-server cleanup must terminate stderr-holding descendants")
 }

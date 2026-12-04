@@ -474,10 +474,26 @@ type rateLimitState struct {
 	routes      map[string]*routeLimit
 	buckets     map[string]*bucketLimit
 	globalUntil time.Time
+	now         func() time.Time
+	wait        func(context.Context, time.Time) error
 }
 
 func newRateLimitState() *rateLimitState {
 	return &rateLimitState{routes: make(map[string]*routeLimit), buckets: make(map[string]*bucketLimit)}
+}
+
+func (l *rateLimitState) currentTime() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+func (l *rateLimitState) sleepUntil(ctx context.Context, until time.Time) error {
+	if l.wait != nil {
+		return l.wait(ctx, until)
+	}
+	return waitUntil(ctx, until)
 }
 
 type rateLimitLease struct {
@@ -526,10 +542,10 @@ func (l *rateLimitState) waitGlobal(ctx context.Context) error {
 		l.mu.Lock()
 		until := l.globalUntil
 		l.mu.Unlock()
-		if !time.Now().Before(until) {
+		if !l.currentTime().Before(until) {
 			return nil
 		}
-		if err := waitUntil(ctx, until); err != nil {
+		if err := l.sleepUntil(ctx, until); err != nil {
 			return err
 		}
 	}
@@ -546,10 +562,10 @@ func (l *rateLimitState) waitReady(ctx context.Context, route *routeLimit, bucke
 			until = bucket.readyAt
 		}
 		l.mu.Unlock()
-		if !time.Now().Before(until) {
+		if !l.currentTime().Before(until) {
 			return nil
 		}
-		if err := waitUntil(ctx, until); err != nil {
+		if err := l.sleepUntil(ctx, until); err != nil {
 			return err
 		}
 	}
@@ -580,7 +596,7 @@ func (lease *rateLimitLease) release() {
 func (l *rateLimitState) observe(lease *rateLimitLease, headers http.Header) {
 	bucketID := headers.Get("X-Ratelimit-Bucket")
 	remaining, remainingErr := strconv.Atoi(headers.Get("X-Ratelimit-Remaining"))
-	resetAt, hasReset := headerResetAt(headers)
+	resetAt, hasReset := headerResetAt(headers, l.currentTime())
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -601,9 +617,9 @@ func (l *rateLimitState) observe(lease *rateLimitLease, headers http.Header) {
 	}
 }
 
-func headerResetAt(headers http.Header) (time.Time, bool) {
+func headerResetAt(headers http.Header, now time.Time) (time.Time, bool) {
 	if delay, ok := secondsDuration(headers.Get("X-Ratelimit-Reset-After")); ok {
-		return time.Now().Add(delay), true
+		return now.Add(delay), true
 	}
 	resetSeconds, err := strconv.ParseFloat(headers.Get("X-Ratelimit-Reset"), 64)
 	if err != nil || resetSeconds < 0 {
@@ -614,7 +630,7 @@ func headerResetAt(headers http.Header) (time.Time, bool) {
 }
 
 func (l *rateLimitState) pause(route *routeLimit, delay time.Duration, global bool) {
-	until := time.Now().Add(delay)
+	until := l.currentTime().Add(delay)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if global {

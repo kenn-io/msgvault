@@ -16,7 +16,7 @@ import (
 // window costs one round trip and a few hundred kilobytes per mailbox per run.
 // A flag change on an older message waits for the next full enumeration
 // (sync-full --noresume), whose republish diffs every row.
-const flagRefreshWindow = metadataChunkSize
+var flagRefreshWindow = metadataChunkSize
 
 // StoredMembership is what the archive holds for one mailbox UID: the
 // internal ID and source message ID of the archived message the membership
