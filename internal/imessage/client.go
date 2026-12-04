@@ -149,6 +149,7 @@ func (c *Client) dateFilter(col string) (string, []any) {
 	seconds := fmt.Sprintf("%[1]s BETWEEN %[2]d AND %[3]d AND %[1]s <> 0", col, appleMinSeconds+1, appleMaxSeconds)
 	nanoseconds := fmt.Sprintf("%[1]s NOT BETWEEN -%[2]d AND %[2]d AND %[1]s BETWEEN -9223372036854775807 AND 9223372036854775806", col, appleNanosecondThreshold)
 	var secondArgs, nanoArgs []any
+	var comparisons strings.Builder
 	for _, bound := range []struct {
 		date time.Time
 		op   string
@@ -156,13 +157,11 @@ func (c *Client) dateFilter(col string) (string, []any) {
 		if bound.date.IsZero() {
 			continue
 		}
-		comparison := " AND " + col + " " + bound.op + " ?"
-		seconds += comparison
-		nanoseconds += comparison
+		comparisons.WriteString(" AND " + col + " " + bound.op + " ?")
 		secondArgs = append(secondArgs, timeToAppleTimestamp(bound.date, false))
 		nanoArgs = append(nanoArgs, timeToAppleTimestamp(bound.date, true))
 	}
-	return " AND ((" + seconds + ") OR (" + nanoseconds + "))", append(secondArgs, nanoArgs...)
+	return " AND ((" + seconds + comparisons.String() + ") OR (" + nanoseconds + comparisons.String() + "))", append(secondArgs, nanoArgs...)
 }
 
 // CountFilteredMessages returns the total count of messages matching
