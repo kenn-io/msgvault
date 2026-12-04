@@ -917,14 +917,28 @@ func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
 	}
 	t.Run("error", func(t *testing.T) {
 		st := openIntegrationStore(t)
-		failed := failLedger(t, st, "error", 100)
-		retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 100})
+		failed := failLedger(t, st, "error", 3000)
+		require.NotEmpty(t, failed.FailedItems)
+		require.Contains(t, failed.FailedItems[0], "2097188", "the fixture's first message must be oversized")
+		require.Positive(t, failed.MessagesProcessed, "eligible messages must follow the failed omission")
+		var token string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&token))
+		var cp pstCheckpoint
+		require.NoError(t, json.Unmarshal([]byte(token), &cp))
+		assert.Zero(t, cp.FolderIndex)
+		assert.Zero(t, cp.MsgIndex)
+		retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 3000})
 		require.NoError(t, err)
 		assert.True(t, retry.WasResumed)
 		assert.Positive(t, retry.Errors)
-		require.NotEmpty(t, failed.FailedItems)
 		assert.Contains(t, retry.FailedItems, failed.FailedItems[0])
-		assert.NotEmpty(t, unresolvedPstItems(t, st, retry.SourceID))
+		var found bool
+		for _, item := range unresolvedPstItems(t, st, retry.SourceID) {
+			if item.ErrorMessage == failed.FailedItems[0] {
+				found = true
+			}
+		}
+		assert.True(t, found, "retry must record the failed omission")
 	})
 	t.Run("resolved", func(t *testing.T) {
 		st := openIntegrationStore(t)
