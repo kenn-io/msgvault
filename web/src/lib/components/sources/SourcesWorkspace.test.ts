@@ -322,7 +322,7 @@ describe('SourcesWorkspace', () => {
       errors_count: 1,
       item_errors: [{
         source_message_id: '302', phase: 'fetch', error_kind: 'discord_fetch_error',
-        error_message: 'Discord channel general (302): discord public archived threads: HTTP 403 (Discord code 50013)',
+        error_message: 'Discord channel general (302): discord public archived threads: HTTP 503',
         created_at: '2026-07-19T10:02:00Z'
       }]
     });
@@ -331,7 +331,7 @@ describe('SourcesWorkspace', () => {
     const row = within(screen.getByRole('region', { name: 'Runs' })).getByText('5 processed · 5 added').closest('li')!;
     await fireEvent.click(within(row).getByText('1 channel failed'));
     expect(within(row).getByText('Discord channel general (ID 302)').tagName).toBe('STRONG');
-    expect(within(row).getByText(/Some of its content couldn't be fetched this sync\. The next sync will try again\. Discord error code 50013\./)).toBeDefined();
+    expect(within(row).getByText(/Some of its content couldn't be fetched this sync\. The next sync will try again\./)).toBeDefined();
     expect(within(row).queryByText(/messages were skipped/)).toBeNull();
   });
 
