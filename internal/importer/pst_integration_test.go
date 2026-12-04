@@ -598,6 +598,14 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		require.Len(t, warnings, 2)
 		return path, st, opts, summary, warnings
 	}
+	sameHeaderCopy := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		otherPath := filepath.Join(t.TempDir(), "other.pst")
+		require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+		return otherPath
+	}
 	t.Run("another archive reports omitted attachment", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		path := filepath.Join(pstTestdataDir, "support.pst")
@@ -668,10 +676,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	})
 	t.Run("same header preserves warnings and archived message", func(t *testing.T) {
 		path, st, opts, summary, warnings := setup(t)
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		otherPath := filepath.Join(t.TempDir(), "other.pst")
-		require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+		otherPath := sameHeaderCopy(t, path)
 		messageKey := pstTestMessageKey(t, warnings[0].SourceMessageID)
 		ids, err := st.MessageExistsBatch(summary.SourceID, []string{messageKey})
 		require.NoError(t, err)
@@ -703,10 +708,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 	})
 	t.Run("foreign warning scopes only the matching message", func(t *testing.T) {
 		path := filepath.Join(pstTestdataDir, "support.pst")
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		otherPath := filepath.Join(t.TempDir(), "other.pst")
-		require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+		otherPath := sameHeaderCopy(t, path)
 		opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true}
 		baseline := testutil.NewTestStore(t)
 		first, err := ImportPst(t.Context(), baseline, path, opts)
@@ -795,10 +797,7 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				st := testutil.NewTestStore(t)
 				path := filepath.Join(pstTestdataDir, "support.pst")
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				otherPath := filepath.Join(t.TempDir(), "other.pst")
-				require.NoError(t, os.WriteFile(otherPath, append(data, 0), 0600))
+				otherPath := sameHeaderCopy(t, path)
 				var messageKey string
 				var archived []byte
 				opts := PstImportOptions{Identifier: "pst@example.test", NoResume: true}
@@ -946,47 +945,45 @@ func TestImportPst_RetryOversizedBeforeCheckpoint(t *testing.T) {
 }
 
 func TestImportPst_LedgerFailureStopsCheckpoint(t *testing.T) {
-	for _, status := range []string{"error", "resolved"} {
-		t.Run(status, func(t *testing.T) {
-			st := openIntegrationStore(t)
-			path := filepath.Join(pstTestdataDir, "support.pst")
-			if status == "resolved" {
-				first, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 100})
-				require.NoError(t, err)
-				require.Positive(t, first.Errors)
-			}
-			_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_item BEFORE INSERT ON sync_run_items WHEN NEW.status = '`+status+`' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
-			require.NoError(t, err)
-			limit := int64(100)
-			if status == "resolved" {
-				limit = 0
-			}
-			failed, err := importPstWithBatchSize(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", NoResume: true, MaxMessageBytes: limit, CheckpointInterval: 1}, 1)
-			require.ErrorContains(t, err, "ledger unavailable")
-			assert.True(t, failed.HardErrors)
-			if status == "resolved" {
-				var token string
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&token))
-				var cp pstCheckpoint
-				require.NoError(t, json.Unmarshal([]byte(token), &cp))
-				assert.Zero(t, cp.MsgIndex)
-			}
-			_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_pst_item`)
-			require.NoError(t, err)
-			retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: limit})
-			require.NoError(t, err)
-			assert.True(t, retry.WasResumed)
-			items := unresolvedPstItems(t, st, retry.SourceID)
-			if status == "error" {
-				assert.Positive(t, retry.Errors)
-				require.NotEmpty(t, failed.FailedItems)
-				assert.Contains(t, retry.FailedItems, failed.FailedItems[0])
-				assert.NotEmpty(t, items)
-			} else {
-				assert.Empty(t, items)
-			}
-		})
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	failLedger := func(t *testing.T, st *store.Store, status string, limit int64) *PstImportSummary {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pst_item BEFORE INSERT ON sync_run_items WHEN NEW.status = '`+status+`' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+		require.NoError(t, err)
+		failed, err := importPstWithBatchSize(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", NoResume: true, MaxMessageBytes: limit, CheckpointInterval: 1}, 1)
+		require.ErrorContains(t, err, "ledger unavailable")
+		assert.True(t, failed.HardErrors)
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_pst_item`)
+		require.NoError(t, err)
+		return failed
 	}
+	t.Run("error", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		failed := failLedger(t, st, "error", 100)
+		retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 100})
+		require.NoError(t, err)
+		assert.True(t, retry.WasResumed)
+		assert.Positive(t, retry.Errors)
+		require.NotEmpty(t, failed.FailedItems)
+		assert.Contains(t, retry.FailedItems, failed.FailedItems[0])
+		assert.NotEmpty(t, unresolvedPstItems(t, st, retry.SourceID))
+	})
+	t.Run("resolved", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		first, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test", MaxMessageBytes: 100})
+		require.NoError(t, err)
+		require.Positive(t, first.Errors)
+		failLedger(t, st, "resolved", 0)
+		var token string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT cursor_before FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&token))
+		var cp pstCheckpoint
+		require.NoError(t, json.Unmarshal([]byte(token), &cp))
+		assert.Zero(t, cp.MsgIndex)
+		retry, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "ledger@example.test"})
+		require.NoError(t, err)
+		assert.True(t, retry.WasResumed)
+		assert.Empty(t, unresolvedPstItems(t, st, retry.SourceID))
+	})
 }
 
 func TestImportPst_ArchivedMessagesUnderLowerLimit(t *testing.T) {
