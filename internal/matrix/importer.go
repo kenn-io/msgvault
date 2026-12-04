@@ -367,6 +367,9 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 				if !errors.Is(err, errRoomRefused) {
 					return err
 				}
+				if rs := state.Rooms[roomID.String()]; rs.GapFrom == "" {
+					rs.GapFrom, rs.GapTo = nextBatch, nextBatch
+				}
 				if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: roomID.String(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "matrix_room_refused", ErrorMessage: textutil.SanitizeTerminal(err.Error())}); recordErr != nil {
 					return recordErr
 				}
@@ -475,9 +478,6 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	}
 	members, memberNames, err := imp.members(ctx, roomID)
 	if err != nil {
-		if errors.Is(err, errRoomRefused) && rs.GapFrom == "" {
-			rs.GapFrom, rs.GapTo = nextBatch, nextBatch
-		}
 		return err
 	}
 	if newRoom {
@@ -1278,7 +1278,7 @@ func (imp *Importer) restoreAfterEditRedaction(ctx context.Context, sourceID int
 	for {
 		page, err := imp.runtime.Client.GetRelations(ctx, roomID, original.ID, &mautrix.ReqGetRelations{RelationType: event.RelReplace, From: from})
 		if err != nil {
-			return fmt.Errorf("list Matrix edits of %s: %w", original.ID, err)
+			return fmt.Errorf("list Matrix room %s edits of %s: %w", roomID, original.ID, roomRequestError(err))
 		}
 		type candidate struct {
 			event      *event.Event
