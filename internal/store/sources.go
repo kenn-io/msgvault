@@ -249,6 +249,10 @@ func (s *Store) RemoveSource(sourceID int64) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
+		// Same order as BeginExclusive: policy, identity row, then sync_runs.
+		if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
+			return err
+		}
 		state, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
 		if err != nil {
 			return err
@@ -390,6 +394,9 @@ func (s *Store) RemoveSourceSerialized(
 	if deletedSources == 0 {
 		return hadActiveSync, 0, fmt.Errorf("source %d: %w", sourceID, ErrSourceNotFound)
 	}
+	if err := s.eraseDeletedMessageEvidence(ctx, conn); err != nil {
+		return hadActiveSync, 0, err
+	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
 		return hadActiveSync, 0, err
 	}
@@ -505,6 +512,9 @@ func (s *Store) removeSourceExec(
 	}
 	if rows == 0 {
 		return fmt.Errorf("source %d: %w", sourceID, ErrSourceNotFound)
+	}
+	if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+		return err
 	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, tx); err != nil {
 		return err

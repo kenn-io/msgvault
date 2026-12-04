@@ -322,5 +322,9 @@ does not grant provider consent.
 If a fact looks unsupported, check `evidence-status` before changing it. A
 deleted, edited, or reassigned source can invalidate earlier support, and the
 ledger keeps that history while the resolver updates eligible automatic values.
+When a message is permanently deleted, for example by `remove-account`, `gc`,
+or deleting dedup-hidden copies, evidence quoting it keeps its record but loses
+the quoted text and source link. The next sweep of that person marks the
+evidence unsupported.
 Make corrections directly in the current profile field; the history explains
 how it reached that state.

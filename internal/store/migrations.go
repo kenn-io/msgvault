@@ -116,6 +116,9 @@ const (
 	migrationCardDAVInferenceExportStateV3 = "carddav_inference_export_state_v3"
 	migrationAttachmentBytesHash           = "attachment_bytes_hash_v1"
 	migrationConversationPolicyBootstrap   = "conversation_policy_bootstrap_v1"
+	// Hard deletes erase the message text person fact evidence quoted; this
+	// erases text left behind by deletes that ran before they did.
+	migrationPersonFactEvidenceErase = "person_fact_evidence_erase_v1"
 )
 
 // hiddenTextBackfillCursorKey is the archive_metadata key holding the last

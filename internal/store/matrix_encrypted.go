@@ -398,6 +398,9 @@ func (s *Store) DeleteMatrixPlaceholder(ctx context.Context, sourceID, messageID
 		if _, err := q.Exec(`DELETE FROM messages WHERE id = ? AND source_id = ?`, messageID, sourceID); err != nil {
 			return err
 		}
+		if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+			return err
+		}
 		return s.bumpDerivedDataRevisionContext(ctx, tx)
 	})
 }

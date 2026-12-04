@@ -174,6 +174,9 @@ func (s *Store) purgeChannelExec(ctx context.Context, q purgeQuerier, purge chan
 		"DELETE FROM conversations WHERE id IN ("+purge.targets()+")"), purge.args...); err != nil {
 		return fmt.Errorf("purge channel conversations: %w", err)
 	}
+	if err := s.eraseDeletedMessageEvidence(ctx, q); err != nil {
+		return err
+	}
 	if err := s.deleteUnreferencedPackMappings(ctx, q, packedHashes); err != nil {
 		return err
 	}

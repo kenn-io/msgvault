@@ -87,7 +87,9 @@ func (s *Store) ApplyPersonFactGenerationContext(
 	return retryContendedWrite(ctx, s, "apply person fact generation",
 		func() (*personfacts.GenerationResult, error) {
 			var result *personfacts.GenerationResult
-			err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			// Archive evidence checks its cited message; see
+			// applyPersonSweepWithAligner for why the maintenance gate comes first.
+			err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 				var applyErr error
 				result, applyErr = s.applyPreparedPersonFactGenerationTx(ctx, tx, prepared)
 				return applyErr

@@ -177,6 +177,15 @@ describe('FactLedger', () => {
     expect(screen.getByText(/allowed evidence excerpt/)).toBeDefined();
   });
 
+  it('shows an erased evidence excerpt as unavailable', () => {
+    const value = controller();
+    value.selectedSection = 'evidence';
+    value.evidence.rows[0]!.excerpt = '';
+    render(FactLedger, { controller: value });
+    expect(screen.getByText('Excerpt unavailable')).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Reveal evidence excerpt' })).toBeNull();
+  });
+
   it('uses readable source and date labels on linked evidence cards', () => {
     const value = controller();
     value.selectedSection = 'evidence';
