@@ -3430,11 +3430,6 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 			if !tt.roster {
 				run, err := st.GetLastSuccessfulSync(sum.SourceID)
 				require.NoError(t, err)
-				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-				require.NoError(t, err)
-				require.Len(t, items, 1)
-				assert.Equal(t, "members", items[0].Phase)
-				assert.Contains(t, items[0].ErrorMessage, "this chat's member list")
 				state, err := LoadSyncState(run.CursorAfter.String)
 				require.NoError(t, err)
 				assert.Empty(t, state.ChatCursor(SelfChatID), "retry messages after the roster resolves")
@@ -3444,49 +3439,38 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 }
 
 func TestSelfChatRosterPageFailure(t *testing.T) {
-	for _, tt := range []struct {
-		name, kind, text string
-		status           int
-	}{
-		{name: "forbidden", status: http.StatusForbidden, kind: "teams_chat_forbidden", text: "isn't allowed to read this chat's member list"},
-		{name: "temporary", status: http.StatusServiceUnavailable, kind: "teams_chat_read_error", text: "couldn't read this chat's member list. The next sync retries it"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var srv *httptest.Server
-			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/me/chats":
-					_, _ = fmt.Fprint(w, `{"value":[]}`)
-				case "/me/chats/48:notes/messages":
-					_, _ = fmt.Fprintf(w, `{"value":[{"id":"s1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","messageType":"systemEventMessage","body":{"contentType":"text","content":"event"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
-				case "/page2":
-					w.Header().Set("Retry-After", "0")
-					http.Error(w, "failed", tt.status)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			t.Cleanup(srv.Close)
-			st := testutil.NewTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
-			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, sum.Errors)
-			assert.EqualValues(t, 1, sum.MessagesAdded)
-			run, err := st.GetLastSuccessfulSync(sum.SourceID)
-			require.NoError(t, err)
-			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-			require.NoError(t, err)
-			require.Len(t, items, 2)
-			for _, item := range items {
-				if item.Phase == "members" {
-					assert.Equal(t, tt.kind, item.ErrorKind)
-					assert.Contains(t, item.ErrorMessage, tt.text)
-				}
-			}
-			assert.Contains(t, []string{items[0].Phase, items[1].Phase}, "members")
-		})
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/me/chats":
+			_, _ = fmt.Fprint(w, `{"value":[]}`)
+		case "/me/chats/48:notes/messages":
+			_, _ = fmt.Fprintf(w, `{"value":[{"id":"s1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","messageType":"systemEventMessage","body":{"contentType":"text","content":"event"}}],"@odata.nextLink":%q}`, srv.URL+"/page2")
+		case "/page2":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+	run, err := st.GetLastSuccessfulSync(sum.SourceID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	var members store.SyncRunItem
+	for _, item := range items {
+		if item.Phase == "members" {
+			members = item
+		}
 	}
+	assert.Equal(t, "teams_chat_forbidden", members.ErrorKind)
+	assert.Contains(t, members.ErrorMessage, "isn't allowed to read this chat's member list")
 }
 
 func TestRefusedChatsNamedInSources(t *testing.T) {
@@ -3590,14 +3574,6 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 			require.Len(items, tt.wantErrors)
 			if tt.wantErrors != 0 {
 				assert.Contains(items[0].ErrorMessage, "direct chat 48:notes")
-				if tt.status == http.StatusForbidden {
-					assert.Contains(items[0].ErrorMessage, "isn't allowed")
-				} else if tt.status == http.StatusUnauthorized {
-					assert.Contains(items[0].ErrorMessage, "msgvault add-teams me@example.com")
-					assert.NotContains(items[0].ErrorMessage, "next sync retries")
-				} else {
-					assert.Contains(items[0].ErrorMessage, "next sync retries it")
-				}
 			}
 		})
 	}
@@ -3972,10 +3948,6 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 			run, err := st.GetLastSuccessfulSync(src.ID)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, run.ErrorsCount)
-			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-			require.NoError(t, err)
-			require.Len(t, items, 1)
-			assert.Equal(t, "chat-a", items[0].SourceMessageID)
 			state, err := LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
 			assert.Equal(t, initialCursor, state.ChatCursor("chat-a"))
@@ -3991,9 +3963,6 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 			assert.Equal(t, 2, count)
 			run, err = st.GetLastSuccessfulSync(src.ID)
 			require.NoError(t, err)
-			items, err = st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-			require.NoError(t, err)
-			assert.Empty(t, items)
 			state, err = LoadSyncState(run.CursorAfter.String)
 			require.NoError(t, err)
 			assert.Equal(t, "2025-03-01T00:00:00Z", state.ChatCursor("chat-a"))

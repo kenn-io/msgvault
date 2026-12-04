@@ -6,19 +6,18 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/msgraph"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
-	"golang.org/x/oauth2"
-
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"golang.org/x/oauth2"
 )
 
 const sourceTypeTeams = "teams"
