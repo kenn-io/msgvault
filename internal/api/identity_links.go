@@ -75,6 +75,9 @@ type identityCacheRefresher struct {
 	runCancel        context.CancelFunc
 	runDone          chan struct{}
 	doneCh           chan struct{}
+	// afterRunOnce is an optional test hook called after runOnce returns and
+	// before loop acquires mu to decide whether to continue or exit.
+	afterRunOnce func()
 }
 
 func (r *identityCacheRefresher) broadcastLocked() {
@@ -166,11 +169,9 @@ func (r *identityCacheRefresher) loop(
 		lifetimeCtx = context.Background()
 	}
 	for {
-		if !r.runOnce(lifetimeCtx, s, refresher, runGen, requestID) {
-			r.mu.Lock()
-			r.running = false
-			r.mu.Unlock()
-			return
+		r.runOnce(lifetimeCtx, s, refresher, runGen, requestID)
+		if r.afterRunOnce != nil {
+			r.afterRunOnce()
 		}
 		r.mu.Lock()
 		if r.paused || r.requestedGen <= r.finishedGen || lifetimeCtx.Err() != nil {
@@ -191,7 +192,7 @@ func (r *identityCacheRefresher) runOnce(
 	refresher IdentityCacheRefresher,
 	runGen uint64,
 	requestID string,
-) bool {
+) {
 	if s.idleTracker != nil {
 		finishIdle, ok := s.idleTracker.BeginMaintenanceWorkContext(lifetimeCtx)
 		if !ok {
@@ -199,7 +200,7 @@ func (r *identityCacheRefresher) runOnce(
 			r.finishedGen = max(r.finishedGen, r.requestedGen)
 			r.broadcastLocked()
 			r.mu.Unlock()
-			return false
+			return
 		}
 		defer finishIdle()
 	}
@@ -216,7 +217,7 @@ func (r *identityCacheRefresher) runOnce(
 	r.mu.Lock()
 	if r.paused {
 		r.mu.Unlock()
-		return false
+		return
 	}
 	r.runCancel, r.runDone = cancel, runDone
 	r.mu.Unlock()
@@ -242,7 +243,6 @@ func (r *identityCacheRefresher) runOnce(
 		}
 		logger.Error("identity cache refresh failed", "error", err)
 	}
-	return true
 }
 
 func (r *identityCacheRefresher) pause(ctx context.Context, s *Server) (func(), error) {

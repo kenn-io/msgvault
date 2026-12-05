@@ -422,11 +422,13 @@ func TestIdentityCacheRefreshCoalescesAndOutlivesClientCancel(t *testing.T) {
 		}()
 		synctest.Wait()
 
-		// Finish run 1; run 2 should immediately start, and both newer mutations
-		// must still be waiting on run 2.
+		// Finish run 1; run 2 should immediately start. Let the waiting requests
+		// process run 1's wakeup and settle before checking that neither returned
+		// early while run 2 is still blocked.
 		firstCall.release <- nil
 		require.NoError(<-firstCall.done)
 		secondCall := <-wrapped.calls
+		synctest.Wait()
 		for name, ch := range map[string]chan *httptest.ResponseRecorder{"second": secondDone, "third": thirdDone} {
 			select {
 			case resp := <-ch:
@@ -500,5 +502,62 @@ func TestBackupFreezePausesAndResumesBackgroundIdentityRefresh(t *testing.T) {
 		resumedCall.release <- nil
 		require.NoError(<-resumedCall.done)
 		assert.Equal(int32(2), wrapped.total.Load())
+	})
+}
+
+func TestIdentityCacheRefreshResumeBeforeWorkerExitDoesNotStrandPending(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+
+		wrapped := newControlledIdentityCacheStore(st)
+		srv := NewServerWithOptions(ServerOptions{
+			Config:        &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+			Store:         wrapped,
+			Logger:        testLogger(),
+			OperationGate: NewSerialOperationGate(),
+		})
+		defer func() { require.NoError(srv.Shutdown(t.Context())) }()
+
+		enteredAfterRunOnce := make(chan struct{}, 1)
+		allowExitCheck := make(chan struct{})
+		var hooked atomic.Bool
+		srv.identityRefresh.afterRunOnce = func() {
+			if hooked.CompareAndSwap(false, true) {
+				enteredAfterRunOnce <- struct{}{}
+				<-allowExitCheck
+			}
+		}
+
+		// Seed a pending refresh where the worker enters runOnce after pause
+		// has already been set, so runOnce returns early without invoking the
+		// underlying refresher.
+		srv.identityRefresh.mu.Lock()
+		srv.identityRefresh.refresher = wrapped
+		srv.identityRefresh.requestedGen = 1
+		srv.identityRefresh.running = true
+		srv.identityRefresh.paused = true
+		srv.identityRefresh.mu.Unlock()
+		require.True(srv.startImportTask(func() {
+			srv.identityRefresh.loop(srv, wrapped, 1, "")
+		}))
+
+		// Wait until runOnce has observed paused=true and returned, right
+		// before loop locks mu to decide whether to exit.
+		<-enteredAfterRunOnce
+
+		// Resume now while running is still true: resume must rely on the
+		// active worker, and the worker's atomic exit check must observe
+		// paused=false with requestedGen > finishedGen and run the refresh.
+		srv.identityRefresh.resume(srv)
+		close(allowExitCheck)
+
+		call := <-wrapped.calls
+		call.release <- nil
+		require.NoError(<-call.done)
+		assert.Equal(int32(1), wrapped.total.Load())
 	})
 }
