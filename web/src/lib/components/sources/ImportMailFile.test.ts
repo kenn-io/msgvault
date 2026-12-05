@@ -73,6 +73,11 @@ it('tells apart same-named files in Downloads and fills the location from one', 
   expect((screen.getByLabelText('File location') as HTMLInputElement).value).toBe(files[1].path);
 });
 
+it('says the file must be on the computer running msgvault', () => {
+  render(ImportMailFile, { client: daemon().client });
+  screen.getByText(/^A path on the computer running msgvault\./);
+});
+
 it('says when Downloads has no mail files', async () => {
   render(ImportMailFile, { client: daemon().client });
   await fireEvent.click(screen.getByRole('button', { name: 'Look in Downloads' }));

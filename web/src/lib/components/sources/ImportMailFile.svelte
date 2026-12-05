@@ -33,7 +33,11 @@
     </div>
   </header>
   <div class="fields">
-    <label>File location<TextInput id="import-mail-file-path" block bind:value={job.path} placeholder="/Users/you/Downloads/All mail.mbox" disabled={busy} /></label>
+    <div class="field">
+      <label for="import-mail-file-path">File location</label>
+      <TextInput id="import-mail-file-path" block bind:value={job.path} placeholder="/Users/you/Downloads/All mail.mbox" disabled={busy} />
+      <p>A path on the computer running msgvault. Look in Downloads checks that computer's Downloads folder.</p>
+    </div>
     <div class="field">
       <label for="import-mail-file-email">Email address</label>
       <div class="submit">
