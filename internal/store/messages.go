@@ -1328,7 +1328,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		return false, err
 	}
 	var existed bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
 		var legacyID int64
 		legacyErr := tx.QueryRowContext(
 			ctx,

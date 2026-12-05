@@ -88,6 +88,10 @@ func (s *Server) handleListPersonAppreciations(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
+	if len(projection.Appreciations) == 0 {
+		writeError(w, http.StatusNotFound, "appreciation_not_found", "Eligible appreciation not found")
+		return
+	}
 	response := PersonAppreciationsResponse{Appreciations: []PersonAppreciation{}}
 	for _, memory := range projection.Appreciations {
 		suggestion := memory.Suggestion
