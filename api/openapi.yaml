@@ -17941,7 +17941,6 @@ info:
 
 
   version: 5.43.0
- 88290901b (fix(mcp): resolve person brief rebase conflicts)
 openapi: 3.1.0
 paths:
   /api/ping:
