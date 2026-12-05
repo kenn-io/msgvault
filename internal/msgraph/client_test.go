@@ -130,20 +130,6 @@ func TestGetGraphErrorClassification(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
-	t.Run("GET_503", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusServiceUnavailable)
-			}))
-			httpClient := srv.Client()
-			c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
-			c.http.Transport = httpClient.Transport
-			_, err := c.GetRaw(t.Context(), "/message")
-			status, ok := errors.AsType[*StatusError](err)
-			require.True(t, ok, "error: %v", err)
-			assert.Equal(t, http.StatusServiceUnavailable, status.StatusCode)
-		})
-	})
 }
 
 // A POST retries a 429 after Retry-After, resends the same JSON body, and
@@ -222,6 +208,11 @@ func TestGetStopsAfterLastAttempt(t *testing.T) {
 				start := time.Now()
 				_, err := c.GetRaw(t.Context(), "/message")
 				require.Error(t, err)
+				if !truncated {
+					status, ok := errors.AsType[*StatusError](err)
+					require.True(t, ok, "error: %v", err)
+					assert.Equal(t, http.StatusServiceUnavailable, status.StatusCode)
+				}
 				assert.Equal(t, 8, calls)
 				assert.Equal(t, 123*time.Second, time.Since(start))
 			})

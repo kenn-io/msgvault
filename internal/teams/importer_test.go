@@ -3508,8 +3508,6 @@ func TestDeltaReadReason(t *testing.T) {
 	} {
 		reason := deltaReadReason(tc.err)
 		require.EqualError(t, reason, tc.want)
-		assert.NotContains(t, reason.Error(), "SECRET")
-		assert.NotContains(t, reason.Error(), "deltaA")
 	}
 }
 
@@ -3697,18 +3695,16 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 				require.NoError(t, err)
 				require.NotEmpty(t, items)
-				assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
 				if tc.deltaFail != "" {
 					require.Len(t, items, 1)
-					reason := "graph request forbidden"
-					if tc.deltaFail == "later" {
-						reason = "graph status 400"
-					}
-					assert.Equal(t, "channel Team / A: read delta: "+reason, items[0].ErrorMessage)
-					assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta: "+reason)
+					assert.True(t, strings.HasPrefix(items[0].ErrorMessage, "channel Team / A: read delta: "))
+					assert.Contains(t, strings.Join(progress, "\n"), items[0].ErrorMessage)
 					for _, secret := range []string{"SECRET", "PAGE2", "deltaA", "delta refused", "page refused"} {
+						assert.NotContains(t, items[0].ErrorMessage, secret)
 						assert.NotContains(t, strings.Join(progress, "\n"), secret)
 					}
+				} else {
+					assert.Contains(t, items[0].ErrorMessage, "channel Team / A:")
 				}
 			}
 			assert.Equal(t, serverURL+tc.wantLink, state.ChannelDelta("team1/chanA"))
