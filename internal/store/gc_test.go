@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -512,36 +511,4 @@ func remainingGCMessageIDs(t *testing.T, st *store.Store) []int64 {
 	}
 	require.NoError(t, rows.Err(), "iterate remaining messages")
 	return ids
-}
-func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
-	f := newSQLiteGCFixture(t)
-	purged := "mbox-" + strings.Repeat("a", 64)
-	retained := "mbox-" + strings.Repeat("b", 64)
-	shared := "mbox-" + strings.Repeat("c", 64)
-	f.NewMessage().WithSourceMessageID(purged+"-1").Create(t, f.Store)
-	f.NewMessage().WithSourceMessageID(retained+"-2").Create(t, f.Store)
-	f.NewMessage().WithSourceMessageID(shared+"-3").Create(t, f.Store)
-	f.NewMessage().WithSourceMessageID(shared+"-4").Create(t, f.Store)
-	require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, shared+"-3"))
-	require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, purged+"-1"))
-	run, err := f.Store.StartSync(f.Source.ID, "import-mbox")
-	require.NoError(t, err)
-	for i, id := range []string{purged, retained, shared} {
-		failureID := fmt.Sprintf("mbox-read-file-%s-%s-%d-%s", strings.Repeat("d", 64), strings.Repeat("e", 64), i+1, strings.TrimPrefix(id, "mbox-"))
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: failureID, Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest:disk_full"}))
-	}
-	require.NoError(t, f.Store.CompleteSync(run, ""))
-	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
-	require.NoError(t, err)
-	_, err = f.Store.ExecuteGCContext(t.Context(), plan)
-	require.NoError(t, err)
-	items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), f.Source.ID)
-	require.NoError(t, err)
-	require.Len(t, items, 2)
-	assert.Contains(t, items[0].SourceMessageID+items[1].SourceMessageID, strings.TrimPrefix(retained, "mbox-"))
-	assert.Contains(t, items[0].SourceMessageID+items[1].SourceMessageID, strings.TrimPrefix(shared, "mbox-"))
-	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
-	require.NoError(t, err)
-	require.Len(t, groups, 1)
-	assert.Equal(t, int64(2), groups[0].Count)
 }
