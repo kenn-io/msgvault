@@ -85,6 +85,25 @@ func TestRunScheduledIMAPSync_SavedFolderExclusions(t *testing.T) {
 	assert.Contains(logs.String(), "account=user@example.com")
 }
 
+func TestRunScheduledIMAPSync_KeepsMarkWhileInTrash(t *testing.T) {
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Trash": 0})
+	raw := []byte("Message-ID: <overlap@example.test>\r\nFrom: sender@example.test\r\nTo: recipient@example.test\r\nSubject: overlap\r\n\r\nbody\r\n")
+	testutil.AppendIMAPRawMessage(t, user, "Trash", raw)
+	st, src, _, ctx := scheduledIMAPSyncFixture(t, addr)
+	invocationFromContext(ctx).logger = testDiscardLogger()
+	syncMailbox := func() {
+		summary, err := runScheduledIMAPSync(ctx, src, st, invocationFromContext(ctx))
+		require.NoError(t, err)
+		require.Zero(t, summary.Errors)
+	}
+	syncMailbox()
+	_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE source_id = ?`), src.ID)
+	require.NoError(t, err)
+	testutil.SetIMAPFlags(t, addr, "Trash", 1, imapapi.FlagSeen)
+	syncMailbox()
+	assert.Equal(t, 1, imapTombstonedMessageCount(t, st, src.ID))
+}
+
 func TestSaveIMAPFolderStates_ExclusionPreservesPriorState(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1})

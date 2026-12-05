@@ -193,13 +193,18 @@ It never deletes messages from the server or removes messages already stored in
 your local archive.
 
 An email can live in more than one IMAP folder. When your only filter is a saved
-exclusion in `sync.imap_skip_folders` that skips only Trash or Junk mailboxes,
-matched by IMAP special-use role or by common folder name when the server
-advertises no role, a clean unlimited sync keeps deletion tracking active for
-the folders it scans:
+exclusion in `sync.imap_skip_folders` that skips only Trash or Junk mailboxes, a
+clean unlimited sync keeps deletion tracking active for the folders it scans.
+msgvault matches Trash and Junk by IMAP special-use role (`\Trash` or `\Junk`),
+and falls back to common folder names (`Trash`, `[Gmail]/Trash`,
+`Deleted Items`, `Deleted Messages` for Trash; `Spam`, `[Gmail]/Spam`, `Junk`,
+`Junk Email`, `Junk E-mail` for Junk) only when no mailbox on the server
+advertises that role:
 
 - Stored memberships, labels, and folder cursors update only for the scanned
-  folders. Memberships and labels from skipped folders stay untouched.
+  folders. Memberships and labels from skipped folders, and from folders deleted
+  or renamed on the server while exclusions remain active, stay untouched until
+  a full sync without exclusions.
 - A message is marked deleted once no stored membership or skipped-folder label
   remains, which makes it eligible for `gc`.
 - A deletion mark clears only when a sync finds the message in a scanned folder

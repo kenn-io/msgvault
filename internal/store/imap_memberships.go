@@ -327,48 +327,23 @@ func (s *Store) applyIMAPMailboxDeltas(
 		}
 
 		if fullTopology {
-			// A previous scoped sync may have kept labels without memberships.
-			// A full scan can resolve those labels even when memberships are unchanged.
-			// Labels without provider IDs include archived labels, not live mailboxes.
-			if err := captureIMAPMembershipMessageIDs(ctx, tx, affected, `
-				SELECT m.message_id FROM imap_message_memberships m
-				WHERE m.source_id = ? AND (
-					EXISTS (
-						SELECT 1 FROM message_labels ml
-						JOIN labels l ON l.id = ml.label_id
-						WHERE ml.message_id = m.message_id AND l.source_id = m.source_id
-						AND l.source_label_id IS NOT NULL AND NOT EXISTS (
-							SELECT 1 FROM imap_message_memberships present
-							WHERE present.source_id = m.source_id AND present.message_id = m.message_id
-							AND l.source_id = present.source_id AND l.source_label_id = present.mailbox
-						)
-					) OR NOT EXISTS (
-						SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-						WHERE ml.message_id = m.message_id AND l.source_id = m.source_id
-						AND l.source_label_id = m.mailbox
-					)
-				)
-				GROUP BY m.message_id
-			`, sourceID); err != nil {
-				return fmt.Errorf("capture IMAP messages for full reconciliation: %w", err)
+			scopedPending, err := hasIMAPScopedApplyPending(ctx, tx, sourceID)
+			if err != nil {
+				return err
 			}
-			if err := captureIMAPMembershipMessageIDs(ctx, tx, affected, `
-				SELECT messages.id FROM labels l
-				JOIN message_labels ml ON ml.label_id = l.id
-				JOIN messages ON messages.id = ml.message_id
-				WHERE l.source_id = ? AND l.source_label_id IS NOT NULL
-				AND (messages.source_id <> l.source_id OR messages.deleted_from_source_at IS NULL)
-				AND NOT EXISTS (
-					SELECT 1 FROM source_merge_archive_only_messages marker
-					WHERE marker.message_id = messages.id
-				)
-				AND NOT EXISTS (
-					SELECT 1 FROM imap_message_memberships m
-					WHERE m.source_id = l.source_id AND m.message_id = messages.id
-				)
-				GROUP BY messages.id
-			`, sourceID); err != nil {
-				return fmt.Errorf("capture untracked IMAP labels for full reconciliation: %w", err)
+			if scopedPending {
+				// A previous scoped sync may have kept labels without memberships.
+				// A full scan can resolve those labels even when memberships are unchanged.
+				// Labels without provider IDs include archived labels, not live mailboxes.
+				if err := captureIMAPScopedReconcileMessageIDs(ctx, tx, sourceID, affected); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+					DELETE FROM sync_checkpoints
+					WHERE source_id = ? AND checkpoint_type = 'imap_scoped_apply_pending'
+				`, sourceID); err != nil {
+					return fmt.Errorf("clear IMAP scoped apply checkpoint: %w", err)
+				}
 			}
 			if err := s.captureUntrackedIMAPMessageIDs(ctx, tx, sourceID, len(generations) != 0, affected); err != nil {
 				return err
@@ -381,6 +356,16 @@ func (s *Store) applyIMAPMailboxDeltas(
 				ctx, tx, sourceID, currentMailboxes, generations, affected,
 			); err != nil {
 				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+				INSERT INTO sync_checkpoints (source_id, checkpoint_type, checkpoint_value, updated_at)
+				VALUES (?, 'imap_scoped_apply_pending', '1', %s)
+				ON CONFLICT(source_id, checkpoint_type) DO UPDATE SET
+					checkpoint_value = excluded.checkpoint_value,
+					updated_at = %s
+			`, s.dialect.Now(), s.dialect.Now()), sourceID); err != nil {
+				return fmt.Errorf("save IMAP scoped apply checkpoint: %w", err)
 			}
 		}
 		for _, normalized := range normalizedDeltas {
@@ -1220,7 +1205,7 @@ func decodeIMAPSourceKey(key string) (mailbox string, uid uint32, ok bool) {
 func (r *imapMembershipResolver) captureScannedUntracked(
 	deltas map[string]normalizedIMAPMailboxDelta, previous map[string]uint32, affected map[int64]struct{},
 ) error {
-	rows, err := r.tx.QueryContext(r.ctx, `SELECT id, source_message_id FROM messages WHERE messages.source_id = ? `+untrackedIMAPMessagePredicates, r.sourceID)
+	rows, err := r.tx.QueryContext(r.ctx, `SELECT id, source_message_id FROM messages WHERE messages.source_id = ? AND messages.source_message_id IS NOT NULL `+untrackedIMAPMessagePredicates, r.sourceID)
 	if err != nil {
 		return fmt.Errorf("read untracked IMAP messages: %w", err)
 	}
@@ -1235,11 +1220,14 @@ func (r *imapMembershipResolver) captureScannedUntracked(
 	}
 	for rows.Next() {
 		var id int64
-		var key string
+		var key sql.NullString
 		if err := rows.Scan(&id, &key); err != nil {
 			return fmt.Errorf("scan untracked IMAP message: %w", err)
 		}
-		mailbox, uid, ok := decodeIMAPSourceKey(key)
+		if !key.Valid {
+			continue
+		}
+		mailbox, uid, ok := decodeIMAPSourceKey(key.String)
 		if !ok {
 			continue
 		}
@@ -1253,6 +1241,75 @@ func (r *imapMembershipResolver) captureScannedUntracked(
 		}
 	}
 	return rows.Err()
+}
+
+func hasIMAPScopedApplyPending(ctx context.Context, tx *loggedTx, sourceID int64) (bool, error) {
+	var marker string
+	err := tx.QueryRowContext(ctx, `
+		SELECT checkpoint_value FROM sync_checkpoints
+		WHERE source_id = ? AND checkpoint_type = 'imap_scoped_apply_pending'
+	`, sourceID).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read IMAP scoped apply checkpoint: %w", err)
+	}
+	return true, nil
+}
+
+func captureIMAPScopedReconcileMessageIDs(
+	ctx context.Context, tx *loggedTx, sourceID int64, affected map[int64]struct{},
+) error {
+	if err := captureIMAPMembershipMessageIDs(ctx, tx, affected, `
+		SELECT ml.message_id FROM labels l
+		JOIN message_labels ml ON ml.label_id = l.id
+		WHERE l.source_id = ? AND l.source_label_id IS NOT NULL
+		AND EXISTS (
+			SELECT 1 FROM imap_message_memberships m
+			WHERE m.source_id = l.source_id AND m.message_id = ml.message_id
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM imap_message_memberships present
+			WHERE present.source_id = l.source_id AND present.message_id = ml.message_id
+			AND present.mailbox = l.source_label_id
+		)
+		GROUP BY ml.message_id
+	`, sourceID); err != nil {
+		return fmt.Errorf("capture stale IMAP labels for full reconciliation: %w", err)
+	}
+	if err := captureIMAPMembershipMessageIDs(ctx, tx, affected, `
+		SELECT m.message_id FROM imap_message_memberships m
+		WHERE m.source_id = ?
+		AND NOT EXISTS (
+			SELECT 1 FROM message_labels ml
+			CROSS JOIN labels l
+			WHERE ml.message_id = m.message_id AND l.id = ml.label_id
+			AND l.source_id = m.source_id AND l.source_label_id = m.mailbox
+		)
+		GROUP BY m.message_id
+	`, sourceID); err != nil {
+		return fmt.Errorf("capture missing IMAP labels for full reconciliation: %w", err)
+	}
+	if err := captureIMAPMembershipMessageIDs(ctx, tx, affected, `
+		SELECT messages.id FROM labels l
+		JOIN message_labels ml ON ml.label_id = l.id
+		JOIN messages ON messages.id = ml.message_id
+		WHERE l.source_id = ? AND l.source_label_id IS NOT NULL
+		AND (messages.source_id <> l.source_id OR messages.deleted_from_source_at IS NULL)
+		AND NOT EXISTS (
+			SELECT 1 FROM source_merge_archive_only_messages marker
+			WHERE marker.message_id = messages.id
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM imap_message_memberships m
+			WHERE m.source_id = l.source_id AND m.message_id = messages.id
+		)
+		GROUP BY messages.id
+	`, sourceID); err != nil {
+		return fmt.Errorf("capture untracked IMAP labels for full reconciliation: %w", err)
+	}
+	return nil
 }
 
 // Snapshot identity evidence before key retirement and membership changes can invalidate it.
