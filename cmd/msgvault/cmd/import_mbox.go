@@ -122,6 +122,10 @@ Examples:
 		if err != nil {
 			return err
 		}
+		members, err := mboxzip.MemberNames(exportPath, mboxFiles)
+		if err != nil {
+			return err
+		}
 
 		var (
 			totalProcessed     int64
@@ -143,6 +147,7 @@ Examples:
 		for i, mboxPath := range mboxFiles {
 			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
 				Export:             exportPath,
+				Member:             members[mboxPath],
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,

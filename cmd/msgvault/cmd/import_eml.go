@@ -93,6 +93,15 @@ duplicate messages receive every mailbox label where they appear.`,
 			_, _ = fmt.Fprintf(out, "Mailboxes: %d/%d\n", summary.MailboxesImported, summary.MailboxesTotal)
 			_, _ = fmt.Fprintf(out, "Messages: %d added, %d updated, %d skipped, %d error(s)\n",
 				summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped, summary.Errors)
+			if len(summary.NotImported) > 0 {
+				_, _ = fmt.Fprintln(out, "Not imported:")
+				for _, failure := range summary.NotImported {
+					_, _ = fmt.Fprintf(out, "  %s: %s\n", failure.Path, failure.Cause)
+				}
+				if remaining := summary.Errors - int64(len(summary.NotImported)); remaining > 0 {
+					_, _ = fmt.Fprintf(out, "  and %d more\n", remaining)
+				}
+			}
 			if summary.WasResumed {
 				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
 			}

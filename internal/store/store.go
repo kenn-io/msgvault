@@ -1334,6 +1334,8 @@ func (s *Store) buildLargeIndexesConcurrently(ctx context.Context) {
 	// belongs here rather than inline in schema_pg.sql, where it would build
 	// under the pool-wide statement_timeout and could fail InitSchema outright.
 	concurrentIndexes := []struct{ name, definition string }{
+		{"idx_sync_run_items_unresolved", `ON sync_run_items(status, sync_run_id, source_message_id) WHERE phase IN ('fetch', 'ingest') AND (status = 'error' OR (status = 'skipped' AND COALESCE(error_kind, '') NOT IN (` + unresolvedSkippedKinds + `)))`},
+		{"idx_sync_run_items_identity", "ON sync_run_items(source_message_id, sync_run_id, id)"},
 		{"idx_messages_conversation_id", "ON messages(conversation_id, id)"},
 		{"idx_messages_conversation_content_changed", "ON messages(conversation_id, content_changed_at)"},
 		{"idx_messages_conversation_timeline", "ON messages(conversation_id, COALESCE(sent_at, received_at, internal_date), id) WHERE deleted_at IS NULL"},

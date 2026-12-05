@@ -829,11 +829,12 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 		}
 		_, markedGmail := markedGmailMessageIDs[id]
+		_, pending := s.pendingAcquisitions[id]
 		if refreshAllExistingLabels || (markedGmail && hasLabelReader) {
 			labelRefreshIDs = append(labelRefreshIDs, id)
 			continue
 		}
-		if snapshotComplete {
+		if snapshotComplete && (s.opts.SourceType != sourceTypeIMAP || !pending) {
 			result.acknowledged = append(result.acknowledged, id)
 			continue
 		}
@@ -975,6 +976,10 @@ func (s *Syncer) processBatchWithArchivedRows(
 					delete(existingMap, sourceMessageID)
 					fetchIDs = append(fetchIDs, sourceMessageID)
 					result.skipped--
+					continue
+				}
+				if _, pending := s.pendingAcquisitions[sourceMessageID]; pending {
+					fetchIDs = append(fetchIDs, sourceMessageID)
 					continue
 				}
 			}
@@ -1548,11 +1553,9 @@ func (s *Syncer) full(
 	s = &scoped
 	summary.SyncRunID = state.syncID
 
-	if s.opts.SourceType != sourceTypeIMAP {
-		if err := s.initAcquisitionReplay(ctx, source.ID, state.syncID); err != nil {
-			s.failStoppedSync(state.syncID, err)
-			return nil, fmt.Errorf("find pending acquisition replays: %w", err)
-		}
+	if err := s.initAcquisitionReplay(ctx, source.ID, state.syncID); err != nil {
+		s.failStoppedSync(state.syncID, err)
+		return nil, fmt.Errorf("find pending acquisition replays: %w", err)
 	}
 	summary.WasResumed = state.wasResumed
 	summary.ResumedFromToken = state.pageToken
@@ -1648,6 +1651,16 @@ func (s *Syncer) full(
 	firstPage := true
 	pageToken := state.pageToken
 	seen := map[string]bool{}
+	var absentAcquisitions map[string]bool
+	if s.opts.SourceType == sourceTypeIMAP && s.opts.Query == "" && s.opts.Limit == 0 && !state.wasResumed && len(s.pendingAcquisitions) > 0 {
+		if forcer, ok := s.client.(limitedFullEnumerationForcer); ok {
+			forcer.ForceFullEnumerationForLimitedSync()
+			absentAcquisitions = make(map[string]bool, len(s.pendingAcquisitions))
+			for id := range s.pendingAcquisitions {
+				absentAcquisitions[id] = true
+			}
+		}
+	}
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		seen[pageToken] = true
@@ -1661,6 +1674,9 @@ func (s *Syncer) full(
 			err = fmt.Errorf("list messages: page token repeated %q", listResp.NextPageToken)
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
+		}
+		for _, message := range listResp.Messages {
+			delete(absentAcquisitions, message.ID)
 		}
 
 		if firstPage {
@@ -1699,6 +1715,14 @@ func (s *Syncer) full(
 		}
 
 		discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
+		if s.opts.SourceType == sourceTypeIMAP {
+			for _, id := range result.acknowledged {
+				if err := s.settleAcquisition(id); err != nil {
+					s.failStoppedSync(state.syncID, err)
+					return nil, err
+				}
+			}
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
 			s.failStoppedSync(state.syncID, err)
@@ -1756,6 +1780,16 @@ func (s *Syncer) full(
 		}
 	}
 
+	if absentAcquisitions != nil && s.labelsSnapshotComplete() {
+		for id := range absentAcquisitions {
+			if s.pendingAttachmentRepairs[id] == 0 {
+				if err := s.resolveAcquisition(id); err != nil {
+					s.failStoppedSync(state.syncID, err)
+					return nil, err
+				}
+			}
+		}
+	}
 	if reconcilePresence && state.recoveryPhase == recoveryEnumerate {
 		state.recoveryPhase = recoveryReconcile
 		state.checkpoint.PageToken = ""
@@ -2012,7 +2046,7 @@ func (s *Syncer) prepareMessage(
 	if strict {
 		parsed, parseErr = mime.Parse(raw.Raw)
 		if parseErr != nil {
-			return nil, fmt.Errorf("strictly parse MIME message %s: %w", raw.ID, parseErr)
+			return nil, fmt.Errorf("strictly parse MIME message %s: %w: %w", raw.ID, errMessageParse, parseErr)
 		}
 	} else {
 		parsed, parseErr = mime.ParseWithRecovery(

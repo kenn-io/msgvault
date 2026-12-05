@@ -1712,6 +1712,42 @@ func TestIncrementalSyncFiltersFetchReplayCandidates(t *testing.T) {
 	assert.Equal(1, presentResolutions, "present row settles debt without adding or fetching it")
 }
 
+type failingIMAPClient struct{ *imapclient.Client }
+
+func (c *failingIMAPClient) GetMessagesRawBatchWithErrors(_ context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	results := make([]gmail.RawMessageBatchResult, len(ids))
+	for i, id := range ids {
+		results[i] = gmail.RawMessageBatchResult{ID: id, Err: errors.New("fetch failed")}
+	}
+	return results, nil
+}
+
+func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
+	env := newTestEnv(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	testutil.AppendIMAPMessageWithMessageID(t, user, "INBOX", "present@example.com")
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	client := newSyncTestIMAPClient(t, addr)
+	env.Syncer = New(client, env.Store, opts)
+	runFullSync(t, env)
+	saved := client.ObservedFolderStates()
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	recordIncrementalSyncRunItems(t, env, source.ID,
+		store.SyncRunItem{SourceMessageID: "INBOX|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+		store.SyncRunItem{SourceMessageID: "INBOX|98", Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindAttachmentError},
+		store.SyncRunItem{SourceMessageID: "INBOX|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+	)
+	require.NoError(t, client.Close())
+	env.Syncer = New(&failingIMAPClient{newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved)).Client}, env.Store, opts)
+	runFullSync(t, env)
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.ElementsMatch(t, []string{"INBOX|98", "INBOX|1"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+}
+
 func TestIncrementalSyncFetchReplayPreservesCursorAndFence(t *testing.T) {
 	t.Parallel()
 	t.Run("cancellation", func(t *testing.T) {
@@ -2877,6 +2913,12 @@ func TestGmailFullSyncReconcilesMarkedMessages(t *testing.T) {
 			}
 			if tc.attachmentFailure || tc.rawFailure {
 				assert.Equal(int64(1), summary.Errors)
+			}
+			if tc.attachmentFailure {
+				groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+				require.NoError(err)
+				require.Len(groups, 1)
+				assert.Equal("attachment_permission", groups[0].Cause)
 			}
 			if tc.rawMissing {
 				assert.Empty(api.labelCalls, "a row without raw MIME follows normal raw acquisition")
@@ -4832,6 +4874,9 @@ func TestIMAPUIDValidityReusePreservesOldAndArchivesNewMessage(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(err)
+	recordIncrementalSyncRunItems(t, env, source.ID, store.SyncRunItem{SourceMessageID: "Archive|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError})
 	require.NoError(firstClient.Close())
 
 	require.NoError(user.Delete("Archive"))
@@ -4848,6 +4893,9 @@ func TestIMAPUIDValidityReusePreservesOldAndArchivesNewMessage(t *testing.T) {
 		Updated: new(int64(0)),
 		Skipped: new(int64(0)),
 	})
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	assert.Empty(items)
 	saved = secondClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	require.NoError(secondClient.Close())
@@ -6033,6 +6081,16 @@ func TestIMAPLabelMetadataFailureDoesNotAbortBatch(t *testing.T) {
 	assertMessageNotHasLabel(t, env.Store, vanishedID, "Archive")
 	assert.Equal(t, [][2]string{{firstID, ""}}, filteredAPI.seedCalls,
 		"failed label metadata must not seed dedup state")
+	source, err := env.Store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeIMAP, testEmail)
+	require.NoError(t, err)
+	groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	delete(filteredAPI.labelErrors, vanishedID)
+	runFullSync(t, env)
+	groups, err = env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+	require.NoError(t, err)
+	assert.Empty(t, groups)
 }
 
 // TestIncrementalSyncLabelRemovedWithMissingRaw verifies that removing a label

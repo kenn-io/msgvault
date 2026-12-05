@@ -16510,9 +16510,22 @@ components:
           type: string
         sync_unavailable_reason:
           type: string
+        unresolved:
+          $ref: "#/components/schemas/UnresolvedSummary"
+        unresolved_run_ids:
+          items:
+            format: int64
+            type: integer
+          type: array
+        unresolved_sync:
+          oneOf:
+            - $ref: "#/components/schemas/SyncRunStatus"
+            - type: "null"
         updated_at:
           type: string
       required:
+        - unresolved
+        - unresolved_run_ids
         - id
         - source_type
         - identifier
@@ -16521,6 +16534,7 @@ components:
         - updated_at
         - active_sync
         - latest_sync
+        - unresolved_sync
         - last_successful_sync
         - can_sync
         - scheduled
@@ -17629,6 +17643,44 @@ components:
         - status
         - message
       type: object
+    UnresolvedGroup:
+      additionalProperties: true
+      properties:
+        attachment_path:
+          type: string
+        cause:
+          type: string
+        count:
+          format: int64
+          type: integer
+        examples:
+          items:
+            type: string
+          type: array
+        retry:
+          type: string
+        retry_path:
+          type: string
+      required:
+        - cause
+        - retry
+        - count
+        - examples
+      type: object
+    UnresolvedSummary:
+      additionalProperties: true
+      properties:
+        groups:
+          items:
+            $ref: "#/components/schemas/UnresolvedGroup"
+          type: array
+        total:
+          format: int64
+          type: integer
+      required:
+        - total
+        - groups
+      type: object
     UpdateRequest:
       additionalProperties: false
       properties:
@@ -17935,7 +17987,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.43.0
+  version: 5.44.0
 openapi: 3.1.0
 paths:
   /api/ping:

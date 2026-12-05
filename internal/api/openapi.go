@@ -456,7 +456,7 @@ import (
 // 5.41.0 reports sources that keep failing to sync in health and source status.
 // 5.42.0 adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.
 // 5.43.0 reports the shared embedding server in local search status.
-const APISchemaVersion = "5.43.0"
+const APISchemaVersion = "5.44.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -737,7 +737,7 @@ func hardenTaskLinkSchemas(doc *huma.OpenAPI) {
 }
 
 func hardenSourceStatusPublicSchemas(doc *huma.OpenAPI) {
-	nullablePublicObjectRefs(doc, "SourceStatus", "active_sync", "latest_sync", "last_successful_sync")
+	nullablePublicObjectRefs(doc, "SourceStatus", "active_sync", "latest_sync", "last_successful_sync", "unresolved_sync")
 }
 
 // nullablePublicObjectRefs publishes nullable object references as a oneOf
@@ -770,7 +770,7 @@ func hardenSourceStatusClientSchemas(doc *huma.OpenAPI) {
 		return
 	}
 	nullableRuns := map[string]struct{}{
-		"active_sync": {}, "latest_sync": {}, "last_successful_sync": {},
+		"active_sync": {}, "latest_sync": {}, "last_successful_sync": {}, "unresolved_sync": {},
 	}
 	required := schema.Required[:0]
 	for _, name := range schema.Required {

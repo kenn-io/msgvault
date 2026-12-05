@@ -197,13 +197,17 @@ var _ ArchiveIdentifier = (*store.Store)(nil)
 // SourceStatusStore defines the source/sync read operations used by the
 // source status endpoint.
 type SourceStatusStore interface {
+	SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]store.UnresolvedItemGroup, error)
+	HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int64, importOnly bool) (bool, error)
 	ListSources(sourceType string) ([]*store.Source, error)
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	GetActiveSyncReadOnly(ctx context.Context, sourceID int64) (*store.SyncRun, error)
+	GetSyncRunContext(ctx context.Context, sourceID, runID int64) (*store.SyncRun, error)
 	GetLatestSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*store.SyncRun, error)
 	GetLastSuccessfulSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*store.SyncRun, error)
 	CountSyncRunItemsContext(ctx context.Context, syncRunID int64, status string) (int64, error)
-	ListSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int) ([]store.SyncRunItem, error)
+	CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error)
+	ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]store.SyncRunItem, error)
 }
 
 // StoreStats is an alias for store.Stats — single source of truth.
