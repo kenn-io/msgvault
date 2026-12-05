@@ -204,9 +204,9 @@ func (s *Store) checkCitedMessageTx(
 // whose cited message no longer exists, using the same live-coordinate rule as
 // eraseDeletedMessageEvidence.
 func (s *Store) findDeletedEvidenceIndices(
-	ctx context.Context, q SQLReader, n int, refAt func(int) (string, bool),
+	ctx context.Context, q SQLReader, pending bool, n int, refAt func(int) (string, bool),
 ) ([]int, error) {
-	if !s.evidenceErasurePending() || n == 0 {
+	if !pending || n == 0 {
 		return nil, nil
 	}
 	type pendingCheck struct {
@@ -257,9 +257,9 @@ func (s *Store) findDeletedEvidenceIndices(
 // archive evidence rows citing permanently deleted messages while deferred
 // evidence erasure is still pending.
 func (s *Store) redactDeletedMessageEvidence(
-	ctx context.Context, q SQLReader, evidence []personfacts.Evidence,
+	ctx context.Context, q SQLReader, pending bool, evidence []personfacts.Evidence,
 ) error {
-	deleted, err := s.findDeletedEvidenceIndices(ctx, q, len(evidence), func(i int) (string, bool) {
+	deleted, err := s.findDeletedEvidenceIndices(ctx, q, pending, len(evidence), func(i int) (string, bool) {
 		in := evidence[i].Input
 		if in.SourceClass != personfacts.EvidenceArchive || (in.Excerpt == "" && in.SourceURL == "") {
 			return "", false
@@ -280,9 +280,9 @@ func (s *Store) redactDeletedMessageEvidence(
 // evidence pointers citing permanently deleted messages while deferred
 // evidence erasure is still pending.
 func (s *Store) redactDeletedMessageBriefEvidence(
-	ctx context.Context, q SQLReader, pointers []PersonBriefEvidencePointer,
+	ctx context.Context, q SQLReader, pending bool, pointers []PersonBriefEvidencePointer,
 ) error {
-	deleted, err := s.findDeletedEvidenceIndices(ctx, q, len(pointers), func(i int) (string, bool) {
+	deleted, err := s.findDeletedEvidenceIndices(ctx, q, pending, len(pointers), func(i int) (string, bool) {
 		if pointers[i].SourceURL == "" {
 			return "", false
 		}

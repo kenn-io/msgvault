@@ -37,11 +37,12 @@ func (s *Store) meetingSQLReader(ctx context.Context) SQLReader {
 type readSnapshotKey struct{}
 
 type readSnapshot struct {
-	db             *sql.DB
-	tx             *loggedTx
-	reader         SQLReader
-	writable       bool
-	ftsSearchReady *bool
+	db                   *sql.DB
+	tx                   *loggedTx
+	reader               SQLReader
+	writable             bool
+	ftsSearchReady       *bool
+	evidenceErasePending *bool
 }
 
 // withWritableSnapshot binds setup work to its owning transaction.
@@ -62,6 +63,7 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 		return ctx, func() {}, nil
 	}
 	ftsSearchReady := s.FTSSearchReady()
+	evidenceErasePending := s.evidenceErasurePending()
 	start := time.Now()
 	slog.Debug("sql tx begin", "request_id", RequestIDFromContext(ctx))
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -73,6 +75,7 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 		slog.Log(ctx, level, "sql tx begin failed", "request_id", RequestIDFromContext(ctx), "error", err.Error(), "duration_ms", time.Since(start).Milliseconds())
 		return ctx, nil, fmt.Errorf("begin read snapshot: %w", err)
 	}
+	tx.evidenceErasePending = evidenceErasePending
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
@@ -87,7 +90,19 @@ func (s *Store) BeginReadSnapshotContext(ctx context.Context) (context.Context, 
 			}
 		})
 	}
-	return context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: s.db.DB, tx: tx, ftsSearchReady: &ftsSearchReady}), release, nil
+	return context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{
+		db:                   s.db.DB,
+		tx:                   tx,
+		ftsSearchReady:       &ftsSearchReady,
+		evidenceErasePending: &evidenceErasePending,
+	}), release, nil
+}
+
+func (s *Store) evidenceErasurePendingContext(ctx context.Context) bool {
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB && snapshot.evidenceErasePending != nil {
+		return *snapshot.evidenceErasePending
+	}
+	return s.evidenceErasurePending()
 }
 
 func (s *Store) ftsSearchReadyContext(ctx context.Context) bool {

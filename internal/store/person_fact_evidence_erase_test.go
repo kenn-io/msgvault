@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,7 +249,31 @@ func TestInitSchemaErasesEvidenceOfAlreadyDeletedMessages(t *testing.T) {
 func TestPrepareSchemaForDaemonDefersEvidenceErasure(t *testing.T) {
 	f := newEvidenceEraseFixture(t, "chat")
 	ctx := t.Context()
-	_, err := f.store.DB().ExecContext(ctx, f.store.Rebind(
+	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	fp := strings.Repeat("a", 64)
+	var genID, briefID int64
+	require.NoError(t, f.store.DB().QueryRowContext(ctx, f.store.Rebind(`
+		INSERT INTO person_fact_generations
+			(person_id, generation_key, source_cursors_json, program_id, program_version,
+			 program_fingerprint, catalog_fingerprint, provider, provider_version,
+			 model, model_version, provider_policy_fingerprint, resolved_at)
+		VALUES (?, 'erase-test-gen', '{}', 'prog', '1', ?, 'cat', 'prov', '1', 'model', '1', 'policy', ?)
+		RETURNING id`), f.personID, fp, now).Scan(&genID))
+	require.NoError(t, f.store.DB().QueryRowContext(ctx, f.store.Rebind(`
+		INSERT INTO person_briefs
+			(person_id, version, generation_id, status, program_id, program_version,
+			 program_fingerprint, provider, provider_version, model, model_version,
+			 provider_policy_fingerprint, boundary_json, structured_json, rendered_text,
+			 renderer_policy, generated_at)
+		VALUES (?, 1, ?, 'current', 'prog', '1', ?, 'prov', '1', 'model', '1', 'policy',
+		        '{}', '{}', 'brief text', 'v1', ?)
+		RETURNING id`), f.personID, genID, fp, now).Scan(&briefID))
+	_, err := f.store.DB().ExecContext(ctx, f.store.Rebind(`
+		INSERT INTO person_brief_evidence (brief_id, ordinal, evidence_id)
+		VALUES (?, 0, ?), (?, 1, ?)`), briefID, f.removedEvidence, briefID, f.keptEvidence)
+	require.NoError(t, err)
+
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(
 		`DELETE FROM messages WHERE id = ?`), f.removedID)
 	require.NoError(t, err)
 	_, err = f.store.DB().ExecContext(ctx,
@@ -269,22 +295,50 @@ func TestPrepareSchemaForDaemonDefersEvidenceErasure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.SchemaVersion-1, version, "schema version must not be stamped before deferred evidence erasure finishes")
 
-	// While deferred erasure is still pending, evidence reads must redact
-	// deleted-message excerpts and source URLs without blocking unrelated saved messages.
-	pendingRows, err := f.store.ListPersonFactEvidenceContext(ctx, f.personID, personfacts.EvidenceFilter{Limit: 50})
-	require.NoError(t, err)
-	require.Len(t, pendingRows, 2)
-	byID := map[int64]personfacts.Evidence{}
-	for _, row := range pendingRows {
-		byID[row.ID] = row
+	// While deferred erasure is still pending, evidence and brief reads must
+	// redact deleted-message excerpts and source URLs without blocking saved messages.
+	assertEvidenceRedacted := func(readCtx context.Context, phase string) {
+		t.Helper()
+		rows, readErr := f.store.ListPersonFactEvidenceContext(readCtx, f.personID, personfacts.EvidenceFilter{Limit: 50})
+		require.NoError(t, readErr)
+		require.Len(t, rows, 2)
+		byID := map[int64]personfacts.Evidence{}
+		for _, row := range rows {
+			byID[row.ID] = row
+		}
+		assert.Empty(t, byID[f.removedEvidence].Input.Excerpt, "%s: deleted-message excerpt must be redacted", phase)
+		assert.Empty(t, byID[f.removedEvidence].Input.SourceURL, "%s: deleted-message source URL must be redacted", phase)
+		assert.Equal(t, "I work at Example Labs", byID[f.keptEvidence].Input.Excerpt, "%s: live-message excerpt must remain readable", phase)
+		assert.Equal(t, "https://chat.example.test/kept", byID[f.keptEvidence].Input.SourceURL, "%s: live-message source URL must remain readable", phase)
+
+		pointers, briefErr := f.store.ListPersonBriefEvidenceContext(readCtx, briefID)
+		require.NoError(t, briefErr)
+		require.Len(t, pointers, 2)
+		byPtrID := map[int64]store.PersonBriefEvidencePointer{}
+		for _, ptr := range pointers {
+			byPtrID[ptr.EvidenceID] = ptr
+		}
+		assert.Empty(t, byPtrID[f.removedEvidence].SourceURL, "%s: deleted-message brief source URL must be redacted", phase)
+		assert.Equal(t, "https://chat.example.test/kept", byPtrID[f.keptEvidence].SourceURL, "%s: live-message brief source URL must remain readable", phase)
 	}
-	assert.Empty(t, byID[f.removedEvidence].Input.Excerpt, "deleted-message excerpt must be redacted while deferred erasure is pending")
-	assert.Empty(t, byID[f.removedEvidence].Input.SourceURL, "deleted-message source URL must be redacted while deferred erasure is pending")
-	assert.Equal(t, "I work at Example Labs", byID[f.keptEvidence].Input.Excerpt, "live-message excerpt must remain readable while deferred erasure is pending")
-	assert.Equal(t, "https://chat.example.test/kept", byID[f.keptEvidence].Input.SourceURL)
+	assertEvidenceRedacted(ctx, "pending")
+
+	// Open and pin a read snapshot before background cleanup completes, then
+	// complete cleanup while that snapshot stays open. Reads inside the pinned
+	// pre-cleanup snapshot must still redact deleted-message excerpts and URLs.
+	spanningCtx, releaseSpanning, err := f.store.BeginReadSnapshotContext(ctx)
+	require.NoError(t, err)
+	defer releaseSpanning()
+	var pinnedID int64
+	require.NoError(t, store.ReadDBContext(spanningCtx, f.store.DB()).QueryRowContext(spanningCtx,
+		`SELECT id FROM person_fact_evidence LIMIT 1`).Scan(&pinnedID))
 
 	require.NoError(t, finish(ctx))
 
+	assertEvidenceRedacted(spanningCtx, "spanning-cleanup-completion")
+	releaseSpanning()
+
+	assertEvidenceRedacted(ctx, "after-cleanup")
 	excerpt, sourceURL = f.evidenceText(t, f.removedEvidence)
 	assert.Empty(t, excerpt, "deferred upgrade finish must erase deleted-message evidence excerpt")
 	assert.Empty(t, sourceURL)
