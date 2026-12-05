@@ -1321,6 +1321,10 @@ func TestPersonAppreciationDismissalSerializesWithSourceIDMigration(t *testing.T
 			} else {
 				go dismiss()
 			}
+			if f.journal.store.IsPostgreSQL() {
+				waitForLockWait(t, f.journal.store, "UPDATE archive_metadata SET value = value",
+					"the second appreciation operation must wait for the first identity lock")
+			}
 			close(release)
 			dismissErr, migrateErr := <-dismissDone, <-migrateDone
 			require.NoError(t, migrateErr)
