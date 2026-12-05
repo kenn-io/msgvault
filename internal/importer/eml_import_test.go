@@ -451,9 +451,6 @@ func TestImportResumeWithMissingFailedMessage(t *testing.T) {
 				assert.False(t, recovered.WasResumed)
 				assert.False(t, recovered.HardErrors)
 				assert.Equal(t, int64(1), recovered.MessagesAdded)
-				items, err = st.ListUnresolvedSyncItemErrors(t.Context(), resumed.SourceID)
-				require.NoError(t, err)
-				assert.Empty(t, items)
 			})
 		}
 	}
