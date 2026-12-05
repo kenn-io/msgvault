@@ -428,8 +428,11 @@ func TestExpireConversationPolicyConsumesRevisitForMissingRoom(t *testing.T) {
 func TestConversationPolicyNewMessageRecipientsKeepIncrementalHint(t *testing.T) {
 	requirements := require.New(t)
 	f := newActivityFixture(t)
-	f.message(t, "old", activityNow.Add(-3*time.Hour), false)
-	f.refresh(t)
+	old := f.message(t, "old", activityNow.Add(-30*time.Minute), false)
+	// Configure after the owner's identity exists, so the last refresh sees no
+	// owner change and scans only the new message.
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
 	requirements.Empty(activityHint(t, f.s, f.room))
 	at := activityNow.Add(-time.Hour)
 	id := f.message(t, "new", at, false)
@@ -439,8 +442,45 @@ func TestConversationPolicyNewMessageRecipientsKeepIncrementalHint(t *testing.T)
 	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "from", []int64{f.other}, []string{"Other"}))
 	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, []string{"Self"}))
 	assert.Equal(t, since, activityHint(t, f.s, f.room))
+	// Make the older message the owner's without a hint. Only a whole-room
+	// scan would see it, so the stored activity shows which scan ran.
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`UPDATE messages SET is_from_me=TRUE WHERE id=?`), old)
+	requirements.NoError(err)
 
-	_, err := f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
 	requirements.NoError(err)
 	assert.Equal(t, at, f.stored(t), "the new-message scan counts the added mention")
+}
+
+// A Teams sync that finds a message under its new ID deletes the legacy copy.
+// That can withdraw the room's activity, so the room must be rescanned.
+func TestConversationPolicyMigratedLegacyCopyRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	s := testutil.NewTestStore(t)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	requirements.NoError(err)
+	src, err := s.GetOrCreateSource("teams", "tenant-migrate")
+	requirements.NoError(err)
+	room, err := s.EnsureConversation(t.Context(), src.ID, "chat-1", "Chat")
+	requirements.NoError(err)
+	at := activityNow.Add(-time.Hour)
+	for _, m := range []store.Message{
+		{SourceID: src.ID, ConversationID: room, SourceMessageID: "m1", MessageType: "teams", SentAt: sql.NullTime{Time: at, Valid: true}, IsFromMe: true},
+		{SourceID: src.ID, ConversationID: room, SourceMessageID: "chat:chat-1:m1", MessageType: "teams", SentAt: sql.NullTime{Time: at, Valid: true}},
+	} {
+		_, err = s.UpsertMessage(&m)
+		requirements.NoError(err)
+	}
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+	f := activityFixture{s: s, source: src.ID, room: room}
+	requirements.Equal(at, f.stored(t))
+
+	_, err = s.MigrateSourceMessageID(t.Context(), src.ID, room, "m1", "chat:chat-1:m1")
+	requirements.NoError(err)
+	assert.Equal(t, "full", activityHint(t, s, room))
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
+	requirements.NoError(err)
+
+	assert.True(t, f.stored(t).IsZero(), "the owner's only message was the deleted legacy copy")
 }

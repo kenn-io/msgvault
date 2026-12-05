@@ -1327,7 +1327,9 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		return false, err
 	}
 	var existed bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Deleting a legacy copy and repointing its replies can lower activity in
+	// several rooms, so this marks them under the shared policy fence.
+	err := s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
 		var newID int64
 		err := tx.QueryRowContext(
 			ctx,
@@ -1357,7 +1359,20 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			if legacyErr != nil && !errors.Is(legacyErr, sql.ErrNoRows) {
 				return fmt.Errorf("find legacy message id: %w", legacyErr)
 			}
+			var rooms []int64
 			if legacyErr == nil {
+				replyRows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM messages WHERE reply_to_message_id = ? AND conversation_id IS NOT NULL`, legacyID)
+				if err != nil {
+					return fmt.Errorf("find legacy reply rooms: %w", err)
+				}
+				rooms, err = scanInt64Rows(replyRows)
+				if closeErr := replyRows.Close(); err == nil {
+					err = closeErr
+				}
+				if err != nil {
+					return fmt.Errorf("find legacy reply rooms: %w", err)
+				}
+				rooms = append(rooms, conversationID)
 				if _, err = tx.ExecContext(
 					ctx,
 					`UPDATE messages SET reply_to_message_id = ?
@@ -1388,7 +1403,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 					return fmt.Errorf("record deleted legacy message: %w", err)
 				}
 			}
-			return nil
+			return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, rooms)
 		}
 
 		result, err := tx.ExecContext(
