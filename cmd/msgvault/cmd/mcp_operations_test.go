@@ -126,11 +126,11 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 func TestValidateMCPOperationOutputEnrollmentActor(t *testing.T) {
 	t.Parallel()
 
-	assert.Error(t, validateMCPOperationOutput(generated.PersonBriefEnrollment{
+	require.Error(t, validateMCPOperationOutput(generated.PersonBriefEnrollment{
 		PersonID: 1,
 		Enrolled: true,
 	}))
-	assert.NoError(t, validateMCPOperationOutput(generated.PersonBriefEnrollment{
+	require.NoError(t, validateMCPOperationOutput(generated.PersonBriefEnrollment{
 		PersonID: 1,
 		Enrolled: false,
 	}))

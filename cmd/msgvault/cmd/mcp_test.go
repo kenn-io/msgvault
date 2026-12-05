@@ -154,8 +154,6 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 
 		mcpAllowLoopWrites, mcpAllowSourceWrites, mcpAllowImportWrites = savedAllowLoops, savedAllowSources, savedAllowImports
 		mcpAllowCuratedWrites = savedAllowCurated
-
-		mcpAllowLoopWrites, mcpAllowSourceWrites = savedAllowLoops, savedAllowSources
 		mcpAllowBriefWrites = savedAllowBriefs
 		mcpConfirmSensitiveDrafts = savedConfirmSensitiveDrafts
 		serveMCPHTTPWithOptions = savedServeHTTP
@@ -175,9 +173,13 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 
 	require.ErrorIs(err, wantErr)
 
-	assert.ElementsMatch([]mcpserver.OperationFamily{mcpserver.OperationFamilyRecords, mcpserver.OperationFamilyLoops, mcpserver.OperationFamilyImports, mcpserver.OperationFamilyCurated}, gotServeOpts.OperationWriteFamilies)
-
-	assert.ElementsMatch([]mcpserver.OperationFamily{mcpserver.OperationFamilyRecords, mcpserver.OperationFamilyLoops, mcpserver.OperationFamilyBriefs}, gotServeOpts.OperationWriteFamilies)
+	assert.ElementsMatch([]mcpserver.OperationFamily{
+		mcpserver.OperationFamilyRecords,
+		mcpserver.OperationFamilyLoops,
+		mcpserver.OperationFamilyImports,
+		mcpserver.OperationFamilyCurated,
+		mcpserver.OperationFamilyBriefs,
+	}, gotServeOpts.OperationWriteFamilies)
 	assert.True(gotServeOpts.AllowProfileWrites)
 	assert.True(gotServeOpts.AllowIdentityDecisions)
 	assert.True(gotServeOpts.AllowIdentityScoring)

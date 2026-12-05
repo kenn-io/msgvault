@@ -413,10 +413,10 @@ import (
 // 4.1.0 adds recorded names, saved contacts, and reconciled addresses to merge-list and detail responses,
 // registered service labels to current contact points, and identity keys to observations.
 // 4.2.0 adds attachment retrieval modes, coverage, and degradations to media search.
+// APISchemaVersion identifies the versioned HTTP API contract.
 // 5.0.0 makes file list and suggestion content availability nullable when storage has not been checked.
 // 5.1.0 adds keyed group overviews, time-group item totals, saved view schema 3, and saved view run timezones.
 // 5.2.0 adds open Kata issue search and optional task search queries.
-
 // 5.3.0 adds the IMAP authentication method to CLI accounts.
 // 5.4.0 allows native tag reads for source-deleted messages.
 // 5.5.0 adds source account matching repair.

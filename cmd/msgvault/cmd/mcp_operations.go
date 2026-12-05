@@ -120,7 +120,6 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 
 func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name string, args map[string]any) (string, error) {
 	if slices.Contains(b.supported, name) {
-
 		if disclosure, handled, err := importJobDisclosure(name, args); handled {
 			return disclosure, err
 		}
