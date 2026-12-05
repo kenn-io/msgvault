@@ -3,6 +3,8 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -248,6 +250,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 		{SourceMessageID: "(unknown)", Phase: "fetch", Status: "error", ErrorKind: "fetch_error"},
 		{SourceMessageID: "deleted", Phase: "delete", Status: "error", ErrorKind: "delete_error"},
 		{SourceMessageID: "image", Phase: "ingest", Status: "error", ErrorKind: "remote_image_error:image_archiving_disabled"},
+		{SourceMessageID: "readonly", Phase: "ingest", Status: "error", ErrorKind: store.SyncItemErrorKind("attachment_error", &os.PathError{Op: "open", Path: "/attachments/file", Err: syscall.EROFS})},
 	} {
 		item.SyncRunID = run
 		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
@@ -266,6 +269,7 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	assert.Equal(t, int64(2), byCause["download_failed"].Count)
 	assert.Equal(t, int64(1), byCause["delete_failed"].Count)
 	assert.Equal(t, int64(1), byCause["image_archiving_disabled"].Count)
+	assert.Equal(t, int64(1), byCause["attachment_permission"].Count)
 	groups, err = f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
 	require.NoError(t, err)
 	assert.Empty(t, groups)

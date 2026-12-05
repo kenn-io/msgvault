@@ -625,7 +625,9 @@ func ImportMbox(
 		msgSeq++
 		sum := sha256.Sum256(msg.Raw)
 		rawHash := hex.EncodeToString(sum[:])
-		seenHashes[rawHash] = true
+		if eligibleHashes[rawHash] {
+			seenHashes[rawHash] = true
+		}
 		nextOffset := r.NextFromOffset()
 		sourceMsgID := store.MboxMessageKey(rawHash, msgSeq)
 		for _, p := range pending {
