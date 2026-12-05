@@ -358,6 +358,7 @@ func (s daemonMCPHybridSearcher) SearchHybrid(
 	for i, hit := range resp.Results {
 		out := mcpserver.HybridSearchHit{
 			ID:               hit.ID,
+			Summary:          new(hit.Message),
 			RRFScore:         hit.RRFScore,
 			BM25Score:        hit.BM25Score,
 			VectorScore:      hit.VectorScore,
@@ -424,12 +425,19 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 	}
 	return &mcpserver.SimilarSearchResult{
 		SeedMessageID: resp.SeedMessageID,
+		Accelerator:   resp.Accelerator,
 		Generation: mcpserver.HybridGeneration{
 			ID:          resp.Generation.ID,
 			Model:       resp.Generation.Model,
 			Dimension:   resp.Generation.Dimension,
 			Fingerprint: resp.Generation.Fingerprint,
 			State:       resp.Generation.State,
+		},
+		TookMS: resp.TookMS,
+		Timings: mcpserver.SimilarSearchTimings{
+			SeedLookupMS: resp.Timings.SeedLookupMS,
+			RetrievalMS:  resp.Timings.RetrievalMS,
+			HydrationMS:  resp.Timings.HydrationMS,
 		},
 		Messages: resp.Messages,
 	}, nil

@@ -1,0 +1,1 @@
+5.46.0 adds accelerator and phase timings to GET /api/v1/search/similar and structured search deadline details on 503 search errors.

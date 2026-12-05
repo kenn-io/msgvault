@@ -15754,6 +15754,34 @@ func (s SearchCoverageResponse) Validate() error {
 	return errors
 }
 
+type SearchErrorResponse struct {
+	Details   *SearchPhaseDiagnostics `json:"details,omitempty"`
+	ErrorData string                  `json:"error" validate:"required"`
+	Message   *string                 `json:"message,omitzero"`
+}
+
+func (s SearchErrorResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if s.Details != nil {
+		if v, ok := any(s.Details).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Details", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(s.ErrorData, "required"); err != nil {
+		errors = errors.Append("ErrorData", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+func (s SearchErrorResponse) Error() string {
+	return "unmapped client error"
+}
+
 type SearchFastResponse struct {
 	AppliedSourceIds []int64             `json:"applied_source_ids,omitempty"`
 	Hints            []SearchHint        `json:"hints,omitempty"`
@@ -15830,6 +15858,21 @@ type SearchHintRetryWithStruct struct {
 }
 
 func (s SearchHintRetryWithStruct) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
+type SearchPhaseDiagnostics struct {
+	Accelerator        *string `json:"accelerator,omitzero"`
+	CancellationOrigin *string `json:"cancellation_origin,omitzero"`
+	HydrationMs        *int64  `json:"hydration_ms,omitempty"`
+	Phase              string  `json:"phase" validate:"required"`
+	QueryEmbeddingMs   *int64  `json:"query_embedding_ms,omitempty"`
+	RetrievalMs        *int64  `json:"retrieval_ms,omitempty"`
+	SeedLookupMs       *int64  `json:"seed_lookup_ms,omitempty"`
+	TookMs             int64   `json:"took_ms"`
+}
+
+func (s SearchPhaseDiagnostics) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
@@ -16406,10 +16449,13 @@ func (s SettingsResponse) Validate() error {
 }
 
 type SimilarSearchResponse struct {
+	Accelerator   *string                 `json:"accelerator,omitzero"`
 	Generation    HybridGenerationSummary `json:"generation"`
 	Messages      []MessageSummary        `json:"messages" validate:"required"`
 	Returned      int64                   `json:"returned"`
 	SeedMessageID int64                   `json:"seed_message_id"`
+	Timings       SimilarSearchTimings    `json:"timings"`
+	TookMs        int64                   `json:"took_ms"`
 }
 
 func (s SimilarSearchResponse) Validate() error {
@@ -16429,10 +16475,21 @@ func (s SimilarSearchResponse) Validate() error {
 			}
 		}
 	}
+	if v, ok := any(s.Timings).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Timings", err)
+		}
+	}
 	if len(errors) == 0 {
 		return nil
 	}
 	return errors
+}
+
+type SimilarSearchTimings struct {
+	HydrationMs  int64 `json:"hydration_ms"`
+	RetrievalMs  int64 `json:"retrieval_ms"`
+	SeedLookupMs int64 `json:"seed_lookup_ms"`
 }
 
 type SnoozeLoopRequest struct {

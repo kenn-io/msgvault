@@ -270,10 +270,19 @@ type SimilarSearchRequest struct {
 	HasAttachment *bool
 }
 
+type SimilarSearchTimings struct {
+	SeedLookupMS int64 `json:"seed_lookup_ms"`
+	RetrievalMS  int64 `json:"retrieval_ms"`
+	HydrationMS  int64 `json:"hydration_ms"`
+}
+
 type SimilarSearch struct {
 	SeedMessageID int64
 	Returned      int
+	Accelerator   string
 	Generation    CLIHybridGeneration
+	TookMS        int64
+	Timings       SimilarSearchTimings
 	Messages      []query.MessageSummary
 }
 
@@ -978,15 +987,26 @@ func (c *Client) FindSimilarMessages(
 	if resp.JSON200 == nil {
 		return &SimilarSearch{}, nil
 	}
+	accelerator := ""
+	if resp.JSON200.Accelerator != nil {
+		accelerator = *resp.JSON200.Accelerator
+	}
 	return &SimilarSearch{
 		SeedMessageID: resp.JSON200.SeedMessageID,
 		Returned:      int(resp.JSON200.Returned),
+		Accelerator:   accelerator,
 		Generation: CLIHybridGeneration{
 			ID:          resp.JSON200.Generation.ID,
 			Model:       resp.JSON200.Generation.Model,
 			Dimension:   int(resp.JSON200.Generation.Dimension),
 			Fingerprint: resp.JSON200.Generation.Fingerprint,
 			State:       resp.JSON200.Generation.State,
+		},
+		TookMS: resp.JSON200.TookMs,
+		Timings: SimilarSearchTimings{
+			SeedLookupMS: resp.JSON200.Timings.SeedLookupMs,
+			RetrievalMS:  resp.JSON200.Timings.RetrievalMs,
+			HydrationMS:  resp.JSON200.Timings.HydrationMs,
 		},
 		Messages: c.messageSummariesWithURLs(ctx, resp.JSON200.Messages),
 	}, nil
