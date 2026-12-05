@@ -54,7 +54,10 @@ import (
 // filters exported participant identity values by Full-room or independent
 // support, so older publications must be rebuilt to remove values that were
 // only available from Cold rooms.
-const CacheSchemaVersion = 40
+// Version 41 normalizes offset-bearing SQLite sent_at timestamps (such as
+// legacy Google Calendar events) to UTC during cache export, so older
+// publications must be rebuilt to correct offset-shifted event times and buckets.
+const CacheSchemaVersion = 41
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

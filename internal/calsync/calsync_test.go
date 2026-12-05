@@ -1095,3 +1095,79 @@ func TestOffsetFreeExceptionResyncAndSparseCancellationReuseRow(t *testing.T) {
 	assertions.Equal("After", row.subject.String)
 	assertions.Equal("cancelled", parseMeta(t, row)["status"])
 }
+
+func TestEventSentAtNormalizesToUTC(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	paris, err := time.LoadLocation("Europe/Paris")
+	require.NoError(err)
+	newYork, err := time.LoadLocation("America/New_York")
+	require.NoError(err)
+
+	tests := []struct {
+		name      string
+		ev        gcal.Event
+		wantValid bool
+		wantUTC   time.Time
+	}{
+		{
+			name: "positive offset winter (Europe/Paris CET)",
+			ev: gcal.Event{
+				Start: gcal.EventDateTime{DateTime: time.Date(2026, 3, 10, 9, 0, 0, 0, paris)},
+			},
+			wantValid: true,
+			wantUTC:   time.Date(2026, 3, 10, 8, 0, 0, 0, time.UTC),
+		},
+		{
+			name: "positive offset summer DST (Europe/Paris CEST)",
+			ev: gcal.Event{
+				Start: gcal.EventDateTime{DateTime: time.Date(2026, 7, 10, 9, 0, 0, 0, paris)},
+			},
+			wantValid: true,
+			wantUTC:   time.Date(2026, 7, 10, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name: "negative offset crossing UTC midnight (America/New_York EST)",
+			ev: gcal.Event{
+				Start: gcal.EventDateTime{DateTime: time.Date(2025, 12, 31, 22, 30, 0, 0, newYork)},
+			},
+			wantValid: true,
+			wantUTC:   time.Date(2026, 1, 1, 3, 30, 0, 0, time.UTC),
+		},
+		{
+			name: "cancellation tombstone uses originalStartTime in UTC",
+			ev: gcal.Event{
+				Status:            gcal.StatusCancelled,
+				OriginalStartTime: gcal.EventDateTime{DateTime: time.Date(2026, 3, 10, 9, 0, 0, 0, paris)},
+			},
+			wantValid: true,
+			wantUTC:   time.Date(2026, 3, 10, 8, 0, 0, 0, time.UTC),
+		},
+		{
+			name: "all-day event stays midnight UTC",
+			ev: gcal.Event{
+				Start: gcal.EventDateTime{Date: "2026-03-10"},
+			},
+			wantValid: true,
+			wantUTC:   time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:      "empty event returns NULL",
+			ev:        gcal.Event{},
+			wantValid: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := eventSentAt(tc.ev)
+			require.Equal(tc.wantValid, got.Valid)
+			if !tc.wantValid {
+				return
+			}
+			assert.Equal(time.UTC, got.Time.Location(), "sent_at must be normalized to UTC")
+			assert.Equal(tc.wantUTC, got.Time)
+		})
+	}
+}
