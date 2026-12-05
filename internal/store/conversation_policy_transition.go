@@ -91,6 +91,26 @@ func (s *Store) ConfigureConversationPolicy(ctx context.Context, settings conver
 	return result, err
 }
 
+// reconfigureConversationPolicy reruns configuration with the saved settings,
+// read under the exclusive lock. A sync that sees the owner's identities change
+// must not write back settings it read earlier: the daemon may have saved
+// reloaded ones since.
+func (s *Store) reconfigureConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
+	var result ConversationPolicyRefresh
+	err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+		saved, _, err := s.conversationPolicySettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		settings, raw, err := normalizedConversationPolicySettings(saved)
+		if err != nil {
+			return err
+		}
+		return s.configureConversationPolicyTx(ctx, tx, settings, raw, now, &result, false)
+	})
+	return result, err
+}
+
 // normalizedConversationPolicySettings returns the settings and the exact JSON
 // that configuration stores. Override order is not policy state. Copy before
 // sorting because callers retain ownership of the slice and its backing array.
@@ -424,7 +444,7 @@ func (s *Store) RefreshConversationPolicyIfNeeded(ctx context.Context, ids []int
 		return ConversationPolicyRefresh{}, err
 	}
 	if need.selfDrifted {
-		return s.ConfigureConversationPolicy(ctx, need.settings, now)
+		return s.reconfigureConversationPolicy(ctx, now)
 	}
 	if len(need.ids) == 0 {
 		return ConversationPolicyRefresh{Revision: need.revision}, nil
@@ -436,7 +456,6 @@ type conversationPolicyRefreshNeed struct {
 	ids         []int64
 	fullScan    map[int64]bool
 	selfDrifted bool
-	settings    conversationpolicy.Settings
 	revision    int64
 }
 
@@ -483,7 +502,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 			return need, err
 		}
 	}
-	need.settings, need.revision = settings, revision
+	need.revision = revision
 	drifted, err := s.conversationPolicySelfDriftedWith(ctx, q, attribution, recorded, previousFingerprint)
 	if err != nil {
 		return need, err

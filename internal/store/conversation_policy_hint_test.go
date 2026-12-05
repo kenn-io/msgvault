@@ -444,7 +444,7 @@ func TestConversationPolicyNewMessageRecipientsKeepIncrementalHint(t *testing.T)
 	assert.Equal(t, since, activityHint(t, f.s, f.room))
 	// Make the older message the owner's without a hint. Only a whole-room
 	// scan would see it, so the stored activity shows which scan ran.
-	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`UPDATE messages SET is_from_me=TRUE WHERE id=?`), old)
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`UPDATE messages SET sender_id=?, is_from_me=TRUE WHERE id=?`), f.self, old)
 	requirements.NoError(err)
 
 	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
