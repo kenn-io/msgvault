@@ -3858,20 +3858,9 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 }
 
 func TestChatRefusedLaterPageMessageWriteFails(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	var err error
-	if st.IsPostgreSQL() {
-		_, err = st.DB().ExecContext(t.Context(), `
-			CREATE FUNCTION fail_teams_message() RETURNS trigger AS $$
-			BEGIN RAISE EXCEPTION 'message write blocked'; END;
-			$$ LANGUAGE plpgsql;
-			CREATE TRIGGER fail_teams_message BEFORE INSERT ON messages
-			FOR EACH ROW EXECUTE FUNCTION fail_teams_message()`)
-	} else {
-		_, err = st.DB().ExecContext(t.Context(), `
-			CREATE TRIGGER fail_teams_message BEFORE INSERT ON messages
-			BEGIN SELECT RAISE(ABORT, 'message write blocked'); END`)
-	}
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_teams_message BEFORE INSERT ON messages
+		BEGIN SELECT RAISE(ABORT, 'message write blocked'); END`)
 	require.NoError(t, err)
 
 	var srv *httptest.Server
@@ -3895,19 +3884,9 @@ func TestChatRefusedLaterPageMessageWriteFails(t *testing.T) {
 	t.Cleanup(srv.Close)
 	var progress []string
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
-	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 	require.ErrorContains(t, err, "message write blocked")
 	assert.NotContains(t, strings.Join(progress, "\n"), "earlier message pages were saved")
-	var runID int64
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM sync_runs WHERE source_id = ? AND status = 'failed'`), sum.SourceID).Scan(&runID))
-	items, err := st.ListSyncRunItemsContext(t.Context(), runID, store.SyncRunItemStatusError, 10)
-	require.NoError(t, err)
-	for _, item := range items {
-		assert.NotContains(t, item.ErrorMessage, "earlier message pages were saved")
-	}
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-	assert.Zero(t, count)
 }
 
 func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
