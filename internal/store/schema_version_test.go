@@ -993,6 +993,16 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		require.NoError(err)
 		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "CapabilityBodyOnlyNeedle appears only in the body", Valid: true}, sql.NullString{}))
 
+		partialMsgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-cap-partial",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Partial Backfill Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(partialMsgID, sql.NullString{String: "StalePartialBackfillNeedle before live edit", Valid: true}, sql.NullString{}))
+
 		// Simulate a current-version archive created by a build without FTS5:
 		// messages_fts and metadata FTS objects are absent while schema_version
 		// is already at SchemaVersion.
@@ -1059,24 +1069,44 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
 		require.NoError(err)
 		require.NotNil(finish, "FTS backfill and metadata FTS rebuild must be deferred into background upgrade work")
-		assert.False(reopened.FTS5Available(), "FTS5 must stay off until finish backfills messages_fts so search keeps subject/snippet fallback")
+		assert.True(reopened.FTS5Available(), "FTS5 write maintenance must turn on as soon as messages_fts exists")
+		assert.False(reopened.FTSSearchReady(), "FTS5 search reads must stay on subject/snippet fallback until finish backfills messages_fts")
 
 		// Subject search still finds existing messages via the fallback before finish runs.
 		fallbackMatches, _, err := reopened.SearchMessagesContext(ctx, "Capability Restore Subject", 0, 10)
 		require.NoError(err)
 		assert.Len(fallbackMatches, 1, "subject fallback search must find existing messages while FTS backfill is deferred")
 
+		// Simulate one row already backfilled by an interrupted earlier pass,
+		// then edit its body while backfill is still pending. FTS write
+		// maintenance must update messages_fts so the final backfill pass
+		// backfills missing rows without leaving stale text behind.
+		var partialMsgID int64
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'msg-fts-cap-partial'`).Scan(&partialMsgID))
+		_, err = reopened.DB().ExecContext(ctx, `INSERT INTO messages_fts (rowid, subject, body, from_addr, to_addr, cc_addr) VALUES (?, 'Partial Backfill Subject', 'StalePartialBackfillNeedle before live edit', '', '', '')`, partialMsgID)
+		require.NoError(err)
+		require.NoError(reopened.UpsertMessageBody(partialMsgID, sql.NullString{String: "UpdatedPartialBackfillNeedle after live edit", Valid: true}, sql.NullString{}))
+
 		var metaVersionCount int
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersionCount))
 		assert.Zero(metaVersionCount, "3-table metadata FTS rebuild must stay deferred until finish runs")
 
 		require.NoError(finish(ctx))
-		assert.True(reopened.FTS5Available(), "FTS5 must become available once finish backfills messages_fts")
+		assert.True(reopened.FTS5Available())
+		assert.True(reopened.FTSSearchReady(), "FTS5 search must become ready once finish backfills messages_fts")
 
-		// Body-only search must find the pre-existing message after finish completes.
+		// Body-only search must find both the deferred backfilled row and the live-edited row, never the stale text.
 		bodyMatches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
 		require.NoError(err)
 		assert.Len(bodyMatches, 1, "body-only term must be searchable after deferred finish completes")
+
+		updatedMatches, _, err := reopened.SearchMessagesContext(ctx, "UpdatedPartialBackfillNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(updatedMatches, 1, "live-edited row must be updated in messages_fts while backfill is pending")
+
+		staleMatches, _, err := reopened.SearchMessagesContext(ctx, "StalePartialBackfillNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(staleMatches, "overwritten body text must not remain stale in messages_fts")
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
@@ -1086,6 +1116,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
 		require.NoError(err)
 		assert.Nil(finishAgain, "reconciled steady-state SQLite archive must return no deferred work")
+		assert.True(reopened.FTSSearchReady())
 	})
 }
 

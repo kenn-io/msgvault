@@ -52,7 +52,8 @@ type Store struct {
 	sqliteFilesystemPath string
 	dialect              Dialect
 	readOnly             bool        // Opened via OpenReadOnly; skips WAL checkpoint on close
-	fts5Available        atomic.Bool // Whether FTS5 is available for full-text search
+	fts5Available        atomic.Bool // Whether messages_fts exists and writes should maintain it
+	fts5SearchReady      atomic.Bool // Whether messages_fts is populated for search reads
 	closeCleanup         func()
 	// directoryProjectionReady becomes true only after InitSchema has created
 	// the projection tables and dirty-marking triggers. Every writable Store
@@ -1551,7 +1552,7 @@ func (s *Store) Rebind(query string) string {
 	return s.dialect.Rebind(query)
 }
 
-// FTS5Available returns whether FTS5 full-text search is available.
+// FTS5Available returns whether FTS5 tables exist and writes should maintain them.
 func (s *Store) FTS5Available() bool {
 	if s.syncBase != nil {
 		return s.syncBase.fts5Available.Load()
@@ -1562,9 +1563,30 @@ func (s *Store) FTS5Available() bool {
 func (s *Store) setFTS5Available(available bool) {
 	if s.syncBase != nil {
 		s.syncBase.fts5Available.Store(available)
+		s.syncBase.fts5SearchReady.Store(available)
 		return
 	}
 	s.fts5Available.Store(available)
+	s.fts5SearchReady.Store(available)
+}
+
+// FTSSearchReady reports whether the full-text search index is populated for
+// search reads. During deferred SQLite FTS restoration, FTS5Available is true
+// so live writes maintain messages_fts while FTSSearchReady stays false until
+// backfill finishes.
+func (s *Store) FTSSearchReady() bool {
+	if s.syncBase != nil {
+		return s.syncBase.fts5SearchReady.Load()
+	}
+	return s.fts5SearchReady.Load()
+}
+
+func (s *Store) setFTSSearchReady(ready bool) {
+	if s.syncBase != nil {
+		s.syncBase.fts5SearchReady.Store(ready)
+		return
+	}
+	s.fts5SearchReady.Store(ready)
 }
 
 // IsBusyError reports whether err indicates another process holds the

@@ -322,4 +322,29 @@ describe('CardDAVPublicationController', () => {
     expect(controller.announcement).toBeNull();
     controller.destroy();
   });
+
+  it('reports carddav_paused_for_upgrade as a definite error without reconciling', async () => {
+    let gets = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = requestOf(input);
+      if (request.method === 'POST') {
+        return Response.json(
+          { error: 'carddav_paused_for_upgrade', message: 'CardDAV changes are paused until the archive upgrade finishes.' },
+          { status: 503 }
+        );
+      }
+      gets += 1;
+      return Response.json(publication(7, 'unpublished'));
+    });
+    const controller = new CardDAVPublicationController(createAPIClient(fetchFn));
+    await controller.setPerson(7);
+
+    expect(await controller.publish()).toEqual({ kind: 'error', action: 'publish' });
+    expect(gets).toBe(1);
+    expect(controller.unavailable).toBe(false);
+    expect(controller.stateUnknown).toBe(false);
+    expect(controller.announcement).toBeNull();
+    expect(controller.error).toBe('CardDAV changes are paused until the archive upgrade finishes. Try again then.');
+    controller.destroy();
+  });
 });

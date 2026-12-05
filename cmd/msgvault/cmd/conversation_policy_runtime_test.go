@@ -115,7 +115,7 @@ func TestConversationPolicyRuntimeMalformedReloadStillExpires(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, nil, func(err error) { observed <- err })
 	}()
 	ticks <- now.Add(24*time.Hour + time.Minute)
 	select {
@@ -152,7 +152,7 @@ func TestConversationPolicyRuntimeAgingRoomIsNotReportedStale(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, func(err error) { observed <- err })
+		runConversationPolicyRuntime(ctx, st, nil, currentConversationPolicySettingsSource(invocationFromContext(ctx)), ticks, nil, func(err error) { observed <- err })
 	}()
 	ticks <- now.Add(24*time.Hour + time.Minute)
 	select {
@@ -774,7 +774,7 @@ func TestConversationPolicyBackgroundTracksIdleMaintenanceWork(t *testing.T) {
 					close(tickStarted)
 					<-tickRelease
 					return settings, nil
-				}, ticks, func(err error) { tickFinished <- err })
+				}, ticks, nil, func(err error) { tickFinished <- err })
 			}()
 
 			idleDone := make(chan struct{})
@@ -866,6 +866,11 @@ func TestConversationPolicyBackgroundStartsTickerAfterInitialPass(t *testing.T) 
 		requirements.NoError(err)
 		requirements.Len(rows, 1)
 		assertions.Equal(conversationpolicy.Cold, rows[0].EffectiveTier, "expired room must remain Cold after >1m upgrade")
+
+		// Advance past the 1-minute ticker interval from policyReady and verify
+		// that the scheduled periodic refresh runs.
+		time.Sleep(55 * time.Second)
+		requirements.NoError(<-refreshes)
 
 		cancel()
 		<-done

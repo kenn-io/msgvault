@@ -919,3 +919,57 @@ it.each(['partial', 'failed'] as const)('names a connection whose sync is %s', a
   expect(bookReads).toBe(status === 'partial' ? 2 : 1);
   controller.destroy();
 });
+
+it('reports carddav_paused_for_upgrade without reconciling on book role update and manual sync', async () => {
+  let bookReads = 0;
+  let statusReads = 0;
+  const client = createAPIClient(async (input) => {
+    const request = requestOf(input);
+    const path = new URL(request.url).pathname;
+    if (request.method === 'PATCH' || request.method === 'POST') {
+      return Response.json(
+        { error: 'carddav_paused_for_upgrade', message: 'CardDAV changes are paused until the archive upgrade finishes.' },
+        { status: 503 }
+      );
+    }
+    if (path.endsWith('/status')) {
+      statusReads += 1;
+      return Response.json(idleStatus);
+    }
+    if (path.endsWith('/books')) {
+      bookReads += 1;
+      return Response.json({
+        books: [
+          {
+            id: 2,
+            connection: 'work',
+            name: 'Personal',
+            url: 'https://contacts.example.com/personal/',
+            is_write_target: false,
+            is_subscribed: true,
+            is_lookup_source: true
+          }
+        ]
+      });
+    }
+    return Response.json({ runs: [] });
+  });
+  const controller = new CardDAVController(client);
+  await controller.load();
+  expect(bookReads).toBe(1);
+  expect(statusReads).toBe(1);
+
+  await controller.setBookRoles(2, { write_target: true, subscribed: true, lookup_source: true });
+  expect(bookReads).toBe(1);
+  expect(controller.bookStatus).toBeNull();
+  expect(controller.booksUnknown).toBe(false);
+  expect(controller.bookError).toBe('CardDAV changes are paused until the archive upgrade finishes. Try again then.');
+
+  await controller.sync();
+  expect(statusReads).toBe(1);
+  expect(bookReads).toBe(1);
+  expect(controller.syncStatus).toBeNull();
+  expect(controller.syncUnknown).toBe(false);
+  expect(controller.syncError).toBe('CardDAV changes are paused until the archive upgrade finishes. Try again then.');
+  controller.destroy();
+});

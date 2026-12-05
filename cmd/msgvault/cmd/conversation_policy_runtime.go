@@ -123,11 +123,7 @@ func withMaintenanceWork(ctx context.Context, idle *api.IdleTracker, fn func()) 
 	return true
 }
 
-func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, afterRefresh func(error)) {
-	runConversationPolicyRuntimeWithClock(ctx, st, idle, source, ticks, nil, afterRefresh)
-}
-
-func runConversationPolicyRuntimeWithClock(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
+func runConversationPolicyRuntime(ctx context.Context, st *store.Store, idle *api.IdleTracker, source func() (conversationpolicy.Settings, error), ticks <-chan time.Time, nowFunc func() time.Time, afterRefresh func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -221,7 +217,7 @@ func runConversationPolicyBackground(
 	}
 
 	if initialized {
-		runConversationPolicyRuntimeWithClock(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
+		runConversationPolicyRuntime(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
 		return
 	}
 
@@ -264,7 +260,7 @@ func runConversationPolicyBackground(
 				return
 			}
 			if initialized {
-				runConversationPolicyRuntimeWithClock(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
+				runConversationPolicyRuntime(ctx, st, idle, source, ticks, nowFunc, afterRefresh)
 				return
 			}
 		}

@@ -463,7 +463,8 @@ import (
 // 5.48.0 adds organization-scoped people discovery and organization alias lookup.
 // 5.49.0 adds Gmail and whole-chat Beeper archive actions and incoming sender restrictions.
 // 5.50.0 adds scoped-agent calendar event reads.
-const APISchemaVersion = "5.50.0"
+// 5.51.0 rejects CardDAV mutations during archive upgrade with carddav_paused_for_upgrade.
+const APISchemaVersion = "5.51.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

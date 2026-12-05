@@ -1511,7 +1511,7 @@ func (s *Server) rejectCardDAVDuringArchiveUpgrade(w http.ResponseWriter) bool {
 	if !s.archiveUpgradePending() {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "carddav_unavailable", "CardDAV exports are unavailable while the archive upgrade finishes")
+	writeError(w, http.StatusServiceUnavailable, "carddav_paused_for_upgrade", "CardDAV changes are paused until the archive upgrade finishes. Try again then; if this continues, check the daemon log.")
 	return true
 }
 
