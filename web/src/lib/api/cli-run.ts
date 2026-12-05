@@ -1,4 +1,11 @@
-export function requireCompletedCLIRun(stream: string): string {
+export class CLIRunError extends Error {
+  constructor(message: string, public readonly stdout: string, public readonly stderr: string) {
+    super(message);
+  }
+}
+
+/** Returns what the command printed on stdout and stderr, throwing when it failed or never completed. */
+export function readCompletedCLIRun(stream: string): { stdout: string; stderr: string } {
   let completed = false;
   let stderr = '';
   let stdout = '';
@@ -27,10 +34,14 @@ export function requireCompletedCLIRun(stream: string): string {
     ) {
       const errorStart = stderr.search(/^Error:/m);
       const detail = errorStart < 0 ? '' : stderr.slice(errorStart + 6).trim();
-      throw new Error(detail || (typeof event.error === 'string' && event.error ? event.error : 'The operation failed.'));
+      throw new CLIRunError(detail || (typeof event.error === 'string' && event.error ? event.error : 'The operation failed.'), stdout, stderr);
     }
     if (event.type === 'complete') completed = true;
   }
   if (!completed) throw new Error('The operation did not complete.');
-  return stdout;
+  return { stdout, stderr };
+}
+
+export function requireCompletedCLIRun(stream: string): string {
+  return readCompletedCLIRun(stream).stdout;
 }
