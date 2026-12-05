@@ -184,7 +184,12 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByRole('heading', { name: '2 items need attention' })).toBeDefined();
     expect(screen.getByText("Couldn't import 1 attachment from the PST file.")).toBeDefined();
     expect(screen.getByText("Couldn't read 1 folder from the PST file.")).toBeDefined();
-    expect(screen.getAllByText("msgvault import-pst 'archive@example.com' '/exports/mail.pst'")).toHaveLength(2);
+    expect(screen.getAllByText('Import /exports/mail.pst again to retry.')).toHaveLength(2);
+  });
+  it('shows PST warnings on a custom source', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-pst', unresolved: { total: 1, groups: [{ cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('Import /exports/mail.pst again to retry.')).toBeDefined();
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [

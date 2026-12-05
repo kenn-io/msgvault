@@ -1318,6 +1318,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
  FROM unresolved i
  LEFT JOIN messages m ON m.id = (SELECT candidate.id FROM messages candidate
   WHERE candidate.source_id = ? AND (candidate.source_message_id = i.source_message_id
+   OR (i.error_kind LIKE 'pst_attachment%' AND substr(i.source_message_id, 1, 16) || substr(i.source_message_id, 82) LIKE candidate.source_message_id || '#%')
    OR (i.error_kind LIKE 'mbox_ingest%' AND candidate.source_message_id LIKE 'mbox-' || substr(i.source_message_id, length(i.source_message_id) - 63) || '-%'))
   ORDER BY candidate.id LIMIT 1)
  LEFT JOIN participants p ON p.id = m.sender_id

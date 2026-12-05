@@ -2334,6 +2334,14 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 
 	status.Unresolved.Groups = []UnresolvedGroup{}
 	status.UnresolvedRunIDs = []int64{}
+	var groups []store.UnresolvedItemGroup
+	if !mailSource {
+		groups, err = statusStore.SummarizeUnresolvedItems(ctx, source.ID, true)
+		if err != nil {
+			return SourceStatus{}, fmt.Errorf("summarize unresolved imports: %w", err)
+		}
+		mailSource = slices.ContainsFunc(groups, func(group store.UnresolvedItemGroup) bool { return group.Retry == "import-pst" })
+	}
 	if !mailSource {
 		for _, run := range []*SyncRunStatus{status.LatestSync, status.LastSuccessfulSync} {
 			if run != nil && run.ErrorsCount > 0 {
@@ -2343,9 +2351,11 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return status, nil
 	}
 	importOnly := source.SourceType != "gmail" && source.SourceType != "msmail" && source.SourceType != "imap"
-	groups, err := statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
-	if err != nil {
-		return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
+	if groups == nil {
+		groups, err = statusStore.SummarizeUnresolvedItems(ctx, source.ID, importOnly)
+		if err != nil {
+			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
+		}
 	}
 	if len(groups) > 0 {
 		run, err := statusStore.GetSyncRunContext(ctx, source.ID, groups[0].LatestRunID)

@@ -9929,17 +9929,21 @@ func TestSourceStatusMailReportsSyncAndImportFailures(t *testing.T) {
 }
 
 func TestSourceStatusPSTWarnings(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
-	source, err := st.GetOrCreateSource("pst", "archive@example.com")
-	require.NoError(t, err)
-	run, err := st.StartSync(source.ID, "import-pst")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted"}))
-	require.NoError(t, st.CompleteSync(run, ""))
-	status := sourceStatusForTest(t, srv)
-	assert.Equal(t, int64(1), status.Unresolved.Total)
-	require.Len(t, status.Unresolved.Groups, 1)
-	assert.Equal(t, "pst_attachments", status.Unresolved.Groups[0].Cause)
-	assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
+	for _, kind := range []string{"pst", "custom-pst"} {
+		t.Run(kind, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+			source, err := st.GetOrCreateSource(kind, "archive@example.com")
+			require.NoError(t, err)
+			run, err := st.StartSync(source.ID, "import-pst")
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted"}))
+			require.NoError(t, st.CompleteSync(run, ""))
+			status := sourceStatusForTest(t, srv)
+			assert.Equal(t, int64(1), status.Unresolved.Total)
+			require.Len(t, status.Unresolved.Groups, 1)
+			assert.Equal(t, "pst_attachments", status.Unresolved.Groups[0].Cause)
+			assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
+		})
+	}
 }

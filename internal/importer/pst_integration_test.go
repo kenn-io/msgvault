@@ -498,6 +498,14 @@ func TestImportPst_32BitPST(t *testing.T) {
 	items := unresolvedPstItems(t, st, summary.SourceID)
 	require.Len(t, items, 1)
 	assert.Equal(t, "pst_subfolders_unreadable", items[0].ErrorKind)
+	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.Equal(t, "pst_folder", groups[0].Cause)
+	assert.Equal(t, "import-pst", groups[0].Retry)
+	absolutePath, err := filepath.Abs(pstPath)
+	require.NoError(t, err)
+	assert.Equal(t, absolutePath, groups[0].RetryPath)
 }
 
 // A cancel that lands after an existing message's header repair commits
@@ -708,6 +716,12 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 			assert.Contains(t, item.ErrorMessage, subject)
 			assert.Regexp(t, `attachment "[^"]+"`, item.ErrorMessage)
 		}
+		groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID, true)
+		require.NoError(t, err)
+		require.Len(t, groups, 1)
+		assert.Equal(t, "pst_attachments", groups[0].Cause)
+		require.NotEmpty(t, groups[0].Examples)
+		assert.Contains(t, groups[0].Examples[0], subject)
 		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(3287))
 		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(317))
 		again, err := ImportPst(t.Context(), st, path, opts)
