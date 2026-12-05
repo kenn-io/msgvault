@@ -159,9 +159,7 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 				if err := st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: record.ID, Phase: record.Path, Status: store.SyncRunItemStatusSkipped, ErrorKind: reason, ErrorMessage: diagnostic}); err != nil {
 					return err
 				}
-				if strings.TrimSpace(record.ID) != "" {
-					unresolved[record.ID] = true
-				}
+				unresolved[record.ID] = true
 				return nil
 			}
 			sent, timeSource := packageSentTime(record.Timestamp, record.ID)
@@ -189,7 +187,6 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			if err != nil {
 				return fmt.Errorf("persist Discord package record %d: %w", record.Ordinal, err)
 			}
-			delete(unresolved, record.ID)
 			if _, ok := existing[record.ID]; ok {
 				summary.MessagesUpdated++
 			} else {
@@ -255,20 +252,4 @@ func packageDirectCounterpart(raw jsontext.Value, owner string) string {
 		peer = id
 	}
 	return peer
-}
-
-// SkipLabel describes a rejected package row.
-func SkipLabel(reason string) string {
-	switch reason {
-	case "malformed_record":
-		return "invalid message"
-	case "missing_id":
-		return "missing ID"
-	case "empty_record":
-		return "empty message"
-	case "unsupported_attachment_only":
-		return "unsupported attachment"
-	default:
-		return reason
-	}
 }
