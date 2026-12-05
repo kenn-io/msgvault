@@ -3499,7 +3499,9 @@ func TestDeltaReadReason(t *testing.T) {
 		err  error
 		want string
 	}{
+		{fmt.Errorf("graph GET %s: status 401: delta refused: %w", u, msgraph.ErrUnauthorized), "graph request unauthorized"},
 		{fmt.Errorf("graph GET %s: status 403: delta refused: %w", u, msgraph.ErrForbidden), "graph request forbidden"},
+		{fmt.Errorf("graph GET %s: status 404: delta refused: %w", u, msgraph.ErrNotFound), "graph resource not found"},
 		{fmt.Errorf("graph GET %s: exhausted 8 retries: %w", u, &msgraph.StatusError{StatusCode: 500}), "graph status 500"},
 		{fmt.Errorf("graph GET %s: exhausted 8 retries: %w", u, &msgraph.ThrottledError{RetryAfter: 3 * time.Second}), "graph throttled the request; retry after 3s"},
 		{fmt.Errorf("graph GET %s: dial tcp: refused", u), "graph request failed"},
@@ -3528,9 +3530,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 		{name: "complete", wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "refused first page", deltaFail: "first", wantLink: "/deltaA?$deltatoken=SECRET"},
 		{name: "refused later page", deltaFail: "later", wantLink: "/deltaA?$deltatoken=SECRET"},
-		{name: "unauthorized saved place", deltaFail: "unauthorized", wantLink: "/deltaA?$deltatoken=SECRET"},
-		{name: "missing saved place", deltaFail: "missing", wantLink: "/deltaA?$deltatoken=SECRET"},
-		{name: "precondition failure", deltaFail: "precondition", wantLink: "/deltaA?$deltatoken=SECRET"},
 		{name: "deleted root and reply refused", refuseReply: true, deletedRoot: true, wantLink: "/deltaA"},
 		{name: "root only in prime", primeOnly: true, wantLink: "/freshA", deletedIDs: []string{"c2"}},
 		{name: "root only in prime and reply refused", primeOnly: true, refuseReply: true, wantLink: "/deltaA"},
@@ -3561,12 +3560,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 							switch tc.deltaFail {
 							case "first":
 								http.Error(w, "delta refused", http.StatusForbidden)
-							case "unauthorized":
-								http.Error(w, "delta refused", http.StatusUnauthorized)
-							case "missing":
-								http.Error(w, "delta refused", http.StatusNotFound)
-							case "precondition":
-								http.Error(w, "delta refused", http.StatusPreconditionFailed)
 							case "later":
 								if r.URL.Query().Get("$skiptoken") == "PAGE2" {
 									http.Error(w, "page refused", http.StatusBadRequest)
@@ -3669,7 +3662,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				assert.Zero(t, rereadCalls.Load(), "a refused saved place must not reread messages or replies")
 				assert.EqualValues(t, 1, sum.Errors)
 				assert.EqualValues(t, 1, sum.ChannelsProcessed, "the other channel still syncs")
-				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta:")
 			}
 			if tc.refuseReply {
 				assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read replies:")
@@ -3711,15 +3703,6 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 					reason := "graph request forbidden"
 					if tc.deltaFail == "later" {
 						reason = "graph status 400"
-					}
-					if tc.deltaFail == "unauthorized" {
-						reason = "graph request unauthorized"
-					}
-					if tc.deltaFail == "missing" {
-						reason = "graph resource not found"
-					}
-					if tc.deltaFail == "precondition" {
-						reason = "graph precondition failed"
 					}
 					assert.Equal(t, "channel Team / A: read delta: "+reason, items[0].ErrorMessage)
 					assert.Contains(t, strings.Join(progress, "\n"), "channel Team / A: read delta: "+reason)

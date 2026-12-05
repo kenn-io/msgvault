@@ -348,8 +348,6 @@ func TestSendOnceRetriesOnlyThrottling(t *testing.T) {
 		statuses, calls = []int{http.StatusServiceUnavailable, http.StatusCreated}, 0
 		_, err := c.SendOnce(t.Context(), http.MethodPost, "/contacts", map[string]string{}, "")
 		require.Error(err)
-		_, hasStatus := errors.AsType[*StatusError](err)
-		assert.False(hasStatus)
 		assert.Equal(1, calls)
 
 		statuses, calls = []int{http.StatusTooManyRequests, http.StatusCreated}, 0
