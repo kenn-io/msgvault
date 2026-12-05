@@ -675,16 +675,9 @@ func ImportMbox(
 	if runErr != nil {
 		return summary, runErr
 	}
-	for id := range previousFileErrors {
-		if !readFailed && !currentFailures[id] {
-			if err := recordOutcome(id, store.SyncRunItemStatusResolved, "mbox_read", ""); err != nil {
-				return summary, err
-			}
-		}
-	}
 	for _, item := range openItems {
 		hash := mboxFailureHash(item.SourceMessageID)
-		if hash == "" || !seenHashes[hash] || failedHashes[hash] || previousFileErrors[item.SourceMessageID] {
+		if hash == "" || !seenHashes[hash] || failedHashes[hash] {
 			continue
 		}
 		found, err := st.MboxKeyByHash(ctx, src.ID, hash)
@@ -693,6 +686,14 @@ func ImportMbox(
 		}
 		if found != "" {
 			if err := recordOutcome(item.SourceMessageID, store.SyncRunItemStatusResolved, "mbox_ingest", ""); err != nil {
+				return summary, err
+			}
+			delete(previousFileErrors, item.SourceMessageID)
+		}
+	}
+	for id := range previousFileErrors {
+		if !readFailed && !currentFailures[id] {
+			if err := recordOutcome(id, store.SyncRunItemStatusResolved, "mbox_read", ""); err != nil {
 				return summary, err
 			}
 		}
