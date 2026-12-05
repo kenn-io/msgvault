@@ -309,18 +309,16 @@ body .kit-disclosure.kit-disclosure--plain.fold > .kit-disclosure__content {
   border-color: color-mix(in srgb, var(--accent-blue) 80%, var(--bg-primary));
 }
 
-/* In the default and Quiet dark palettes the inset well is darker than the
- * page, and Kit fills controls with the hover gray. Keep controls flat and
- * outlined on the panel color, and the segmented track on it too. */
-:root:root.dark:is(:not([data-kit-theme]), [data-kit-theme='quiet']) {
+/* Keep standalone dark controls flat and outlined on the panel color. */
+:root:root.dark:not([data-kit-theme]) {
   --bg-raised: var(--bg-surface);
 }
 
-:root:root.dark:is(:not([data-kit-theme]), [data-kit-theme='quiet']) .kit-select-dropdown__trigger {
+:root:root.dark:not([data-kit-theme]) .kit-select-dropdown__trigger {
   --border-muted: var(--border-default);
 }
 
-:root:root.dark:is(:not([data-kit-theme]), [data-kit-theme='quiet']) .kit-segmented:not(.kit-segmented--borderless) {
+:root:root.dark:not([data-kit-theme]) .kit-segmented:not(.kit-segmented--borderless) {
   background: var(--bg-surface);
 }
 
