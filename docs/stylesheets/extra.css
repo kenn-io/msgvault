@@ -36,8 +36,9 @@
   border-bottom: 1px solid var(--msgvault-border);
 }
 
-.md-nav--primary .md-nav__button.md-logo {
-  display: none;
+/* Keep the app icon in the header on narrow screens too. */
+.md-header__button.md-logo {
+  display: block;
 }
 
 .msgvault-discord-link {
