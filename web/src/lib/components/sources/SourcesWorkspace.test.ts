@@ -179,10 +179,14 @@ describe('SourcesWorkspace', () => {
     expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
   });
   it('shows PST omissions in the source summary', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 2, groups: [{ cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }, { cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 3, groups: [{ cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)'] }, { cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Hello" in Inbox: attachment "file.txt" could not be read'] }, { cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByRole('heading', { name: '2 items need attention' })).toBeDefined();
+    expect(screen.getByRole('heading', { name: '3 items need attention' })).toBeDefined();
+    const budget = screen.getByText('1 attachment left out because the import size limit was reached.').closest('li')!;
+    expect(within(budget).getByText('Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)')).toBeDefined();
+    expect(within(budget).queryByText(/to retry/)).toBeNull();
     expect(screen.getByText("Couldn't import 1 attachment from the PST file.")).toBeDefined();
+    expect(screen.getByText('Message "Hello" in Inbox: attachment "file.txt" could not be read')).toBeDefined();
     expect(screen.getByText("Couldn't read 1 folder from the PST file.")).toBeDefined();
     expect(screen.getAllByText('Import /exports/mail.pst again to retry.')).toHaveLength(2);
   });
