@@ -3463,9 +3463,13 @@ func TestRefusedChatsNamedInSources(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/me/chats":
-			_, _ = fmt.Fprint(w, `{"value":[{"id":"chat-a","chatType":"group","topic":"Project"},{"id":"chat-b","chatType":"group"}]}`)
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"chat-a","chatType":"group","topic":"Project"},{"id":"chat-b","chatType":"group"},{"id":"meeting-a","chatType":"meeting"}]}`)
 		case "/chats/chat-a/members", "/chats/chat-b/members":
-			_, _ = fmt.Fprint(w, `{"value":[]}`)
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"member-me","userId":"user-me","email":"me@example.com","displayName":"Me"}]}`)
+		case "/chats/meeting-a/members":
+			w.WriteHeader(http.StatusForbidden)
+		case "/me/chats/meeting-a/messages":
+			w.WriteHeader(http.StatusUnauthorized)
 		case "/me/chats/chat-a/messages":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		case "/me/chats/chat-b/messages":
@@ -3481,21 +3485,34 @@ func TestRefusedChatsNamedInSources(t *testing.T) {
 	var progress []string
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, sum.Errors)
+	assert.EqualValues(t, 4, sum.Errors)
 	run, err := st.GetLastSuccessfulSync(sum.SourceID)
 	require.NoError(t, err)
 	items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
 	require.NoError(t, err)
-	require.Len(t, items, 2)
+	require.Len(t, items, 4)
 	byID := make(map[string]store.SyncRunItem)
+	meetingByPhase := make(map[string]store.SyncRunItem)
 	for _, item := range items {
 		byID[item.SourceMessageID] = item
+		if item.SourceMessageID == "meeting-a" {
+			meetingByPhase[item.Phase] = item
+			assert.Contains(t, item.ErrorMessage, "meeting meeting-a:")
+		}
 		assert.Contains(t, strings.Join(progress, "\n"), item.ErrorMessage)
 	}
 	assert.Equal(t, "teams_chat_forbidden", byID["chat-a"].ErrorKind)
 	assert.Contains(t, byID["chat-a"].ErrorMessage, "Project: MsgVault isn't allowed")
 	assert.Equal(t, "teams_chat_read_error", byID["chat-b"].ErrorKind)
 	assert.Contains(t, byID["chat-b"].ErrorMessage, "group chat chat-b: couldn't read this chat. The next sync retries it.")
+	members, ok := meetingByPhase["members"]
+	require.True(t, ok)
+	assert.Equal(t, "teams_chat_forbidden", members.ErrorKind)
+	assert.Contains(t, members.ErrorMessage, "msgvault add-teams me@example.com")
+	assert.Contains(t, members.ErrorMessage, "this chat's member list")
+	fetch, ok := meetingByPhase["fetch"]
+	require.True(t, ok)
+	assert.Equal(t, "teams_chat_unauthorized", fetch.ErrorKind)
 }
 
 func TestSelfChatProbeFailureReporting(t *testing.T) {
@@ -3557,69 +3574,6 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 			require.Len(items, tt.wantErrors)
 			if tt.checkLabel {
 				assert.Contains(items[0].ErrorMessage, "direct chat 48:notes")
-			}
-		})
-	}
-}
-
-func TestChatMemberAndMessageReadFailures(t *testing.T) {
-	for _, tt := range []struct {
-		name          string
-		memberStatus  int
-		messageStatus int
-		wantErrors    int
-	}{
-		{name: "members forbidden", memberStatus: http.StatusForbidden, messageStatus: http.StatusOK, wantErrors: 1},
-		{name: "both fail", memberStatus: http.StatusForbidden, messageStatus: http.StatusUnauthorized, wantErrors: 2},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if selfChatAbsent(w, r) {
-					return
-				}
-				switch r.URL.Path {
-				case "/me/chats":
-					_, _ = fmt.Fprint(w, `{"value":[{"id":"meeting-a","chatType":"meeting"}]}`)
-				case "/chats/meeting-a/members":
-					w.WriteHeader(tt.memberStatus)
-				case "/me/chats/meeting-a/messages":
-					w.WriteHeader(tt.messageStatus)
-					if tt.messageStatus == http.StatusOK {
-						_, _ = fmt.Fprint(w, `{"value":[{"id":"m1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","body":{"contentType":"text","content":"hello"}}]}`)
-					}
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			t.Cleanup(srv.Close)
-			st := testutil.NewTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
-			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
-			require.NoError(t, err)
-			assert.EqualValues(t, tt.wantErrors, sum.Errors)
-			if tt.messageStatus == http.StatusOK {
-				assert.EqualValues(t, 1, sum.MessagesAdded)
-			}
-			run, err := st.GetLastSuccessfulSync(sum.SourceID)
-			require.NoError(t, err)
-			items, err := st.ListSyncRunItemsContext(t.Context(), run.ID, store.SyncRunItemStatusError, 10)
-			require.NoError(t, err)
-			require.Len(t, items, tt.wantErrors)
-			byPhase := make(map[string]store.SyncRunItem)
-			for _, item := range items {
-				assert.Equal(t, "meeting-a", item.SourceMessageID)
-				assert.Contains(t, item.ErrorMessage, "meeting meeting-a:")
-				byPhase[item.Phase] = item
-			}
-			members, ok := byPhase["members"]
-			require.True(t, ok)
-			assert.Equal(t, "teams_chat_forbidden", members.ErrorKind)
-			assert.Contains(t, members.ErrorMessage, "msgvault add-teams me@example.com")
-			assert.Contains(t, members.ErrorMessage, "this chat's member list")
-			if tt.messageStatus != http.StatusOK {
-				fetch, ok := byPhase["fetch"]
-				require.True(t, ok)
-				assert.Equal(t, "teams_chat_unauthorized", fetch.ErrorKind)
 			}
 		})
 	}
@@ -3872,7 +3826,7 @@ func TestChatRefusedLaterPageMessageWriteFails(t *testing.T) {
 		case r.URL.Path == "/me/chats":
 			_, _ = fmt.Fprint(w, `{"value":[{"id":"chat-a","chatType":"group"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/members"):
-			_, _ = fmt.Fprint(w, `{"value":[]}`)
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"member-me","userId":"user-me","email":"me@example.com","displayName":"Me"}]}`)
 		case r.URL.Path == "/page2":
 			http.Error(w, "forbidden", http.StatusForbidden)
 		case strings.HasSuffix(r.URL.Path, "/messages"):
@@ -3886,7 +3840,7 @@ func TestChatRefusedLaterPageMessageWriteFails(t *testing.T) {
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 	require.ErrorContains(t, err, "message write blocked")
-	assert.NotContains(t, strings.Join(progress, "\n"), "earlier message pages were saved")
+	assert.NotContains(t, strings.Join(progress, "\n"), "stopped after")
 }
 
 func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
