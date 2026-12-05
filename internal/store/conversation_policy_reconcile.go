@@ -110,7 +110,9 @@ func (s *Store) ReconcileConversationPolicyActivity(ctx context.Context, now tim
 	if len(drifted) == 0 && next == cursor {
 		return nil, nil
 	}
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Marking several rooms takes the shared fence, like other multi-room
+	// hint writers, so it cannot take hint locks in a refresh's opposite order.
+	err = s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
 		if err := markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, drifted); err != nil {
 			return err
 		}
