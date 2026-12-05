@@ -69,7 +69,7 @@ func (f *cardDAVMutationFixture) PublishPerson(context.Context, int64) error {
 	return errors.New("publication conflict")
 }
 
-func (f *cardDAVMutationFixture) ResolveConflict(ctx context.Context, _ int64, _ carddav.ResolutionChoice) error {
+func (f *cardDAVMutationFixture) ResolveConflictAtRevision(ctx context.Context, _ int64, _ carddav.ResolutionChoice, _ *int64) error {
 	return f.PublishPerson(ctx, 0)
 }
 

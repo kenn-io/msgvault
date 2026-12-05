@@ -41,7 +41,7 @@ func TestMultipleConnectionsSyncUsesOwningCredentials(t *testing.T) {
 	input.ConnectionName, input.Username = "work", "work"
 	workAccount, workBooks, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), input)
 	require.NoError(err)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), workBooks[0].ID, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), workBooks[0].ID, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
 	newService := func(name, username string) *Service {
 		client, err := NewClient(ClientOptions{CredentialOrigin: mustParseURL(t, server.URL), Username: username,
 			Password: username + "-synthetic-secret", AllowInsecureCredentials: true})

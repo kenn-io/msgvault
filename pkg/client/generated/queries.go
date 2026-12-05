@@ -163,6 +163,15 @@ func (l ListCardDAVBooksQuery) Validate() error {
 	return errors
 }
 
+type UnpublishCardDAVPersonQuery struct {
+	// ExpectedAddressBookID Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+	ExpectedAddressBookID *int64 `json:"expected_address_book_id,omitempty" validate:"omitempty,gte=1"`
+}
+
+func (u UnpublishCardDAVPersonQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(u))
+}
+
 type ListCardDAVRunsQuery struct {
 	// Limit Maximum runs to return (default 25, max 100)
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=1,lte=100"`

@@ -433,7 +433,7 @@ func TestConflictReviewSupportsTwoSubscribedNonWriteBooks(t *testing.T) {
 	require.NoError(err)
 	require.Len(books, 2)
 	for _, book := range books {
-		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 	}
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
@@ -672,7 +672,7 @@ func TestPublicationReviewStaysStaleWhenTargetIsRemoved(t *testing.T) {
 	appendInferenceReviewNote(t, st, personID, "Reviewed candidate")
 	preview, err := service.PreviewPublication(t.Context(), personID)
 	require.NoError(err)
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 	require.ErrorIs(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken), store.ErrCardDAVReviewStale)
 	assert.Zero(t, fixture.puts)
 }

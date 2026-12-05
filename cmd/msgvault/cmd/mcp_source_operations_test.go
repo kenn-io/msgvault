@@ -39,6 +39,7 @@ func operationMCPSession(t *testing.T, backend *daemonMCPOperations, families []
 	opts := daemonMCPServeOptions(ctx, backend.client, nil)
 	opts.OperationWriteFamilies = families
 	opts.AllowProfileWrites = slices.Contains(families, mcpserver.OperationFamilyRecords)
+	opts.AllowCardDAVWrites = slices.Contains(families, mcpserver.OperationFamilyCardDAV)
 	done := make(chan error, 1)
 	go func() {
 		done <- mcpserver.ServeHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{Addr: "127.0.0.1:0", DiscoveryDirectory: directory, AllowWrites: true})

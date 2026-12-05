@@ -90,6 +90,7 @@ type CardDAVConflictDetailSource struct {
 	AddressBookID   int64
 	AddressBookName string
 	MappingRevision int64
+	ReviewRevision  int64
 	LocalBody       []byte
 	RemoteBody      []byte
 	BaseBody        []byte
@@ -123,14 +124,18 @@ type CardDAVConflictRemoteResolution struct {
 	ExpectedPersonID        int64
 	ConflictID              int64
 	ExpectedMappingRevision int64
-	Remote                  CardDAVRemoteResource
-	RemoteTombstone         bool
+	// ExpectedReviewRevision, when set, is the conflict revision the owner
+	// approved; any other revision is stale.
+	ExpectedReviewRevision *int64
+	Remote                 CardDAVRemoteResource
+	RemoteTombstone        bool
 }
 
 type CardDAVConflictLocalPlan struct {
 	ExpectedPersonID        int64
 	ConflictID              int64
 	ExpectedMappingRevision int64
+	ExpectedReviewRevision  *int64
 	RemoteETag              string
 	RemoteTombstone         bool
 	OutgoingSemanticHash    string
@@ -219,6 +224,9 @@ func (s *Store) PrepareCardDAVConflictLocalContext(
 			return ErrCardDAVReviewStale
 		}
 		conflict, mapping, snapshot, book, generation := source.Conflict, source.Resource, source.Snapshot, source.Book, source.ConnectionGeneration
+		if !cardDAVConflictReviewRevisionMatches(conflict, plan.ExpectedReviewRevision) {
+			return ErrCardDAVConflictStale
+		}
 		if len(conflict.LocalMutationIntent) > 0 {
 			prepared, err = conflict.LocalMutationPublication()
 			if err == nil {
@@ -340,7 +348,7 @@ func (s *Store) PrepareCardDAVConflictLocalContext(
 }
 
 func (s *Store) PrepareCardDAVConflictLocalTombstoneContext(
-	ctx context.Context, conflictID, expectedMappingRevision int64,
+	ctx context.Context, conflictID, expectedMappingRevision int64, expectedReviewRevision *int64,
 	remote CardDAVRemoteResource,
 ) (*CardDAVPublication, error) {
 	if conflictID <= 0 || expectedMappingRevision <= 0 || strings.TrimSpace(remote.Href) == "" ||
@@ -393,6 +401,7 @@ func (s *Store) PrepareCardDAVConflictLocalTombstoneContext(
 			conflict.RemoteTombstone || conflict.AddressBookID != identity.AddressBookID ||
 			conflict.Href != identity.Href || remote.Href != identity.Href ||
 			conflict.MappingRevision != expectedMappingRevision ||
+			!cardDAVConflictReviewRevisionMatches(conflict, expectedReviewRevision) ||
 			mapping.AddressBookID != conflict.AddressBookID || mapping.Href != conflict.Href ||
 			mapping.MappingRevision != expectedMappingRevision {
 			return ErrCardDAVConflictStale
@@ -448,13 +457,16 @@ func (s *Store) PrepareCardDAVConflictLocalTombstoneContext(
 }
 
 func (s *Store) RefreshCardDAVConflictMutationFenceContext(
-	ctx context.Context, conflictID int64,
+	ctx context.Context, conflictID int64, expectedReviewRevision *int64,
 ) (*CardDAVPublication, error) {
 	var refreshed *CardDAVPublication
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		conflict, err := getCardDAVConflictFrom(ctx, tx, conflictID, s.dialect.SelectForUpdate())
 		if err != nil {
 			return err
+		}
+		if !cardDAVConflictReviewRevisionMatches(conflict, expectedReviewRevision) {
+			return ErrCardDAVConflictStale
 		}
 		mapping, err := s.validatePendingCardDAVConflictTombstoneTx(ctx, tx, conflict)
 		if err != nil {
@@ -1200,7 +1212,7 @@ func (s *Store) GetCardDAVConflictDetailSourceContext(
 	var resolvedAt sql.NullTime
 	var baseBody []byte
 	err := s.db.QueryRowContext(ctx, `SELECT c.id, c.address_book_id, b.display_name,
-		c.mapping_revision, c.local_body, c.remote_body,
+		c.mapping_revision, c.review_revision, c.local_body, c.remote_body,
 		c.local_tombstone, c.remote_tombstone, c.status, c.resolution,
 		c.created_at, c.updated_at, c.resolved_at, r.remote_body
 		FROM carddav_conflicts c
@@ -1212,7 +1224,7 @@ func (s *Store) GetCardDAVConflictDetailSourceContext(
 			AND r.remote_etag = c.base_remote_etag
 		WHERE c.id = ?`, id).Scan(
 		&source.ID, &source.AddressBookID, &source.AddressBookName,
-		&source.MappingRevision, &source.LocalBody, &source.RemoteBody,
+		&source.MappingRevision, &source.ReviewRevision, &source.LocalBody, &source.RemoteBody,
 		&source.LocalTombstone, &source.RemoteTombstone, &source.Status, &resolution,
 		&source.CreatedAt, &source.UpdatedAt, &resolvedAt, &baseBody)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1325,6 +1337,7 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 		if conflict.Status != CardDAVConflictUnresolved ||
 			conflict.AddressBookID != identity.AddressBookID || conflict.Href != identity.Href ||
 			conflict.MappingRevision != input.ExpectedMappingRevision ||
+			!cardDAVConflictReviewRevisionMatches(conflict, input.ExpectedReviewRevision) ||
 			mapping.AddressBookID != conflict.AddressBookID || mapping.Href != conflict.Href {
 			return ErrCardDAVConflictStale
 		}
@@ -1420,7 +1433,7 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 }
 
 func (s *Store) ResolveCardDAVConflictLocalTombstoneContext(
-	ctx context.Context, conflictID, expectedMappingRevision int64,
+	ctx context.Context, conflictID, expectedMappingRevision int64, expectedReviewRevision *int64,
 ) (*CardDAVConflict, error) {
 	if conflictID <= 0 || expectedMappingRevision <= 0 {
 		return nil, ErrCardDAVInvalidPlan
@@ -1451,6 +1464,7 @@ func (s *Store) ResolveCardDAVConflictLocalTombstoneContext(
 		if conflict.Status != CardDAVConflictUnresolved || !conflict.LocalTombstone ||
 			conflict.AddressBookID != identity.AddressBookID || conflict.Href != identity.Href ||
 			conflict.MappingRevision != expectedMappingRevision ||
+			!cardDAVConflictReviewRevisionMatches(conflict, expectedReviewRevision) ||
 			mapping.AddressBookID != conflict.AddressBookID || mapping.Href != conflict.Href {
 			return ErrCardDAVConflictStale
 		}
@@ -1644,4 +1658,10 @@ func (s *Store) rollbackCardDAVCreateFenceTx(
 		return ErrCardDAVConflictStale
 	}
 	return nil
+}
+
+// cardDAVConflictReviewRevisionMatches reports whether a locked conflict still
+// has the review revision a caller approved, when the caller sent one.
+func cardDAVConflictReviewRevisionMatches(conflict *CardDAVConflict, expected *int64) bool {
+	return expected == nil || conflict.ReviewRevision == *expected
 }
