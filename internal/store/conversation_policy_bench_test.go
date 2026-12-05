@@ -74,11 +74,25 @@ func seedBenchmarkRoom(b *testing.B, settings conversationpolicy.Settings, histo
 	if _, err := s.RefreshConversationPolicy(b.Context(), []int64{room}, now); err != nil {
 		b.Fatal(err)
 	}
+	// The owner's participant was created after the policy was configured.
+	// Apply that identity change now so no timed refresh reconfigures the
+	// archive.
+	if _, err := s.RefreshConversationPolicyIfNeeded(b.Context(), []int64{room}, now); err != nil {
+		b.Fatal(err)
+	}
 	return s, src.ID, room, now
 }
 
-func BenchmarkRefreshConversationPolicyIncrementalActiveRoom(b *testing.B) {
-	s, srcID, room, now := seedBenchmarkRoom(b, conversationpolicy.RecommendedSettings(), 5000)
+// benchmarkActiveRoomRefresh appends one own message per iteration and
+// refreshes the room. With full set it rescans the whole room each time;
+// otherwise it follows the incremental hint the append leaves, as syncs do.
+func benchmarkActiveRoomRefresh(b *testing.B, settings conversationpolicy.Settings, full bool) {
+	b.Helper()
+	s, srcID, room, now := seedBenchmarkRoom(b, settings, 5000)
+	refresh := s.RefreshConversationPolicyIfNeeded
+	if full {
+		refresh = s.RefreshConversationPolicy
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := range b.N {
@@ -93,30 +107,20 @@ func BenchmarkRefreshConversationPolicyIncrementalActiveRoom(b *testing.B) {
 		}); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := s.RefreshConversationPolicy(b.Context(), []int64{room}, msgAt); err != nil {
+		if _, err := refresh(b.Context(), []int64{room}, msgAt); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
+func BenchmarkRefreshConversationPolicyIncrementalActiveRoom(b *testing.B) {
+	benchmarkActiveRoomRefresh(b, conversationpolicy.RecommendedSettings(), false)
+}
+
 func BenchmarkRefreshConversationPolicyDefaultLimit(b *testing.B) {
-	s, srcID, room, now := seedBenchmarkRoom(b, conversationpolicy.DefaultSettings(), 5000)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := range b.N {
-		msgAt := now.Add(time.Duration(i+1) * time.Second)
-		if _, err := s.UpsertMessage(&store.Message{
-			SourceID:        srcID,
-			ConversationID:  room,
-			SourceMessageID: fmt.Sprintf("def-%d", i),
-			MessageType:     "slack",
-			SentAt:          sql.NullTime{Time: msgAt, Valid: true},
-			IsFromMe:        true,
-		}); err != nil {
-			b.Fatal(err)
-		}
-		if _, err := s.RefreshConversationPolicy(b.Context(), []int64{room}, msgAt); err != nil {
-			b.Fatal(err)
-		}
-	}
+	benchmarkActiveRoomRefresh(b, conversationpolicy.DefaultSettings(), false)
+}
+
+func BenchmarkRefreshConversationPolicyFullRescanActiveRoom(b *testing.B) {
+	benchmarkActiveRoomRefresh(b, conversationpolicy.RecommendedSettings(), true)
 }

@@ -311,6 +311,13 @@ func SetEnsureConversationFastPathHookForTest(s *Store, hook func()) {
 	s.ensureConversationFastPathHook = hook
 }
 
+// SetConversationPolicyBeforeClaimHookForTest runs hook inside a policy
+// refresh's exclusive commit, after it read rooms and hints and before it
+// claims the hints.
+func SetConversationPolicyBeforeClaimHookForTest(s *Store, hook func()) {
+	s.policyCommitBeforeClaimHook = hook
+}
+
 // SetPersonEnrichmentTxBarrierForTest coordinates person/work/attempt lock order.
 func SetPersonEnrichmentTxBarrierForTest(s *Store, barrier func(phase string)) {
 	s.personEnrichmentTxBarrier = barrier

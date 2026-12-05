@@ -237,3 +237,61 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 	assertions.Equal(conversationpolicy.Cold, byRoom[quietRoom].EffectiveTier)
 	assertions.True(byRoom[quietRoom].LastActivity.IsZero())
 }
+
+// On PostgreSQL a roster write takes no policy lock, so it can commit while a
+// refresh holds the exclusive lock. A refresh that read the old roster must
+// not consume the newer roster's tier hint, or the room keeps the tier the
+// old roster gave it.
+func TestPostgreSQLConversationPolicyRosterWriteDuringCommitSurvives(t *testing.T) {
+	requirements := require.New(t)
+
+	s := testutil.NewTestStore(t)
+	if !s.IsPostgreSQL() {
+		t.Skip("PostgreSQL scratch database not configured")
+	}
+	now := time.Now().UTC()
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), now)
+	requirements.NoError(err)
+	source, err := s.GetOrCreateSource("slack", "team:roster-race")
+	requirements.NoError(err)
+	room, err := s.EnsureConversation(t.Context(), source.ID, "roster-race", "Roster race")
+	requirements.NoError(err)
+	small := conversationpolicy.RecommendedMaxParticipants / 2
+	large := conversationpolicy.RecommendedMaxParticipants + 5
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, small))
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Full, roomEffectiveTier(t, s, room), "a small quiet room is Full")
+
+	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, large))
+	var fired bool
+	store.SetConversationPolicyBeforeClaimHookForTest(s, func() {
+		if fired {
+			return
+		}
+		fired = true
+		// The refresh already read the large roster; shrink it again before
+		// the refresh claims the hint.
+		requirements.NoError(s.SetConversationMemberCountContext(context.WithoutCancel(t.Context()), room, small))
+	})
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+	store.SetConversationPolicyBeforeClaimHookForTest(s, nil)
+	requirements.NoError(err)
+	requirements.True(fired, "the refresh reached its claim")
+
+	assert.Equal(t, conversationpolicy.Full, roomEffectiveTier(t, s, room),
+		"the tier must follow the roster written during the commit")
+}
+
+func roomEffectiveTier(t *testing.T, s *store.Store, room int64) conversationpolicy.Tier {
+	t.Helper()
+	rows, err := s.ListConversationPolicies(t.Context())
+	require.NoError(t, err)
+	for _, row := range rows {
+		if row.ConversationID == room {
+			return row.EffectiveTier
+		}
+	}
+	require.FailNow(t, "room has no policy row")
+	return ""
+}

@@ -325,7 +325,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
 		COUNT(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN 1 END) > 0,
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
-		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' AND value<>'`+conversationPolicyActivityDirtyTier+`' THEN 1 END) > 0,
+		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' AND NOT `+dirtyIsTierSQL+` THEN 1 END) > 0,
 		COUNT(CASE WHEN key='`+conversationPolicyFutureActivityBackfillKey+`' THEN 1 END) > 0,
 		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
 		EXISTS(SELECT 1 FROM conversation_policy)
@@ -459,7 +459,7 @@ func (s *Store) conversationPolicyDueFutureRoomsTx(ctx context.Context, tx *logg
 }
 
 func (s *Store) conversationPolicyTierHintRoomsTx(ctx context.Context, tx *loggedTx) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, s.Rebind(`SELECT key FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' AND value=?`), conversationPolicyActivityDirtyTier)
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' AND `+dirtyIsTierSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -1270,6 +1270,9 @@ func (s *Store) commitPolicySnapshotTx(
 		}
 	}
 
+	if s.policyCommitBeforeClaimHook != nil {
+		s.policyCommitBeforeClaimHook()
+	}
 	claimed, err := claimConversationPolicyDirtyValuesTx(ctx, tx, expected)
 	if err != nil {
 		return ConversationPolicyRefresh{}, nil, err

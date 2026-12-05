@@ -24,8 +24,8 @@ const (
 	// classified room's future-dated activity has a future-activity key.
 	// Archives classified before those keys existed scan for such rooms once.
 	conversationPolicyFutureActivityBackfillKey = "conversation_policy_future_activity_backfilled"
-	// dirtyTokenLen is the length of the token that full and incremental
-	// hints carry: "full:<token>" and "since:<token>:<id>".
+	// dirtyTokenLen is the length of the token that every hint carries:
+	// "tier:<token>", "full:<token>", and "since:<token>:<id>".
 	dirtyTokenLen = 36
 )
 
@@ -38,10 +38,9 @@ const (
 	activityDirtyFull
 )
 
-// activityDirtyState is a room's activity hint. raw is the stored value. Full
-// and incremental hints carry a token that every write replaces, so a refresh
-// that computed a room outside the exclusive lock claims the hint only if no
-// write changed it since.
+// activityDirtyState is a room's activity hint. raw is the stored value. Every
+// hint carries a token that every write replaces, so a refresh claims a hint
+// only if no write changed it after the refresh read the room.
 type activityDirtyState struct {
 	kind    activityDirtyKind
 	sinceID int64
@@ -52,7 +51,8 @@ func parseConversationPolicyActivityDirtyValue(raw string) activityDirtyState {
 	switch {
 	case raw == "":
 		return activityDirtyState{}
-	case raw == conversationPolicyActivityDirtyTier:
+	case raw == conversationPolicyActivityDirtyTier,
+		strings.HasPrefix(raw, conversationPolicyActivityDirtyTier+":"):
 		return activityDirtyState{kind: activityDirtyTier, raw: raw}
 	case strings.HasPrefix(raw, conversationPolicyActivityDirtySincePrefix):
 		rest := strings.TrimPrefix(raw, conversationPolicyActivityDirtySincePrefix)
@@ -128,7 +128,9 @@ func markConversationPolicyActivitiesDirtyWith(q querier, ids []int64) error {
 
 // markConversationPolicyTierDirtyWith records a roster/tier metadata change
 // without requesting a historical message scan. Existing activity hints
-// ('since:<id>' or 'full') are preserved.
+// ('since:<id>' or 'full') are preserved. A tier hint gets a new token, so a
+// refresh that loaded the room before this write cannot claim it: the
+// refresh's tier came from the old roster.
 func markConversationPolicyTierDirtyWith(q querier, conversationID int64) error {
 	if conversationID <= 0 {
 		return nil
@@ -137,18 +139,20 @@ func markConversationPolicyTierDirtyWith(q querier, conversationID int64) error 
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
-   WHEN archive_metadata.value=? THEN excluded.value
+   WHEN `+dirtyIsTierSQL+` THEN excluded.value
    ELSE archive_metadata.value
- END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier, conversationID, conversationPolicyActivityDirtyTier)
+ END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier+":"+newConversationPolicyDirtyToken(), conversationID)
 	return err
 }
 
 // dirtySinceIDSQL extracts the starting message ID of an incremental hint,
 // with or without a token. Evaluate it only where dirtyIsSinceSQL holds: a
 // CASE guards it, because PostgreSQL may evaluate either side of an AND first.
+// dirtyIsTierSQL matches a tier hint with or without a token.
 const (
 	dirtySinceIDSQL = `CAST(CASE WHEN SUBSTR(archive_metadata.value, 43, 1) = ':' THEN SUBSTR(archive_metadata.value, 44) ELSE SUBSTR(archive_metadata.value, 7) END AS BIGINT)`
 	dirtyIsSinceSQL = `archive_metadata.value LIKE 'since:%'`
+	dirtyIsTierSQL  = `(archive_metadata.value = 'tier' OR archive_metadata.value LIKE 'tier:%')`
 )
 
 // markConversationPolicyActivitySinceWith records an additive-only new message
@@ -167,13 +171,13 @@ func markConversationPolicyActivitySinceWith(q querier, conversationID, messageI
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
-   WHEN archive_metadata.value=? THEN excluded.value
+   WHEN `+dirtyIsTierSQL+` THEN excluded.value
    WHEN `+dirtyIsSinceSQL+` THEN CASE
      WHEN `+dirtySinceIDSQL+` <= ? THEN 'since:' || CAST(? AS TEXT) || ':' || CAST(`+dirtySinceIDSQL+` AS TEXT)
      ELSE excluded.value
    END
    ELSE 'full:' || CAST(? AS TEXT)
- END`, conversationPolicyActivityDirtyPrefix, sinceVal, conversationID, conversationPolicyActivityDirtyTier, messageID, token, token)
+ END`, conversationPolicyActivityDirtyPrefix, sinceVal, conversationID, messageID, token, token)
 	return err
 }
 

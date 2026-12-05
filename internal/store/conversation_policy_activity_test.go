@@ -71,6 +71,14 @@ func (f activityFixture) refresh(t *testing.T) {
 	_, err := f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, activityNow)
 	require.NoError(t, err)
 }
+
+// refreshIfNeeded refreshes the room the way a sync does: it follows the
+// room's activity hint, so a write that left the wrong hint shows up.
+func (f activityFixture) refreshIfNeeded(t *testing.T) {
+	t.Helper()
+	_, err := f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	require.NoError(t, err)
+}
 func (f activityFixture) tier(t *testing.T) conversationpolicy.Tier {
 	t.Helper()
 	rows, err := f.s.ListConversationPolicies(t.Context())
@@ -1332,7 +1340,7 @@ func TestRefreshConversationPolicyIfNeededSurvivesUnrelatedIdentityAndNoiseWrite
 		for rowsMeta.Next() {
 			var k, v string
 			requirements.NoError(rowsMeta.Scan(&k, &v))
-			requirements.Equal("tier", v, "unexpected non-tier dirty key %s=%s", k, v)
+			requirements.Equal("tier", withoutHintToken(t, v), "unexpected non-tier dirty key %s=%s", k, v)
 		}
 		requirements.NoError(rowsMeta.Err())
 	}()
@@ -2077,10 +2085,11 @@ func TestRefreshConversationPolicyIncrementalAppendAndReplyResolution(t *testing
 
 	// A new reply to the 3-year-old own parent.
 	replyAt := activityNow.Add(-30 * time.Minute)
-	f.message(t, "reply-child", replyAt, false)
+	child := f.message(t, "reply-child", replyAt, false)
 	requirements.NoError(f.s.SetReplyToContext(t.Context(), f.source, "reply-child", "old-own"))
+	requirements.Equal("since:"+strconv.FormatInt(child, 10), activityHint(t, f.s, f.room), "the reply needs only an incremental scan")
 
-	f.refresh(t)
+	f.refreshIfNeeded(t)
 	assertions.Equal(conversationpolicy.Full, f.tier(t))
 	rows, err := f.s.ListConversationPolicies(t.Context())
 	requirements.NoError(err)
@@ -2091,8 +2100,9 @@ func TestRefreshConversationPolicyIncrementalAppendAndReplyResolution(t *testing
 	mentionAt := activityNow.Add(-10 * time.Minute)
 	mentionMsg := f.message(t, "mention-new", mentionAt, false)
 	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), mentionMsg, "mention", []int64{f.self}, []string{"Self"}))
+	requirements.Equal("since:"+strconv.FormatInt(mentionMsg, 10), activityHint(t, f.s, f.room), "the new mention needs only an incremental scan")
 
-	f.refresh(t)
+	f.refreshIfNeeded(t)
 	rows, err = f.s.ListConversationPolicies(t.Context())
 	requirements.NoError(err)
 	assertions.True(mentionAt.Equal(rows[0].LastActivity))

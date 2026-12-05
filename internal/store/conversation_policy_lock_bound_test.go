@@ -105,8 +105,7 @@ func TestEnsureConversationClassifiesExistingRoomWithoutReadingHistory(t *testin
 	})
 	requirements.NoError(err, "classification read room history under the exclusive lock")
 
-	_, err = f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, activityNow)
-	requirements.NoError(err)
+	f.refreshIfNeeded(t)
 	got := f.policyOf(t)
 	assertions.Equal(conversationpolicy.Full, got.EffectiveTier)
 	assertions.True(ownAt.Equal(got.LastActivity), "saved activity %s", got.LastActivity)
@@ -151,7 +150,7 @@ func TestConversationPolicyBackfillKeepsFullRecomputeForContendedRoom(t *testing
 	requirements.NoError(err)
 	release()
 
-	_, err = f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, upgradedAt)
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, upgradedAt)
 	requirements.NoError(err)
 	// The refresh alone must restore the room; a later expiry could repair a
 	// lost full recompute and hide it.
@@ -202,8 +201,7 @@ func TestConversationPolicyConfigureKeepsFullRecomputeForContendedRoom(t *testin
 	requirements.NoError(err)
 	release()
 
-	_, err = f.s.RefreshConversationPolicy(t.Context(), []int64{f.room}, activityNow)
-	requirements.NoError(err)
+	f.refreshIfNeeded(t)
 	got := f.policyOf(t)
 	assertions.Equal(conversationpolicy.Cold, got.EffectiveTier)
 	assertions.True(got.LastActivity.IsZero(), "saved activity %s", got.LastActivity)
