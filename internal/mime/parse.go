@@ -855,15 +855,12 @@ func StripHTML(rawHTML string) string {
 }
 
 // GetBodyText returns the best available body text.
-// Prefers plain text, falls back to stripped HTML.
+// Prefers plain text; falls back to stripped HTML when the plain text is blank.
 func (m *Message) GetBodyText() string {
-	if m.BodyText != "" {
-		return m.BodyText
-	}
-	if m.BodyHTML != "" {
+	if strings.TrimSpace(m.BodyText) == "" && m.BodyHTML != "" {
 		return StripHTML(m.BodyHTML)
 	}
-	return ""
+	return m.BodyText
 }
 
 // GetFirstFrom returns the first From address, or empty if none.
