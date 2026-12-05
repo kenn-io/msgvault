@@ -16,6 +16,9 @@ import (
 // appleEpochOffset is the number of seconds between Unix epoch (1970-01-01)
 // and Apple/Core Data epoch (2001-01-01).
 const appleEpochOffset int64 = 978307200
+const appleNanosecondThreshold int64 = 1_000_000_000_000
+const appleMinSeconds int64 = -63_113_904_000
+const appleMaxSeconds int64 = 252_423_993_599
 
 // appleTimestampToTime converts an Apple epoch timestamp to time.Time.
 // macOS High Sierra+ stores dates as nanoseconds since Apple epoch;
@@ -28,13 +31,13 @@ func appleTimestampToTime(ts int64) time.Time {
 	// Values > 1e12 are nanoseconds (1e12 ns = ~16 minutes from epoch,
 	// while 1e12 seconds from epoch = year ~33700).
 	sec, nsec := ts, int64(0)
-	if ts > 1_000_000_000_000 || ts < -1_000_000_000_000 {
+	if ts > appleNanosecondThreshold || ts < -appleNanosecondThreshold {
 		sec = ts / 1_000_000_000
 		nsec = ts % 1_000_000_000
 	}
 	// Apple seconds for 0001-01-01 and 9999-12-31 23:59:59 UTC.
 	// Check before adding the epoch offset so invalid values cannot overflow.
-	if sec < -63_113_904_000 || sec > 252_423_993_599 {
+	if sec < appleMinSeconds || sec > appleMaxSeconds {
 		return time.Time{}
 	}
 	return time.Unix(sec+appleEpochOffset, nsec).UTC()
@@ -45,7 +48,7 @@ func appleTimestampToTime(ts int64) time.Time {
 func timeToAppleTimestamp(t time.Time, useNano bool) int64 {
 	appleSec := t.Unix() - appleEpochOffset
 	if useNano {
-		return appleSec*1_000_000_000 + int64(t.Nanosecond())
+		return t.Sub(time.Unix(appleEpochOffset, 0)).Nanoseconds()
 	}
 	return appleSec
 }

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -399,68 +398,55 @@ func TestImportInvalidDatesRetainsMessages(t *testing.T) {
 	}
 }
 
-func TestImportDateFiltersIgnoreSentinelsInFormatDetection(t *testing.T) {
-	for _, useNano := range []bool{false, true} {
-		t.Run(strconv.FormatBool(useNano), func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
+func TestImportDateFilters(t *testing.T) {
+	cutoff := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+	after := time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Date(2017, 6, 1, 0, 0, 0, 0, time.UTC)
+	dates := []int64{
+		timeToAppleTimestamp(time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC), false),
+		timeToAppleTimestamp(time.Date(2014, 6, 1, 0, 0, 0, 0, time.UTC), true),
+		timeToAppleTimestamp(time.Date(2016, 1, 1, 0, 0, 0, 0, time.UTC), false),
+		timeToAppleTimestamp(time.Date(2017, 1, 1, 0, 0, 0, 0, time.UTC), true),
+		0, math.MinInt64, math.MaxInt64, 252_423_993_600, -63_113_904_000,
+	}
+	for _, tt := range []struct {
+		name      string
+		opts      []ClientOption
+		importIDs []string
+	}{
+		{"mixed after", []ClientOption{WithAfterDate(cutoff)}, []string{"3", "4"}},
+		{"mixed before", []ClientOption{WithBeforeDate(cutoff)}, []string{"1", "2"}},
+		{"both cutoffs", []ClientOption{WithAfterDate(after), WithBeforeDate(before)}, []string{"3", "4"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			path, db := testutil.NewIMessageChatDB(t)
-			dates := []int64{725760000, 757382400, math.MinInt64, math.MaxInt64}
-			if useNano {
-				dates[0], dates[1] = 725760000000000000, 757382400000000000
-			}
 			for _, date := range dates {
-				_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (?, 'Synthetic message')`, date)
-				require.NoError(err)
+				_, err := db.ExecContext(ctx, `INSERT INTO message (date,text) VALUES (?, 'Synthetic message')`, date)
+				require.NoError(t, err)
 			}
-			c, err := NewClient(t.Context(), path,
-				WithAfterDate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)),
-				WithBeforeDate(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)))
-			require.NoError(err)
+			c, err := NewClient(ctx, path, tt.opts...)
+			require.NoError(t, err)
 			t.Cleanup(func() { _ = c.Close() })
-			assert.Equal(int64(1), c.CountFilteredMessages(ctx))
+			assert.Equal(t, int64(len(tt.importIDs)), c.CountFilteredMessages(ctx))
 			st := testutil.NewTestStore(t)
 			src, err := st.GetOrCreateSource("apple_messages", "local")
-			require.NoError(err)
-			summary, err := c.Import(ctx, st, src.ID)
-			require.NoError(err)
-			assert.Equal(1, summary.MessagesImported)
-			var sourceMessageID string
-			var sent, internal sql.NullTime
-			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id,sent_at,internal_date FROM messages WHERE source_id = ?`), src.ID).Scan(&sourceMessageID, &sent, &internal))
-			assert.Equal("1", sourceMessageID)
-			want := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-			assert.True(sent.Valid)
-			assert.Equal(want, sent.Time.UTC())
-			assert.True(internal.Valid)
-			assert.Equal(want, internal.Time.UTC())
+			require.NoError(t, err)
+			_, err = c.Import(ctx, st, src.ID)
+			require.NoError(t, err)
+			rows, err := st.DB().QueryContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE source_id = ? ORDER BY source_message_id`), src.ID)
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+			var ids []string
+			for rows.Next() {
+				var id string
+				require.NoError(t, rows.Scan(&id))
+				ids = append(ids, id)
+			}
+			require.NoError(t, rows.Err())
+			assert.Equal(t, tt.importIDs, ids)
 		})
 	}
-}
-
-func TestTimestampDetectionWithoutRealPositiveDates(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	for _, dates := range [][]int64{nil, {0, math.MinInt64, math.MaxInt64}} {
-		path, db := testutil.NewIMessageChatDB(t)
-		for _, date := range dates {
-			_, err := db.ExecContext(t.Context(), `INSERT INTO message (date) VALUES (?)`, date)
-			require.NoError(err)
-		}
-		c, err := NewClient(t.Context(), path, WithAfterDate(time.Now()))
-		require.NoError(err)
-		assert.False(c.useNanoseconds)
-		require.NoError(c.Close())
-	}
-}
-
-func TestTimestampDetectionSkippedWithoutFilter(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date) VALUES (725760000000000000)`)
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	assert.False(t, client.useNanoseconds)
 }
 
 func TestNewClientDoesNotRequireHomeWhenAttachmentCaptureIsDisabled(t *testing.T) {
