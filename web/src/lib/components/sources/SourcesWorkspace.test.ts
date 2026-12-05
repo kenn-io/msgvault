@@ -76,6 +76,7 @@ describe('SourcesWorkspace', () => {
     });
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('msgvault sync-full --source-id 1')).toBeDefined();
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
@@ -93,21 +94,11 @@ describe('SourcesWorkspace', () => {
     expect(within(panel).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
     expect(within(panel).getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
   });
-  it('names the file when retrying an import', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'mbox', can_sync: false,
-      unresolved: { total: 1, groups: [{ cause: 'unreadable', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [] }] } })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
-  });
-  it('shows the attachment folder when saving is denied', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 1, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }] } })])) });
+  it('shows the attachment folder and import file when saving is denied', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 1, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
-  });
-  it('shows a manual command without failures', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: false, sync_unavailable_reason: 'sync_not_configured' })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('msgvault sync-full --source-id 1')).toBeDefined();
+    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
   });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
