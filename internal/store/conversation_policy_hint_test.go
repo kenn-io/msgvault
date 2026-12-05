@@ -336,6 +336,10 @@ func TestConversationPolicyActivityHintWritesReplaceToken(t *testing.T) {
 	f.message(t, "n2", activityNow.Add(-90*time.Minute), false)
 	requirements.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room))
 	assertions.NotEqual(since, rawActivityHint(t, f.s, f.room), "a later message keeps the starting ID with a new token")
+	since = rawActivityHint(t, f.s, f.room)
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 9))
+	requirements.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room), "a roster change keeps an incremental hint")
+	assertions.NotEqual(since, rawActivityHint(t, f.s, f.room), "a roster change gives an incremental hint a new token")
 
 	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), first, "mention", []int64{f.self}, []string{"Self"}))
 	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), first, "mention", nil, nil))
@@ -343,6 +347,19 @@ func TestConversationPolicyActivityHintWritesReplaceToken(t *testing.T) {
 	requirements.Equal("full", activityHint(t, f.s, f.room))
 	f.message(t, "n3", activityNow.Add(-time.Hour), false)
 	assertions.NotEqual(full, rawActivityHint(t, f.s, f.room), "a new message keeps a full hint with a new token")
+	full = rawActivityHint(t, f.s, f.room)
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 10))
+	requirements.Equal("full", activityHint(t, f.s, f.room), "a roster change keeps a full hint")
+	assertions.NotEqual(full, rawActivityHint(t, f.s, f.room), "a roster change gives a full hint a new token")
+
+	// Hints written before tokens existed gain one on a roster change.
+	setActivityHint(t, f.s, f.room, "1")
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 11))
+	assertions.Equal("full", activityHint(t, f.s, f.room))
+	setActivityHint(t, f.s, f.room, "since:"+strconv.FormatInt(first, 10))
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 12))
+	assertions.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room))
+	assertions.NotEqual("since:"+strconv.FormatInt(first, 10), rawActivityHint(t, f.s, f.room))
 
 	// A hint written before tokens existed keeps its starting ID.
 	setActivityHint(t, f.s, f.room, "since:"+strconv.FormatInt(first, 10))

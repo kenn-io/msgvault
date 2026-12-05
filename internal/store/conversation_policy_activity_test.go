@@ -2238,7 +2238,7 @@ func TestConversationPolicyParticipantMergeRecomputesBeeperSelfProofRooms(t *tes
 			requirements.NoError(err)
 
 			requirements.NoError(s.MergeParticipantsContext(t.Context(), absorbed, survivor))
-			_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+			_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
 			requirements.NoError(err)
 
 			var got store.ConversationPolicy
@@ -2289,7 +2289,7 @@ func TestConversationPolicyTypeChangeRecomputesBeeperRoom(t *testing.T) {
 	got, err := s.EnsureConversationWithType(src.ID, "room", "direct_chat", "Room")
 	requirements.NoError(err)
 	requirements.Equal(room, got)
-	_, err = s.RefreshConversationPolicy(t.Context(), []int64{room}, activityNow)
+	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
 	requirements.NoError(err)
 	rows, err = s.ListConversationPolicies(t.Context())
 	requirements.NoError(err)

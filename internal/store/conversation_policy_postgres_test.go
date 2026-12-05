@@ -2,10 +2,13 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
@@ -240,58 +243,66 @@ func TestPostgreSQLConversationPolicyActivityAvoidsArchiveWidePKProbes(t *testin
 
 // On PostgreSQL a roster write takes no policy lock, so it can commit while a
 // refresh holds the exclusive lock. A refresh that read the old roster must
-// not consume the newer roster's tier hint, or the room keeps the tier the
-// old roster gave it.
+// not consume the hint the roster write left, whatever kind of hint was
+// pending, or the room keeps the tier the old roster gave it.
 func TestPostgreSQLConversationPolicyRosterWriteDuringCommitSurvives(t *testing.T) {
-	requirements := require.New(t)
+	for name, pending := range map[string]func(t *testing.T, s *store.Store, source, room int64){
+		"tier hint": func(*testing.T, *store.Store, int64, int64) {},
+		"full hint": func(t *testing.T, s *store.Store, _, room int64) {
+			t.Helper()
+			setActivityHint(t, s, room, "full:"+uuid.NewString())
+		},
+		"incremental hint": func(t *testing.T, s *store.Store, source, room int64) {
+			t.Helper()
+			_, err := s.UpsertMessage(&store.Message{
+				SourceID: source, ConversationID: room, SourceMessageID: "peer",
+				MessageType: "slack", SentAt: sql.NullTime{Time: time.Now().Add(-time.Hour), Valid: true},
+			})
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(activityHint(t, s, room), "since:"), "a new message leaves an incremental hint")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requirements := require.New(t)
 
-	s := testutil.NewTestStore(t)
-	if !s.IsPostgreSQL() {
-		t.Skip("PostgreSQL scratch database not configured")
+			s := testutil.NewTestStore(t)
+			if !s.IsPostgreSQL() {
+				t.Skip("PostgreSQL scratch database not configured")
+			}
+			now := time.Now().UTC()
+			_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), now)
+			requirements.NoError(err)
+			source, err := s.GetOrCreateSource("slack", "team:roster-race")
+			requirements.NoError(err)
+			room, err := s.EnsureConversation(t.Context(), source.ID, "roster-race", "Roster race")
+			requirements.NoError(err)
+			f := activityFixture{s: s, room: room}
+			small := conversationpolicy.RecommendedMaxParticipants / 2
+			large := conversationpolicy.RecommendedMaxParticipants + 5
+			requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, small))
+			_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+			requirements.NoError(err)
+			requirements.Equal(conversationpolicy.Full, f.tier(t), "a small quiet room is Full")
+
+			requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, large))
+			pending(t, s, source.ID, room)
+			var fired bool
+			store.SetConversationPolicyBeforeClaimHookForTest(s, func() {
+				if fired {
+					return
+				}
+				fired = true
+				// The refresh already read the large roster; shrink it again
+				// before the refresh claims the hint.
+				requirements.NoError(s.SetConversationMemberCountContext(context.WithoutCancel(t.Context()), room, small))
+			})
+			_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+			store.SetConversationPolicyBeforeClaimHookForTest(s, nil)
+			requirements.NoError(err)
+			requirements.True(fired, "the refresh reached its claim")
+
+			assert.Equal(t, conversationpolicy.Full, f.tier(t),
+				"the tier must follow the roster written during the commit")
+		})
 	}
-	now := time.Now().UTC()
-	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), now)
-	requirements.NoError(err)
-	source, err := s.GetOrCreateSource("slack", "team:roster-race")
-	requirements.NoError(err)
-	room, err := s.EnsureConversation(t.Context(), source.ID, "roster-race", "Roster race")
-	requirements.NoError(err)
-	small := conversationpolicy.RecommendedMaxParticipants / 2
-	large := conversationpolicy.RecommendedMaxParticipants + 5
-	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, small))
-	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
-	requirements.NoError(err)
-	requirements.Equal(conversationpolicy.Full, roomEffectiveTier(t, s, room), "a small quiet room is Full")
-
-	requirements.NoError(s.SetConversationMemberCountContext(t.Context(), room, large))
-	var fired bool
-	store.SetConversationPolicyBeforeClaimHookForTest(s, func() {
-		if fired {
-			return
-		}
-		fired = true
-		// The refresh already read the large roster; shrink it again before
-		// the refresh claims the hint.
-		requirements.NoError(s.SetConversationMemberCountContext(context.WithoutCancel(t.Context()), room, small))
-	})
-	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
-	store.SetConversationPolicyBeforeClaimHookForTest(s, nil)
-	requirements.NoError(err)
-	requirements.True(fired, "the refresh reached its claim")
-
-	assert.Equal(t, conversationpolicy.Full, roomEffectiveTier(t, s, room),
-		"the tier must follow the roster written during the commit")
-}
-
-func roomEffectiveTier(t *testing.T, s *store.Store, room int64) conversationpolicy.Tier {
-	t.Helper()
-	rows, err := s.ListConversationPolicies(t.Context())
-	require.NoError(t, err)
-	for _, row := range rows {
-		if row.ConversationID == room {
-			return row.EffectiveTier
-		}
-	}
-	require.FailNow(t, "room has no policy row")
-	return ""
 }

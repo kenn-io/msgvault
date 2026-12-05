@@ -127,21 +127,23 @@ func markConversationPolicyActivitiesDirtyWith(q querier, ids []int64) error {
 }
 
 // markConversationPolicyTierDirtyWith records a roster/tier metadata change
-// without requesting a historical message scan. Existing activity hints
-// ('since:<id>' or 'full') are preserved. A tier hint gets a new token, so a
-// refresh that loaded the room before this write cannot claim it: the
-// refresh's tier came from the old roster.
+// without requesting a historical message scan. A pending hint keeps its kind
+// and starting message ID but gets a new token, so a refresh that loaded the
+// room before this write cannot claim it: the refresh's tier came from the
+// old roster.
 func markConversationPolicyTierDirtyWith(q querier, conversationID int64) error {
 	if conversationID <= 0 {
 		return nil
 	}
+	token := newConversationPolicyDirtyToken()
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
    WHEN `+dirtyIsTierSQL+` THEN excluded.value
-   ELSE archive_metadata.value
- END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier+":"+newConversationPolicyDirtyToken(), conversationID)
+   WHEN `+dirtyIsSinceSQL+` THEN 'since:' || CAST(? AS TEXT) || ':' || CAST(`+dirtySinceIDSQL+` AS TEXT)
+   ELSE 'full:' || CAST(? AS TEXT)
+ END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier+":"+token, conversationID, token, token)
 	return err
 }
 
