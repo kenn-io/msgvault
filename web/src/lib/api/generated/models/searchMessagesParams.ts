@@ -4,31 +4,31 @@
 
 export type SearchMessagesParams = {
   /**
-   * Search query; fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text
+   * Search query; fts (and auto when falling back to fts) accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text
    */
   q: string;
   /**
-   * Search mode: fts, vector, or hybrid. fts accepts standalone pipe-separated OR alternatives; other modes read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid
+   * Search mode: fts, vector, hybrid, or auto. auto runs hybrid when vector search is ready and falls back to fts otherwise. fts accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid execution
    */
   mode?: string;
   /**
-   * One-based page number (default 1; values below 1 are clamped to 1). Non-numeric values are rejected with 400.
+   * One-based page number (default 1; values below 1 are clamped to 1). Rejected above 1 in vector or hybrid mode; converted to offset in auto mode when offset is omitted or 0. Non-numeric values are rejected with 400.
    */
   page?: number;
   /**
-   * Page size (default 20, max 100; out-of-range values are clamped). Non-numeric values are rejected with 400.
+   * Page size (default 20, max 100 for fts; out-of-range values are clamped). Non-numeric values are rejected with 400.
    */
   page_size?: number;
   /**
-   * Zero-based ranking offset for vector or hybrid search (default 0)
+   * Zero-based ranking offset for vector, hybrid, or auto search (default 0)
    */
   offset?: number;
   /**
-   * Include score explanation when mode is vector or hybrid
+   * Include score explanation when hybrid or vector search runs
    */
   explain?: boolean;
   /**
-   * Include scored semantic chunk excerpts for vector or hybrid results
+   * Include scored semantic chunk excerpts when hybrid or vector search runs
    */
   include_matches?: boolean;
   /**

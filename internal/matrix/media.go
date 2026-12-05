@@ -89,7 +89,7 @@ func pendingMediaOptions(opts ImportOptions) ImportOptions {
 }
 
 // Count archived message rows, including text-only messages, rather than media downloads.
-const legacyMediaDiscoveryBudget = 10_000
+var legacyMediaDiscoveryBudget = 10_000
 
 func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, state *SyncState, opts ImportOptions) (bool, error) {
 	after := state.MediaDiscoveryAfter

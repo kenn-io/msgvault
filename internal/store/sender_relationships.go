@@ -251,7 +251,11 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 		if len(pending) == 0 {
 			return nil
 		}
-		limit := min(256, maxSenderRelationshipMessages-inspected)
+		maxMessages := maxSenderRelationshipMessages
+		if s.maxSenderRelationshipMessagesOverride > 0 {
+			maxMessages = s.maxSenderRelationshipMessagesOverride
+		}
+		limit := min(256, maxMessages-inspected)
 		ids, err := s.senderOutboundCandidateIDs(ctx, tx, pending, sources, excluded, before, limit+1)
 		if err != nil {
 			return err

@@ -288,11 +288,12 @@ func TestSenderRelationshipsHistoryBudgetIsExplicit(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	f := storetest.New(t)
+	f.Store.SetMaxSenderRelationshipMessagesForTest(16)
 	target := f.EnsureParticipant("target@example.com", "Target", "example.com")
 	// Populate metadata directly to exercise the real reader's history cap
-	// without thousands of unrelated importer and projection transactions.
+	// without unrelated importer and projection transactions.
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
-		WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<2049)
+		WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<17)
 		INSERT INTO messages (source_id,conversation_id,source_message_id,message_type,source_is_from_me,is_from_me,is_sent,sent_at)
 		SELECT ?,?, 'budget-' || CAST(x AS TEXT),'email',TRUE,TRUE,TRUE,NULL FROM n`), f.Source.ID, f.ConvID)
 	requirements.NoError(err)

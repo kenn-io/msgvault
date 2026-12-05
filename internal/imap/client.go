@@ -177,6 +177,8 @@ type Client struct {
 	connectRetryInitialInterval time.Duration
 	connectRetryNotify          backoff.Notify
 	commandLimiter              *rate.Limiter
+	commandNow                  func() time.Time
+	commandSleep                func(context.Context, time.Duration) error
 	tlsConfig                   *tls.Config
 }
 

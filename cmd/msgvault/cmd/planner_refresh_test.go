@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -44,6 +45,9 @@ func TestRunChildReloadsPlannerStatistics(t *testing.T) {
 	for _, mode := range []string{"success", "fail", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
+			// Keep the fixture above the sample limit so a sampled ANALYZE in
+			// this process could not reproduce the child's full statistics.
+			t.Cleanup(store.OverrideSampledAnalysisLimitForTest(50))
 			path := filepath.Join(t.TempDir(), "archive.db")
 			s := testutil.NewSQLiteTestStoreAt(t, path)
 			s.DB().SetMaxOpenConns(2)
@@ -51,7 +55,7 @@ func TestRunChildReloadsPlannerStatistics(t *testing.T) {
 			fixture := &dbtest.TestDB{DB: s.DB(), T: t}
 			source := fixture.AddSource(dbtest.SourceOpts{Identifier: "account@example.com"})
 			conversation := fixture.AddConversation(dbtest.ConversationOpts{SourceID: source})
-			for i := range 3003 {
+			for i := range 203 {
 				fixture.AddMessage(dbtest.MessageOpts{SourceID: source, ConversationID: conversation,
 					SentAt: fmt.Sprintf("%04d-01-01 00:00:00", 2000+i%20)})
 			}
@@ -94,7 +98,7 @@ func TestRunChildReloadsPlannerStatistics(t *testing.T) {
 			}
 			var stat string
 			require.NoError(s.DB().QueryRowContext(t.Context(), `SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'`).Scan(&stat))
-			assert.Equal("3004 1502", stat, "reload preserves the child's full statistics")
+			assert.Equal("204 102", stat, "reload preserves the child's full statistics")
 			// Reserve each checked connection until every serving slot is checked.
 			for range 2 {
 				assert.Contains(explainQueryPlan(t, s, query, args...), "idx_messages_sent_at")

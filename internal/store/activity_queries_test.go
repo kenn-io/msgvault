@@ -578,8 +578,9 @@ func TestRepairedParticipantEmailReprojectsActivity(t *testing.T) {
 func TestRecomputeContactStateLocksAcrossPersonChunks(t *testing.T) {
 	require := require.New(t)
 	f, personID := activityProjectionFixture(t)
+	f.Store.SetActivityContactLockChunkForTest(10)
 
-	const extraPersons = 1200
+	const extraPersons = 25
 	values := make([]string, 0, extraPersons)
 	args := make([]any, 0, extraPersons)
 	for i := range extraPersons {

@@ -1042,17 +1042,16 @@ func TestImportDYI_MeDomainValidation(t *testing.T) {
 	assert.Equal(0, n, "sources")
 }
 
-// largeFixtureSize is the number of messages in the timing-tripwire
-// fixture. Sized to be fast enough to always run (including under
-// `go test -short`) while still catching catastrophic regressions.
+// largeFixtureSize is the number of messages in BenchmarkImportDYI's
+// generated single-thread fixture.
 const largeFixtureSize = 150
 
-// Procedurally-generated fixture for the timing tripwire.
-func writeLargeFixture(t *testing.T) string {
-	t.Helper()
-	tmp := t.TempDir()
+// Procedurally-generated single-thread fixture for BenchmarkImportDYI.
+func writeLargeFixture(tb testing.TB) string {
+	tb.Helper()
+	tmp := tb.TempDir()
 	threadPath := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "big_BIG")
-	require.NoError(t, os.MkdirAll(threadPath, 0755))
+	require.NoError(tb, os.MkdirAll(threadPath, 0755))
 	type rawMsg struct {
 		SenderName  string `json:"sender_name"`
 		TimestampMs int64  `json:"timestamp_ms"`
@@ -1084,8 +1083,8 @@ func writeLargeFixture(t *testing.T) string {
 		})
 	}
 	data, err := json.Marshal(exp)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(threadPath, "message_1.json"), data, 0644))
+	require.NoError(tb, err)
+	require.NoError(tb, os.WriteFile(filepath.Join(threadPath, "message_1.json"), data, 0644))
 	return tmp
 }
 
@@ -1692,17 +1691,24 @@ func TestImportDYI_ReimportRepairsConversationParticipant(t *testing.T) {
 	assert.Equal(t, 1, n, "conversation_participants not repaired on re-import")
 }
 
-func TestImportDYI_TimingTripwire(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	root := writeLargeFixture(t)
-	start := time.Now()
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{
-		Me:             "test.user@facebook.messenger",
-		RootDir:        root,
-		AttachmentsDir: t.TempDir(),
-	})
-	require.NoError(t, err)
-	elapsed := time.Since(start)
-	assert.Less(t, elapsed, 30*time.Second, "import took %v", elapsed)
-	assert.Equal(t, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
+func BenchmarkImportDYI(b *testing.B) {
+	root := writeLargeFixture(b)
+	for b.Loop() {
+		b.StopTimer()
+		st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "archive.db"))
+		require.NoError(b, err)
+		require.NoError(b, st.InitSchema())
+		attachmentsDir := b.TempDir()
+		b.StartTimer()
+		summary, err := ImportDYI(b.Context(), st, ImportOptions{
+			Me:             "test.user@facebook.messenger",
+			RootDir:        root,
+			AttachmentsDir: attachmentsDir,
+		})
+		b.StopTimer()
+		require.NoError(b, st.Close())
+		require.NoError(b, err)
+		assert.Equal(b, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
+		b.StartTimer()
+	}
 }

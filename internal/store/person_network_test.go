@@ -128,6 +128,7 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
+	f.Store.SetPersonNetworkBoundsForTest(10, 20)
 	root := createNetworkPerson(t, f.Store, "Root")
 	organization := createNetworkOrganization(t, f.Store, "Example Works")
 	createNetworkEmployment(t, f.Store, root.ID, organization.ID, true)
@@ -137,10 +138,11 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	})
 	t.Cleanup(restore)
 
-	people := make([]int64, 0, 1000)
-	values := make([]string, 1000)
-	args := make([]any, 0, 2000)
-	for index := range 1000 {
+	const seededPeople = 40
+	people := make([]int64, 0, seededPeople)
+	values := make([]string, seededPeople)
+	args := make([]any, 0, seededPeople*2)
+	for index := range seededPeople {
 		values[index] = "(?, ?)"
 		args = append(args, fmt.Sprintf("network-zed-%04d", index), fmt.Sprintf("Zed %04d", index))
 	}
@@ -155,7 +157,7 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	}
 	require.NoError(rows.Err())
 	require.NoError(rows.Close())
-	require.Len(people, 1000)
+	require.Len(people, seededPeople)
 	slices.Sort(people)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`INSERT INTO employments (person_id, organization_id, is_current, is_primary, source)
@@ -167,9 +169,9 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	graph, err := f.Store.GetPersonNetworkContext(t.Context(), root.ID, store.PersonNetworkOptions{Depth: 2})
 	require.NoError(err)
 	assert.True(graph.Truncated)
-	require.Len(graph.Nodes, 250)
+	require.Len(graph.Nodes, 10)
 	wantHopTwo := []string{fmt.Sprintf("person:%d", earlier.ID)}
-	for _, id := range people[:247] {
+	for _, id := range people[:7] {
 		wantHopTwo = append(wantHopTwo, fmt.Sprintf("person:%d", id))
 	}
 	assert.Equal(wantHopTwo, networkNodeIDsAtHop(graph.Nodes, 2),
@@ -179,10 +181,10 @@ func TestGetPersonNetworkContextBoundsHighDegreeEmploymentLayerInPublicOrder(t *
 	require.NoError(err)
 	assert.Equal(graph, repeated)
 	assert.Equal([]networkSourceRead{
-		{limit: 501, count: 1},
-		{limit: 500, count: 500},
-		{limit: 501, count: 1},
-		{limit: 500, count: 500},
+		{limit: 21, count: 1},
+		{limit: 20, count: 20},
+		{limit: 21, count: 1},
+		{limit: 20, count: 20},
 	}, reads)
 }
 

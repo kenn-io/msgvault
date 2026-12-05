@@ -260,7 +260,7 @@ func TestAcceleratorWorkerSamplesSparseRowIDs(t *testing.T) {
 	stmt, err := tx.PrepareContext(t.Context(), `INSERT INTO `+tableName+`(rowid, embedding) VALUES (?, ?) `)
 	require.NoError(t, err)
 	defer func() { _ = stmt.Close() }()
-	for i := range 1536 {
+	for i := range 1536 { //nolint:kennlint // benchtest: Vec1 requires >=512 training vectors, so SampleStride=3 requires 1536 sparse rows to prove ROW_NUMBER sampling reaches 512
 		_, err = stmt.ExecContext(t.Context(), 3*i+1, float32SliceBlob(unitVec(32, i%32)))
 		require.NoError(t, err)
 	}

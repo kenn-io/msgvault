@@ -110,6 +110,31 @@ func (s *Store) SetContentChangedBackfillBatchHookForTest(fn func(fromID, toID i
 	return func() { s.contentChangedBackfillBatchHook = nil }
 }
 
+// SetActivityContactLockChunkForTest overrides the per-query person lock chunk
+// size for RecomputeContactStateContext in tests.
+func (s *Store) SetActivityContactLockChunkForTest(size int) {
+	s.activityContactLockChunkOverride = size
+}
+
+// SetDocbankAttachmentPageSizeForTest overrides the page size for
+// SendingDocbankAttachments in tests.
+func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
+	s.docbankAttachmentPageSizeOverride = size
+}
+
+// SetPersonNetworkBoundsForTest overrides the node and edge limits for
+// GetPersonNetworkContext in tests.
+func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
+	s.personNetworkMaxNodesOverride = maxNodes
+	s.personNetworkMaxEdgesOverride = maxEdges
+}
+
+// SetMaxSenderRelationshipMessagesForTest overrides the outbound candidate
+// inspection budget for SenderRelationships in tests.
+func (s *Store) SetMaxSenderRelationshipMessagesForTest(limit int) {
+	s.maxSenderRelationshipMessagesOverride = limit
+}
+
 // SetContentChangedBackfillBatchSizeForTest shrinks how many rows one backfill
 // batch stamps, so a test can span several batches over a handful of rows.
 // Returns a restore func that puts the production value back, so callers can

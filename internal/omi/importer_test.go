@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -856,11 +857,17 @@ func TestImportPausePreservesCheckpointAndWatermark(t *testing.T) {
 				require.NoError(conn.Raw(func(driverConn any) error {
 					sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
 					require.True(ok)
+					if err := sqlite.RegisterFunc("synthetic_archive_yield", func() int {
+						runtime.Gosched()
+						return 1
+					}, false); err != nil {
+						return fmt.Errorf("register synthetic_archive_yield: %w", err)
+					}
 					return sqlite.RegisterFunc("synthetic_archive_pause", func() int { entered = true; cancel(jobctx.ErrRunBudgetExceeded); return 0 }, false)
 				}))
 				require.NoError(conn.Close())
 				// Keep SQL active until driver cancellation interrupts the stats update.
-				_, err = st.DB().Exec(`CREATE TRIGGER synthetic_archive_pause BEFORE UPDATE OF message_count ON conversations WHEN NEW.source_conversation_id = 'meeting:paused-second' BEGIN SELECT synthetic_archive_pause(); SELECT SUM(x) FROM (WITH RECURSIVE steps(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM steps WHERE x < 1000000000) SELECT x FROM steps); END`)
+				_, err = st.DB().Exec(`CREATE TRIGGER synthetic_archive_pause BEFORE UPDATE OF message_count ON conversations WHEN NEW.source_conversation_id = 'meeting:paused-second' BEGIN SELECT synthetic_archive_pause(); SELECT SUM(x) FROM (WITH RECURSIVE steps(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM steps WHERE synthetic_archive_yield() = 1) SELECT x FROM steps); END`)
 				require.NoError(err)
 				client = ready
 			}

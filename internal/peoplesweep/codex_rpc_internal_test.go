@@ -124,21 +124,23 @@ func TestCodexRPCStderrEventPublicationNeverBlocks(t *testing.T) {
 }
 
 func TestCodexCleanupBoundsStderrDrainAfterStreamClose(t *testing.T) {
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	process := finishedCodexProcess{
-		stdin:  discardCodexWriteCloser{Writer: io.Discard},
-		stdout: io.NopCloser(bytes.NewReader(nil)),
-		stderr: stuckCodexStderr{release: release},
-	}
-	client := &CodexRPCClient{Process: process}
-	require.NoError(t, client.initialize())
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		process := finishedCodexProcess{
+			stdin:  discardCodexWriteCloser{Writer: io.Discard},
+			stdout: io.NopCloser(bytes.NewReader(nil)),
+			stderr: stuckCodexStderr{release: release},
+		}
+		client := &CodexRPCClient{Process: process}
+		require.NoError(t, client.initialize())
 
-	started := time.Now()
-	err := finishCodexProcess(t.Context(), process, client, false)
+		started := time.Now()
+		err := finishCodexProcess(t.Context(), process, client, false)
 
-	require.Error(t, err)
-	assert.Less(t, time.Since(started), 500*time.Millisecond)
+		require.Error(t, err)
+		assert.Less(t, time.Since(started), 500*time.Millisecond)
+	})
 }
 
 func TestCodexForceKillReportsAbandonedWaitAndRemovesAuthRoot(t *testing.T) {

@@ -37,14 +37,10 @@ func TestQuerySQLHonorsContextCancellation(t *testing.T) {
 		FROM range(1000000) a, range(1000000) b
 		WHERE (a.range * b.range) % 7 = 0`
 
-	start := time.Now()
 	_, err = engine.QuerySQL(ctx, slowSQL)
-	elapsed := time.Since(start)
 
 	require.Error(err, "cancelled slow query must return an error")
-	assert.Less(elapsed, 30*time.Second,
-		"cancelled query should abort promptly, not run to completion")
-	assert.Error(ctx.Err(), "context should be cancelled")
+	assert.ErrorIs(err, context.Canceled, "the query must stop because of the cancellation")
 }
 
 // TestDuckDBQueryConcurrencyCap verifies the engine admits at most

@@ -16,9 +16,22 @@ import (
 )
 
 const filenameDiscoveryConsumer = "filename-discovery/v1"
-const filenameDiscoveryBatchSize = 500
+const defaultFilenameDiscoveryBatchSize = 500
 const filenameDiscoveryStateColumns = `generation, revision, scan_after, scan_end,
 	baseline, catchup_fence, last_sequence, skipped, phase, gc_turn`
+
+func (s *Store) filenameDiscoveryBatchSize() int {
+	if s.filenameDiscoveryBatchSizeOverride > 0 {
+		return s.filenameDiscoveryBatchSizeOverride
+	}
+	return defaultFilenameDiscoveryBatchSize
+}
+
+// SetFilenameDiscoveryBatchSizeForTest overrides the per-batch row limit for
+// filename discovery maintenance in tests.
+func (s *Store) SetFilenameDiscoveryBatchSizeForTest(size int) {
+	s.filenameDiscoveryBatchSizeOverride = size
+}
 
 // FilenameDiscoveryStatus is maintenance-only. Request readers use the ready
 // generation on their authority snapshot and never initialize it themselves.
@@ -218,9 +231,10 @@ func (s *Store) FilenameDiscoveryBatchContext(ctx context.Context) (FilenameDisc
 				return highErr
 			}
 			if old && (state.gcTurn || high <= state.LastSequence) {
-				batch.Processed, err = filenameCleanupTx(ctx, tx, state.Generation)
+				batchSize := s.filenameDiscoveryBatchSize()
+				batch.Processed, err = filenameCleanupTx(ctx, tx, state.Generation, batchSize)
 				state.gcTurn = false
-				batch.More = batch.Processed == filenameDiscoveryBatchSize || high > state.LastSequence
+				batch.More = batch.Processed == batchSize || high > state.LastSequence
 				if batch.Processed > 0 {
 					state.Revision++
 				}
@@ -274,8 +288,9 @@ func (s *Store) filenameDiscoveryIdleContext(ctx context.Context) (FilenameDisco
 }
 
 func (s *Store) filenameBootstrapTx(ctx context.Context, tx *loggedTx, state *filenameDiscoveryState) (int, error) {
+	batchSize := s.filenameDiscoveryBatchSize()
 	rows, err := tx.QueryContext(ctx, `SELECT id, COALESCE(filename,'') FROM attachments
-		WHERE id>? AND id<=? ORDER BY id LIMIT ?`, state.ScanAfter, state.ScanEnd, filenameDiscoveryBatchSize)
+		WHERE id>? AND id<=? ORDER BY id LIMIT ?`, state.ScanAfter, state.ScanEnd, batchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -283,7 +298,7 @@ func (s *Store) filenameBootstrapTx(ctx context.Context, tx *loggedTx, state *fi
 		id   int64
 		name string
 	}
-	entries := make([]entry, 0, filenameDiscoveryBatchSize)
+	entries := make([]entry, 0, batchSize)
 	for rows.Next() {
 		var value entry
 		if err := rows.Scan(&value.id, &value.name); err != nil {
@@ -312,7 +327,7 @@ func (s *Store) filenameBootstrapTx(ctx context.Context, tx *loggedTx, state *fi
 		state.ScanAfter = entries[len(entries)-1].id
 		state.Revision++
 	}
-	if len(entries) < filenameDiscoveryBatchSize {
+	if len(entries) < batchSize {
 		fence, err := attachmentChangeBaseline(boundQuerier{ctx: ctx, q: tx})
 		if err != nil {
 			return 0, err
@@ -328,8 +343,9 @@ func (s *Store) filenameBootstrapTx(ctx context.Context, tx *loggedTx, state *fi
 }
 
 func (s *Store) filenameReplayTx(ctx context.Context, tx *loggedTx, state *filenameDiscoveryState, fence int64) (int, bool, error) {
+	batchSize := s.filenameDiscoveryBatchSize()
 	rows, err := tx.QueryContext(ctx, `SELECT sequence, old_attachment_id, new_attachment_id FROM attachment_change_log
-		WHERE sequence>? AND sequence<=? ORDER BY sequence LIMIT ?`, state.LastSequence, fence, filenameDiscoveryBatchSize)
+		WHERE sequence>? AND sequence<=? ORDER BY sequence LIMIT ?`, state.LastSequence, fence, batchSize)
 	if err != nil {
 		return 0, false, err
 	}
@@ -376,7 +392,7 @@ func (s *Store) filenameReplayTx(ctx context.Context, tx *loggedTx, state *filen
 	if err := s.filenameApplyBatchTx(ctx, tx, state, updates); err != nil {
 		return 0, false, err
 	}
-	exhausted := processed < filenameDiscoveryBatchSize || last >= fence
+	exhausted := processed < batchSize || last >= fence
 	if exhausted {
 		last = fence
 	}
@@ -630,14 +646,14 @@ func filenameIDPlaceholders(count int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
 }
 
-func filenameCleanupTx(ctx context.Context, tx *loggedTx, generation int64) (int, error) {
+func filenameCleanupTx(ctx context.Context, tx *loggedTx, generation int64, batchSize int) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT generation,attachment_id FROM filename_discovery_entries
-		WHERE generation<? ORDER BY generation,attachment_id LIMIT ?`, generation, filenameDiscoveryBatchSize)
+		WHERE generation<? ORDER BY generation,attachment_id LIMIT ?`, generation, batchSize)
 	if err != nil {
 		return 0, err
 	}
 	type key struct{ generation, id int64 }
-	keys := make([]key, 0, filenameDiscoveryBatchSize)
+	keys := make([]key, 0, batchSize)
 	for rows.Next() {
 		var value key
 		if err := rows.Scan(&value.generation, &value.id); err != nil {
