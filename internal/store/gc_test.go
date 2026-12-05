@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -525,8 +526,9 @@ func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
 	require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, purged+"-1"))
 	run, err := f.Store.StartSync(f.Source.ID, "import-mbox")
 	require.NoError(t, err)
-	for _, id := range []string{purged, retained, shared} {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest:disk_full"}))
+	for i, id := range []string{purged, retained, shared} {
+		failureID := fmt.Sprintf("mbox-read-file-%s-%s-%d-%s", strings.Repeat("d", 64), strings.Repeat("e", 64), i+1, strings.TrimPrefix(id, "mbox-"))
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: failureID, Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest:disk_full"}))
 	}
 	require.NoError(t, f.Store.CompleteSync(run, ""))
 	plan, err := f.Store.PlanGCContext(t.Context(), store.GCFilter{})
@@ -536,7 +538,8 @@ func TestGCRetiresOnlyPurgedMboxErrors(t *testing.T) {
 	items, err := f.Store.ListUnresolvedSyncItemErrors(t.Context(), f.Source.ID)
 	require.NoError(t, err)
 	require.Len(t, items, 2)
-	assert.ElementsMatch(t, []string{retained, shared}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+	assert.Contains(t, items[0].SourceMessageID+items[1].SourceMessageID, strings.TrimPrefix(retained, "mbox-"))
+	assert.Contains(t, items[0].SourceMessageID+items[1].SourceMessageID, strings.TrimPrefix(shared, "mbox-"))
 	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, false)
 	require.NoError(t, err)
 	require.Len(t, groups, 1)

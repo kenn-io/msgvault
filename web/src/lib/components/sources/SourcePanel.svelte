@@ -74,7 +74,7 @@
     return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
   }
   function causeLine(cause: string, n: number, operation: string, path?: string): string {
-    const retry = operation.startsWith('sync') ? source.can_sync ? 'Sync again to retry.' : `Run msgvault ${operation} ${source.identifier} to retry.` : path ? `Import ${path} again to retry.` : 'Run the import again to retry.';
+    const retry = operation.startsWith('sync') ? operation === 'sync' && source.can_sync ? 'Sync again to retry.' : source.source_type === 'slack' ? `Run msgvault sync-slack ${source.identifier} to retry.` : source.source_type === 'beeper' ? `Run msgvault sync-beeper --account ${source.identifier} to retry.` : `Run msgvault ${operation} --source-id ${source.id} to retry.` : path ? `Import ${path} again to retry.` : 'Run the import again to retry.';
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them. ${retry}`;
@@ -85,13 +85,14 @@
       case 'attachment_permission': return `Couldn't save attachments for ${count(n, 'message')}. Check permission to write the attachment folder. ${retry}`;
       case 'parse_failed': return `Couldn't parse ${count(n, 'message')}. ${retry}`;
       case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}. ${retry}`;
+      case 'slack_access': return `Slack refused access to ${count(n, 'channel')}. Add the connected account to the channel. ${retry}`;
+      case 'reply_failed': return `Couldn't link ${n.toLocaleString()} ${n === 1 ? 'reply' : 'replies'}. ${retry}`;
       case 'download_failed': return `Couldn't download ${count(n, 'message')}. ${retry}`;
       case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive. ${retry}`;
       case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}. ${retry}`;
       default: return `Couldn't import ${count(n, 'message')}. ${retry}`;
     }
   }
-  // Older MBOX failures may only record the export in an example.
   function importPath(group: { retry: string; retry_path?: string; examples: string[] }): string | undefined {
     if (group.retry_path) return group.retry_path;
     if (group.retry !== 'import-mbox') return undefined;
@@ -114,7 +115,7 @@
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
-        <h3>{count(unresolved.total, 'message')} {unresolved.groups.some(group => group.cause === 'delete_failed') ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3>{count(unresolved.total, unresolved.groups.some(group => group.cause === 'slack_access') ? 'item' : 'message')} {unresolved.groups.some(group => ['delete_failed', 'slack_access', 'reply_failed'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>

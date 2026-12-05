@@ -378,7 +378,6 @@ type expectedMboxFile struct {
 	CRC32     uint32
 }
 
-// MemberNames maps extracted paths to their original ZIP entry names.
 func MemberNames(zipPath string, files []string) (map[string]string, error) {
 	if len(files) == 0 || !strings.EqualFold(filepath.Ext(zipPath), ".zip") {
 		return map[string]string{}, nil

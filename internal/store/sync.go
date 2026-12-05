@@ -1093,6 +1093,16 @@ func (s *Store) RecordSyncRunItemContext(ctx context.Context, item SyncRunItem) 
 	return s.recordSyncRunItemWith(ctx, s.db, item)
 }
 
+func (s *Store) UpdateSyncRunItemMessage(ctx context.Context, syncID int64, sourceMessageID, message string) error {
+	if s.syncGeneration == nil || syncID != s.syncGeneration.runID {
+		return ErrSyncRunSuperseded
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE sync_run_items SET error_message = ? WHERE id = (SELECT MAX(id) FROM sync_run_items WHERE sync_run_id = ? AND source_message_id = ? AND phase = 'ingest')`, message, syncID, sourceMessageID)
+		return err
+	})
+}
+
 func (s *Store) recordSyncRunItemWith(ctx context.Context, q contextQuerier, item SyncRunItem) error {
 	_, err := q.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO sync_run_items (
@@ -1130,7 +1140,6 @@ func (s *Store) CountSyncRunItemsContext(ctx context.Context, syncRunID int64, s
 	return count, nil
 }
 
-// CountTrackedSyncErrorsContext includes errors retired by message purging.
 func (s *Store) CountTrackedSyncErrorsContext(ctx context.Context, syncRunID int64) (int64, error) {
 	var count int64
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = ? AND
@@ -1157,7 +1166,6 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	return s.listSyncRunItemsContext(ctx, syncRunID, status, limit, false)
 }
 
-// ListSourceStatusItemErrorsContext returns bounded diagnostics for the source panel.
 func (s *Store) ListSourceStatusItemErrorsContext(ctx context.Context, syncRunID int64, limit int, acquisitionSummary bool) ([]SyncRunItem, error) {
 	return s.listSyncRunItemsContext(ctx, syncRunID, SyncRunItemStatusError, limit, acquisitionSummary)
 }
@@ -1240,7 +1248,6 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
-// ListUnresolvedDirectoryItemErrors returns unresolved items for a directory import type.
 func (s *Store) ListUnresolvedDirectoryItemErrors(ctx context.Context, sourceID int64, syncType string) ([]SyncRunItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, sync_run_id, source_message_id, phase, status, error_kind, error_message, created_at
@@ -1260,7 +1267,6 @@ const unresolvedSkippedKinds = `
 
 const classifiedSyncItemKind = `COALESCE(error_kind, '') LIKE '%:disk_full' OR COALESCE(error_kind, '') LIKE '%:permission' OR COALESCE(error_kind, '') LIKE '%:attachment_permission' OR COALESCE(error_kind, '') LIKE '%:gmail_refused' OR COALESCE(error_kind, '') LIKE '%:gmail_rate_limited' OR COALESCE(error_kind, '') LIKE '%:parse_failed'`
 
-// SyncItemErrorKind keeps the retry kind while recording a known storage cause.
 func SyncItemErrorKind(kind string, err error) string {
 	if errors.Is(err, syscall.ENOSPC) {
 		return kind + ":disk_full"
@@ -1274,7 +1280,6 @@ func SyncItemErrorKind(kind string, err error) string {
 	return kind
 }
 
-// UnresolvedItemGroup holds unresolved outcomes of one cause and retry operation.
 type UnresolvedItemGroup struct {
 	Cause       string
 	Retry       string
@@ -1284,8 +1289,6 @@ type UnresolvedItemGroup struct {
 	RetryPath   string
 }
 
-// SummarizeUnresolvedItems counts outstanding acquisition failures and retains
-// up to three identifiable examples for each cause and retry operation.
 func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
 	runFilter := ""
 	if importOnly {
@@ -1301,6 +1304,8 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind LIKE '%:gmail_rate_limited' THEN 'gmail_rate_limited'
   WHEN i.error_kind LIKE '%:parse_failed' THEN 'parse_failed'
   WHEN i.phase = 'delete' THEN 'delete_failed'
+  WHEN i.error_kind = 'slack_fetch_error' AND i.error_message LIKE '%Slack refused access because the connected account%' THEN 'slack_access'
+  WHEN i.error_kind = 'beeper_reply_link_error' THEN 'reply_failed'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
   WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
   WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
@@ -1308,13 +1313,13 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause
  FROM sync_runs r CROSS JOIN sync_run_items i
- WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+ WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error') OR (i.phase = 'reply' AND i.error_kind = 'beeper_reply_link_error'))
  AND i.status IN ('error', 'skipped')
  AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
- AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
+ AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest', 'reply') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
    SELECT 1 FROM sync_run_items later JOIN sync_runs r ON r.id = later.sync_run_id
    WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
-   AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
+   AND later.id > i.id AND ((i.phase = 'reply' AND later.phase = 'reply') OR (i.phase IN ('fetch', 'ingest') AND later.phase IN ('fetch', 'ingest')))
  ))))
 ), unresolved AS (
  SELECT selected.*, MAX(sync_run_id) OVER () AS latest_run_id, COUNT(*) OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END) AS cause_count,
@@ -1386,6 +1391,10 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 		}
 		example := strings.Join(parts, " · ")
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
+		case "slack_fetch_error":
+			if cause == "slack_access" {
+				example, _, _ = strings.Cut(location, ": Slack refused access")
+			}
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
 			example = id
 		case "mbox_read", "mbox_too_large", "mbox_ingest":
@@ -1409,7 +1418,6 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	return groups, nil
 }
 
-// HasUnresolvedSyncItems checks whether a run still owns an acquisition failure.
 func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int64, importOnly bool) (bool, error) {
 	runFilter := ""
 	if importOnly {
@@ -1949,7 +1957,6 @@ func (s *Store) GetLatestSyncContext(ctx context.Context, sourceID, excludeID in
 	return run, err
 }
 
-// GetSyncRunContext returns a run belonging to the source.
 func (s *Store) GetSyncRunContext(ctx context.Context, sourceID, runID int64) (*SyncRun, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, source_id, started_at, completed_at, status,
 		messages_processed, messages_added, messages_updated, errors_count,
