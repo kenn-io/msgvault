@@ -1099,10 +1099,13 @@ a brief never contains an excerpt of the archive text it came from.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `limit` | integer | `20` | Versions to return, 1 to 200. Out-of-range values return `400` / `invalid_limit` |
+| `before_version` | integer | — | Only return versions older than this positive version number. Empty, non-positive, or non-integer values return `400` / `invalid_before_version` |
 
-Returns newest-first history in a `versions` array, with each entry shaped like
-the current-brief response. Versions are immutable: regenerating a brief inserts
-the new version as `current` and marks the previous one `superseded`.
+Returns newest-first history in a `versions` array (each entry shaped like the
+current-brief response) and a `has_more` boolean indicating whether older
+versions exist beyond the returned page. Versions are immutable: regenerating a
+brief inserts the new version as `current` and marks the previous one
+`superseded`.
 
 ---
 
