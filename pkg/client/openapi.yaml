@@ -11626,6 +11626,9 @@ components:
       properties:
         actor:
           type: string
+          x-oapi-codegen-extra-tags:
+            validate: omitempty
+          x-omitempty: false
         enabled_at:
           format: date-time
           nullable: true

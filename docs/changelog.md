@@ -20,40 +20,11 @@ All notable changes to msgvault, grouped by release.
 ## 0.26.0
 <small>2026-11-19</small>
 
-
 File messages to Tasks and Kata from the reader and the Files viewer, find an
 email's related copies across accounts, and import LinkedIn and TikTok exports.
 Facebook Page and Instagram inboxes archive as searchable chats, Bland calls
 and emailed calendar invitations join your meetings, and one config can reach
 several servers with `--remote <name>`.
-
-- See who is waiting on a reply from you, and whose reply you are waiting on,
-  with [open loops](usage/open-loops.md). `msgvault loops list` shows them, and
-  `done`, `snooze`, and `reopen` clear them; the HTTP API has matching routes.
-  A large archive is checked over several requests, up to 1,000 new messages
-  each. Needs HTTP API schema 3.44.0.
-- Keep Apple WhatsApp and iMessage archives current with daemon schedules,
-  run history, and **Sync now** on Sources. See [configuration](https://msgvault.io/docs/configuration/#apple-whatsapp-sources).
-- Resumed Gmail full syncs preserve their starting History point so the next
-  incremental sync catches mail that arrived meanwhile. A full sync interrupted
-  under an earlier release starts from the first page once; previously archived
-  messages aren't downloaded again.
-- Recovering from an expired Gmail History cursor now refreshes the labels of
-  messages already in the archive, so a message moved from Inbox to Trash in
-  Gmail no longer stays in the archive's Inbox.
-- A Gmail incremental sync that cannot save a label change or deletion now
-  fails and keeps its History position, so the next sync retries the change
-  instead of skipping it.
-- [`import-imessage`](usage/text-messages.md#import-imessage) keeps the full text of messages of 256 bytes or more that macOS stores only in `attributedBody`. Before, it archived just part of that text. Rerun the import to repair messages still in `chat.db`. The import summary counts messages whose text can't be decoded under `Unreadable text`; their archived text is kept.
-- Operators can require client approval before sensitive draft content reaches a provider with `msgvault mcp --confirm-sensitive-drafts` or `msgvault serve --mcp-allow-writes --mcp-confirm-sensitive-drafts`. The option is off by default and grants no tools.
-- MCP draft creation and edit receipts now include advisory `sensitive_content` findings for likely card numbers, IBANs, US Social Security numbers, API keys, and passwords in the submitted subject or body. Findings in recognized quoted or forwarded history carry `quoted: true`. Drafts are still written unchanged.
-- See a saved person's open loops on their **Details** tab in People. When
-  more history remains, **Check more** continues the scan.
-- Let an MCP assistant page through brief history and enrollment, and approve enrollment changes with `--allow-brief-writes`.
-- Let an MCP assistant list open loops. With `--allow-loop-writes`, it can
-  also mark loops done, snooze them, or reopen them, with your approval for
-  each call. Over HTTP, decisions also need `--http-allow-writes` and protocol
-  `2026-07-28` or newer.
 
 [GitHub release](https://github.com/kenn-io/msgvault/releases/tag/v0.26.0) ·
 [All changes since 0.25.0](https://github.com/kenn-io/msgvault/compare/v0.25.0...v0.26.0)

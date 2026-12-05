@@ -1085,6 +1085,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		{"MessagingRoute", "network"},
 		{"MessagingRoute", "network_label"},
 		{"MessagingRoute", "provider_chat_id"},
+		{"PersonBriefEnrollment", "actor"},
 		{"PersonMessagingRoutesPage", "alias_reason"},
 		{"ParticipantAddress", "display_value"},
 		{"ParticipantAddress", "service_slug"},

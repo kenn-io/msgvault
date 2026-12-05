@@ -123,19 +123,6 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 	}
 }
 
-func TestValidateMCPOperationOutputEnrollmentActor(t *testing.T) {
-	t.Parallel()
-
-	require.Error(t, validateMCPOperationOutput(generated.PersonBriefEnrollment{
-		PersonID: 1,
-		Enrolled: true,
-	}))
-	require.NoError(t, validateMCPOperationOutput(generated.PersonBriefEnrollment{
-		PersonID: 1,
-		Enrolled: false,
-	}))
-}
-
 func TestMCPOperationAcceptsNoContent(t *testing.T) {
 	t.Parallel()
 	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {

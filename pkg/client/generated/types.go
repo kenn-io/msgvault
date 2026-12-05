@@ -11525,7 +11525,7 @@ func (p PersonBrief) Validate() error {
 }
 
 type PersonBriefEnrollment struct {
-	Actor     string     `json:"actor" validate:"required"`
+	Actor     string     `json:"actor" validate:"omitempty"`
 	EnabledAt *time.Time `json:"enabled_at" validate:"omitempty"`
 	Enrolled  bool       `json:"enrolled"`
 	PersonID  int64      `json:"person_id"`

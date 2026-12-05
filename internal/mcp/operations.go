@@ -47,8 +47,7 @@ const (
 	OperationFamilyImports    OperationFamily = "imports"
 	OperationFamilyCurated    OperationFamily = "curated"
 	OperationFamilyAttributes OperationFamily = "attributes"
-
-	OperationFamilyBriefs OperationFamily = "briefs"
+	OperationFamilyBriefs     OperationFamily = "briefs"
 )
 
 type operationalDefinition struct {

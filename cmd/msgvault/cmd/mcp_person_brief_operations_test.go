@@ -65,6 +65,7 @@ func TestMCPPersonBriefEnrollmentThroughNativeRouter(t *testing.T) {
 	assert.Equal(false, failure["operation_may_have_completed"])
 	result := loopToolOutput[generated.PersonBriefEnrollment](t, call("set_person_brief_enrollment", args))
 	assert.True(result.Enrolled)
+	assert.Equal("api", result.Actor)
 	assert.Contains(disclosures[len(disclosures)-1], fmt.Sprintf(`"person_id":%d`, person.ID))
 	assert.Contains(disclosures[len(disclosures)-1], `"track":true`)
 	assert.Contains(disclosures[len(disclosures)-1], "enrollment lets scheduled sweeps generate briefs under existing consent and provider budget")
@@ -81,6 +82,7 @@ func TestMCPPersonBriefEnrollmentThroughNativeRouter(t *testing.T) {
 	args = map[string]any{"person_id": person.ID, "enrolled": false}
 	result = loopToolOutput[generated.PersonBriefEnrollment](t, call("set_person_brief_enrollment", args))
 	assert.False(result.Enrolled)
+	assert.Empty(result.Actor)
 	tracking, err = f.Store.GetPersonTrackingContext(t.Context(), person.ID)
 	require.NoError(err)
 	assert.True(tracking.Tracked)
