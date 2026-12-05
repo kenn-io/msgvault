@@ -90,7 +90,7 @@
   function count(n: number, noun: string): string {
     return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
   }
-  function causeLine(cause: string, n: number, attachmentPath?: string): string {
+  function causeLine(cause: string, n: number, attachmentPath?: string, examples: string[] = []): string {
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
@@ -111,11 +111,20 @@
       case 'remote_image_size_limit': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to images over the 10 MiB limit. Those images can't be archived.`;
       case 'remote_image_unsupported': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to unsupported image content. SVG images can't be archived.`;
       case 'remote_image_unsupported_mixed': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to unsupported image content. SVG images can't be archived. Other linked images couldn't be downloaded.`;
-      case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the attachment budget was exhausted.`;
-      case 'pst_attachments': return `${count(n, 'attachment')} left out because ${n === 1 ? 'it' : 'they'} couldn't be imported.`;
+      case 'pst_attachment_budget': {
+        const limit = examples[0]?.match(/attachment budget of (.+?) exhausted/)?.[1];
+        return `${count(n, 'attachment')} exceeded the per-message ${limit ? `limit of ${limit.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}` : 'attachment limit'}.`;
+      }
+      case 'pst_attachments': return n === 1 && /could not be read: .*damaged/i.test(examples[0] ?? '') ? "1 attachment is damaged and couldn't be read." : `${count(n, 'attachment')} couldn't be imported.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't finish processing ${count(n, 'message')}.`;
     }
+  }
+  function itemExample(example: string, cause: string): string {
+    if (cause !== 'pst_attachment_budget' && !(cause === 'pst_attachments' && /could not be read: .*damaged/i.test(example))) return example;
+    const match = /^Message ("(?:\\.|[^"\\])*") in (.*): attachment ("(?:\\.|[^"\\])*") \(([^)]*)\)/.exec(example);
+    if (!match) return example;
+    return `“${match[1].slice(1, -1)}” in ${match[2]}: ${match[3].slice(1, -1)} (${match[4]}).`;
   }
 </script>
 
@@ -124,15 +133,15 @@
     {#snippet unresolvedWarnings()}
     {#if mailSummary && unresolved && unresolved.total > 0}
       <section class="block" aria-labelledby="unresolved-heading">
-        <h3 id="unresolved-heading">{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'item')} ${unresolved.total === 1 ? 'needs' : 'need'} attention` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
+        <h3 id="unresolved-heading">{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, unresolved.groups.every(group => ['pst_attachment_budget', 'pst_attachments'].includes(group.cause)) ? 'attachment' : 'item')} not imported` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
-              {causeLine(group.cause, group.count, group.attachment_path)}
+              {causeLine(group.cause, group.count, group.attachment_path, group.examples)}
               {#if !['too_large', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'pst_attachment_budget'].includes(group.cause)}
-                <div class="retry">{['remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause) ? 'Other linked images may still be retried. ' : ''}{#if group.retry === 'import-pst' && group.retry_path}Import <code>{group.retry_path}</code> again with --no-resume to retry.{:else if group.retry === 'sync-full' && source.can_sync}Sync now can't retry this. Run the full sync command below.{:else}{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.{/if}</div>
+                <div class="retry">{#if group.retry === 'import-pst'}Import {#if group.retry_path}<code>{group.retry_path}</code>{' '}{/if}again with <code class="flag">--no-resume</code> to retry.{:else if group.retry === 'sync-full' && source.can_sync}Sync now can't retry this. Run the full sync command below.{:else}{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.{/if}</div>
               {/if}
-              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{itemExample(example, group.cause).replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
             </li>
           {/each}
         </ul>
@@ -282,6 +291,9 @@
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
+  }
+  .retry .flag {
+    white-space: nowrap;
   }
   .runs > li {
     display: flex;
