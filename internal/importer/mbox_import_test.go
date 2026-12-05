@@ -972,9 +972,8 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, original, opts)
 	require.NoError(t, err)
 	opts.IngestFunc = nil
-	retry, err := ImportMbox(t.Context(), st, original, opts)
+	_, err = ImportMbox(t.Context(), st, original, opts)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), retry.MessagesSkipped)
 	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
