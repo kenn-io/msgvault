@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -211,13 +212,13 @@ func newPersonFactsCommand() *cobra.Command {
 				return errors.New("person fact claims response was empty")
 			}
 			if options.jsonOutput {
-				return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response.JSON200.Claims, json.Deterministic(true))
+				return writePersonFactCLIClaimsJSON(cmd, response.Body)
 			}
 			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			_, _ = fmt.Fprintln(writer, "ID\tGENERATION\tTARGET\tKIND\tSTATUS\tRELATION\tORIGIN\tCLAIM KEY\tCREATED")
 			for _, item := range response.JSON200.Claims {
 				_, _ = fmt.Fprintf(writer, "%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					item.ID, item.GenerationID, personFactCLIStoredTarget(item.Target), item.Kind, item.Status, item.Relation,
+					item.ID, item.GenerationID, personFactCLIStoredTarget(item.Target), personFactCLIOptionalLabel(string(item.Kind)), personFactCLIOptionalLabel(string(item.Status)), item.Relation,
 					item.Origin, item.ClaimKey, item.CreatedAt.Format(time.RFC3339))
 			}
 			return writer.Flush()
@@ -481,11 +482,28 @@ func personFactCLIOptionalString(value *string) string {
 	return *value
 }
 
+func personFactCLIOptionalLabel(value string) string {
+	if value == "" {
+		return "-"
+	}
+	return value
+}
+
 func personFactCLIOptionalInt64(value *int64) string {
 	if value == nil {
 		return "-"
 	}
 	return strconv.FormatInt(*value, 10)
+}
+
+func writePersonFactCLIClaimsJSON(cmd *cobra.Command, body []byte) error {
+	var payload struct {
+		Claims []map[string]stdjson.RawMessage `json:"claims"`
+	}
+	if err := stdjson.Unmarshal(body, &payload); err != nil {
+		return err
+	}
+	return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), payload.Claims, json.Deterministic(true))
 }
 
 func writePersonFactCLIRawJSON(cmd *cobra.Command, body []byte) error {

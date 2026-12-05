@@ -247,6 +247,41 @@ func TestPersonFactsClaimsTableRetainsMalformedPersistedTargets(t *testing.T) {
 	assertions.Contains(output, "valid-claim")
 }
 
+func TestPersonFactsClaimsOlderDaemonOmitsFreshnessMetadata(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertions.Equal("/api/v1/people/7/fact-claims", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, err := w.Write([]byte(`{"claims":[{
+			"id":8,"generation_id":6,"claim_key":"legacy-claim",
+			"program_id":"fixture-program","program_version":"v1",
+			"program_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"target":{"kind":"attribute","key":"target-key","revision":"` + personFactTestRevision + `"},
+			"relation":"support","submitted_value":"legacy","evidence_ids":[],"origin":"extraction",
+			"confidence":{"reported_score":400},"latest_supported_at":"2026-08-21T12:00:00Z",
+			"created_at":"2026-08-22T12:00:00Z"
+		}]}`))
+		assertions.NoError(err)
+	}))
+	t.Cleanup(server.Close)
+	testCtx := withStoreResolverConfig(t, &config.Config{
+		Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+	})
+
+	tableOutput, err := runPersonFactsCommand(testCtx, t, "claims", "7")
+	requirements.NoError(err)
+	assertions.Contains(tableOutput, "KIND")
+	assertions.Contains(tableOutput, "STATUS")
+	assertions.Regexp(`(?m)\-\s+\-\s+support`, tableOutput)
+
+	jsonOutput, err := runPersonFactsCommand(testCtx, t, "claims", "7", "--json")
+	requirements.NoError(err)
+	assertions.NotContains(jsonOutput, `"kind":"fact"`)
+	assertions.NotContains(jsonOutput, `"status":"`)
+	assertions.Contains(jsonOutput, `"latest_supported_at":"2026-08-21T12:00:00Z"`)
+}
+
 func TestPersonFactsEvidenceStatusForwardsFalseFilterAndRendersNewestFirst(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
