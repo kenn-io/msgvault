@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -1439,9 +1441,36 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate unresolved items: %w", err)
 	}
+	for i := range groups {
+		if groups[i].Cause != "discord_skipped_rows" {
+			continue
+		}
+		sort.SliceStable(groups[i].Examples, func(a, b int) bool {
+			leftPath, leftRecord := discordExampleOrder(groups[i].Examples[a])
+			rightPath, rightRecord := discordExampleOrder(groups[i].Examples[b])
+			if leftPath != rightPath {
+				return leftPath < rightPath
+			}
+			return leftRecord < rightRecord
+		})
+	}
 	return groups, nil
 }
 
+func discordExampleOrder(example string) (string, int) {
+	path, details, found := strings.Cut(example, " · record ")
+	if !found {
+		return example, 0
+	}
+	record, _, _ := strings.Cut(details, ":")
+	ordinal, err := strconv.Atoi(record)
+	if err != nil {
+		return path, 0
+	}
+	return path, ordinal
+}
+
+// HasUnresolvedSyncItems checks whether a run still owns an acquisition failure.
 func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int64, importOnly bool) (bool, error) {
 	runFilter := ""
 	if importOnly {

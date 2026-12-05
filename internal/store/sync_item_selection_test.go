@@ -312,7 +312,7 @@ func TestSummarizeDiscordSkippedRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
 	assert.EqualValues(t, 4, groups[0].Count)
-	assert.ElementsMatch(t, []string{
+	assert.Equal(t, []string{
 		path + " · record 1: empty record",
 		path + " · record 2: missing id",
 		path + " · record 4: unsupported attachment only",
