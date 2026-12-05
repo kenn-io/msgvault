@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,6 +45,16 @@ func writeMailFiles(w http.ResponseWriter, downloads string) {
 
 func listMailFiles(downloads string) ([]mailFile, error) {
 	files := []mailFile{}
+	info, err := os.Stat(downloads)
+	if errors.Is(err, os.ErrNotExist) {
+		return files, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("Downloads is not a directory: %s", downloads)
+	}
 	var readDir func(string, bool) error
 	readDir = func(rel string, takeouts bool) error {
 		entries, err := os.ReadDir(filepath.Join(downloads, rel))

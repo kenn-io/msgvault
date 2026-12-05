@@ -12,6 +12,7 @@ class MailFileImport {
   /** What the importer printed, also when it failed. */
   output = $state('');
   error = $state('');
+  details = $state('');
   /** Bumped when an attempt ends, whatever its outcome, so Sources reloads what it changed. */
   ended = $state(0);
   #controller?: AbortController;
@@ -21,12 +22,15 @@ class MailFileImport {
     const controller = new AbortController();
     this.#controller = controller;
     this.state = 'running';
-    this.output = ''; this.error = '';
+    this.output = ''; this.error = ''; this.details = '';
     try {
       this.output = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
       this.state = 'done';
     } catch (err) {
-      if (err instanceof CLIRunError) this.output = err.stdout;
+      if (err instanceof CLIRunError) {
+        this.output = err.stdout;
+        this.details = err.stderr.trim();
+      }
       this.error = err instanceof Error ? err.message : String(err);
       this.state = controller.signal.aborted ? 'stopped' : 'failed';
     }
@@ -39,7 +43,7 @@ class MailFileImport {
   }
 
   dismiss(): void {
-    this.state = 'idle'; this.output = ''; this.error = '';
+    this.state = 'idle'; this.output = ''; this.error = ''; this.details = '';
   }
 }
 
