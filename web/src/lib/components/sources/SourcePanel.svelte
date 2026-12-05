@@ -73,24 +73,27 @@
   function count(n: number, noun: string): string {
     return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
   }
-  function causeLine(cause: string, n: number, operation: string, path?: string): string {
-    const retry = operation.startsWith('sync') ? operation === 'sync' && source.can_sync ? 'Sync again to retry.' : source.source_type === 'slack' ? `Run msgvault sync-slack ${source.identifier} to retry.` : source.source_type === 'beeper' ? `Run msgvault sync-beeper --account ${source.identifier} to retry.` : `Run msgvault ${operation} --source-id ${source.id} to retry.` : path ? `Import ${path} again to retry.` : 'Run the import again to retry.';
+  function retryCommand(operation: string): string[] | undefined {
+    if (!operation.startsWith('sync') || operation === 'sync' && source.can_sync) return undefined;
+    return ['msgvault', ...source.source_type === 'slack' ? ['sync-slack', source.identifier] : source.source_type === 'beeper' ? ['sync-beeper', `--account ${source.identifier}`] : [operation, `--source-id ${source.id}`]];
+  }
+  function causeLine(cause: string, n: number): string {
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
-      case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them. ${retry}`;
-      case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions. ${retry}`;
-      case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}. ${retry}`;
-      case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space. ${retry}`;
-      case 'permission': return `Couldn't save ${count(n, 'message')} because permission was denied. ${retry}`;
-      case 'attachment_permission': return `Couldn't save attachments for ${count(n, 'message')}. Check permission to write the attachment folder. ${retry}`;
-      case 'parse_failed': return `Couldn't parse ${count(n, 'message')}. ${retry}`;
-      case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}. ${retry}`;
-      case 'slack_access': return `Slack refused access to ${count(n, 'channel')}. Add the connected account to the channel. ${retry}`;
-      case 'reply_failed': return `Couldn't link ${n.toLocaleString()} ${n === 1 ? 'reply' : 'replies'}. ${retry}`;
-      case 'download_failed': return `Couldn't download ${count(n, 'message')}. ${retry}`;
-      case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive. ${retry}`;
-      case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}. ${retry}`;
-      default: return `Couldn't import ${count(n, 'message')}. ${retry}`;
+      case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
+      case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions.`;
+      case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}.`;
+      case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space.`;
+      case 'permission': return `Couldn't save ${count(n, 'message')} because permission was denied.`;
+      case 'attachment_permission': return `Couldn't save attachments for ${count(n, 'message')}. Check permission to write the attachment folder.`;
+      case 'parse_failed': return `Couldn't parse ${count(n, 'message')}.`;
+      case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}.`;
+      case 'slack_access': return `Slack refused access to ${count(n, 'channel')}. Add the connected account to the channel.`;
+      case 'reply_failed': return `Couldn't link ${n.toLocaleString()} ${n === 1 ? 'reply' : 'replies'}.`;
+      case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
+      case 'not_stored': return `Couldn't save ${count(n, 'message')} to the archive.`;
+      case 'attachments': return `Couldn't download attachments or images for ${count(n, 'message')}.`;
+      default: return `Couldn't import ${count(n, 'message')}.`;
     }
   }
   function importPath(group: { retry: string; retry_path?: string; examples: string[] }): string | undefined {
@@ -115,11 +118,15 @@
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if unresolved && unresolved.total > 0}
       <section class="block" aria-label="Not imported">
-        <h3>{count(unresolved.total, unresolved.groups.some(group => group.cause === 'slack_access') ? 'item' : 'message')} {unresolved.groups.some(group => ['delete_failed', 'slack_access', 'reply_failed'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
+        <h3>{count(unresolved.total, unresolved.groups.every(group => group.cause === 'slack_access') ? 'channel' : unresolved.groups.some(group => group.cause === 'slack_access') ? 'item' : 'message')} {unresolved.groups.some(group => ['delete_failed', 'slack_access', 'reply_failed'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full'].includes(group.cause)) ? 'fully imported' : 'imported'}`}</h3>
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
-              {causeLine(group.cause, group.count, group.retry, importPath(group))}
+              {causeLine(group.cause, group.count)}
+              {#if group.cause !== 'too_large'}
+                {@const command = retryCommand(group.retry)}
+                <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
+              {/if}
               {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
             </li>
           {/each}
@@ -233,10 +240,12 @@
   .examples {
     gap: var(--label-gap);
     margin-top: var(--label-gap);
-    padding-left: var(--space-4);
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
+  }
+  .retry code span {
+    white-space: nowrap;
   }
   .runs li {
     display: flex;

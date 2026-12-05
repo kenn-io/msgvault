@@ -87,17 +87,15 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: 'Not imported' });
     expect(within(summary).getByRole('heading', { name: '3 messages need attention' })).toBeDefined();
-    expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space. Run msgvault sync --source-id 1 to retry.")).toBeDefined();
-    expect(within(summary).getByText('Gmail temporarily limited requests for 1 message. Run msgvault sync --source-id 1 to retry.')).toBeDefined();
-    expect(within(summary).getByText("Couldn't record deletion for 1 message. Run msgvault sync-full --source-id 1 to retry.")).toBeDefined();
+    expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
+    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(['sync', 'sync', 'sync-full'].map(op => `Run msgvault ${op} --source-id 1 to retry.`));
   });
   it('keeps full sync guidance when Sync now is available', async () => {
     const fetchFn = api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(await screen.findByText("Couldn't download 1 message. Run msgvault sync-full --source-id 1 to retry.")).toBeDefined();
+    expect((await screen.findByText("Couldn't download 1 message.")).textContent).toContain('Run msgvault sync-full --source-id 1 to retry.');
   });
-
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
@@ -289,7 +287,7 @@ describe('SourcesWorkspace', () => {
     expect(within(screen.getByRole('region', { name: 'Runs' })).getByText('Partial')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    expect(screen.getByText("Couldn't download attachments or images for 1 message. Sync again to retry.")).toBeDefined();
+    expect(screen.getByText("Couldn't download attachments or images for 1 message.").textContent).toContain('Sync again to retry.');
   });
 
   it('shows the last successful sync with a readable full date in its tooltip', async () => {
