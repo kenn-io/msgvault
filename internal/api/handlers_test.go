@@ -9944,13 +9944,15 @@ func TestSourceStatusPSTWarnings(t *testing.T) {
 			require.Len(t, status.Unresolved.Groups, 1)
 			assert.Equal(t, "pst_attachments", status.Unresolved.Groups[0].Cause)
 			assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
-			run, err = st.StartSync(source.ID, "import-mbox")
-			require.NoError(t, err)
-			require.NoError(t, st.CompleteSync(run, ""))
-			status = sourceStatusForTest(t, srv)
-			assert.Equal(t, int64(1), status.Unresolved.Total)
-			require.Len(t, status.Unresolved.Groups, 1)
-			assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
+			for _, importType := range []string{"import-mbox", "import-emlx"} {
+				run, err = st.StartSync(source.ID, importType)
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSync(run, ""))
+				status = sourceStatusForTest(t, srv)
+				assert.Equal(t, int64(1), status.Unresolved.Total, importType)
+				require.Len(t, status.Unresolved.Groups, 1, importType)
+				assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry, importType)
+			}
 		})
 	}
 }
