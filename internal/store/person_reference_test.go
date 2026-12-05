@@ -75,8 +75,8 @@ func TestResolvePersonReferenceNeverCreates(t *testing.T) {
 	f, _ := newActivityQueryFixture(t)
 	counts := func() [2]int {
 		var c [2]int
-		require.NoError(t, f.Store.DB().QueryRow(`SELECT COUNT(*) FROM participants`).Scan(&c[0]))
-		require.NoError(t, f.Store.DB().QueryRow(`SELECT COUNT(*) FROM persons`).Scan(&c[1]))
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants`).Scan(&c[0]))
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM persons`).Scan(&c[1]))
 		return c
 	}
 	before := counts()
