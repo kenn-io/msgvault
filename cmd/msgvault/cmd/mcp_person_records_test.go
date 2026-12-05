@@ -75,7 +75,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 			{map[string]any{"names": map[string]any{"add": adds}}, "profile_patch_too_large", 0},
 			{map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "data": base64.StdEncoding.EncodeToString(make([]byte, (8<<20)+1)), "envelope": map[string]any{"source": "user"}}}}}, "invalid_profile_value", 0},
 			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": strings.Repeat("x", (12<<20)+1), "envelope": map[string]any{"source": "user"}}}}}, "profile_patch_too_large", 0},
-			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}}}}, "person_profile_not_found", 999999},
+			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}}}}, "operation_context_unavailable", 999999},
 		} {
 			t.Run(strconv.Itoa(i), func(t *testing.T) {
 				args := map[string]any{"person_id": id, "etag": "etag"}

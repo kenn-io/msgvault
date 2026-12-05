@@ -267,7 +267,7 @@ func TestMCPLoopAndGenericResponseClassifiers(t *testing.T) {
 		{"loop_scan_incomplete", "operation_refused", true},
 		{"loops_unavailable", "operation_refused", true},
 		{"invalid_request", "operation_refused", true},
-		{"server_busy", "server_busy", false},
+		{"server_busy", "operation_refused", true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
