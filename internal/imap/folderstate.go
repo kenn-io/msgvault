@@ -371,13 +371,13 @@ func (c *Client) statusFolder(ctx context.Context, mailbox string) (FolderState,
 	}, nil
 }
 
-// ReconcilesFilteredDeletions reports whether this session reconciles the
-// scanned mailboxes of a sync whose only filter is saved Trash or Junk
-// exclusions.
+// ReconcilesFilteredDeletions reports whether this session has complete
+// evidence for the scanned mailboxes of a sync whose only filter is saved
+// Trash or Junk exclusions.
 func (c *Client) ReconcilesFilteredDeletions() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.scannedMailboxSnapshotLocked()
+	return c.labelMapComplete && c.scannedMailboxSnapshotLocked()
 }
 
 func (c *Client) scannedMailboxSnapshotLocked() bool {

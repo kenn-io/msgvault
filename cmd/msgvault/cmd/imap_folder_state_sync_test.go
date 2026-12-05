@@ -40,7 +40,7 @@ func TestIMAPSyncFolderFilter(t *testing.T) {
 		{"blank include keeps saved", identifier, []string{" \t "}, nil, []string{"INBOX|1", "Archive|1", "Junk|1"}, true},
 		{"blank exclude keeps saved", identifier, nil, []string{" \t "}, []string{"INBOX|1", "Archive|1", "Junk|1"}, true},
 		{"folder flag", identifier, []string{"Trash"}, nil, []string{"Trash|1"}, false},
-		{"skip-folder flag", identifier, nil, []string{"Trash"}, []string{"INBOX|1", "Archive|1", "Junk|1"}, false},
+		{"skip-folder flag", identifier, nil, []string{"Junk"}, []string{"INBOX|1", "Trash|1", "Archive|1"}, false},
 		{"other account", "imap://other@example.com", nil, nil, []string{"INBOX|1", "Trash|1", "Archive|1", "Junk|1"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -886,22 +886,33 @@ func TestRunScheduledIMAPSync_FilteredSentRefreshesRetainedDraft(t *testing.T) {
 	id, err := st.GetMessageIDByRFC822ID(t.Context(), src.ID, messageID)
 	require.NoError(err)
 	require.Positive(id)
+	trashLabelID, err := st.EnsureLabel(t.Context(), src.ID, "Trash", "Trash", "system")
+	require.NoError(err)
+	_, err = st.ReconcileMessageLabels(t.Context(), id, []int64{trashLabelID}, false)
+	require.NoError(err)
 
 	sent := testemail.NewMessage().Subject("Sent subject").
 		Header("Message-ID", messageID).
+		To("Final Recipient <final-recipient@example.com>").
+		Cc("Final Copy <final-copy@example.com>").
 		Body("sentfinalword").CRLF().Bytes()
 	testutil.AppendIMAPRawMessage(t, user, "Sent", sent)
 	assert.Equal(int64(1), sync().MessagesUpdated)
 	message, err := st.GetMessage(id)
 	require.NoError(err)
+	assert.Equal("Sent|1", message.SourceMessageID)
 	assert.Equal("Sent subject", message.Subject)
 	assert.Contains(message.BodyText, "sentfinalword")
 	assert.NotContains(message.BodyText, "draftobsoleteword")
+	assert.Equal([]string{"Final Recipient <final-recipient@example.com>"}, message.To)
+	assert.Equal([]string{"Final Copy <final-copy@example.com>"}, message.Cc)
+	assert.ElementsMatch([]string{"Drafts", "Sent", "Trash"}, message.Labels)
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(sent, raw)
 	states, err := st.GetIMAPFolderStates(src.ID)
 	require.NoError(err)
+	require.Len(states, 3)
 
 	summary := sync()
 	assert.Zero(summary.MessagesAdded)

@@ -92,6 +92,7 @@ func TestFilteredReconciliation_IncompleteMailboxSuppressesSnapshot(t *testing.T
 			}
 			client := newTestClient(t, addr, WithSavedFolderExclusions([]string{"Trash"}))
 			listAllMessages(t, client)
+			assert.False(t, client.ReconcilesFilteredDeletions())
 			assert.Nil(t, client.ObservedMailboxDeltas())
 			assert.Nil(t, client.ObservedFolderStates())
 		})
