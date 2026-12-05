@@ -1987,6 +1987,10 @@ func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string)
 				if err != nil {
 					return nil, fmt.Errorf("begin DuckDB cache snapshot: %w", err)
 				}
+				if _, err := duckTx.ExecContext(ctx, "SET TimeZone = 'UTC'"); err != nil {
+					_ = duckTx.Rollback()
+					return nil, fmt.Errorf("set DuckDB cache snapshot timezone: %w", err)
+				}
 				return &cacheSourceSnapshot{duckDB: duckDB, duckTx: duckTx}, nil
 			}
 		}
@@ -2098,11 +2102,13 @@ func (s *cacheSourceSnapshot) DuckDB() sqlRunner {
 }
 
 // messageSliceRelation lets SQLite use its message indexes before DuckDB
-// reads an incremental slice. Cast back to the attached schema because
-// sqlite_query transports columns as VARCHAR.
+// reads an incremental slice, and always reads messages through sqlite_query so
+// sent_at arrives as raw text rather than a scanner TIMESTAMP that drops UTC
+// offsets. Cast back to the attached schema because sqlite_query transports
+// columns as VARCHAR.
 func (s *cacheSourceSnapshot) messageSliceRelation(ctx context.Context, table, idColumn string, after, through int64) (string, error) {
 	relation := "sqlite_db." + table
-	if s.csvSnapshot || after == 0 {
+	if s.csvSnapshot || (after == 0 && table != tableMessages) {
 		return relation, nil
 	}
 	rows, err := s.DuckDB().QueryContext(ctx, "SELECT * FROM "+relation+" LIMIT 0")
@@ -2118,12 +2124,26 @@ func (s *cacheSourceSnapshot) messageSliceRelation(ctx context.Context, table, i
 	for _, typ := range types {
 		column := `"` + typ.Name() + `"`
 		columns = append(columns, column)
+		if table == tableMessages && typ.Name() == "sent_at" {
+			// Legacy SQLite archives can store sent_at with an explicit UTC
+			// offset (for example "2026-03-10 09:00:00+01:00"). Casting
+			// directly to TIMESTAMP drops the offset; parsing as TIMESTAMPTZ
+			// applies it (with TimeZone='UTC' preserving offset-free UTC
+			// values) before converting back to a naive UTC TIMESTAMP.
+			casts = append(casts, fmt.Sprintf("timezone('UTC', CAST(%s AS TIMESTAMPTZ)) AS %s", column, column))
+			continue
+		}
 		casts = append(casts, fmt.Sprintf("CAST(%s AS %s) AS %s", column, typ.DatabaseTypeName(), column))
 	}
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("read message slice schema %s: %w", table, err)
 	}
-	sqliteSQL := fmt.Sprintf("SELECT %s FROM %s WHERE %s > %d AND %s <= %d", strings.Join(columns, ", "), table, idColumn, after, idColumn, through)
+	var sqliteSQL string
+	if after > 0 {
+		sqliteSQL = fmt.Sprintf("SELECT %s FROM %s WHERE %s > %d AND %s <= %d", strings.Join(columns, ", "), table, idColumn, after, idColumn, through)
+	} else {
+		sqliteSQL = fmt.Sprintf("SELECT %s FROM %s WHERE %s <= %d", strings.Join(columns, ", "), table, idColumn, through)
+	}
 	return "(SELECT " + strings.Join(casts, ", ") + " FROM sqlite_query('sqlite_db', '" + strings.ReplaceAll(sqliteSQL, "'", "''") + "'))", nil
 }
 
@@ -2204,7 +2224,7 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 		recipientEnvelopePresence = emailPresence + " AS envelope_present"
 	}
 	messageColumns := "id, source_id, source_message_id, rfc822_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, hidden_text_present, attachment_count, deleted_from_source_at, deleted_at, sender_id, message_type, list_id, is_from_me"
-	messageTypes := "types={'id': 'BIGINT', 'source_id': 'BIGINT', 'source_message_id': 'VARCHAR', 'rfc822_message_id': 'VARCHAR', 'conversation_id': 'BIGINT', 'subject': 'VARCHAR', 'snippet': 'VARCHAR', 'sent_at': 'TIMESTAMP', 'size_estimate': 'BIGINT', 'has_attachments': 'BOOLEAN', 'hidden_text_present': 'BOOLEAN', 'attachment_count': 'INTEGER', 'deleted_from_source_at': 'TIMESTAMP', 'deleted_at': 'TIMESTAMP', 'sender_id': 'BIGINT', 'message_type': 'VARCHAR', 'list_id': 'VARCHAR', 'is_from_me': 'BOOLEAN'"
+	messageTypes := "types={'id': 'BIGINT', 'source_id': 'BIGINT', 'source_message_id': 'VARCHAR', 'rfc822_message_id': 'VARCHAR', 'conversation_id': 'BIGINT', 'subject': 'VARCHAR', 'snippet': 'VARCHAR', 'sent_at': 'TIMESTAMPTZ', 'size_estimate': 'BIGINT', 'has_attachments': 'BOOLEAN', 'hidden_text_present': 'BOOLEAN', 'attachment_count': 'INTEGER', 'deleted_from_source_at': 'TIMESTAMP', 'deleted_at': 'TIMESTAMP', 'sender_id': 'BIGINT', 'message_type': 'VARCHAR', 'list_id': 'VARCHAR', 'is_from_me': 'BOOLEAN'"
 	if s.hasMessageSourceAttribution {
 		messageColumns += ", source_is_from_me"
 		messageTypes += ", 'source_is_from_me': 'BOOLEAN'"
@@ -2274,6 +2294,13 @@ func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheS
 		return fmt.Errorf("close SQLite cache snapshot after CSV export: %w", err)
 	}
 
+	// Pin DuckDB's session timezone to UTC before creating CSV views so
+	// TIMESTAMPTZ parsing interprets offset-free timestamps as UTC while still
+	// applying explicit UTC offsets from legacy archives.
+	if _, err := s.duckDB.ExecContext(ctx, "SET TimeZone = 'UTC'"); err != nil {
+		return fmt.Errorf("set DuckDB cache snapshot timezone: %w", err)
+	}
+
 	// Create sqlite_db schema with views pointing to CSV files.
 	// This lets the existing COPY queries reference sqlite_db.tablename unchanged.
 	if _, err := s.duckDB.ExecContext(ctx, "CREATE SCHEMA sqlite_db"); err != nil {
@@ -2304,9 +2331,16 @@ func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheS
 		if t.typeOverrides != "" {
 			csvOpts += ", " + strings.TrimSuffix(t.typeOverrides, "}") + ", '__invalid_utf8': 'VARCHAR'}"
 		}
+		selectClause := "*"
+		if t.name == tableMessages {
+			// read_csv_auto parses sent_at as TIMESTAMPTZ so explicit UTC
+			// offsets are applied; convert back to a naive UTC TIMESTAMP to
+			// match the Parquet schema.
+			selectClause = "* REPLACE (timezone('UTC', sent_at) AS sent_at)"
+		}
 		viewSQL := fmt.Sprintf(
-			`CREATE VIEW sqlite_db."%s" AS SELECT * FROM read_csv_auto('%s', %s)`,
-			t.name, escaped, csvOpts,
+			`CREATE VIEW sqlite_db."%s" AS SELECT %s FROM read_csv_auto('%s', %s)`,
+			t.name, selectClause, escaped, csvOpts,
 		)
 		if _, err := s.duckDB.ExecContext(ctx, viewSQL); err != nil {
 			return query.HintRepairEncoding(

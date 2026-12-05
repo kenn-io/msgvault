@@ -278,12 +278,14 @@ func conversationKey(ev gcal.Event) string {
 
 // eventSentAt is the universal time axis: the event start, falling back to the
 // occurrence's original start (for cancellation tombstones that omit start).
+// Normalize to UTC so SQLite stores UTC timestamps matching email messages
+// rather than offset-bearing text.
 func eventSentAt(ev gcal.Event) sql.NullTime {
 	if t, ok := ev.Start.Instant(); ok {
-		return sql.NullTime{Time: t, Valid: true}
+		return sql.NullTime{Time: t.UTC(), Valid: true}
 	}
 	if t, ok := ev.OriginalStartTime.Instant(); ok {
-		return sql.NullTime{Time: t, Valid: true}
+		return sql.NullTime{Time: t.UTC(), Valid: true}
 	}
 	return sql.NullTime{}
 }
