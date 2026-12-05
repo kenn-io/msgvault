@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 // Tool name constants.
@@ -129,8 +130,9 @@ type ServeOptions struct {
 	Families         *ArchiveFamilies
 	EmbeddingStatus  EmbeddingStatusReader
 	// Operations exposes only fixed, actually supported daemon workflows.
-	Operations            OperationBackend
-	OperationCapabilities []string
+	Operations                OperationBackend
+	OperationCapabilities     []string
+	CollectionScopesAvailable bool
 	// OperationWriteFamilies is empty unless the operator opts into a family.
 	OperationWriteFamilies []OperationFamily
 	legacyHTTP             bool
@@ -481,41 +483,44 @@ func newMCPServerWithPolicy(
 		opts.downloads = &downloadCache{}
 	}
 	h := &handlers{
-		embeddingStatus:      opts.EmbeddingStatus,
-		delegatedOnly:        opts.DelegatedOnly,
-		sensitiveConfirm:     opts.ConfirmSensitiveDrafts,
-		downloads:            opts.downloads,
-		engine:               opts.Engine,
-		archiveSQLQuerier:    opts.ArchiveSQLQuerier,
-		attachmentsDir:       opts.AttachmentsDir,
-		attachmentReader:     opts.AttachmentReader,
-		manifestSaver:        opts.ManifestSaver,
-		hybridSearcher:       opts.HybridSearcher,
-		similarSearcher:      opts.SimilarSearcher,
-		dataDir:              opts.DataDir,
-		mediaSearcher:        opts.MediaSearcher,
-		personFileSearcher:   opts.PersonFileSearcher,
-		peopleBackend:        opts.PeopleBackend,
-		directoryBackend:     opts.DirectoryBackend,
-		hybridEngine:         opts.HybridEngine,
-		vectorCfg:            opts.VectorCfg,
-		backend:              opts.Backend,
-		visualSearcher:       opts.VisualSearcher,
-		savedViews:           opts.SavedViews,
-		meetings:             opts.Meetings,
-		calendar:             opts.Calendar,
-		personAgendaBackend:  opts.PersonAgendaBackend,
-		personTierBackend:    opts.PersonTierBackend,
-		kata:                 opts.Kata,
-		identityReview:       opts.IdentityReview,
-		personCardDAV:        opts.PersonCardDAV,
-		messageTags:          opts.MessageTags,
-		personCreator:        opts.PersonCreator,
-		identityScoring:      opts.IdentityScoring,
-		drafts:               opts.Drafts,
-		contactRoutesBackend: opts.ContactRoutesBackend,
-		chatDiscoveryBackend: opts.ChatDiscoveryBackend,
-		emailFamilyBackend:   opts.EmailFamilyBackend,
+		collectionScopesAvailable: opts.CollectionScopesAvailable && !opts.DelegatedOnly,
+		embeddingStatus:           opts.EmbeddingStatus,
+		delegatedOnly:             opts.DelegatedOnly,
+		sensitiveConfirm:          opts.ConfirmSensitiveDrafts,
+		downloads:                 opts.downloads,
+		engine:                    opts.Engine,
+		archiveSQLQuerier:         opts.ArchiveSQLQuerier,
+		attachmentsDir:            opts.AttachmentsDir,
+		attachmentReader:          opts.AttachmentReader,
+		manifestSaver:             opts.ManifestSaver,
+		hybridSearcher:            opts.HybridSearcher,
+		similarSearcher:           opts.SimilarSearcher,
+		dataDir:                   opts.DataDir,
+		mediaSearcher:             opts.MediaSearcher,
+		personFileSearcher:        opts.PersonFileSearcher,
+		peopleBackend:             opts.PeopleBackend,
+		directoryBackend:          opts.DirectoryBackend,
+		hybridEngine:              opts.HybridEngine,
+		vectorCfg:                 opts.VectorCfg,
+		backend:                   opts.Backend,
+		visualSearcher:            opts.VisualSearcher,
+		savedViews:                opts.SavedViews,
+		meetings:                  opts.Meetings,
+		calendar:                  opts.Calendar,
+		personAgendaBackend:       opts.PersonAgendaBackend,
+		personTierBackend:         opts.PersonTierBackend,
+		kata:                      opts.Kata,
+		identityReview:            opts.IdentityReview,
+		personCardDAV:             opts.PersonCardDAV,
+		messageTags:               opts.MessageTags,
+		personCreator:             opts.PersonCreator,
+		identityScoring:           opts.IdentityScoring,
+		drafts:                    opts.Drafts,
+		contactRoutesBackend:      opts.ContactRoutesBackend,
+		chatDiscoveryBackend:      opts.ChatDiscoveryBackend,
+		emailFamilyBackend:        opts.EmailFamilyBackend,
+		operations:                opts.Operations,
+		operationCapabilities:     opts.OperationCapabilities,
 	}
 
 	definitions := authorizedOperationCatalog(opts, allowWrites)
@@ -532,7 +537,15 @@ func newMCPServerWithPolicy(
 	}
 
 	for _, definition := range operations {
-		if definition.family == OperationFamilyAttributes {
+		if definition.definition.name == "explore_deletion_selection" {
+			handler := h.exploreDeletionSelection
+			if capabilitiesFor(opts).collections {
+				input := outputSchemaFor[generated.ExploreHTTPRequest]()
+				input.Properties["collection"] = collectionProperty()
+				definition.definition.inputSchema = input
+			}
+			sdkmcp.AddTool[map[string]any, any](s, definition.definition.tool(), officialToolHandler(handler, confirmation))
+		} else if definition.family == OperationFamilyAttributes {
 			s.AddTool(definition.definition.tool(), exactAttributeToolHandler(definition, opts.Operations, opts.downloads, confirmation))
 		} else {
 			sdkmcp.AddTool[map[string]any, any](s, definition.definition.tool(), officialToolHandler(definition.bind(opts.Operations, opts.downloads), confirmation))

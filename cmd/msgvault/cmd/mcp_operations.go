@@ -62,6 +62,7 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	backend.supported = append(backend.supported, recordAttributeMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, operationRunMCPCapabilities(hasRoute)...)
 	backend.supported = append(backend.supported, documentMCPCapabilities(hasRoute)...)
+	backend.supported = append(backend.supported, deletionSelectionCapabilities(hasRoute, capabilities)...)
 	return backend
 }
 
@@ -99,6 +100,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 			return result, err
 		}
 		if result, handled, err := b.executeDocumentOperation(ctx, name, args); handled {
+			return result, err
+		}
+		if result, handled, err := b.executeDeletionSelection(ctx, name, args); handled {
 			return result, err
 		}
 		if result, handled, err := b.executeLoopOperation(ctx, name, args); handled {
