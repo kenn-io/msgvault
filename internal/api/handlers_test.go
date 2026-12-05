@@ -9944,6 +9944,26 @@ func TestSourceStatusPSTWarnings(t *testing.T) {
 			require.Len(t, status.Unresolved.Groups, 1)
 			assert.Equal(t, "pst_attachments", status.Unresolved.Groups[0].Cause)
 			assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
+			run, err = st.StartSync(source.ID, "import-mbox")
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteSync(run, ""))
+			status = sourceStatusForTest(t, srv)
+			assert.Equal(t, int64(1), status.Unresolved.Total)
+			require.Len(t, status.Unresolved.Groups, 1)
+			assert.Equal(t, "import-pst", status.Unresolved.Groups[0].Retry)
 		})
 	}
+}
+
+func TestSourceStatusChatImportDoesNotSummarizeMail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
+	source, err := st.GetOrCreateSource("custom-chat", "workspace")
+	require.NoError(t, err)
+	run, err := st.StartSync(source.ID, "import-telegram")
+	require.NoError(t, err)
+	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: run, SourceMessageID: "conversation", Phase: "ingest", Status: "error", ErrorKind: "ingest_error"}))
+	require.NoError(t, st.CompleteSync(run, ""))
+	status := sourceStatusForTest(t, srv)
+	assert.Empty(t, status.Unresolved.Groups)
 }

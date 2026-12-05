@@ -298,8 +298,8 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 	for _, item := range []store.SyncRunItem{
 		{SourceMessageID: "message#attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_budget", ErrorMessage: `Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`},
 		{SourceMessageID: "message#read", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_unreadable", ErrorMessage: `Message "Hello" in Inbox: attachment "file.txt" could not be read`},
-		{SourceMessageID: "pst-folder-archive-fingerprint-Inbox/2026-Work", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable"},
-		{SourceMessageID: "pst-folder-messages-archive-fingerprint-Inbox/Old-Mail", Phase: "ingest", Status: "error", ErrorKind: "pst_messages_unreadable"},
+		{SourceMessageID: "pst-folder-archive-fingerprint-Inbox/2026-Work", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable", ErrorMessage: `Folder "Inbox/2026-Work": its subfolders couldn't be read, so no folders under it were imported: damaged table`},
+		{SourceMessageID: "pst-folder-messages-archive-fingerprint-Inbox/Old-Mail", Phase: "ingest", Status: "error", ErrorKind: "pst_messages_unreadable", ErrorMessage: `Folder "Inbox/Old-Mail": messages could not be read: damaged messages`},
 		{SourceMessageID: "large", Phase: "ingest", Status: "error", ErrorKind: "pst_message_oversized", ErrorMessage: `Message "Large" in Inbox: size exceeds the limit`},
 	} {
 		item.SyncRunID = run
@@ -314,7 +314,7 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 		assert.Equal(t, "/exports/mail.pst", group.RetryPath)
 		if group.Cause == "pst_folder" {
 			assert.Equal(t, int64(2), group.Count)
-			assert.ElementsMatch(t, []string{"Inbox/2026-Work", "Inbox/Old-Mail"}, group.Examples)
+			assert.ElementsMatch(t, []string{`Folder "Inbox/2026-Work": its subfolders couldn't be read, so no folders under it were imported: damaged table`, `Folder "Inbox/Old-Mail": messages could not be read: damaged messages`}, group.Examples)
 		} else {
 			assert.Equal(t, int64(1), group.Count)
 			switch group.Cause {

@@ -196,20 +196,23 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(screen.getByRole('heading', { name: '3 items need attention' })).toBeDefined();
     const budget = screen.getByText('1 attachment left out because the attachment budget was exhausted.').closest('li')!;
-    expect(within(budget).getByText('Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)')).toBeDefined();
+    const detail = within(budget).getByText('Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)');
+    expect(detail.textContent).toContain('129\u00a0MiB');
     expect(within(budget).queryByText(/to retry/)).toBeNull();
-    expect(screen.getByText("Couldn't import 1 attachment from the PST file.")).toBeDefined();
+    expect(screen.getByText("1 attachment left out because it couldn't be imported.")).toBeDefined();
     expect(screen.getByText('Message "Hello" in Inbox: attachment "file.txt" could not be read')).toBeDefined();
     expect(screen.getByText("Couldn't read 1 folder from the PST file.")).toBeDefined();
     expect(screen.getByRole('note').getAttribute('data-tone')).toBe('warning');
+    expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('note')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const paths = screen.getAllByText('/exports/mail.pst');
     expect(paths).toHaveLength(2);
-    expect(paths.every(path => path.tagName === 'CODE' && path.closest('.retry')?.textContent?.includes('Import /exports/mail.pst again to retry.'))).toBe(true);
+    expect(paths.every(path => path.tagName === 'CODE' && path.closest('.retry')?.textContent?.includes('Import /exports/mail.pst from the beginning with --no-resume to retry.'))).toBe(true);
+    expect(screen.getByText('To resume an interrupted import, omit --no-resume.')).toBeDefined();
   });
   it('shows PST warnings on a custom source', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-pst', unresolved: { total: 1, groups: [{ cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again to retry.');
+    expect(screen.getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst from the beginning with --no-resume to retry.');
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [

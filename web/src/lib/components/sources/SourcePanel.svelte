@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Disclosure, Button, Chip, Notice } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, Chip } from '@kenn-io/kit-ui';
   import { onMount, onDestroy, type Snippet } from 'svelte';
   import { getSettings } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -111,7 +111,7 @@
       case 'remote_image_unsupported': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to unsupported image content. SVG images can't be archived.`;
       case 'remote_image_unsupported_mixed': return `${count(n, 'message')} ${n === 1 ? 'links' : 'link'} to unsupported image content. SVG images can't be archived. Other linked images couldn't be downloaded.`;
       case 'pst_attachment_budget': return `${count(n, 'attachment')} left out because the attachment budget was exhausted.`;
-      case 'pst_attachments': return `Couldn't import ${count(n, 'attachment')} from the PST file.`;
+      case 'pst_attachments': return `${count(n, 'attachment')} left out because ${n === 1 ? 'it' : 'they'} couldn't be imported.`;
       case 'pst_folder': return `Couldn't read ${count(n, 'folder')} from the PST file.`;
       default: return `Couldn't finish processing ${count(n, 'message')}.`;
     }
@@ -120,24 +120,6 @@
 
 <SidePanel {title} {onclose}>
   <div class="panel">
-    {#if mailSummary && unresolved && unresolved.total > 0}
-      <section class="block" aria-labelledby="unresolved-heading">
-        <Notice tone="warning" live={false}>
-        <h3 id="unresolved-heading">{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'item')} ${unresolved.total === 1 ? 'needs' : 'need'} attention` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
-        <ul class="causes">
-          {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
-            <li>
-              {causeLine(group.cause, group.count, group.attachment_path)}
-              {#if !['too_large', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'pst_attachment_budget'].includes(group.cause)}
-                <div class="retry">{#if group.retry === 'import-pst' && group.retry_path}Import <code>{group.retry_path}</code> again with --no-resume to retry.{:else if group.retry === 'sync-full' && source.can_sync}Sync now can't retry this. Run the full sync command below.{:else}{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.{/if}</div>
-              {/if}
-              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example}</li>{/each}</ul>{/if}
-            </li>
-          {/each}
-        </ul>
-        </Notice>
-      </section>
-    {/if}
     {#if source.can_sync && unresolved?.groups.some(group => group.retry === 'sync-full')}<code>msgvault sync-full --source-id {source.id}</code>{/if}
     <div class="summary">
       {#if details.length > 0}<span class="type">{details.join(' · ')}</span>{/if}
@@ -147,6 +129,22 @@
         {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
+    {#if mailSummary && unresolved && unresolved.total > 0}
+      <section class="block" aria-labelledby="unresolved-heading">
+        <h3 id="unresolved-heading">{unresolved.groups.some(group => group.cause.startsWith('pst_')) ? `${count(unresolved.total, 'item')} ${unresolved.total === 1 ? 'needs' : 'need'} attention` : `${count(unresolved.total, 'message')} ${unresolved.groups.some(group => ['delete_failed', 'imap_access_denied', 'label_refresh_failed', 'unknown'].includes(group.cause)) ? unresolved.total === 1 ? 'needs attention' : 'need attention' : `not ${unresolved.groups.some(group => ['attachments', 'attachment_permission', 'disk_full', 'image_archiving_disabled', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause)) ? 'fully imported' : 'imported'}`}`}</h3>
+        <ul class="causes">
+          {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
+            <li>
+              {causeLine(group.cause, group.count, group.attachment_path)}
+              {#if !['too_large', 'remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'pst_attachment_budget'].includes(group.cause)}
+                <div class="retry">{['remote_image_limit', 'remote_image_size_limit', 'remote_image_unsupported', 'remote_image_unsupported_mixed'].includes(group.cause) ? 'Other linked images may still be retried. ' : ''}{#if group.retry === 'import-pst' && group.retry_path}Import <code>{group.retry_path}</code> again with --no-resume to retry.{:else if group.retry === 'sync-full' && source.can_sync}Sync now can't retry this. Run the full sync command below.{:else}{group.retry.startsWith('sync') ? 'Sync again' : group.retry_path ? `Import ${group.retry_path} again` : 'Run the import again'} to retry.{/if}</div>
+              {/if}
+              {#if group.examples.length > 0}<ul class="examples">{#each group.examples as example, index (index)}<li>{example.replace(/(\d) (B|KiB|MiB|GiB|TiB)\b/g, '$1\u00a0$2')}</li>{/each}</ul>{/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {@render notice()}
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
