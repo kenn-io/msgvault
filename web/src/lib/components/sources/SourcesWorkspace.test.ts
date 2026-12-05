@@ -168,11 +168,12 @@ describe('SourcesWorkspace', () => {
     expect(within(panel).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
     expect(within(panel).getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
   });
-  it('shows the attachment folder and import file when saving is denied', async () => {
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 1, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }] } })])) });
+  it('shows file paths and image archiving guidance in the grouped summary', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 2, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
     expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
+    expect(screen.getByRole('region', { name: 'Not imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
   });
   it('keeps full sync guidance before Sync now', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 2, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
@@ -181,12 +182,6 @@ describe('SourcesWorkspace', () => {
     expect(screen.getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
     expect(command.compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
-  });
-  it('shows image archiving guidance in the grouped summary', async () => {
-    const latest = run('completed', 1, { errors_count: 1 });
-    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', latest_sync: latest, unresolved: { total: 1, groups: [{ cause: 'image_archiving_disabled', retry: 'sync', count: 1, examples: [] }] } })])) });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByRole('region', { name: 'Not imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [

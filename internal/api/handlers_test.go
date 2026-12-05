@@ -9905,41 +9905,30 @@ func sourceStatusForTest(t *testing.T, srv *Server) SourceStatus {
 	return result.Sources[0]
 }
 
-func TestSourceStatusIMAPReportsSyncAndImportFailures(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
-	source, err := st.GetOrCreateSource("imap", "mail@example.com")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
-	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "native", Subject: sql.NullString{String: "IMAP message", Valid: true}})
-	require.NoError(t, err)
-	importID, err := st.StartSync(source.ID, "import-mbox")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: importID, SourceMessageID: "imported", Phase: "ingest", Status: "error", ErrorKind: "mbox_ingest"}))
-	require.NoError(t, st.CompleteSync(importID, ""))
-	syncID, err := st.StartSync(source.ID, "full")
-	require.NoError(t, err)
-	require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "native", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "sync failed"}))
-	status := sourceStatusForTest(t, srv)
-	assert.Equal(t, int64(2), status.Unresolved.Total)
-	assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "download_failed", Retry: "sync", Count: 1, Examples: []string{"IMAP message"}})
-}
-
-func TestSourceStatusMailImportTypes(t *testing.T) {
-	for _, kind := range []string{"hey", "google-groups"} {
+func TestSourceStatusMailReportsSyncAndImportFailures(t *testing.T) {
+	for _, kind := range []string{"imap", "hey", "google-groups"} {
 		t.Run(kind, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, newMockScheduler(), testLogger())
 			source, err := st.GetOrCreateSource(kind, "mail@example.com")
 			require.NoError(t, err)
-			id, err := st.StartSync(source.ID, "import-mbox")
+			conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
 			require.NoError(t, err)
-			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: id, SourceMessageID: "imported", Phase: "ingest", Status: "error", ErrorKind: "attachment_error:attachment_permission"}))
+			_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "native", Subject: sql.NullString{String: "Mail message", Valid: true}})
+			require.NoError(t, err)
+			importID, err := st.StartSync(source.ID, "import-mbox")
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: importID, SourceMessageID: "imported", Phase: "ingest", Status: "error", ErrorKind: "attachment_error:attachment_permission"}))
+			require.NoError(t, st.CompleteSync(importID, ""))
+			syncID, err := st.StartSync(source.ID, "full")
+			require.NoError(t, err)
+			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "native", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "sync failed"}))
 			status := sourceStatusForTest(t, srv)
-			assert.Equal(t, int64(1), status.Unresolved.Total)
-			require.Len(t, status.Unresolved.Groups, 1)
-			assert.Equal(t, srv.cfg.AttachmentsDir(), status.Unresolved.Groups[0].AttachmentPath)
+			if kind == "imap" {
+				assert.Equal(t, int64(2), status.Unresolved.Total)
+				assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "download_failed", Retry: "sync", Count: 1, Examples: []string{"Mail message"}})
+			}
+			assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "attachment_permission", Retry: "import-mbox", Count: 1, Examples: []string{}, AttachmentPath: srv.cfg.AttachmentsDir()})
 		})
 	}
 }
