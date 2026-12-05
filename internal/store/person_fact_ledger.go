@@ -532,7 +532,7 @@ func (s *Store) ListPersonFactEvidenceContext(
 		if err != nil {
 			return err
 		}
-		if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), evidence); err != nil {
+		if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), tx.evidenceErasePending, evidence); err != nil {
 			return err
 		}
 		return s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence)
@@ -676,7 +676,7 @@ func (s *Store) listPersonFactGenerationEvidenceTx(
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate person fact generation evidence: %w", err)
 	}
-	if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), evidence); err != nil {
+	if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), tx.evidenceErasePending, evidence); err != nil {
 		return nil, err
 	}
 	return evidence, nil

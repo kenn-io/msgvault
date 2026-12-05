@@ -1070,7 +1070,11 @@ func (s *Store) runTxLockedContext(
 	joined := tx != nil
 	var err error
 	if !joined {
+		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
 		tx, err = s.db.BeginTx(ctx, opts)
+		if err == nil {
+			tx.evidenceErasePending = evidenceErasePending
+		}
 	}
 	if err != nil {
 		level := slog.LevelWarn

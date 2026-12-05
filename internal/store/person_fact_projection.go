@@ -1093,7 +1093,7 @@ func (s *Store) loadPersonFactTargetEvidenceTx(
 		return nil, fmt.Errorf("iterate person fact target evidence: %w", err)
 	}
 	for claimID, items := range evidenceByClaim {
-		if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), items); err != nil {
+		if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), tx.evidenceErasePending, items); err != nil {
 			return nil, err
 		}
 		evidenceByClaim[claimID] = items
