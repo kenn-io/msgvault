@@ -165,7 +165,7 @@ describe('SourcesWorkspace', () => {
     expect(within(within(summary).getByText('Gmail refused access to 1 message. Check your account permissions or reauthorize Gmail.').closest('li')!).getByText('Sync again to retry.')).toBeDefined();
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect(within(summary).getByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
-    expect(within(summary).getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
+    expect(within(summary).getByText('/exports/mail.mbox').closest('.retry')?.textContent).toContain('Import /exports/mail.mbox again to retry.');
     for (const text of ['1 message has more than 64 remote images. The remaining images cannot be archived.', "1 message links to unsupported image content. SVG images can't be archived.", "1 message links to images over the 10 MiB limit. Those images can't be archived."]) expect(within(summary).getByText(text).closest('li')!.textContent).not.toContain('retry');
     expect(within(summary).getByText("1 message links to unsupported image content. SVG images can't be archived. Other linked images couldn't be downloaded.").closest('li')!.textContent).toContain('Sync again to retry.');
     expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
@@ -178,22 +178,38 @@ describe('SourcesWorkspace', () => {
     expect(screen.getAllByText("Sync now can't retry this. Run the full sync command below.")).toHaveLength(2);
     expect(screen.getAllByText('Sync again to retry.')).toHaveLength(2);
   });
+  it('shows file paths and image archiving guidance in the grouped summary', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 2, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }, { cause: 'image_archiving_disabled', retry: 'import-mbox', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
+    expect(screen.getByText('/exports/mail.mbox').closest('.retry')?.textContent).toContain('Import /exports/mail.mbox again to retry.');
+    expect(screen.getByRole('region', { name: '2 messages not fully imported' }).textContent).toContain('Enable remote image archiving to finish downloading images for 1 message.');
+  });
+  it('describes an IMAP label failure without saying the archived message is missing', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'imap', unresolved: { total: 1, groups: [{ cause: 'label_refresh_failed', retry: 'sync', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    const summary = await screen.findByRole('region', { name: '1 message needs attention' });
+    expect(within(summary).getByText("Couldn't refresh labels for 1 message.")).toBeDefined();
+  });
   it('shows PST omissions in the source summary', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'pst', unresolved: { total: 3, groups: [{ cause: 'pst_attachment_budget', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)'] }, { cause: 'pst_attachments', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: ['Message "Hello" in Inbox: attachment "file.txt" could not be read'] }, { cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
     expect(screen.getByRole('heading', { name: '3 items need attention' })).toBeDefined();
-    const budget = screen.getByText('1 attachment left out because the import size limit was reached.').closest('li')!;
+    const budget = screen.getByText('1 attachment left out because the attachment budget was exhausted.').closest('li')!;
     expect(within(budget).getByText('Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget of 128 MiB exhausted)')).toBeDefined();
     expect(within(budget).queryByText(/to retry/)).toBeNull();
     expect(screen.getByText("Couldn't import 1 attachment from the PST file.")).toBeDefined();
     expect(screen.getByText('Message "Hello" in Inbox: attachment "file.txt" could not be read')).toBeDefined();
     expect(screen.getByText("Couldn't read 1 folder from the PST file.")).toBeDefined();
-    expect(screen.getAllByText('Import /exports/mail.pst again to retry.')).toHaveLength(2);
+    expect(screen.getByRole('note').getAttribute('data-tone')).toBe('warning');
+    const paths = screen.getAllByText('/exports/mail.pst');
+    expect(paths).toHaveLength(2);
+    expect(paths.every(path => path.tagName === 'CODE' && path.closest('.retry')?.textContent?.includes('Import /exports/mail.pst again to retry.'))).toBe(true);
   });
   it('shows PST warnings on a custom source', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-pst', unresolved: { total: 1, groups: [{ cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect(screen.getByText('Import /exports/mail.pst again to retry.')).toBeDefined();
+    expect(screen.getByText('/exports/mail.pst').closest('.retry')?.textContent).toContain('Import /exports/mail.pst again to retry.');
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
