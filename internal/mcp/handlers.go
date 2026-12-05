@@ -134,6 +134,7 @@ func listLimitArg(args map[string]any) int {
 }
 
 type handlers struct {
+	toolDiscovery        toolDiscovery
 	embeddingStatus      EmbeddingStatusReader
 	delegatedOnly        bool
 	sensitiveConfirm     bool
@@ -147,6 +148,7 @@ type handlers struct {
 	similarSearcher      SimilarSearcher
 	dataDir              string
 	mediaSearcher        MediaSearcher
+	collectionScopes     bool
 	personFileSearcher   PersonFileSearcher
 	peopleBackend        peoplebrowser.Backend
 	directoryBackend     peoplebrowser.DirectoryLister
@@ -159,10 +161,12 @@ type handlers struct {
 	identityReview       IdentityReviewBackend
 	personCardDAV        PersonCardDAVBackend
 	messageTags          MessageTagBackend
+	personCreator        PersonCreator
 	identityScoring      IdentityScoringBackend
 	drafts               DraftRunner
 	contactRoutesBackend ContactRoutesBackend
 	chatDiscoveryBackend ChatDiscoveryBackend
+	emailFamilyBackend   EmailFamilyBackend
 
 	// Optional vector-search wiring. When hybridEngine is nil, the
 	// search_message_bodies handler rejects mode=vector and mode=hybrid with
@@ -968,6 +972,9 @@ func (h *handlers) searchMessageBodiesHybrid(
 	ctx context.Context, args map[string]any,
 	queryStr string, parsed *search.Query, mode string, explain bool,
 ) (*toolResult, error) {
+	if parsed.IncludeCold {
+		return toolErrorResult("include:cold is available only for lexical search; use search_message_bodies or search_metadata"), nil
+	}
 	if h.hybridSearcher == nil && h.hybridEngine == nil {
 		return toolErrorResult("vector_not_enabled: vector search is not configured on this server"), nil
 	}

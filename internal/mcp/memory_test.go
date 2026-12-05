@@ -34,6 +34,7 @@ func TestDaemonProxyCatalogCoversCapabilities(t *testing.T) {
 // a backend, so empty implementations suffice.
 func daemonProxyMemoryOptions() ServeOptions {
 	return ServeOptions{
+		EmailFamilyBackend:        struct{ EmailFamilyBackend }{},
 		EmbeddingStatus:           struct{ EmbeddingStatusReader }{},
 		Engine:                    &collectionTestEngine{Engine: &querytest.MockEngine{}},
 		CollectionScopesAvailable: true,
@@ -54,10 +55,15 @@ func daemonProxyMemoryOptions() ServeOptions {
 		VisualSearcher:            struct{ VisualSearcher }{},
 		SavedViews:                struct{ savedview.Service }{},
 		Meetings:                  struct{ MeetingBackend }{},
+		MeetingRecords:            true,
+		MeetingSuggestions:        true,
+		MeetingDecisions:          true,
 		Calendar:                  struct{ CalendarBackend }{},
 		MessageTags:               struct{ MessageTagBackend }{},
 		ArchiveSQLQuerier:         struct{ ArchiveSQLQuerier }{},
 		IdentityReview:            struct{ IdentityReviewBackend }{},
+		PersonCreator:             struct{ PersonCreator }{},
+		PersonCreateIfExists:      true,
 		PersonCardDAV:             struct{ PersonCardDAVBackend }{},
 		IdentityScoring:           struct{ IdentityScoringBackend }{},
 		Drafts:                    struct{ DraftRunner }{},

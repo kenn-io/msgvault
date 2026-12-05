@@ -983,7 +983,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			parsedQuery.ConversationIDs = []int64{} // An empty scope matches no conversations.
 		}
-		parsedQuery.AccountIDs = append(parsedQuery.AccountIDs, sourceIDs...)
+		baseAccountIDs = append(baseAccountIDs, sourceIDs...)
 	}
 	parsedQuery.AccountIDs = slices.Clone(baseAccountIDs)
 
@@ -1343,7 +1343,7 @@ func (s *Server) executeFTSSearch(
 	})
 }
 
-func parseSearchQueryRequest(r *http.Request, query string) *search.Query {
+func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	allowOR := mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto
 	return parseSearchQueryWithOR(r, queryText, allowOR)

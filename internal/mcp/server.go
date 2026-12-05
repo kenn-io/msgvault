@@ -482,6 +482,7 @@ func newMCPServerWithPolicy(
 		opts.downloads = &downloadCache{}
 	}
 	h := &handlers{
+		collectionScopes:     opts.CollectionScopesAvailable && !opts.DelegatedOnly,
 		embeddingStatus:      opts.EmbeddingStatus,
 		delegatedOnly:        opts.DelegatedOnly,
 		sensitiveConfirm:     opts.ConfirmSensitiveDrafts,
@@ -511,10 +512,12 @@ func newMCPServerWithPolicy(
 		identityReview:       opts.IdentityReview,
 		personCardDAV:        opts.PersonCardDAV,
 		messageTags:          opts.MessageTags,
+		personCreator:        opts.PersonCreator,
 		identityScoring:      opts.IdentityScoring,
 		drafts:               opts.Drafts,
 		contactRoutesBackend: opts.ContactRoutesBackend,
 		chatDiscoveryBackend: opts.ChatDiscoveryBackend,
+		emailFamilyBackend:   opts.EmailFamilyBackend,
 	}
 
 	definitions := authorizedOperationCatalog(opts, allowWrites)

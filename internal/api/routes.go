@@ -949,6 +949,14 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "getCLIAttachment":
 		return []*huma.Param{queryStringParam("content_hash", "Attachment SHA-256 content hash", true)}
+	case "exportCLIMessages":
+		return []*huma.Param{
+			queryStringParam("start", "Inclusive RFC3339 lower bound", true),
+			queryStringParam("end", "Exclusive RFC3339 upper bound", true),
+			queryRefArrayParam("message_type", "Exact message type to include (repeatable)"),
+			queryRefArrayParam("source", "Source selector type:identifier from list-accounts (repeatable)"),
+			queryIntegerParam("person_id", "Export messages for the durable person's bound participants"),
+		}
 	case "getCLICollection", "getCLICollectionMembers":
 		return []*huma.Param{queryStringParam("name", "Collection name", true)}
 	case "buildCLICache":
