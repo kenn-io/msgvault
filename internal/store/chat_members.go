@@ -25,8 +25,10 @@ var chatConversationTypesSQL = "('" + strings.Join(identityindex.ChatConversatio
 // chatDiscoveryMessageSQL preserves explicit non-chat conversation kinds while
 // classifying unknown kinds from message types, using the shared chat rules.
 func chatDiscoveryMessageSQL(messageType, conversationType string) string {
-	return "(COALESCE(" + conversationType + ", '') IN ('', " + strings.TrimPrefix(chatConversationTypesSQL, "(") +
-		" AND (" + identityindex.IsChatSQL(messageType, "COALESCE("+conversationType+", '')") + "))"
+	return "((COALESCE(" + conversationType + ", '') IN " + chatConversationTypesSQL +
+		" AND lower(COALESCE(" + messageType + ", '')) NOT IN ('reddit_post', 'reddit_comment'))" +
+		" OR (COALESCE(" + conversationType + ", '') = '' AND " +
+		identityindex.IsChatSQL(messageType, "COALESCE("+conversationType+", '')") + "))"
 }
 
 // installChatMembers creates the chat membership projection. chat_members

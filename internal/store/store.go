@@ -2679,7 +2679,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		}
 	}
 	if err := runOrDefer(func(ctx context.Context) error {
-		if err := s.runOnceMigration(ctx, migrationChatMembers, 1, false, s.rebuildChatMembersContext); err != nil {
+		if err := s.runOnceMigration(ctx, migrationChatMembers, chatMembersProjectionVersion, false, s.rebuildChatMembersContext); err != nil {
 			return fmt.Errorf("initialize chat members projection: %w", err)
 		}
 		return nil
