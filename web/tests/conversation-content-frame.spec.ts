@@ -434,7 +434,18 @@ test.describe('designed archived mail', () => {
     });
     expect(framePolicy.brandURL).toBeTruthy();
     expect(framePolicy.styleSource?.split(/\s+/)).toContain(framePolicy.brandURL);
-    await expect(content.getByText('Designed email text')).toHaveCSS('color', 'rgb(236, 236, 241)');
+    const appColor = (token: string) => page.evaluate((name) => {
+      const probe = document.createElement('div');
+      probe.style.color = `var(${name})`;
+      document.body.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, token);
+    const darkText = await appColor('--text-primary');
+    const darkMuted = await appColor('--text-muted');
+    const darkLink = await appColor('--accent-blue');
+    await expect(content.getByText('Designed email text')).toHaveCSS('color', darkText);
     const resolvedAppThumb = () => page.evaluate(() => {
       const probe = document.createElement('div');
       probe.style.backgroundColor = 'var(--scrollbar-thumb)';
@@ -446,31 +457,31 @@ test.describe('designed archived mail', () => {
     let appThumb = await resolvedAppThumb();
     await expect.poll(() => content.locator('html').evaluate((element) => getComputedStyle(element, '::-webkit-scrollbar-thumb').backgroundColor)).toBe(appThumb);
     await expect(content.locator('table')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-    await expect(content.locator('a').filter({ hasText: 'Read more' })).toHaveCSS('color', 'rgb(96, 165, 250)');
+    await expect(content.locator('a').filter({ hasText: 'Read more' })).toHaveCSS('color', darkLink);
     await expect(content.getByRole('img', { name: 'Embedded image' })).toHaveCSS('filter', 'none');
     const showQuote = content.getByText('Show quoted text');
-    await expect.soft(showQuote).toHaveCSS('color', 'rgb(139, 147, 168)');
+    await expect.soft(showQuote).toHaveCSS('color', darkMuted);
     await showQuote.hover();
-    await expect.soft(showQuote).toHaveCSS('color', 'rgb(236, 236, 241)');
+    await expect.soft(showQuote).toHaveCSS('color', darkText);
     await showQuote.click();
     await page.mouse.move(0, 0);
-    await expect.soft(content.getByText('Hide quoted text')).toHaveCSS('color', 'rgb(139, 147, 168)');
+    await expect.soft(content.getByText('Hide quoted text')).toHaveCSS('color', darkMuted);
     for (const text of ['Quoted paragraph', 'Nested quote', 'Gmail quoted text']) {
-      await expect.soft(content.getByText(text, { exact: true })).toHaveCSS('color', 'rgb(139, 147, 168)');
+      await expect.soft(content.getByText(text, { exact: true })).toHaveCSS('color', darkMuted);
     }
-    await expect(content.getByText('Quoted link', { exact: true })).toHaveCSS('color', 'rgb(96, 165, 250)');
+    await expect(content.getByText('Quoted link', { exact: true })).toHaveCSS('color', darkLink);
     await page.getByRole('button', { name: 'Use original colors' }).click();
     await expect(content.getByText('Designed email text')).toHaveCSS('color', 'rgb(17, 17, 17)');
     await expect(content.locator('table')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await page.getByRole('button', { name: 'Use app colors' }).click();
-    await expect(content.getByText('Designed email text')).toHaveCSS('color', 'rgb(236, 236, 241)');
+    await expect(content.getByText('Designed email text')).toHaveCSS('color', darkText);
     // Change the actual shell theme while the same email remains open.
     await setKitTheme(page, 'light');
     await expect(content.getByText('Designed email text')).toHaveCSS('color', 'rgb(17, 17, 17)');
     appThumb = await resolvedAppThumb();
     await expect.poll(() => content.locator('html').evaluate((element) => getComputedStyle(element, '::-webkit-scrollbar-thumb').backgroundColor)).toBe(appThumb);
     await setKitTheme(page, 'dark');
-    await expect(content.getByText('Designed email text')).toHaveCSS('color', 'rgb(236, 236, 241)');
+    await expect(content.getByText('Designed email text')).toHaveCSS('color', darkText);
   });
 
   test('wide archived mail fits its visible 8px arrowless scrollbar', async ({ page }) => {

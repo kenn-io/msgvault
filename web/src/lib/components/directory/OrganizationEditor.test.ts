@@ -209,7 +209,7 @@ describe('OrganizationEditor', () => {
 
     await screen.findByRole('alert');
     expect(name.value).toBe('Unknown Result Org');
-    expect(screen.getByRole('button', { name: 'Add organization' })).toHaveProperty('disabled', true);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add organization' })).toHaveProperty('disabled', true));
     const refresh = vi.spyOn(controller, 'refreshOrganizations');
     await fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
