@@ -93,6 +93,27 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).queryByRole('button', { name: /Copy/ })).toBeNull();
   });
 
+  it('shows Discord package skips as one cause with up to three examples', async () => {
+    const path = 'Messages/c200000000000000001/messages.json';
+    const examples = [
+      `${path} · record 1: empty record`,
+      `${path} · record 2: missing id`,
+      `${path} · record 4: unsupported attachment only`,
+    ];
+    const fetchFn = api([source({ display_name: 'Discord archive', source_type: 'discord_package',
+      latest_sync: run('completed', 5, { skipped_count: 4 }),
+      unresolved: { total: 4, groups: [{ cause: 'discord_skipped_rows', retry: 'sync', count: 4, examples }] }
+    })]);
+    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Discord archive' }));
+    const summary = await screen.findByRole('region', { name: 'Not imported' });
+    expect(within(summary).getByRole('heading', { name: '4 messages not imported' })).toBeDefined();
+    expect(within(summary).getByText('4 messages skipped in the Discord package.')).toBeDefined();
+    for (const example of examples) expect(within(summary).getByText(example)).toBeDefined();
+    expect(within(screen.getByRole('region', { name: 'Runs' })).getByText(/4 skipped/)).toBeDefined();
+    expect(within(summary).queryByRole('button', { name: /Copy/ })).toBeNull();
+  });
+
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
       source({ display_name: 'Resuming archive', scheduled: true, scheduler_queued: true,
