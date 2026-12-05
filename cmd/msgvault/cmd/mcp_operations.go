@@ -286,13 +286,29 @@ func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.C
 		return invalidOperationResponse(writes), err
 	}
 	if writes {
-		if validator, ok := any(output).(runtime.Validator); ok {
-			if err := validator.Validate(); err != nil {
-				return invalidOperationResponse(true), nil
-			}
+		if err := validateMCPOperationOutput(output); err != nil {
+			return invalidOperationResponse(true), nil
 		}
 	}
 	return &mcpserver.OperationResult{Output: output, ETag: response.Header.Get("ETag")}, nil
+}
+
+// validateMCPOperationOutput applies the generated response validators while
+// accounting for response fields whose valid values depend on the operation
+// state. An unenrolled person has no enrollment actor by design. The actor is
+// still required for an enrolled response, and every other generated field is
+// validated in both states.
+func validateMCPOperationOutput(output any) error {
+	if enrollment, ok := output.(generated.PersonBriefEnrollment); ok {
+		if !enrollment.Enrolled && enrollment.Actor == "" {
+			enrollment.Actor = "disabled"
+		}
+		return enrollment.Validate()
+	}
+	if validator, ok := output.(runtime.Validator); ok {
+		return validator.Validate()
+	}
+	return nil
 }
 
 func readMCPOperationBytes(ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, success ...int) ([]byte, http.Header, *mcpserver.OperationResult, error) {
