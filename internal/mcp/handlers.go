@@ -148,7 +148,6 @@ type handlers struct {
 	similarSearcher      SimilarSearcher
 	dataDir              string
 	mediaSearcher        MediaSearcher
-	collectionScopes     bool
 	personFileSearcher   PersonFileSearcher
 	peopleBackend        peoplebrowser.Backend
 	directoryBackend     peoplebrowser.DirectoryLister

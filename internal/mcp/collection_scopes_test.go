@@ -2,15 +2,23 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -161,4 +169,142 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 	assert.True(result.isError)
 	assert.Contains(resultText(t, result), "missing_free_text")
 	assert.Equal(3, calls)
+}
+
+func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	first, firstID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "first@example.test", "first", "first alpine fixture", "alpine body")
+	require.NoError(err)
+	second, secondID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "second@example.test", "second", "other alpine fixture", "alpine body")
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET sent_at = ? WHERE id IN (?, ?)"), "2025-01-01T00:00:00Z", firstID, secondID)
+	require.NoError(err)
+	_, err = st.CreateCollection("selected", "", []int64{first.ID})
+	require.NoError(err)
+	_, err = st.CreateCollection("empty", "", []int64{second.ID})
+	require.NoError(err)
+	require.NoError(st.RemoveSourcesFromCollection("empty", []int64{second.ID}))
+	_, err = st.CreateCollection("both", "", []int64{first.ID, second.ID})
+	require.NoError(err)
+
+	cfg := &config.Config{Server: config.ServerConfig{APIKey: "owner"}}
+	cfg.Data.DataDir = t.TempDir()
+	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg,
+		Store:  st,
+		Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()),
+		Logger: slog.New(slog.DiscardHandler),
+	}).Router())
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "owner", AllowInsecure: true})
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	engine := daemonclient.NewEngineAdapter(client)
+	session := task5ConnectClient(t, ServeOptions{Engine: engine, CollectionScopesAvailable: true}, false)
+
+	callJSON := func(name string, args map[string]any, dst any) {
+		t.Helper()
+		res, callErr := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: args})
+		require.NoError(callErr, name)
+		require.False(res.IsError, "%s returned error: %v", name, res.Content)
+		raw, marshalErr := json.Marshal(res.StructuredContent)
+		require.NoError(marshalErr, name)
+		require.NoError(json.Unmarshal(raw, dst), name)
+	}
+
+	var listed messageCollectionsResponse
+	callJSON(ToolListMessageCollections, map[string]any{}, &listed)
+	assert.ElementsMatch([]messageCollection{
+		{Name: "selected", SourceIDs: []int64{first.ID}},
+		{Name: "empty", SourceIDs: []int64{}},
+		{Name: "both", SourceIDs: []int64{first.ID, second.ID}},
+	}, listed.Collections)
+
+	for _, tc := range []struct {
+		collection string
+		want       []int64
+	}{
+		{"selected", []int64{firstID}},
+		{"empty", nil},
+		{"both", []int64{firstID, secondID}},
+	} {
+		var listResp listMessagesResponse
+		callJSON(ToolListMessages, map[string]any{"collection": tc.collection}, &listResp)
+		listIDs := make([]int64, 0, len(listResp.Data))
+		for _, m := range listResp.Data {
+			listIDs = append(listIDs, m.ID)
+		}
+		assert.ElementsMatch(tc.want, listIDs, "list_messages %s", tc.collection)
+
+		var searchResp paginatedSearchMessages
+		callJSON(ToolSearchMetadata, map[string]any{"query": "subject:alpine", "collection": tc.collection}, &searchResp)
+		searchIDs := make([]int64, 0, len(searchResp.Data))
+		for _, m := range searchResp.Data {
+			searchIDs = append(searchIDs, m.ID)
+		}
+		assert.ElementsMatch(tc.want, searchIDs, "search_metadata %s", tc.collection)
+
+		var aggResp aggregateResponse
+		callJSON(ToolAggregate, map[string]any{"group_by": "time", "collection": tc.collection}, &aggResp)
+		if len(tc.want) == 0 {
+			assert.Empty(aggResp.Data, "aggregate %s", tc.collection)
+		} else {
+			require.Len(aggResp.Data, 1, "aggregate %s", tc.collection)
+			assert.Equal(int64(len(tc.want)), aggResp.Data[0].Count, "aggregate %s", tc.collection)
+		}
+	}
+
+	for _, tc := range []struct {
+		collection string
+		want       []int64
+	}{
+		{"selected", []int64{firstID}},
+		{"empty", nil},
+	} {
+		var bodyResp searchMessageBodiesResponse
+		callJSON(ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": tc.collection}, &bodyResp)
+		bodyIDs := make([]int64, 0, len(bodyResp.Data))
+		for _, m := range bodyResp.Data {
+			bodyIDs = append(bodyIDs, m.ID)
+		}
+		assert.ElementsMatch(tc.want, bodyIDs, "search_message_bodies %s", tc.collection)
+	}
+
+	callErrorText := func(sess *sdkmcp.ClientSession, name string, args map[string]any) string {
+		t.Helper()
+		res, callErr := sess.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: args})
+		require.NoError(callErr, name)
+		require.True(res.IsError, "%s expected tool error", name)
+		require.NotEmpty(res.Content, name)
+		text, ok := res.Content[0].(*sdkmcp.TextContent)
+		require.True(ok, "%s expected text error content", name)
+		return text.Text
+	}
+
+	assert.Contains(callErrorText(session, ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": "both"}), "collection contains multiple sources")
+
+	for _, tc := range []struct {
+		id         int64
+		collection string
+		denied     bool
+	}{
+		{firstID, "selected", false},
+		{secondID, "selected", true},
+		{firstID, "empty", true},
+	} {
+		got, callErr := session.CallTool(t.Context(), &sdkmcp.CallToolParams{
+			Name:      ToolGetMessage,
+			Arguments: map[string]any{"id": tc.id, "collection": tc.collection},
+		})
+		require.NoError(callErr)
+		assert.Equal(tc.denied, got.IsError, "get_message %d %s", tc.id, tc.collection)
+	}
+
+	assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"collection": store.DefaultCollectionName}), "collection not found")
+
+	olderSession := task5ConnectClient(t, ServeOptions{Engine: engine, CollectionScopesAvailable: false}, false)
+	assert.Contains(callErrorText(olderSession, ToolListMessages, map[string]any{"collection": "selected"}), "collection")
 }
