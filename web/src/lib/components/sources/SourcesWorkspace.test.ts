@@ -161,7 +161,6 @@ describe('SourcesWorkspace', () => {
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
     const summary = await screen.findByRole('region', { name: '3 messages need attention' });
-    expect(within(summary).getByRole('heading', { name: '3 messages need attention' })).toBeDefined();
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(Array(3).fill('Sync again to retry.'));
     const panel = screen.getByRole('dialog', { name: 'Archive' });

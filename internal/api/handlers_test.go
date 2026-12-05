@@ -9894,17 +9894,6 @@ func TestSemanticEmptyCollectionReadinessAndFilter(t *testing.T) {
 	assert.Equal([]int64{-1}, backend.searchFilter.ConversationIDs)
 }
 
-func sourceStatusForTest(t *testing.T, srv *Server) SourceStatus {
-	t.Helper()
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
-	require.Equal(t, http.StatusOK, w.Code)
-	var result SourceStatusResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
-	require.Len(t, result.Sources, 1)
-	return result.Sources[0]
-}
-
 func TestSourceStatusMailReportsSyncAndImportFailures(t *testing.T) {
 	for _, kind := range []string{"imap", "hey", "google-groups"} {
 		t.Run(kind, func(t *testing.T) {
@@ -9923,7 +9912,13 @@ func TestSourceStatusMailReportsSyncAndImportFailures(t *testing.T) {
 			syncID, err := st.StartSync(source.ID, "full")
 			require.NoError(t, err)
 			require.NoError(t, st.RecordSyncRunItem(store.SyncRunItem{SyncRunID: syncID, SourceMessageID: "native", Phase: "fetch", Status: "error", ErrorKind: "fetch_error", ErrorMessage: "sync failed"}))
-			status := sourceStatusForTest(t, srv)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var result SourceStatusResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+			require.Len(t, result.Sources, 1)
+			status := result.Sources[0]
 			if kind == "imap" {
 				assert.Equal(t, int64(2), status.Unresolved.Total)
 				assert.Contains(t, status.Unresolved.Groups, UnresolvedGroup{Cause: "download_failed", Retry: "sync", Count: 1, Examples: []string{"Mail message"}})

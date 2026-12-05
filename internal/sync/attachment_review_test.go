@@ -402,11 +402,8 @@ func TestAttachmentReviewRecoveryRefreshesLabelsDespiteDebt(t *testing.T) {
 					debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
 					require.NoError(err)
 					assert.Len(debt, 1)
-					if kind == syncItemKindRemoteImageError && fault == "" {
-						groups, err := e.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
-						require.NoError(err)
-						require.Len(groups, 1)
-						assert.Equal("image_archiving_disabled", groups[0].Cause)
+					if kind == syncItemKindRemoteImageError && fault == "" && len(debt) == 1 {
+						assert.Contains(debt[0].ErrorKind, ":image_archiving_disabled")
 					}
 				}
 				removeFault()

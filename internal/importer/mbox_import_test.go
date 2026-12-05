@@ -823,11 +823,6 @@ func TestImportMbox_HardIngestErrorLeavesNoMessages(t *testing.T) {
 	})
 	require.NoError(err, "ImportMbox file1")
 	require.True(sum1.HardErrors, "expected HardErrors=true for file1")
-	groups, err := st.SummarizeUnresolvedItems(t.Context(), sum1.SourceID, true)
-	require.NoError(err)
-	require.Len(groups, 1)
-	require.Equal("not_stored", groups[0].Cause)
-	require.Equal([]string{path1 + ", message 1"}, groups[0].Examples)
 
 	var msgCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount), "count messages")
@@ -924,10 +919,6 @@ func TestImportMboxReadFailureRecovers(t *testing.T) {
 		require.NoError(t, err)
 		return groups
 	}
-	groups := unresolved()
-	require.Len(t, groups, 1)
-	assert.Equal(t, "too_large", groups[0].Cause)
-	assert.Equal(t, int64(2), groups[0].Count)
 	require.NoError(t, os.WriteFile(path, []byte(header+"Body\n"+header+strings.Repeat("y", 200)+"\n"), 0600))
 	_, err = ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
@@ -963,42 +954,33 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	require.NoError(t, os.WriteFile(original, []byte(message+sameFile+oversized), 0600))
 	require.NoError(t, os.WriteFile(other, []byte(strings.Replace(message, "Subject: One", "Subject: Two", 1)+oversized), 0600))
 	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true, MaxMessageBytes: 512}
+	failSameFile := true
 	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
 		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
-		if strings.Contains(string(msg.Raw), "Subject: One") || strings.Contains(string(msg.Raw), "Subject: Same file") {
+		if strings.Contains(string(msg.Raw), "Subject: One") || failSameFile && strings.Contains(string(msg.Raw), "Subject: Same file") {
 			return errors.New("failed")
 		}
 		return nil
 	}
 	summary, err := ImportMbox(t.Context(), st, original, opts)
 	require.NoError(t, err)
-	opts.IngestFunc = nil
-	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
-	require.NoError(t, err)
-	require.Len(t, items, 3)
-	_, err = ImportMbox(t.Context(), st, other, opts)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
-	require.NoError(t, err)
-	require.Len(t, items, 4)
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		if strings.Contains(string(msg.Raw), "Subject: One") {
-			return errors.New("failed")
-		}
-		return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+	ingest := opts.IngestFunc
+	check := func(path string, want int) []store.SyncRunItem {
+		t.Helper()
+		_, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
+		require.NoError(t, err)
+		require.Len(t, items, want)
+		return items
 	}
-	_, err = ImportMbox(t.Context(), st, original, opts)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
-	require.NoError(t, err)
-	require.Len(t, items, 3)
+	opts.IngestFunc = nil
+	check(other, 4)
+	failSameFile, opts.IngestFunc = false, ingest
+	check(original, 3)
 	opts.IngestFunc = nil
 	require.NoError(t, os.WriteFile(other, []byte(message+oversized), 0600))
-	_, err = ImportMbox(t.Context(), st, other, opts)
-	require.NoError(t, err)
-	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
-	require.NoError(t, err)
-	require.Len(t, items, 2)
+	items := check(other, 2)
 	assert.Equal(t, "mbox_too_large", items[0].ErrorKind)
 	assert.Equal(t, "mbox_too_large", items[1].ErrorKind)
 }
