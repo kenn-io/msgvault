@@ -2314,7 +2314,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
-	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "hey", "google-groups"}, source.SourceType)
+	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "pst", "hey", "google-groups"}, source.SourceType)
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, mailSource && (source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-"))); err != nil {
 		return SourceStatus{}, err
 	}

@@ -52,7 +52,7 @@ export function isOnDemandSourceType(code: string): boolean {
 
 type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'source_type' | 'scheduler_queued' | 'scheduler_started_at' | 'unresolved' | 'unresolved_run_ids'>>;
 
-export const isMailSummary = (type: string): boolean => ['gmail', 'imap', 'msmail', 'mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(type);
+export const isMailSummary = (type: string): boolean => ['gmail', 'imap', 'msmail', 'mbox', 'eml', 'maildir', 'pst', 'hey', 'google-groups'].includes(type);
 
 export function syncRunning(source: StateSource): boolean {
   return Boolean(source.active_sync || source.scheduler_started_at || source.latest_sync?.status === 'running');

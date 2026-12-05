@@ -567,7 +567,7 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 
 func unresolvedPstItems(t *testing.T, st *store.Store, sourceID int64) []store.SyncRunItem {
 	t.Helper()
-	_, items, err := st.ListUnresolvedSyncItems(t.Context(), sourceID, 0, 100, false)
+	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), sourceID, "import-pst")
 	require.NoError(t, err)
 	return items
 }

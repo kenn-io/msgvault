@@ -289,3 +289,27 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, has)
 }
+
+func TestSummarizePSTImportWarnings(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: `{"file":"/exports/mail.pst"}`}))
+	for _, item := range []store.SyncRunItem{
+		{SourceMessageID: "message#attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted"},
+		{SourceMessageID: "folder", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable"},
+		{SourceMessageID: "large", Phase: "ingest", Status: "error", ErrorKind: "pst_message_oversized"},
+	} {
+		item.SyncRunID = run
+		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	}
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 3)
+	for _, group := range groups {
+		assert.Contains(t, []string{"pst_attachments", "pst_folder", "too_large"}, group.Cause)
+		assert.Equal(t, "import-pst", group.Retry)
+		assert.Equal(t, "/exports/mail.pst", group.RetryPath)
+		assert.Equal(t, int64(1), group.Count)
+	}
+}

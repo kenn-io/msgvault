@@ -1284,7 +1284,7 @@ func unresolvedItemsFrom(importOnly bool) string {
 
 func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
- SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
+ SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir', 'import-pst') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
   WHEN i.error_kind LIKE '%:imap_access_denied' THEN 'imap_access_denied'
   WHEN i.error_kind = 'label_fetch_error' OR i.error_kind LIKE 'label_fetch_error:%' THEN 'label_refresh_failed'
@@ -1301,10 +1301,12 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%Remote image exceeds the proxy size limit%' THEN 'remote_image_size_limit'
   WHEN (i.error_kind LIKE 'remote_image_error%' OR i.error_kind LIKE 'attachment_remote_image_error%') AND i.error_message LIKE '%Remote content is not a permitted image type%' THEN 'remote_image_unsupported'
   WHEN i.phase = 'delete' THEN 'delete_failed'
+  WHEN i.error_kind IN ('pst_subfolders_unreadable', 'pst_messages_unreadable') THEN 'pst_folder'
   WHEN i.error_kind IN ('mbox_read', 'directory_read_error') THEN 'unreadable'
-  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large') THEN 'too_large'
-  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error') THEN 'not_stored'
+  WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large', 'pst_message_oversized') THEN 'too_large'
+  WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error', 'pst_ingest_failed', 'pst_build_failed') THEN 'not_stored'
   WHEN i.error_kind IN ('fetch_error', 'batch_fetch_error', 'msmail_download') THEN 'download_failed'
+  WHEN i.error_kind IN ('pst_attachment_omitted', 'pst_attachment_unreadable', 'pst_attachments_unreadable') THEN 'pst_attachments'
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause`+unresolvedItemsFrom(importOnly)+`
 ), unresolved AS (

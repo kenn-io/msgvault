@@ -803,6 +803,13 @@ func importPstWithBatchSize(
 	if ctx.Err() != nil {
 		return summary, nil
 	}
+	if cp.PageToken == "" {
+		b, err := json.Marshal(pstCheckpoint{File: cpFile, ArchiveID: archiveID, ContentID: warningID}, json.Deterministic(true))
+		if err != nil {
+			return summary, fmt.Errorf("marshal checkpoint: %w", err)
+		}
+		cp.PageToken = string(b)
+	}
 	if err := st.UpdateSyncCheckpointContext(ctx, syncID, &cp); err != nil {
 		summary.HardErrors = true
 		failSync(err.Error())
