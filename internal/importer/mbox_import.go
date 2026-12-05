@@ -257,7 +257,7 @@ func ImportMbox(
 			continue
 		}
 		previousFileErrors[item.SourceMessageID] = true
-		fileNeedsRepair = fileNeedsRepair || kind == "mbox_ingest"
+		fileNeedsRepair = fileNeedsRepair || kind == "mbox_ingest" && mboxFailureHash(item.SourceMessageID) == ""
 		oldPrefix, _, ok := strings.Cut(item.SourceMessageID, fmt.Sprintf("-%x-", sha256.Sum256([]byte(member))))
 		if ok && strings.HasPrefix(oldPrefix, "mbox-read-file-") {
 			readFilePrefix = oldPrefix + fmt.Sprintf("-%x-", sha256.Sum256([]byte(member)))
@@ -277,13 +277,15 @@ func ImportMbox(
 		return nil
 	}
 	var runErr error
-	var fileFailures []store.SyncRunItem
+	currentFailures := make(map[string]bool)
+	failedHashes := make(map[string]bool)
 	seenHashes := make(map[string]bool)
 	recordFailure := func(failure store.SyncRunItem) {
 		if err := recordOutcome(failure.SourceMessageID, store.SyncRunItemStatusError, failure.ErrorKind, failure.ErrorMessage); err != nil {
 			runErr = err
 		}
-		fileFailures = append(fileFailures, failure)
+		currentFailures[failure.SourceMessageID] = true
+		failedHashes[mboxFailureHash(failure.SourceMessageID)] = true
 	}
 	recordProcessingFailure := func(rawHash string, seq int64, location string, cause error) {
 		recordFailure(store.SyncRunItem{SourceMessageID: fmt.Sprintf("%s%d-%s", readFilePrefix, seq, rawHash), ErrorKind: store.SyncItemErrorKind("mbox_ingest", cause), ErrorMessage: location})
@@ -673,10 +675,6 @@ func ImportMbox(
 	if runErr != nil {
 		return summary, runErr
 	}
-	currentFailures := make(map[string]bool, len(fileFailures))
-	for _, failure := range fileFailures {
-		currentFailures[failure.SourceMessageID] = true
-	}
 	for id := range previousFileErrors {
 		if !readFailed && !currentFailures[id] {
 			if err := recordOutcome(id, store.SyncRunItemStatusResolved, "mbox_read", ""); err != nil {
@@ -685,18 +683,8 @@ func ImportMbox(
 		}
 	}
 	for _, item := range openItems {
-		if readFailed {
-			break
-		}
 		hash := mboxFailureHash(item.SourceMessageID)
-		if hash == "" || !seenHashes[hash] || currentFailures[item.SourceMessageID] || previousFileErrors[item.SourceMessageID] {
-			continue
-		}
-		failed := false
-		for _, failure := range fileFailures {
-			failed = failed || mboxFailureHash(failure.SourceMessageID) == hash
-		}
-		if failed {
+		if hash == "" || !seenHashes[hash] || failedHashes[hash] || previousFileErrors[item.SourceMessageID] {
 			continue
 		}
 		found, err := st.MboxKeyByHash(ctx, src.ID, hash)

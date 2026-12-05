@@ -1093,16 +1093,6 @@ func (s *Store) RecordSyncRunItemContext(ctx context.Context, item SyncRunItem) 
 	return s.recordSyncRunItemWith(ctx, s.db, item)
 }
 
-func (s *Store) UpdateSyncRunItemMessage(ctx context.Context, syncID int64, sourceMessageID, message string) error {
-	if s.syncGeneration == nil || syncID != s.syncGeneration.runID {
-		return ErrSyncRunSuperseded
-	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE sync_run_items SET error_message = ? WHERE id = (SELECT MAX(id) FROM sync_run_items WHERE sync_run_id = ? AND source_message_id = ? AND phase = 'ingest')`, message, syncID, sourceMessageID)
-		return err
-	})
-}
-
 func (s *Store) recordSyncRunItemWith(ctx context.Context, q contextQuerier, item SyncRunItem) error {
 	_, err := q.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO sync_run_items (
@@ -1271,7 +1261,7 @@ func SyncItemErrorKind(kind string, err error) string {
 	if errors.Is(err, syscall.ENOSPC) {
 		return kind + ":disk_full"
 	}
-	if (kind == "attachment_error" || kind == "msmail_attachment") && errors.Is(err, os.ErrPermission) {
+	if (kind == "attachment_error" || kind == "remote_image_error" || kind == "attachment_remote_image_error" || kind == "msmail_attachment") && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTDIR)) {
 		return kind + ":attachment_permission"
 	}
 	if kind == "directory_ingest_error" && errors.Is(err, os.ErrPermission) {

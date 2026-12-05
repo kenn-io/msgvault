@@ -2914,6 +2914,12 @@ func TestGmailFullSyncReconcilesMarkedMessages(t *testing.T) {
 			if tc.attachmentFailure || tc.rawFailure {
 				assert.Equal(int64(1), summary.Errors)
 			}
+			if tc.attachmentFailure {
+				groups, err := env.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
+				require.NoError(err)
+				require.Len(groups, 1)
+				assert.Equal("attachment_permission", groups[0].Cause)
+			}
 			if tc.rawMissing {
 				assert.Empty(api.labelCalls, "a row without raw MIME follows normal raw acquisition")
 			} else if tc.wantMark {
@@ -4868,6 +4874,9 @@ func TestIMAPUIDValidityReusePreservesOldAndArchivesNewMessage(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(err)
+	recordIncrementalSyncRunItems(t, env, source.ID, store.SyncRunItem{SourceMessageID: "Archive|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError})
 	require.NoError(firstClient.Close())
 
 	require.NoError(user.Delete("Archive"))
@@ -4884,6 +4893,9 @@ func TestIMAPUIDValidityReusePreservesOldAndArchivesNewMessage(t *testing.T) {
 		Updated: new(int64(0)),
 		Skipped: new(int64(0)),
 	})
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	assert.Empty(items)
 	saved = secondClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	require.NoError(secondClient.Close())
