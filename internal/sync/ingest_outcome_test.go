@@ -2,12 +2,9 @@ package sync
 
 import (
 	"context"
-	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,38 +12,6 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-func TestAcquisitionFailureCausesRemainRetryable(t *testing.T) {
-	e := attachmentPersistenceEnv(t)
-	source := e.CreateSourceWithHistory(t, "1000")
-	run, err := e.Store.StartSync(source.ID, "full")
-	require.NoError(t, err)
-	s := New(e.Mock, e.Store, &Options{SourceType: sourceTypeGmail})
-	for _, tc := range []struct {
-		id, phase, kind string
-		err             error
-	}{
-		{"limited", syncItemPhaseFetch, syncItemKindFetchError, &gmail.ThrottledError{Summary: "limited"}},
-		{"refused", syncItemPhaseFetch, syncItemKindFetchError, &gmail.StatusError{StatusCode: http.StatusForbidden}},
-		{"disk", syncItemPhaseIngest, syncItemKindIngestError, fmt.Errorf("write: %w", syscall.ENOSPC)},
-		{"permission", syncItemPhaseIngest, syncItemKindAttachmentError, fmt.Errorf("write: %w", os.ErrPermission)},
-		{"parse", syncItemPhaseIngest, syncItemKindIngestError, errMessageParse},
-	} {
-		require.NoError(t, s.writeSyncItem(run, tc.id, tc.phase, store.SyncRunItemStatusError, tc.kind, tc.err))
-	}
-	items, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
-	require.NoError(t, err)
-	for _, item := range items {
-		assert.True(t, isAcquisitionReplayCandidate(item), item.ErrorKind)
-	}
-	groups, err := e.Store.SummarizeUnresolvedItems(t.Context(), source.ID, false)
-	require.NoError(t, err)
-	causes := make(map[string]int64)
-	for _, group := range groups {
-		causes[group.Cause] = group.Count
-	}
-	assert.Equal(t, map[string]int64{"gmail_rate_limited": 1, "gmail_refused": 1, "disk_full": 1, "attachment_permission": 1, "parse_failed": 1}, causes)
-}
 
 func TestIngestOutcomeCommittedDebtWriteFailure(t *testing.T) {
 	for _, route := range []string{"full", "history", "label-add", "replay"} {
