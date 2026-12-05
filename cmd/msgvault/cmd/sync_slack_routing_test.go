@@ -56,7 +56,7 @@ func TestResolveSlackSyncSourcesFiltersByTeam(t *testing.T) {
 	_, err := resolveSlackSyncSources(t.Context(), st, "")
 	require.ErrorContains(err, "no Slack workspaces registered")
 
-	_, err = st.GetOrCreateSource(sourceTypeSlack, "T02:UME")
+	_, err = st.GetOrCreateSource(sourceTypeSlack, "T01:UME")
 	require.NoError(err)
 	_, err = st.GetOrCreateSource(sourceTypeSlack, "T02:UOTHER")
 	require.NoError(err)
@@ -66,9 +66,6 @@ func TestResolveSlackSyncSourcesFiltersByTeam(t *testing.T) {
 	assert.Len(all, 2)
 
 	one, err := resolveSlackSyncSources(t.Context(), st, "T02")
-	require.NoError(err)
-	require.Len(one, 2)
-	one, err = resolveSlackSyncSources(t.Context(), st, "T02:UOTHER")
 	require.NoError(err)
 	require.Len(one, 1)
 	assert.Equal("T02:UOTHER", one[0].Identifier)

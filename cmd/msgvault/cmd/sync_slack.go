@@ -29,7 +29,7 @@ var (
 func newSyncSlackCmd() *cobra.Command {
 	var syncPrivateChannels, syncDMs, syncGroupDMs bool
 	cmd := &cobra.Command{
-		Use:   "sync-slack [team-id|team-id:user-id]",
+		Use:   "sync-slack [team-id]",
 		Short: "Sync Slack conversations (channels, group DMs, DMs)",
 		Long: `Sync Slack conversations for registered workspaces.
 
@@ -193,7 +193,7 @@ func splitSlackIdentifier(identifier string) (teamID, userID string, ok bool) {
 }
 
 // resolveSlackSyncSources returns the slack sources to sync: the one for the
-// given team ID or exact source identifier, or all registered workspaces.
+// given team ID, or all registered workspaces.
 func resolveSlackSyncSources(ctx context.Context, s *store.Store, flagTeam string) ([]*store.Source, error) {
 	sources, err := s.ListSourcesContext(ctx, sourceTypeSlack)
 	if err != nil {
@@ -211,7 +211,7 @@ func resolveSlackSyncSources(ctx context.Context, s *store.Store, flagTeam strin
 	}
 	var matched []*store.Source
 	for _, src := range sources {
-		if teamID, _, ok := splitSlackIdentifier(src.Identifier); ok && (teamID == flagTeam || src.Identifier == flagTeam) {
+		if teamID, _, ok := splitSlackIdentifier(src.Identifier); ok && teamID == flagTeam {
 			matched = append(matched, src)
 		}
 	}

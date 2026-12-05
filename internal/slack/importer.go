@@ -751,9 +751,6 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
 		}
-		if cs.LastSkippedAt != "" {
-			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusResolved, "slack_fetch_error", nil)
-		}
 		cc.budgetUsed += len(page.Messages)
 		// Record each discovered root as durable thread-drain debt BEFORE the
 		// page's cursor advances: "cursor past page" means "page durable and
@@ -912,9 +909,6 @@ func (imp *Importer) drainPendingThreads(ctx context.Context, cc *convScope, sum
 			}
 			imp.recordFetchError(ctx, cc, sourceMessageID(cc.channelID, pt.RootTS), "thread", err, sum)
 			return nil // entry parked at DrainedTo; retried next run
-		}
-		if cs.LastSkippedAt != "" {
-			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusResolved, "slack_fetch_error", nil)
 		}
 		existing, err := imp.preloadPageExisting(ctx, cc, page.Messages)
 		if err != nil {
@@ -1093,9 +1087,6 @@ func (imp *Importer) threadCatchUp(ctx context.Context, cc *convScope, state *Sy
 			}
 			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil // cursor stays; retried next run
-		}
-		if cs.LastSkippedAt != "" {
-			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusResolved, "slack_fetch_error", nil)
 		}
 		// The page itself is only scanned for roots, but it still charges
 		// the budget: re-reading history is the walk's dominant work, and
