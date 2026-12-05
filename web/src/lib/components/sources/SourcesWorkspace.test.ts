@@ -271,9 +271,13 @@ describe('SourcesWorkspace', () => {
     expect(within(mailPanel).getByText('4 processed · 4 added')).toBeDefined();
   });
 
-  it('shows authoritative schedule and fresh result', async () => {
+  it('shows authoritative schedule, fresh result, and bounded item error details', async () => {
     const latest = run('completed', 10, {
-      completed_at: '2026-07-19T11:30:00Z', errors_count: 1
+      completed_at: '2026-07-19T11:30:00Z', errors_count: 1,
+      item_errors: [{
+        source_message_id: 'm-1', phase: 'ingest', error_kind: 'mime_error',
+        error_message: 'Malformed MIME header', created_at: '2026-07-19T11:30:00Z'
+      }]
     });
     const fetchFn = api([source({
       source_type: 'teams', scheduled: true, schedule: '0 */6 * * *', next_sync_at: '2026-07-19T18:00:00Z', latest_sync: latest, unresolved_run_ids: [latest.id]
@@ -291,7 +295,8 @@ describe('SourcesWorkspace', () => {
     expect(within(screen.getByRole('region', { name: 'Runs' })).getByText('Partial')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
-    expect(screen.queryByText("Couldn't download attachments or images for 1 message.")).toBeNull();
+    await fireEvent.click(screen.getByText('1 item failed'));
+    expect(screen.getByText('Malformed MIME header')).toBeDefined();
   });
 
   it('shows the last successful sync with a readable full date in its tooltip', async () => {
