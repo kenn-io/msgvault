@@ -141,6 +141,18 @@ type ListAttributeDefinitionsQuery struct {
 type ListCalendarEventsQuery struct {
 	From time.Time `json:"from" validate:"required"`
 	To   time.Time `json:"to" validate:"required"`
+
+	// Account Narrow delegated reads to a granted account; ignored for owner reads
+	Account *string `json:"account,omitempty"`
+
+	// Collection Narrow delegated reads to granted sources in a collection; ignored for owner reads
+	Collection *string `json:"collection,omitempty"`
+
+	// SourceID Narrow delegated reads to a granted source; ignored for owner reads
+	SourceID *int64 `json:"source_id,omitempty"`
+
+	// SourceIds Granted source IDs for delegated reads; overrides source_id; ignored for owner reads
+	SourceIds []int64 `json:"source_ids,omitempty"`
 }
 
 func (l ListCalendarEventsQuery) Validate() error {

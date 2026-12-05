@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type CalendarEventStore interface {
@@ -20,6 +22,10 @@ func (s *Server) registerCalendarEventsRoute(api huma.API) {
 	op.Parameters = []*huma.Param{
 		{Name: "from", In: "query", Required: true, Schema: &huma.Schema{Type: "string", Format: "date-time"}},
 		{Name: "to", In: "query", Required: true, Schema: &huma.Schema{Type: "string", Format: "date-time"}},
+		queryStringParam("account", "Narrow delegated reads to a granted account; ignored for owner reads", false),
+		queryStringParam("collection", "Narrow delegated reads to granted sources in a collection; ignored for owner reads", false),
+		queryIntegerParam("source_id", "Narrow delegated reads to a granted source; ignored for owner reads"),
+		queryIntegerArrayParam("source_ids", "Granted source IDs for delegated reads; overrides source_id; ignored for owner reads"),
 	}
 	op.Responses = jsonResponsesFor[store.CalendarOccurrencePage](api)
 	op.Errors = []int{400, 401, 403, 500, 503}
@@ -42,7 +48,11 @@ func (s *Server) handleCalendarEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "calendar_unavailable", "Archived calendar events are unavailable")
 		return
 	}
-	page, err := backend.ListCalendarOccurrencesContext(r.Context(), from, to)
+	ctx := r.Context()
+	if s.requestAuthentication(r).Grant != nil {
+		ctx = sourcescope.WithSourceIDs(ctx, agentReadSourceIDs(r))
+	}
+	page, err := backend.ListCalendarOccurrencesContext(ctx, from, to)
 	if err != nil {
 		if errors.Is(err, store.ErrQueryTooBroad) {
 			writeError(w, 400, "query_too_broad", err.Error())
@@ -53,6 +63,22 @@ func (s *Server) handleCalendarEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, 500, "calendar_failed", err.Error())
 		return
+	}
+	if s.withholdsVerification(r) {
+		for i := range page.Occurrences {
+			row := &page.Occurrences[i]
+			if verification.Is(verification.Content{Subject: row.Subject}) {
+				row.Subject = verification.Masked
+			}
+			for j := range row.Attendees {
+				attendee := &row.Attendees[j]
+				for _, field := range []*string{&attendee.Email, &attendee.DisplayName} {
+					if verification.Is(verification.Content{Text: *field}) {
+						*field = verification.Masked
+					}
+				}
+			}
+		}
 	}
 	writeJSON(w, 200, page)
 }

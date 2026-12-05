@@ -183,7 +183,7 @@ func delegatedMCPServeOptions(ctx context.Context, st *daemonclient.Client) (mcp
 	opts := mcpserver.ServeOptions{
 		Drafts: daemonMCPDraftRunner{client: st}, DraftCommands: mcpDraftCommands(true), DelegatedOnly: true,
 		Engine: daemonclient.NewEngineAdapter(st), AttachmentReader: st,
-		Calendar: st, GrantPermissions: grant.Permissions, Families: families,
+		Calendar: st, CalEvents: st, GrantPermissions: grant.Permissions, Families: families,
 		Meetings: st, MeetingRecords: true, MeetingSuggestions: true,
 	}
 	return opts, nil
@@ -256,6 +256,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.MeetingSuggestions = true
 	opts.MeetingDecisions = true
 	opts.Calendar = st
+	opts.CalEvents = st
 	opts.ContactRoutesBackend = st
 	opts.EmailFamilyBackend = st
 	opts.PersonAgendaBackend = st

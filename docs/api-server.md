@@ -179,9 +179,7 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.42.0**.
-
-Schema 5.42.0 adds `mode=auto` to `GET /api/v1/search`, which runs hybrid search when vector search is ready and falls back to full-text search in the same HTTP 200 response with `mode: "fts"` and `fallback_reason` otherwise.
+it is separate from the binary release version. The current schema is **5.33.0**.
 
 Schema 5.33.0 adds the `refresh_labels` option to CLI full sync.
 
@@ -1185,32 +1183,7 @@ or builds, `sql` for deliberate live SQL, `postgres` for PostgreSQL, and
 available during startup, while analytics routes return `503` until the required
 engine is ready.
 
-`status` is `degraded` while any source is failing to sync: its last three or
-more sync attempts in a row failed. The response is still `200`, so liveness
-checks stay healthy; monitor `status` to catch a source that stopped syncing.
-`status` returns to `ok` after the source's next successful sync.
-
-Authenticated `GET /api/v1/health` adds `api_schema_version`. With the full API
-key it also lists each failing source in `failing_sources`:
-
-```json
-{
-  "status": "degraded",
-  "failing_sources": [{
-    "source_type": "beeper",
-    "identifier": "acct-1",
-    "consecutive_failures": 180,
-    "failing_since": "2026-11-27T08:00:00Z",
-    "last_success_at": "2026-11-27T07:30:00Z",
-    "last_error": "verify beeper sync anchor: unauthorized (401): ..."
-  }]
-}
-```
-
-`last_success_at` is omitted when the source has never synced. Delegated,
-remote-client, and source-scoped callers get `status` without the list.
-`GET /api/v1/sources/status` marks the same sources with
-`consecutive_failures` and `failing_since`. Starting in schema
+Authenticated `GET /api/v1/health` adds `api_schema_version`. Starting in schema
 2.28.0, its `vector` object can also include `text_enabled` and `visual_enabled`.
 Each flag reflects whether its own lane is configured, reporting `false` for an
 unconfigured lane and `true` for a configured lane, even while that lane
@@ -2504,67 +2477,23 @@ changes.
 Searches messages. The default mode is full-text search (FTS5 with LIKE
 fallback). When vector search is configured on the server, `mode=vector` runs
 semantic-only search and `mode=hybrid` fuses BM25 and vector ranking with
-Reciprocal Rank Fusion. `mode=auto` runs hybrid search when vector search is
-ready and the query is eligible for hybrid ranking, and falls back to full-text
-search in the same HTTP `200` response otherwise.
+Reciprocal Rank Fusion.
 
 Both `mode=vector` and `mode=hybrid` require at least one free-text term in
 `q`, because the free text is what gets embedded as the query vector.
 Operator-only queries such as `q=from:alice` have nothing to embed and return
-`400 missing_free_text`; send filter-only requests to `mode=fts` or `mode=auto`.
+`400 missing_free_text`; send filter-only requests to `mode=fts` instead.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `q` | string | (required) | Search query |
-| `mode` | enum | `fts` | `fts`, `vector`, `hybrid`, or `auto` |
-| `page` | int | `1` | One-based page number (`mode=vector|hybrid` reject `page>1`; `mode=auto` derives `offset = (page - 1) * page_size` for hybrid when `offset` is omitted or `0`) |
+| `mode` | enum | `fts` | `fts`, `vector`, or `hybrid` |
+| `page` | int | `1` | Page number (FTS only — vector/hybrid reject `page>1`) |
 | `page_size` | int | `20` | Results per page (max 100 for FTS, max `[vector].search.max_page_size_hybrid` for vector/hybrid) |
-| `offset` | int | `0` | Zero-based ranking offset for `vector`, `hybrid`, or `auto` |
 | `message_type` | string | — | Message-type filter; repeat or comma-separate for multiple values |
 | `account` | string | — | Restrict to one account/source |
 | `collection` | string | — | Restrict to one collection |
-| `explain` | 0/1 | `0` | When `1` and hybrid or vector search runs, include per-signal scores |
-
-When `mode=auto` runs hybrid search, it returns the hybrid response shape with
-`"mode": "hybrid"`. When `mode=auto` falls back to full-text search, it re-parses
-`q` with FTS pipe-OR semantics, rejects semantic-only structured filter
-parameters and `source_ids` with `400 unsupported_filter_mode` so the fallback
-never widens the result set, and returns the FTS response shape with
-`"mode": "fts"` and `"fallback_reason"` set to one of:
-
-- `vector_not_enabled`
-- `vector_initializing`
-- `vector_init_failed`
-- `index_stale`
-- `index_building`
-- `embedding_timeout`: the embedding endpoint did not answer in time
-- `embedding_unavailable`: the embedding endpoint failed, for example it
-  refused the connection or kept returning errors
-- `hybrid_timeout`: hybrid search used up its share of the request deadline
-- `missing_free_text`
-- `include_cold_lexical_only`
-- `or_query_lexical_only`: `q` contains a `|` alternative, which hybrid search
-  would treat as a search word
-- `index_scope_mismatch`: the vector index covers only some message types and
-  the request does not filter to them
-
-Explicit `mode=fts` (or omitted `mode`) omits `mode` and `fallback_reason` from
-the response.
-
-In `mode=auto`, every fallback check runs before the hybrid ranking window
-check, so every page of such a query falls back the same way. The exceptions
-are `embedding_timeout`, `embedding_unavailable`, and `hybrid_timeout`, which
-happen during the hybrid attempt. When the query runs hybrid, or fails with one
-of those three reasons, an effective `offset` at or above
-`[vector].search.max_page_size_hybrid` returns `400 pagination_limit`.
-
-The hybrid attempt gets at most half of the remaining request deadline (or the
-embedding timeout, if shorter), so the FTS fallback still has time to run.
-
-A `page` value whose offset overflows returns `400 invalid_page`. When
-`mode=auto` falls back to FTS with `offset > 0`, the store runs with that
-offset and reports `page = offset / page_size + 1`. Internal errors and invalid
-queries still return error responses.
+| `explain` | 0/1 | `0` | When `1` and `mode=vector|hybrid`, include per-signal scores |
 
 `message_type` uses the same values as local search: `email`,
 `calendar_event`, `meeting_transcript`, `beeper`, `chatwoot`, `teams`, `discord`, `sms`,
