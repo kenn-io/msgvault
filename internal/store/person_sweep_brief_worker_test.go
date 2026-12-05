@@ -1323,7 +1323,11 @@ func TestPersonAppreciationDismissalSerializesWithSourceIDMigration(t *testing.T
 				go dismiss()
 			}
 			if f.journal.store.IsPostgreSQL() {
-				waitForLockWait(t, f.journal.store, "UPDATE archive_metadata SET value = value",
+				fragment := "UPDATE archive_metadata SET value = value"
+				if dismissalFirst {
+					fragment = "SELECT value FROM archive_metadata"
+				}
+				waitForLockWait(t, f.journal.store, fragment,
 					"the second appreciation operation must wait for the first identity lock")
 			}
 			close(release)
