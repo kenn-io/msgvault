@@ -75,7 +75,7 @@ func (s *Store) currentAppreciationsTx(ctx context.Context, tx *loggedTx, person
 			}
 		}
 
-		if memory.Suggestion.State == "suggested" {
+		if memory.Suggestion.State == "suggested" && !includeDismissed {
 			if suggested >= 3 {
 				continue
 			}

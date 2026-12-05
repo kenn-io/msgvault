@@ -55,7 +55,7 @@ function sentences() {
     { kind: 'last_interaction', index: 0, text: 'Last time you talked (Aug 29, chat): talked about the role change.', evidence_ordinals: [0] },
     { kind: 'highlight', index: 0, text: 'They were preparing for a role change.', evidence_ordinals: [0] },
     { kind: 'highlight', index: 1, text: 'You offered to review the offer letter.', evidence_ordinals: [1] },
-    { kind: 'follow_up', index: 0, text: 'You may want to ask how the transition went.', evidence_ordinals: [0] },
+	    { kind: 'follow_up', index: 0, text: 'You may want to ask how the transition went.', evidence_ordinals: [0] },
     { kind: 'appreciation', index: 0, text: 'You said you appreciated how candid they were.', evidence_ordinals: [] },
     { kind: 'uncertainty', index: 0, text: 'Check before assuming: the move may have changed.', evidence_ordinals: [1] }
   ];
@@ -172,7 +172,7 @@ describe('PersonBriefController', () => {
   });
 
   it.each([
-    ['follow_up', { state: 'follow_up', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'You may want to ask: How did it go?', 'You may want to ask: How did it go?'],
+    ['follow_up', { state: 'follow_up', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'You may want to ask about they were preparing for a role change: How did it go?', 'You may want to ask about They were preparing for a role change: How did it go?'],
     ['upcoming', { state: 'upcoming', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'Upcoming: moving soon.', 'Upcoming: moving soon.'],
     ['resolved', { state: 'resolved', anchor_id: 'e1', quote: 'moving', question: 'How did it go?' }, 'Resolved: the move.', 'Resolved: the move.'],
     ['v1', undefined, 'Old sentence.', 'They were preparing for a role change.'],

@@ -132,47 +132,50 @@ func TestBriefWindowLoadsSidecarsOnceWhenTrimming(t *testing.T) {
 }
 
 func TestBriefWindowDropsOwnerContextWhenItsPeerIsTrimmed(t *testing.T) {
-	olderPeer := briefWindowItem(10, SourceConversationText, 10, strings.Repeat("older peer ", 40))
+	olderPeer := briefWindowItem(10, SourceConversationText, 10, strings.Repeat("older peer ", 150))
 	newerPeer := briefWindowItem(11, SourceConversationText, 12, "I carried your boxes upstairs.")
 	key := strings.Repeat("a", 64)
+	laterOwner := BriefAppreciationOwner{
+		EvidenceID: "owner:later", Ref: EvidenceRef{SourceLane: SourceConversationText, SourceID: newerPeer.Ref.SourceID, MessageID: 100},
+		ConversationID: 42, RawSHA256: strings.Repeat("e", 64), ExactExcerpt: "Thanks for carrying your boxes.",
+		EventTime: newerPeer.EventTime.Add(2 * time.Hour),
+	}
+	interveningOwner := BriefAppreciationOwner{
+		EvidenceID: "owner:intervening", Ref: EvidenceRef{SourceLane: SourceConversationText, SourceID: newerPeer.Ref.SourceID, MessageID: 99},
+		ConversationID: 42, RawSHA256: strings.Repeat("f", 64), ExactExcerpt: "Thanks for the earlier thing.",
+		EventTime: olderPeer.EventTime.Add(time.Hour),
+	}
 	archive := &briefFakeArchive{
 		items: []EvidenceItem{olderPeer, newerPeer},
 		appreciationPeers: []BriefAppreciationPeer{
 			{Ref: olderPeer.Ref, ConversationID: 42, ContributionKey: strings.Repeat("b", 64), RawSHA256: strings.Repeat("c", 64), ExactExcerpt: olderPeer.Excerpt, EventTime: olderPeer.EventTime},
 			{Ref: newerPeer.Ref, ConversationID: 42, ContributionKey: key, RawSHA256: strings.Repeat("d", 64), ExactExcerpt: newerPeer.Excerpt, EventTime: newerPeer.EventTime},
 		},
-		appreciationOwners: []BriefAppreciationOwner{{
-			EvidenceID: "owner:intervening", Ref: EvidenceRef{SourceLane: SourceConversationText, SourceID: newerPeer.Ref.SourceID, MessageID: 99},
-			ConversationID: 42, RawSHA256: strings.Repeat("e", 64), ExactExcerpt: "Thanks for carrying your boxes.",
-			// The owner message sits between the two peer messages. Once the
-			// older peer is evicted, the newer peer must not retain this owner
-			// context merely because it shares a conversation.
-			EventTime: olderPeer.EventTime.Add(time.Hour),
-		}},
+		// The later owner message is valid context for the newer contribution.
+		// The intervening message predates that contribution and must be
+		// excluded once the older peer is trimmed.
+		appreciationOwners: []BriefAppreciationOwner{laterOwner, interveningOwner},
 	}
 	request := briefWindowRequest(t)
-	request.MaxItems = 3
-	full, err := BuildBriefWindow(t.Context(), archive, request)
-	require.NoError(t, err)
-	require.Len(t, full.Batch.Packet.BriefOwners, 1)
+	request.MaxItems = 4
 
-	// A cap equal to the packet containing only the newer peer forces byte
-	// trimming to evict the older peer. The intervening owner message must not
-	// survive without a preceding peer in the retained packet.
-	onlyNewer := *archive
-	onlyNewer.items = []EvidenceItem{newerPeer}
-	onlyNewer.appreciationPeers = []BriefAppreciationPeer{archive.appreciationPeers[1]}
-	onlyNewer.appreciationOwners = nil
-	onlyNewerWindow, err := BuildBriefWindow(t.Context(), &onlyNewer, request)
+	// Build the byte budget from a packet where both owner messages follow the
+	// newer contribution. The real fixture has one owner before that peer, so
+	// the budget can retain the valid later context while proving the cutoff.
+	budgetArchive := *archive
+	budgetArchive.items = []EvidenceItem{newerPeer}
+	budgetArchive.appreciationPeers = []BriefAppreciationPeer{archive.appreciationPeers[1]}
+	budgetArchive.appreciationOwners = []BriefAppreciationOwner{laterOwner}
+	budgetWindow, err := BuildBriefWindow(t.Context(), &budgetArchive, request)
 	require.NoError(t, err)
-	request.MaxBytes = onlyNewerWindow.Boundary.InputBytes
+	request.MaxBytes = budgetWindow.Boundary.InputBytes
 	trimmed, err := BuildBriefWindow(t.Context(), archive, request)
 	require.NoError(t, err)
 	require.Len(t, trimmed.Items, 1)
 	assert.Equal(t, newerPeer.Ref, trimmed.Items[0].Ref)
-	assert.Empty(t, trimmed.Batch.Packet.BriefOwners)
-	assert.True(t, archive.appreciationOwners[0].EventTime.Before(newerPeer.EventTime),
-		"the surviving peer is newer than the intervening owner message")
+	require.Len(t, trimmed.Batch.Packet.BriefOwners, 1)
+	assert.Equal(t, laterOwner.EvidenceID, trimmed.Batch.Packet.BriefOwners[0].EvidenceID)
+	assert.NotContains(t, trimmed.Batch.Packet.BriefOwners, interveningOwner)
 }
 
 // visibleAt mirrors the store's journal bound: a positive sequence hides a

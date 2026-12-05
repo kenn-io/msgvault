@@ -372,7 +372,11 @@ func (s *Store) applyPersonSweepWithAligner(
 			if strings.TrimSpace(request.Brief.Rendered.Text) == "" {
 				return errors.Join(peoplesweep.ErrEmptyBrief, peoplesweep.ErrInvalidStructuredOutput)
 			}
-			briefEvidence, err = preparePersonSweepBriefEvidence(ctx, request, aligner)
+			// The transaction already holds the source and evidence locks. Bind
+			// alignment reads to it so a single-connection SQLite database does
+			// not deadlock trying to acquire a second connection.
+			briefEvidence, err = preparePersonSweepBriefEvidence(
+				withWritableSnapshot(ctx, s.db.DB, tx), request, aligner)
 			if err != nil {
 				return err
 			}
