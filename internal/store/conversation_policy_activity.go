@@ -43,7 +43,9 @@ type conversationPolicyActivityRoom struct {
 	conversationType string
 	metadata         string
 	failure          string
-	lastActivity     nullableTimestamp
+	// sinceID, when positive, limits the scan to messages from that ID on
+	// and the messages they reply to.
+	sinceID int64
 }
 
 type conversationPolicySourceSelf struct {
@@ -430,114 +432,37 @@ func (s *Store) conversationsLastActivityChunkWith(
 	return rows.Err()
 }
 
-// Claim keys before scanning, never after it. On PostgreSQL, a writer that
-// re-dirties a claimed key waits until commit and its new key survives. SQLite
-// already serializes these writes. Cancellation rolls claims and scans back.
-func (s *Store) drainConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx) (map[int64]activityDirtyState, error) {
-	rows, err := tx.QueryContext(ctx, `DELETE FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%' RETURNING key, value`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	states := make(map[int64]activityDirtyState)
-	for rows.Next() {
-		var key, value string
-		if err = rows.Scan(&key, &value); err != nil {
-			return nil, err
-		}
-		id, err := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("invalid activity dirty key: %w", err)
-		}
-		states[id] = states[id].merge(parseConversationPolicyActivityDirtyValue(value))
-	}
-	return states, rows.Err()
+// conversationPolicyActivityResult is a room's computed activity: its latest
+// eligible signal and the earliest signal still ahead of the clock.
+type conversationPolicyActivityResult struct {
+	latest time.Time
+	future time.Time
 }
 
-func (s *Store) claimConversationPolicyActivityDirtyTx(ctx context.Context, tx *loggedTx, ids []int64) (map[int64]activityDirtyState, error) {
-	keys := make([]string, len(ids))
-	for i, id := range ids {
-		keys[i] = conversationPolicyActivityDirtyPrefix + strconv.FormatInt(id, 10)
+// mergeActivityResult adds an incremental scan's result to a room's saved
+// activity: the later latest signal and the earlier future signal win.
+func mergeActivityResult(base, delta conversationPolicyActivityResult) conversationPolicyActivityResult {
+	out := base
+	if delta.latest.After(out.latest) {
+		out.latest = delta.latest
 	}
-	states := make(map[int64]activityDirtyState)
-	err := queryInChunksContext(ctx, tx, keys, nil, `DELETE FROM archive_metadata WHERE key IN (%s) RETURNING key, value`, func(rows *loggedRows) error {
-		var key, value string
-		if scanErr := rows.Scan(&key, &value); scanErr != nil {
-			return scanErr
-		}
-		id, parseErr := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
-		if parseErr != nil {
-			return fmt.Errorf("invalid activity dirty key: %w", parseErr)
-		}
-		states[id] = states[id].merge(parseConversationPolicyActivityDirtyValue(value))
-		return nil
-	})
-	return states, err
+	if !delta.future.IsZero() && (out.future.IsZero() || delta.future.Before(out.future)) {
+		out.future = delta.future
+	}
+	return out
 }
 
-func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx, ids []int64, dirtyStates map[int64]activityDirtyState, now time.Time) error {
-	if now.IsZero() {
-		return errors.New("policy time must be set")
-	}
-	if ids != nil {
-		if len(ids) == 0 {
-			return nil
-		}
-		// When dirtyStates is provided, skip rooms that are tier-only or have
-		// no activity hint at all.
-		if dirtyStates != nil {
-			filtered := make([]int64, 0, len(ids))
-			for _, id := range ids {
-				if st := dirtyStates[id]; st.kind == activityDirtyFull || st.kind == activityDirtySince {
-					filtered = append(filtered, id)
-				}
-			}
-			if len(filtered) == 0 {
-				return nil
-			}
-			ids = filtered
-		}
-	}
-	const roomColumns = `SELECT c.id,c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(CAST(c.metadata AS TEXT),''),COALESCE(srf.failure,''),policy.last_activity_at` +
-		` FROM conversations c JOIN sources src ON src.id=c.source_id JOIN conversation_policy policy ON policy.conversation_id=c.id LEFT JOIN source_messaging_route_failures srf ON srf.source_id=c.source_id`
-	var rooms []conversationPolicyActivityRoom
-	scanRoom := func(rows *loggedRows) error {
-		var room conversationPolicyActivityRoom
-		if err := rows.Scan(&room.id, &room.sourceID, &room.sourceType, &room.identifier, &room.providerID, &room.conversationType, &room.metadata, &room.failure, &room.lastActivity); err != nil {
-			return err
-		}
-		rooms = append(rooms, room)
-		return nil
-	}
-	if ids == nil {
-		rows, err := tx.QueryContext(ctx, roomColumns+` WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id`)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			if err = scanRoom(rows); err != nil {
-				break
-			}
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		_ = rows.Close()
-		if err != nil {
-			return err
-		}
-	} else {
-		roomIDs := slices.Clone(ids)
-		slices.Sort(roomIDs)
-		roomIDs = slices.Compact(roomIDs)
-		if err := queryInChunksContext(ctx, tx, roomIDs, nil, roomColumns+` WHERE c.id IN (%s) AND src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id`, scanRoom); err != nil {
-			return err
-		}
-	}
-	if len(rooms) == 0 {
-		return nil
-	}
-
+// computeConversationActivitiesWith computes rooms' activity on q. A room with
+// a sinceID reads only messages from that ID on, so its result holds only
+// what those messages add. A full result's future time also covers a self
+// proof that is not yet eligible.
+func (s *Store) computeConversationActivitiesWith(
+	ctx context.Context,
+	q accountIdentityQuerier,
+	rooms []conversationPolicyActivityRoom,
+	now time.Time,
+) (map[int64]conversationPolicyActivityResult, error) {
+	results := make(map[int64]conversationPolicyActivityResult, len(rooms))
 	sourceSelfCache := make(map[int64]conversationPolicySourceSelf)
 	type activityGroup struct {
 		sourceID     int64
@@ -545,111 +470,56 @@ func (s *Store) refreshConversationActivityTx(ctx context.Context, tx *loggedTx,
 		selfIDs      []int64
 		rooms        []conversationPolicyActivityRoom
 	}
-	type deltaRoom struct {
-		room         conversationPolicyActivityRoom
-		hasConfirmed bool
-		selfIDs      []int64
-		sinceID      int64
-	}
 	groupIndex := make(map[string]int)
 	var groups []activityGroup
-	var deltas []deltaRoom
 	for _, room := range rooms {
 		sourceSelf, ok := sourceSelfCache[room.sourceID]
 		if !ok {
-			var resolveErr error
-			sourceSelf, resolveErr = resolveConversationPolicySourceSelfWith(ctx, tx, room.sourceID, room.sourceType, room.identifier)
-			if resolveErr != nil {
-				return resolveErr
+			var err error
+			sourceSelf, err = resolveConversationPolicySourceSelfWith(ctx, q, room.sourceID, room.sourceType, room.identifier)
+			if err != nil {
+				return nil, err
 			}
 			sourceSelfCache[room.sourceID] = sourceSelf
 		}
 		selfIDs := roomSelfParticipantIDs(room, sourceSelf.selfIDs, now)
-		if dirtyStates != nil {
-			if st := dirtyStates[room.id]; st.kind == activityDirtySince && st.sinceID > 0 {
-				deltas = append(deltas, deltaRoom{
-					room:         room,
-					hasConfirmed: sourceSelf.hasConfirmed,
-					selfIDs:      selfIDs,
-					sinceID:      st.sinceID,
-				})
-				continue
+		if room.sinceID > 0 {
+			latest, future, err := s.conversationsLastActivityWith(ctx, q, room.sourceID, []int64{room.id}, sourceSelf.hasConfirmed, selfIDs, now, room.sinceID)
+			if err != nil {
+				return nil, fmt.Errorf("attribute source %d conversation %d delta activity: %w", room.sourceID, room.id, err)
 			}
+			results[room.id] = conversationPolicyActivityResult{latest: latest[room.id], future: future[room.id]}
+			continue
 		}
 		key := activityGroupKey(room.sourceID, sourceSelf.hasConfirmed, selfIDs)
 		idx, exists := groupIndex[key]
 		if !exists {
 			idx = len(groups)
 			groupIndex[key] = idx
-			groups = append(groups, activityGroup{
-				sourceID:     room.sourceID,
-				hasConfirmed: sourceSelf.hasConfirmed,
-				selfIDs:      selfIDs,
-			})
+			groups = append(groups, activityGroup{sourceID: room.sourceID, hasConfirmed: sourceSelf.hasConfirmed, selfIDs: selfIDs})
 		}
 		groups[idx].rooms = append(groups[idx].rooms, room)
 	}
-
-	var clearFutureKeys []string
 	for _, group := range groups {
 		roomIDs := make([]int64, len(group.rooms))
 		for i, room := range group.rooms {
 			roomIDs[i] = room.id
 		}
-		latest, earliestFuture, err := s.conversationsLastActivityWith(ctx, tx, group.sourceID, roomIDs, group.hasConfirmed, group.selfIDs, now, 0)
+		latest, future, err := s.conversationsLastActivityWith(ctx, q, group.sourceID, roomIDs, group.hasConfirmed, group.selfIDs, now, 0)
 		if err != nil {
-			return fmt.Errorf("attribute source %d conversation activity: %w", group.sourceID, err)
+			return nil, fmt.Errorf("attribute source %d conversation activity: %w", group.sourceID, err)
 		}
 		for _, room := range group.rooms {
-			activity := latest[room.id]
-			if !conversationActivityUnchanged(room.lastActivity, activity) {
-				var value any
-				if !activity.IsZero() {
-					value = activity
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE conversation_policy SET last_activity_at=? WHERE conversation_id=?`, value, room.id); err != nil {
-					return err
-				}
-			}
+			res := conversationPolicyActivityResult{latest: latest[room.id], future: future[room.id]}
 			// A full rescan replaces the room's revisit time, so keep a pending
 			// self proof's eligibility alongside future-dated messages.
-			future := earliestFuture[room.id]
-			if eligible := roomSelfProofEligibleAt(room, now); !eligible.IsZero() && (future.IsZero() || eligible.Before(future)) {
-				future = eligible
+			if eligible := roomSelfProofEligibleAt(room, now); !eligible.IsZero() && (res.future.IsZero() || eligible.Before(res.future)) {
+				res.future = eligible
 			}
-			key := conversationPolicyFutureActivityPrefix + strconv.FormatInt(room.id, 10)
-			if future.IsZero() {
-				clearFutureKeys = append(clearFutureKeys, key)
-			} else if err := s.setConversationPolicyMetadataTx(ctx, tx, key, future.UTC().Format(time.RFC3339Nano)); err != nil {
-				return err
-			}
+			results[room.id] = res
 		}
 	}
-
-	for _, d := range deltas {
-		latest, earliestFuture, err := s.conversationsLastActivityWith(ctx, tx, d.room.sourceID, []int64{d.room.id}, d.hasConfirmed, d.selfIDs, now, d.sinceID)
-		if err != nil {
-			return fmt.Errorf("attribute source %d conversation %d delta activity: %w", d.room.sourceID, d.room.id, err)
-		}
-		activity := latest[d.room.id]
-		if !activity.IsZero() && (!d.room.lastActivity.Valid || activity.After(d.room.lastActivity.Time.UTC())) {
-			if _, err := tx.ExecContext(ctx, `UPDATE conversation_policy SET last_activity_at=? WHERE conversation_id=?`, activity, d.room.id); err != nil {
-				return err
-			}
-		}
-		if future := earliestFuture[d.room.id]; !future.IsZero() {
-			if err := recordConversationPolicyFutureActivityWith(boundQuerier{ctx: ctx, q: tx}, d.room.id, future); err != nil {
-				return err
-			}
-		}
-	}
-
-	if len(clearFutureKeys) > 0 {
-		if err := execInChunksContext(ctx, tx, clearFutureKeys, nil, `DELETE FROM archive_metadata WHERE key IN (%s)`); err != nil {
-			return err
-		}
-	}
-	return nil
+	return results, nil
 }
 
 func activityGroupKey(sourceID int64, hasConfirmed bool, selfIDs []int64) string {
@@ -682,114 +552,6 @@ func parseConversationPolicyActivityExpiryCheckpoint(raw string) (time.Time, err
 		return time.Time{}, fmt.Errorf("parse conversation activity expiry checkpoint: %w", err)
 	}
 	return checkpoint.UTC(), nil
-}
-
-func (s *Store) conversationPolicyActivityExpiryStartTx(
-	ctx context.Context, tx *loggedTx, now time.Time, window time.Duration,
-) (time.Time, error) {
-	var raw string
-	err := tx.QueryRowContext(ctx, s.Rebind("SELECT value FROM archive_metadata WHERE key=?"), conversationPolicyActivityExpiryKey).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return now.Add(-window).UTC(), nil
-	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read conversation activity expiry checkpoint: %w", err)
-	}
-	checkpoint, err := parseConversationPolicyActivityExpiryCheckpoint(raw)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if checkpoint.After(now) {
-		return now.Add(-window).UTC(), nil
-	}
-	return checkpoint, nil
-}
-
-// conversationPolicyActivityIDsInIntervalTx finds existing chat-policy rooms
-// with message timestamps that crossed during an expiry interval. A missing
-// checkpoint starts at the activity window boundary; later passes scan only
-// timestamps since the previous full expiry. The activity scanner applies the
-// exact own-message, mention, and reply rules before policy state changes.
-func (s *Store) conversationPolicyActivityIDsInIntervalTx(
-	ctx context.Context, tx *loggedTx, since, now time.Time,
-) ([]int64, error) {
-	since = since.UTC()
-	now = now.UTC()
-	const timestamp = "COALESCE(m.sent_at,m.received_at,m.internal_date)"
-	const conversations = "SELECT c.id FROM conversations c" +
-		" JOIN sources src ON src.id=c.source_id" +
-		" JOIN conversation_policy policy ON policy.conversation_id=c.id"
-	const supported = "src.source_type IN ('beeper','slack','slackdump','discord','teams')"
-	var ids []int64
-	readIDs := func(query string, args ...any) error {
-		rows, err := tx.QueryContext(ctx, s.Rebind(query), args...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}
-	if s.IsPostgreSQL() {
-		// PostgreSQL timestamps have microsecond precision. Round the interval
-		// inward so sub-microsecond bounds cannot admit an event outside it.
-		start := since.Truncate(time.Microsecond)
-		if start.Before(since) {
-			start = start.Add(time.Microsecond)
-		}
-		end := now.Truncate(time.Microsecond)
-		if start.After(end) {
-			return nil, nil
-		}
-		query := conversations + " WHERE " + supported +
-			" AND EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND " + timestamp + " >= ? AND " + timestamp + " <= ?)" +
-			" ORDER BY c.id"
-		if err := readIDs(query, start, end); err != nil {
-			return nil, fmt.Errorf("find conversation activity in expiry interval: %w", err)
-		}
-		return ids, nil
-	}
-
-	// SQLite's julianday has millisecond precision. Find rooms in the safe
-	// interior with EXISTS, then parse only timestamps near either boundary so
-	// the precision cushion cannot admit activity just outside the interval.
-	interior := conversations + " WHERE " + supported +
-		" AND EXISTS(SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND julianday(" + timestamp + ") >= julianday(?) + (1.0 / 86400.0) AND julianday(" + timestamp + ") <= julianday(?) - (1.0 / 86400.0))" +
-		" ORDER BY c.id"
-	if err := readIDs(interior, since, now); err != nil {
-		return nil, fmt.Errorf("find interior conversation activity in expiry interval: %w", err)
-	}
-	edgeQuery := "SELECT c.id," + timestamp + " FROM conversations c" +
-		" JOIN sources src ON src.id=c.source_id" +
-		" JOIN conversation_policy policy ON policy.conversation_id=c.id" +
-		" JOIN messages m ON m.conversation_id=c.id AND m.source_id=c.source_id" +
-		" WHERE " + supported + " AND ((julianday(" + timestamp + ") >= julianday(?) - (1.0 / 86400.0) AND julianday(" + timestamp + ") <= julianday(?) + (1.0 / 86400.0)) OR (julianday(" + timestamp + ") >= julianday(?) - (1.0 / 86400.0) AND julianday(" + timestamp + ") <= julianday(?) + (1.0 / 86400.0)))" +
-		" ORDER BY c.id"
-	rows, err := tx.QueryContext(ctx, s.Rebind(edgeQuery), since, since, now, now)
-	if err != nil {
-		return nil, fmt.Errorf("find boundary conversation activity in expiry interval: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id int64
-		var activity nullableTimestamp
-		if err := rows.Scan(&id, &activity); err != nil {
-			return nil, err
-		}
-		if activity.Valid && !activity.Time.Before(since) && !activity.Time.After(now) {
-			ids = append(ids, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return ids, nil
 }
 
 type conversationPolicySelfIdentity struct {

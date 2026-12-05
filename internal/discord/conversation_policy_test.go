@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -135,4 +136,42 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			assertions.Equal(2, count)
 		})
 	}
+}
+
+// An idle Discord sync must leave zero dirty hints and skip the exclusive
+// policy fence. A later guild member-count change still reaches the tier: a
+// guild that shrinks below the participant limit makes the quiet room Full.
+func TestImporterIdleSyncSkipsExclusiveFenceAndGuildShrinkPromotesRoom(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	requirements.NoError(err)
+	api := newImporterFakeAPI(importerTestChannel("301", "room"))
+	api.guildMembers = 50
+	api.messages["301"] = []Message{importerTestMessage("1001", "301", "retained text")}
+	imp := newTestImporter(st, api)
+
+	_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
+	requirements.NoError(err)
+	requirements.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, "301"))
+
+	// Hold the shared policy fence during an idle repeat sync.
+	release := testutil.HoldConversationPolicyFence(t, st, store.ConversationPolicyShared)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	sum, err := imp.Import(ctx, ImportOptions{GuildID: "200"})
+	cancel()
+	release()
+	requirements.NoError(err)
+	assertions.Zero(sum.MessagesAdded)
+
+	var dirtyCount int
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'conversation_policy_activity_dirty:%'`).Scan(&dirtyCount))
+	assertions.Zero(dirtyCount)
+
+	api.guildMembers = 5
+	_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
+	requirements.NoError(err)
+	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, "301"))
 }

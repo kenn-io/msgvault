@@ -6,10 +6,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -17,6 +20,13 @@ const (
 	conversationPolicyActivityDirtyTier        = "tier"
 	conversationPolicyActivityDirtySincePrefix = "since:"
 	conversationPolicyFutureActivityPrefix     = "conversation_policy_future_activity:"
+	// conversationPolicyFutureActivityBackfillKey records that every
+	// classified room's future-dated activity has a future-activity key.
+	// Archives classified before those keys existed scan for such rooms once.
+	conversationPolicyFutureActivityBackfillKey = "conversation_policy_future_activity_backfilled"
+	// dirtyTokenLen is the length of the token that every hint carries:
+	// "tier:<token>", "full:<token>", and "since:<token>:<id>".
+	dirtyTokenLen = 36
 )
 
 type activityDirtyKind uint8
@@ -28,25 +38,44 @@ const (
 	activityDirtyFull
 )
 
+// activityDirtyState is a room's activity hint. raw is the stored value. Every
+// hint carries a token that every write replaces, so a refresh claims a hint
+// only if no write changed it after the refresh read the room.
 type activityDirtyState struct {
 	kind    activityDirtyKind
 	sinceID int64
+	raw     string
 }
 
 func parseConversationPolicyActivityDirtyValue(raw string) activityDirtyState {
 	switch {
-	case raw == conversationPolicyActivityDirtyTier:
-		return activityDirtyState{kind: activityDirtyTier}
+	case raw == "":
+		return activityDirtyState{}
+	case raw == conversationPolicyActivityDirtyTier,
+		strings.HasPrefix(raw, conversationPolicyActivityDirtyTier+":"):
+		return activityDirtyState{kind: activityDirtyTier, raw: raw}
 	case strings.HasPrefix(raw, conversationPolicyActivityDirtySincePrefix):
-		id, err := strconv.ParseInt(strings.TrimPrefix(raw, conversationPolicyActivityDirtySincePrefix), 10, 64)
-		if err == nil && id > 0 {
-			return activityDirtyState{kind: activityDirtySince, sinceID: id}
+		rest := strings.TrimPrefix(raw, conversationPolicyActivityDirtySincePrefix)
+		if len(rest) > dirtyTokenLen+1 && rest[dirtyTokenLen] == ':' {
+			rest = rest[dirtyTokenLen+1:]
 		}
-		return activityDirtyState{kind: activityDirtyFull}
+		id, err := strconv.ParseInt(rest, 10, 64)
+		if err == nil && id > 0 {
+			return activityDirtyState{kind: activityDirtySince, sinceID: id, raw: raw}
+		}
+		return activityDirtyState{kind: activityDirtyFull, raw: raw}
 	default:
-		// Legacy "1", explicit "full", or any unrecognized value forces a full recompute.
-		return activityDirtyState{kind: activityDirtyFull}
+		// Legacy "1", "full", or any unrecognized value forces a full recompute.
+		return activityDirtyState{kind: activityDirtyFull, raw: raw}
 	}
+}
+
+func newConversationPolicyDirtyToken() string {
+	return uuid.NewString()
+}
+
+func conversationPolicyFullDirtyValue() string {
+	return conversationPolicyActivityDirtyFull + ":" + newConversationPolicyDirtyToken()
 }
 
 // merge keeps the stronger hint. Kinds are ordered None < Tier < Since <
@@ -79,9 +108,10 @@ func markConversationPolicyActivitiesDirtyWith(q querier, ids []int64) error {
 	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
+	value := conversationPolicyFullDirtyValue()
 	for start := 0; start < len(ids); start += 500 {
 		chunk := ids[start:min(start+500, len(ids))]
-		args := []any{conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyFull}
+		args := []any{conversationPolicyActivityDirtyPrefix, value}
 		for _, id := range chunk {
 			args = append(args, id)
 		}
@@ -97,25 +127,39 @@ func markConversationPolicyActivitiesDirtyWith(q querier, ids []int64) error {
 }
 
 // markConversationPolicyTierDirtyWith records a roster/tier metadata change
-// without requesting a historical message scan. Existing activity hints
-// ('since:<id>' or 'full') are preserved.
+// without requesting a historical message scan. A pending hint keeps its kind
+// and starting message ID but gets a new token, so a refresh that loaded the
+// room before this write cannot claim it: the refresh's tier came from the
+// old roster.
 func markConversationPolicyTierDirtyWith(q querier, conversationID int64) error {
 	if conversationID <= 0 {
 		return nil
 	}
+	token := newConversationPolicyDirtyToken()
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
-   WHEN archive_metadata.value=? THEN excluded.value
-   ELSE archive_metadata.value
- END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier, conversationID, conversationPolicyActivityDirtyTier)
+   WHEN `+dirtyIsTierSQL+` THEN excluded.value
+   WHEN `+dirtyIsSinceSQL+` THEN 'since:' || CAST(? AS TEXT) || ':' || CAST(`+dirtySinceIDSQL+` AS TEXT)
+   ELSE 'full:' || CAST(? AS TEXT)
+ END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier+":"+token, conversationID, token, token)
 	return err
 }
 
+// dirtySinceIDSQL extracts the starting message ID of an incremental hint,
+// with or without a token. Evaluate it only where dirtyIsSinceSQL holds: a
+// CASE guards it, because PostgreSQL may evaluate either side of an AND first.
+// dirtyIsTierSQL matches a tier hint with or without a token.
+const (
+	dirtySinceIDSQL = `CAST(CASE WHEN SUBSTR(archive_metadata.value, 43, 1) = ':' THEN SUBSTR(archive_metadata.value, 44) ELSE SUBSTR(archive_metadata.value, 7) END AS BIGINT)`
+	dirtyIsSinceSQL = `archive_metadata.value LIKE 'since:%'`
+	dirtyIsTierSQL  = `(archive_metadata.value = 'tier' OR archive_metadata.value LIKE 'tier:%')`
+)
+
 // markConversationPolicyActivitySinceWith records an additive-only new message
 // insert. Concurrent or earlier full-recompute hints are preserved; earlier
-// incremental hints keep the lowest message ID.
+// incremental hints keep the lowest message ID. Every write replaces the token.
 func markConversationPolicyActivitySinceWith(q querier, conversationID, messageID int64) error {
 	if conversationID <= 0 {
 		return nil
@@ -123,18 +167,19 @@ func markConversationPolicyActivitySinceWith(q querier, conversationID, messageI
 	if messageID <= 0 {
 		return markConversationPolicyActivityDirtyWith(q, conversationID)
 	}
-	sinceVal := conversationPolicyActivityDirtySincePrefix + strconv.FormatInt(messageID, 10)
+	token := newConversationPolicyDirtyToken()
+	sinceVal := conversationPolicyActivityDirtySincePrefix + token + ":" + strconv.FormatInt(messageID, 10)
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
-   WHEN archive_metadata.value=? THEN excluded.value
-   WHEN archive_metadata.value LIKE 'since:%' THEN CASE
-     WHEN CAST(SUBSTR(archive_metadata.value, 7) AS BIGINT) <= ? THEN archive_metadata.value
+   WHEN `+dirtyIsTierSQL+` THEN excluded.value
+   WHEN `+dirtyIsSinceSQL+` THEN CASE
+     WHEN `+dirtySinceIDSQL+` <= ? THEN 'since:' || CAST(? AS TEXT) || ':' || CAST(`+dirtySinceIDSQL+` AS TEXT)
      ELSE excluded.value
    END
-   ELSE ?
- END`, conversationPolicyActivityDirtyPrefix, sinceVal, conversationID, conversationPolicyActivityDirtyTier, messageID, conversationPolicyActivityDirtyFull)
+   ELSE 'full:' || CAST(? AS TEXT)
+ END`, conversationPolicyActivityDirtyPrefix, sinceVal, conversationID, messageID, token, token)
 	return err
 }
 
@@ -150,16 +195,17 @@ func markConversationPolicyMessageMutationDirtyWith(q querier, conversationID, m
 	if messageID <= 0 {
 		return markConversationPolicyActivityDirtyWith(q, conversationID)
 	}
+	token := newConversationPolicyDirtyToken()
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
-   WHEN archive_metadata.value LIKE 'since:%' THEN CASE
-     WHEN CAST(SUBSTR(archive_metadata.value, 7) AS BIGINT) <= ? THEN archive_metadata.value
+   WHEN `+dirtyIsSinceSQL+` THEN CASE
+     WHEN `+dirtySinceIDSQL+` <= ? THEN 'since:' || CAST(? AS TEXT) || ':' || CAST(`+dirtySinceIDSQL+` AS TEXT)
      ELSE excluded.value
    END
    ELSE excluded.value
- END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyFull, conversationID, messageID)
+ END`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyFull+":"+token, conversationID, messageID, token)
 	return err
 }
 
@@ -259,7 +305,7 @@ func (s *Store) markSourceConversationPolicyActivityDirtyTx(ctx context.Context,
 	_, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
  WHERE c.source_id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams') ORDER BY c.id
- ON CONFLICT(key) DO UPDATE SET value=excluded.value`, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyFull, sourceID)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, conversationPolicyActivityDirtyPrefix, conversationPolicyFullDirtyValue(), sourceID)
 	return err
 }
 
@@ -269,4 +315,153 @@ func parseConversationPolicyFutureActivityTime(raw string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("parse conversation future activity timestamp: %w", err)
 	}
 	return ts.UTC(), nil
+}
+
+// scanConversationPolicyKeysWith reads the per-room archive_metadata keys with
+// prefix, for every room when ids is nil or for the given rooms otherwise, and
+// passes each room ID and value to fn. With deleteKeys it also deletes the
+// keys it returns.
+func scanConversationPolicyKeysWith(
+	ctx context.Context, q accountIdentityQuerier, prefix string, ids []int64, deleteKeys bool,
+	fn func(id int64, value string) error,
+) error {
+	scanRow := func(rows *loggedRows) error {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return err
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(key, prefix), 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid conversation policy key %q: %w", key, err)
+		}
+		return fn(id, value)
+	}
+	statement, returning := `SELECT key, value FROM archive_metadata WHERE `, ``
+	if deleteKeys {
+		statement, returning = `DELETE FROM archive_metadata WHERE `, ` RETURNING key, value`
+	}
+	if ids == nil {
+		rows, err := q.QueryContext(ctx, statement+`key LIKE ?`+returning, prefix+"%")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			if err := scanRow(rows); err != nil {
+				return err
+			}
+		}
+		return rows.Err()
+	}
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = prefix + strconv.FormatInt(id, 10)
+	}
+	return queryInChunksContext(ctx, q, keys, nil, statement+`key IN (%s)`+returning, scanRow)
+}
+
+// loadConversationPolicyDirtyHintsWith reads the activity hints of ids, or of
+// every room when ids is nil.
+func loadConversationPolicyDirtyHintsWith(
+	ctx context.Context, q accountIdentityQuerier, ids []int64,
+) (map[int64]activityDirtyState, error) {
+	hints := make(map[int64]activityDirtyState)
+	err := scanConversationPolicyKeysWith(ctx, q, conversationPolicyActivityDirtyPrefix, ids, false, func(id int64, value string) error {
+		hints[id] = parseConversationPolicyActivityDirtyValue(value)
+		return nil
+	})
+	return hints, err
+}
+
+// claimConversationPolicyActivityDirtyTx deletes and returns the activity
+// hints of ids, or of every room when ids is nil. Only a caller that holds the
+// exclusive policy lock and needs no history read may claim hints this way.
+func claimConversationPolicyActivityDirtyTx(
+	ctx context.Context, tx *loggedTx, ids []int64,
+) (map[int64]activityDirtyState, error) {
+	claimed := make(map[int64]activityDirtyState)
+	err := scanConversationPolicyKeysWith(ctx, tx, conversationPolicyActivityDirtyPrefix, ids, true, func(id int64, value string) error {
+		claimed[id] = parseConversationPolicyActivityDirtyValue(value)
+		return nil
+	})
+	return claimed, err
+}
+
+// claimConversationPolicyDirtyValuesTx deletes each room's hint only if it
+// still holds expected[id], and reports the rooms it claimed. A writer that
+// replaced a hint since it was read keeps its newer hint.
+func claimConversationPolicyDirtyValuesTx(
+	ctx context.Context, tx *loggedTx, expected map[int64]string,
+) (map[int64]bool, error) {
+	claimed := make(map[int64]bool, len(expected))
+	ids := slices.Sorted(maps.Keys(expected))
+	// 200 pairs keep each statement at 400 bind parameters.
+	const chunkSize = 200
+	for start := 0; start < len(ids); start += chunkSize {
+		chunk := ids[start:min(start+chunkSize, len(ids))]
+		var query strings.Builder
+		query.WriteString(`DELETE FROM archive_metadata WHERE `)
+		args := make([]any, 0, len(chunk)*2)
+		for i, id := range chunk {
+			if i > 0 {
+				query.WriteString(` OR `)
+			}
+			query.WriteString(`(key=? AND value=?)`)
+			args = append(args, conversationPolicyActivityDirtyPrefix+strconv.FormatInt(id, 10), expected[id])
+		}
+		query.WriteString(` RETURNING key`)
+		rows, err := tx.QueryContext(ctx, query.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key string
+			if err = rows.Scan(&key); err != nil {
+				break
+			}
+			id, parseErr := strconv.ParseInt(strings.TrimPrefix(key, conversationPolicyActivityDirtyPrefix), 10, 64)
+			if parseErr != nil {
+				err = fmt.Errorf("invalid claimed activity dirty key: %w", parseErr)
+				break
+			}
+			claimed[id] = true
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		_ = rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return claimed, nil
+}
+
+// loadConversationPolicyFutureActivityWith reads the future-activity times of
+// ids, or of every room when ids is nil. An unreadable time reads as already
+// due, so the next refresh recomputes the room and rewrites it.
+func loadConversationPolicyFutureActivityWith(
+	ctx context.Context, q accountIdentityQuerier, ids []int64,
+) (map[int64]time.Time, error) {
+	future := make(map[int64]time.Time)
+	err := scanConversationPolicyKeysWith(ctx, q, conversationPolicyFutureActivityPrefix, ids, false, func(id int64, value string) error {
+		ts, err := parseConversationPolicyFutureActivityTime(value)
+		if err != nil {
+			ts = time.Unix(0, 0).UTC()
+		}
+		future[id] = ts
+		return nil
+	})
+	return future, err
+}
+
+// setConversationPolicyFutureActivityTx stores a room's future-activity time,
+// or removes it when at is zero.
+func (s *Store) setConversationPolicyFutureActivityTx(ctx context.Context, tx *loggedTx, roomID int64, at time.Time) error {
+	key := conversationPolicyFutureActivityPrefix + strconv.FormatInt(roomID, 10)
+	if at.IsZero() {
+		_, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key=?`, key)
+		return err
+	}
+	return s.setConversationPolicyMetadataTx(ctx, tx, key, at.UTC().Format(time.RFC3339Nano))
 }

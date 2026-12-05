@@ -234,6 +234,59 @@ func TestConversationPolicySubsetBootstrapsLegacySource(t *testing.T) {
 	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
 }
 
+// The subset copies tiers but not the source's future-activity times, so the
+// copy must still notice when a future-dated own message becomes current.
+func TestConversationPolicySubsetPromotesFutureActivityWhenCurrent(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "source.db")
+	st, err := store.OpenForTest(t.Context(), path)
+	requirements.NoError(err)
+	t.Cleanup(func() { requirements.NoError(st.Close()) })
+	requirements.NoError(st.InitSchemaContext(t.Context()))
+	now := time.Now().UTC().Truncate(time.Second)
+	settings := conversationpolicy.RecommendedSettings()
+	_, err = st.ConfigureConversationPolicy(t.Context(), settings, now)
+	requirements.NoError(err)
+	source, err := st.GetOrCreateSource("slack", "team:self")
+	requirements.NoError(err)
+	room, err := st.EnsureConversation(t.Context(), source.ID, "room", "Synthetic room")
+	requirements.NoError(err)
+	_, err = st.EnsureParticipant("self@example.test", "Self", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(st.AddAccountIdentity(source.ID, "self@example.test", "manual"))
+	futureAt := now.Add(time.Hour)
+	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "future-own", MessageType: "slack", SentAt: sql.NullTime{Time: futureAt, Valid: true}, IsFromMe: true})
+	requirements.NoError(err)
+	_, err = st.RefreshConversationPolicy(t.Context(), []int64{room}, now)
+	requirements.NoError(err)
+	_, err = st.ExpireConversationPolicy(t.Context(), now)
+	requirements.NoError(err)
+	rows, err := st.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	requirements.Equal(conversationpolicy.Cold, rows[0].EffectiveTier)
+
+	dest := filepath.Join(dir, "subset")
+	_, err = store.CopySubset(t.Context(), path, dest, 1, false)
+	requirements.NoError(err)
+	copied, err := store.OpenForTest(t.Context(), filepath.Join(dest, "msgvault.db"))
+	requirements.NoError(err)
+	t.Cleanup(func() { requirements.NoError(copied.Close()) })
+
+	current := futureAt.Add(time.Minute)
+	due, err := copied.ConversationPolicyRefreshDue(t.Context(), settings, current)
+	requirements.NoError(err)
+	assertions.True(due, "the copied room's future activity must make a refresh due")
+	_, err = copied.ExpireConversationPolicy(t.Context(), current)
+	requirements.NoError(err)
+	rows, err = copied.ListConversationPolicies(t.Context())
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Full, rows[0].EffectiveTier)
+	assertions.True(futureAt.Equal(rows[0].LastActivity), "saved activity %s", rows[0].LastActivity)
+}
+
 // A configured override names a room by its source. After a source merge moves
 // the room, the override no longer matches and the room must not stay Cold.
 func TestConversationPolicySourceMergeDropsStaleConfiguredOverride(t *testing.T) {
@@ -279,11 +332,20 @@ func TestConversationPolicyFirstFullOverrideReplaysExcludedActivity(t *testing.T
 	// An interrupted save leaves the room without its classification.
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM conversation_policy WHERE conversation_id = ?`), room)
 	requirements.NoError(err)
-	// Queue processing has seen the message while the room was excluded.
+	// Queue processing has seen the message while the room was excluded, and
+	// no earlier room-wide replay is still pending, so only the override can
+	// requeue it.
 	_, err = st.DB().ExecContext(ctx, `UPDATE activity_projection_queue SET processed_revision = revision`)
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM activity_projection_conversation_queue`)
 	requirements.NoError(err)
 
 	requirements.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "new-room", conversationpolicy.Full))
+	// The tier change marks the room; the projection worker expands the
+	// marker into its messages outside the policy lock.
+	expanded, err := st.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+	requirements.NoError(err)
+	requirements.True(expanded)
 	queued, err := st.ListActivityProjectionQueueContext(ctx, 10)
 	requirements.NoError(err)
 	ids := make([]int64, 0, len(queued))

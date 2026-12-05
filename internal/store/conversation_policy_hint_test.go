@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
@@ -15,7 +17,14 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// activityHint returns the room's activity hint without the token every hint
+// carries: "tier", "since:<id>", or "full".
 func activityHint(t *testing.T, s *store.Store, room int64) string {
+	t.Helper()
+	return withoutHintToken(t, rawActivityHint(t, s, room))
+}
+
+func rawActivityHint(t *testing.T, s *store.Store, room int64) string {
 	t.Helper()
 	var value string
 	err := s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT value FROM archive_metadata WHERE key=?`),
@@ -25,6 +34,23 @@ func activityHint(t *testing.T, s *store.Store, room int64) string {
 	}
 	require.NoError(t, err)
 	return value
+}
+
+// withoutHintToken drops the token from "tier:<token>", "full:<token>", and
+// "since:<token>:<id>", and checks that the token is a UUID.
+func withoutHintToken(t *testing.T, value string) string {
+	t.Helper()
+	kind, rest, found := strings.Cut(value, ":")
+	if !found || (kind != "tier" && kind != "full" && kind != "since") {
+		return value
+	}
+	token, id, _ := strings.Cut(rest, ":")
+	_, err := uuid.Parse(token)
+	require.NoError(t, err, "hint %q carries no token", value)
+	if kind == "since" {
+		return kind + ":" + id
+	}
+	return kind
 }
 
 func setActivityHint(t *testing.T, s *store.Store, room int64, value string) {
@@ -287,6 +313,60 @@ func TestConversationPolicyActivityHintTransitions(t *testing.T) {
 	assertions.Equal("full", activityHint(t, f.s, f.room), "a new message keeps a legacy full hint")
 }
 
+// A refresh that computed a room outside the exclusive lock claims its hint
+// only if the hint is unchanged, so every activity write must store a value
+// no earlier write stored, even when the hint's kind and starting ID stay.
+func TestConversationPolicyActivityHintWritesReplaceToken(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	f := newActivityFixture(t)
+	f.refresh(t)
+
+	// A hint written before tokens existed gains one on the next roster write.
+	setActivityHint(t, f.s, f.room, "tier")
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 7))
+	requirements.Equal("tier", activityHint(t, f.s, f.room))
+	tier := rawActivityHint(t, f.s, f.room)
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 8))
+	requirements.Equal("tier", activityHint(t, f.s, f.room))
+	assertions.NotEqual(tier, rawActivityHint(t, f.s, f.room), "a later roster change keeps a tier hint with a new token")
+
+	first := f.message(t, "n1", activityNow.Add(-2*time.Hour), false)
+	since := rawActivityHint(t, f.s, f.room)
+	f.message(t, "n2", activityNow.Add(-90*time.Minute), false)
+	requirements.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room))
+	assertions.NotEqual(since, rawActivityHint(t, f.s, f.room), "a later message keeps the starting ID with a new token")
+	since = rawActivityHint(t, f.s, f.room)
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 9))
+	requirements.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room), "a roster change keeps an incremental hint")
+	assertions.NotEqual(since, rawActivityHint(t, f.s, f.room), "a roster change gives an incremental hint a new token")
+
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), first, "mention", []int64{f.self}, []string{"Self"}))
+	requirements.NoError(f.s.ReplaceMessageRecipientsContext(t.Context(), first, "mention", nil, nil))
+	full := rawActivityHint(t, f.s, f.room)
+	requirements.Equal("full", activityHint(t, f.s, f.room))
+	f.message(t, "n3", activityNow.Add(-time.Hour), false)
+	assertions.NotEqual(full, rawActivityHint(t, f.s, f.room), "a new message keeps a full hint with a new token")
+	full = rawActivityHint(t, f.s, f.room)
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 10))
+	requirements.Equal("full", activityHint(t, f.s, f.room), "a roster change keeps a full hint")
+	assertions.NotEqual(full, rawActivityHint(t, f.s, f.room), "a roster change gives a full hint a new token")
+
+	// Hints written before tokens existed gain one on a roster change.
+	setActivityHint(t, f.s, f.room, "1")
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 11))
+	assertions.Equal("full", activityHint(t, f.s, f.room))
+	setActivityHint(t, f.s, f.room, "since:"+strconv.FormatInt(first, 10))
+	requirements.NoError(f.s.SetConversationMemberCountContext(t.Context(), f.room, 12))
+	assertions.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room))
+	assertions.NotEqual("since:"+strconv.FormatInt(first, 10), rawActivityHint(t, f.s, f.room))
+
+	// A hint written before tokens existed keeps its starting ID.
+	setActivityHint(t, f.s, f.room, "since:"+strconv.FormatInt(first, 10))
+	f.message(t, "n4", activityNow.Add(-time.Minute), false)
+	assertions.Equal("since:"+strconv.FormatInt(first, 10), activityHint(t, f.s, f.room))
+}
+
 // Replaying a message whose timestamp has digits below the microsecond
 // PostgreSQL keeps must not look like a change.
 func TestConversationPolicyReplayWithSubMicrosecondTimestampLeavesNoHint(t *testing.T) {
@@ -383,20 +463,27 @@ func TestConversationPolicyFutureSelfProofRevisitsRoom(t *testing.T) {
 // A roster-only hint does not refresh activity, so the background check must
 // still look at that room.
 func TestReconcileConversationPolicyActivityChecksRosterHintedRooms(t *testing.T) {
-	requirements := require.New(t)
-	f := newActivityFixture(t)
-	f.message(t, "own", activityNow.Add(-time.Hour), true)
-	_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
-	requirements.NoError(err)
-	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM messages WHERE conversation_id=?`), f.room)
-	requirements.NoError(err)
-	setActivityHint(t, f.s, f.room, "tier")
+	for name, hint := range map[string]string{
+		"legacy": "tier",
+		"token":  "tier:" + uuid.NewString(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			requirements := require.New(t)
+			f := newActivityFixture(t)
+			f.message(t, "own", activityNow.Add(-time.Hour), true)
+			_, err := f.s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+			requirements.NoError(err)
+			_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`DELETE FROM messages WHERE conversation_id=?`), f.room)
+			requirements.NoError(err)
+			setActivityHint(t, f.s, f.room, hint)
 
-	drifted, err := f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 16)
-	requirements.NoError(err)
+			drifted, err := f.s.ReconcileConversationPolicyActivity(t.Context(), activityNow, 16)
+			requirements.NoError(err)
 
-	assert.Equal(t, []int64{f.room}, drifted)
-	assert.Equal(t, "full", activityHint(t, f.s, f.room))
+			assert.Equal(t, []int64{f.room}, drifted)
+			assert.Equal(t, "full", activityHint(t, f.s, f.room))
+		})
+	}
 }
 
 // The daemon's refresh consumes a due revisit even when its room is gone, so

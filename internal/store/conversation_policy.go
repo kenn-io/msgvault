@@ -73,6 +73,14 @@ func (s *Store) ConversationPolicyRevision(ctx context.Context) (int64, error) {
 	return revision, err
 }
 
+// conversationPolicyRevisionWith reads the policy revision on q, or 0 before
+// the first bump.
+func conversationPolicyRevisionWith(ctx context.Context, q contextStatementQuerier) (int64, error) {
+	var revision int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(value AS BIGINT)),0) FROM archive_metadata WHERE key='conversation_policy_revision'`).Scan(&revision)
+	return revision, err
+}
+
 func (s *Store) bumpConversationPolicyRevision(ctx context.Context, tx contextStatementQuerier) error {
 	_, err := tx.ExecContext(ctx, s.Rebind(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
  ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`), conversationPolicyRevisionKey)
@@ -91,42 +99,146 @@ func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int6
 			return fmt.Errorf("tier %s requires retention/purge support, which is not enabled", tier)
 		}
 	}
+	now := time.Now()
+	if tier == "" && writableSnapshot(ctx, s.db.DB) == nil {
+		return s.clearConversationPolicyOverrideTwoPhase(ctx, sourceID, providerID, now)
+	}
 	return s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
-		scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
-		var id int64
-		var sourceType string
-		err := tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id, src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&id, &sourceType)
-		if err != nil {
-			return fmt.Errorf("find policy conversation: %w", err)
-		}
-		var current sql.NullString
-		err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), id).Scan(&current)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		id, sourceType, changed, err := s.saveConversationPolicyOverrideTx(ctx, tx, sourceID, providerID, tier)
+		if err != nil || !changed {
 			return err
-		}
-		if current.String == string(tier) {
-			return nil
-		}
-		var value any
-		if tier != "" {
-			value = string(tier)
-		}
-		// A chat room without a row is excluded. Record that as its prior
-		// tier, so the refresh below sees an inclusion and replays activity.
-		previous := conversationpolicy.Full
-		if conversationpolicy.Supported(sourceType) {
-			previous = conversationpolicy.Cold
-		}
-		_, err = tx.ExecContext(ctx, s.Rebind(`INSERT INTO conversation_policy(conversation_id,override_tier,effective_tier) VALUES(?,?,?)
-   ON CONFLICT(conversation_id) DO UPDATE SET override_tier=excluded.override_tier`), id, value, string(previous))
-		if err != nil {
-			return fmt.Errorf("save conversation override: %w", err)
 		}
 		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, []int64{id}, time.Now(), true)
+		// An override decides the tier without activity, so setting one never
+		// reads history; pending hints stay for the next refresh.
+		plan := conversationPolicyRefreshPlan{ids: []int64{id}, settingsChanged: true, tierOnly: tier != ""}
+		if tier == "" && conversationpolicy.Supported(sourceType) {
+			// A caller-owned transaction cannot read a snapshot outside this
+			// lock, so it applies pending activity here.
+			if plan.dirtyHints, err = claimConversationPolicyActivityDirtyTx(ctx, tx, []int64{id}); err != nil {
+				return err
+			}
+		}
+		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, now, plan)
 		return err
 	})
+}
+
+// saveConversationPolicyOverrideTx stores tier as the room's override and
+// reports whether it changed. A chat room without a row is excluded; it is
+// recorded with that prior tier, so the refresh sees an inclusion and replays
+// activity. Such a room has no saved activity yet, so it is marked for a full
+// recompute that a later refresh runs outside the policy lock.
+func (s *Store) saveConversationPolicyOverrideTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, providerID string, tier conversationpolicy.Tier,
+) (int64, string, bool, error) {
+	id, sourceType, current, hadRow, err := s.conversationPolicyOverrideRoomTx(ctx, tx, sourceID, providerID)
+	if err != nil {
+		return 0, "", false, err
+	}
+	if current == string(tier) {
+		return id, sourceType, false, nil
+	}
+	var value any
+	if tier != "" {
+		value = string(tier)
+	}
+	previous := conversationpolicy.Full
+	if conversationpolicy.Supported(sourceType) {
+		previous = conversationpolicy.Cold
+	}
+	_, err = tx.ExecContext(ctx, s.Rebind(`INSERT INTO conversation_policy(conversation_id,override_tier,effective_tier) VALUES(?,?,?)
+   ON CONFLICT(conversation_id) DO UPDATE SET override_tier=excluded.override_tier`), id, value, string(previous))
+	if err != nil {
+		return 0, "", false, fmt.Errorf("save conversation override: %w", err)
+	}
+	if !hadRow {
+		if err := markConversationPolicyActivityDirtyWith(boundQuerier{ctx: ctx, q: tx}, id); err != nil {
+			return 0, "", false, err
+		}
+	}
+	return id, sourceType, true, nil
+}
+
+// conversationPolicyOverrideRoomTx finds the room an override names, its
+// source type and current override, and whether it has a policy row.
+func (s *Store) conversationPolicyOverrideRoomTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, providerID string,
+) (id int64, sourceType, override string, hasRow bool, err error) {
+	scope, scopeArgs := sourceScopeClause(ctx, "c.source_id")
+	err = tx.QueryRowContext(ctx, s.Rebind(`SELECT c.id, src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.source_id=? AND c.source_conversation_id=?`+scope), append([]any{sourceID, providerID}, scopeArgs...)...).Scan(&id, &sourceType)
+	if err != nil {
+		return 0, "", "", false, fmt.Errorf("find policy conversation: %w", err)
+	}
+	var current sql.NullString
+	err = tx.QueryRowContext(ctx, s.Rebind(`SELECT override_tier FROM conversation_policy WHERE conversation_id=?`), id).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, sourceType, "", false, nil
+	}
+	if err != nil {
+		return 0, "", "", false, err
+	}
+	return id, sourceType, current.String, true, nil
+}
+
+// clearConversationPolicyOverrideTwoPhase applies the room's pending activity
+// from a read snapshot, then clears the override under the exclusive lock.
+func (s *Store) clearConversationPolicyOverrideTwoPhase(ctx context.Context, sourceID int64, providerID string, now time.Time) error {
+	var targetID int64
+	var snap policyRefreshSnapshot
+	var noop bool
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var current string
+		var err error
+		targetID, _, current, _, err = s.conversationPolicyOverrideRoomTx(ctx, tx, sourceID, providerID)
+		if err != nil {
+			return err
+		}
+		if current == "" {
+			noop = true
+			return nil
+		}
+		snap.settings, snap.settingsRaw, err = s.conversationPolicySettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		snap.attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, tx)
+		if err != nil {
+			return err
+		}
+		snap.dirtyHints, err = loadConversationPolicyDirtyHintsWith(ctx, tx, []int64{targetID})
+		if err != nil {
+			return err
+		}
+		return s.preparePolicySnapshotWith(ctx, tx, []int64{targetID}, snap.settings, now, true, false, &snap)
+	})
+	if err != nil || noop {
+		return err
+	}
+
+	var skipped []int64
+	err = s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+		id, _, changed, err := s.saveConversationPolicyOverrideTx(ctx, tx, sourceID, providerID, "")
+		if err != nil || !changed {
+			return err
+		}
+		settings, _, err := s.conversationPolicySettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		attribution, _, _, err := s.readPolicyAttributionMetaWith(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, skipped, err = s.commitPolicySnapshotTx(ctx, tx, []int64{id}, settings, now, true, false, &snap, id != targetID || attribution != snap.attribution, false)
+		return err
+	})
+	if err != nil || len(skipped) == 0 {
+		return err
+	}
+	_, err = s.refreshConversationPolicy(ctx, skipped, now)
+	return err
 }

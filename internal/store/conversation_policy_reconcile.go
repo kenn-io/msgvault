@@ -51,8 +51,8 @@ func (s *Store) ReconcileConversationPolicyActivity(ctx context.Context, now tim
 		rows, err := tx.QueryContext(ctx, s.Rebind(`SELECT c.id,policy.last_activity_at FROM conversations c
  JOIN sources src ON src.id=c.source_id JOIN conversation_policy policy ON policy.conversation_id=c.id
  WHERE src.source_type IN ('beeper','slack','slackdump','discord','teams') AND c.id>?
-   AND NOT EXISTS (SELECT 1 FROM archive_metadata am WHERE am.key=? || CAST(c.id AS TEXT) AND am.value<>?)
- ORDER BY c.id LIMIT ?`), cursor, conversationPolicyActivityDirtyPrefix, conversationPolicyActivityDirtyTier, limit)
+   AND NOT EXISTS (SELECT 1 FROM archive_metadata WHERE archive_metadata.key=? || CAST(c.id AS TEXT) AND NOT `+dirtyIsTierSQL+`)
+ ORDER BY c.id LIMIT ?`), cursor, conversationPolicyActivityDirtyPrefix, limit)
 		if err != nil {
 			return err
 		}

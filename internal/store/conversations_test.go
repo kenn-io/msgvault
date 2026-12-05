@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -621,4 +622,38 @@ func TestConversationMetadataAndStatsWritesSkipUnchangedRows(t *testing.T) {
 	assert.Equal(convID, rows[0].ID)
 	assert.True(rows[0].Metadata.Valid)
 	assert.Contains(rows[0].Metadata.String, `"member_count_unknown"`)
+}
+
+// Metadata edits outside a sync (feed follows, manual edits) read the old
+// metadata before writing it. Overlapping edits must wait their turn instead
+// of failing the SQLite snapshot upgrade with "database is locked".
+func TestSetConversationMetadataOverlappingWritesSucceed(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "team:self")
+	require.NoError(t, err)
+	const workers = 4
+	rooms := make([]int64, workers)
+	for i := range rooms {
+		rooms[i], err = st.EnsureConversation(t.Context(), source.ID, "room"+strconv.Itoa(i), "Room")
+		require.NoError(t, err)
+	}
+	errs := make([][]error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for i := range 100 {
+				metadata := sql.NullString{String: fmt.Sprintf(`{"n":%d}`, i), Valid: true}
+				if err := st.SetConversationMetadataContext(t.Context(), rooms[w], metadata); err != nil {
+					errs[w] = append(errs[w], err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for w := range workers {
+		assert.Empty(t, errs[w], "worker %d", w)
+		got, err := st.GetConversationMetadataContext(t.Context(), rooms[w])
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"n":99}`, got.String)
+	}
 }

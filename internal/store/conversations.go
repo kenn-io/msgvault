@@ -560,7 +560,8 @@ func (s *Store) SetConversationMetadataContext(ctx context.Context, conversation
 			if affected == 0 {
 				return nil
 			}
-			return markConversationPolicyMetadataDirtyWith(q, conversationID, previous.String, metadata.String)
+			// An invalid NullString stores NULL whatever text it still carries.
+			return markConversationPolicyMetadataDirtyWith(q, conversationID, previous.String, nullStringValue(metadata))
 		})
 	})
 	if err != nil {

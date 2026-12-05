@@ -1916,16 +1916,17 @@ func enqueueActivityProjectionMessage(q querier, d Dialect, messageID int64) err
 	return nil
 }
 
+// enqueueConversationActivityProjectionTx marks one conversation for the
+// activity projection. The marker commits with the caller's change, and the
+// projection worker expands it into message rows in bounded chunks, so the
+// caller's transaction never reads the room's history.
 func (s *Store) enqueueConversationActivityProjectionTx(ctx context.Context, tx *loggedTx, conversationID int64) error {
 	if conversationID <= 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, fmt.Sprintf(`
-		INSERT INTO activity_projection_queue (message_id, revision, processed_revision, queued_at)
-		SELECT id, 1, 0, %s FROM messages WHERE conversation_id = ?
-		ON CONFLICT (message_id) DO UPDATE SET
-			revision = activity_projection_queue.revision + 1,
-			queued_at = excluded.queued_at`, s.dialect.Now()), conversationID)
+	_, err := tx.ExecContext(ctx, s.dialect.Rebind(`
+		INSERT INTO activity_projection_conversation_queue (conversation_id) VALUES (?)
+		ON CONFLICT (conversation_id) DO UPDATE SET after_message_id = 0`), conversationID)
 	return err
 }
 
@@ -5150,7 +5151,7 @@ func (s *Store) ensureConversationPolicyContext(ctx context.Context, sourceID in
 		if err != nil {
 			return err
 		}
-		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, []int64{id}, time.Now(), false)
+		_, err = s.refreshConversationPolicyTx(ctx, tx, settings, time.Now(), conversationPolicyRefreshPlan{ids: []int64{id}})
 		return err
 	})
 	return id, err

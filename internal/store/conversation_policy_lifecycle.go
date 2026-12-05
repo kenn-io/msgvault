@@ -108,7 +108,7 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 		// override no longer names it does not keep that tier until the next
 		// expiry pass.
 		if len(state.sourceRooms) > 0 {
-			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, state.sourceRooms, time.Now().UTC(), false)
+			moved, err := s.refreshConversationPolicyTx(ctx, tx, settings, time.Now().UTC(), conversationPolicyRefreshPlan{ids: state.sourceRooms})
 			if err != nil {
 				return err
 			}
