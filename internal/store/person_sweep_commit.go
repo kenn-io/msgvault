@@ -362,19 +362,20 @@ func (s *Store) applyPersonSweepWithAligner(
 		}
 
 		if request.Brief != nil && len(request.Brief.Boundary.AppreciationMemory) > 0 {
-			current, err := s.revalidateAppreciationMemoryTx(ctx, tx, request.Lease.PersonID, request.Brief, false, true, true)
+			current, err := s.revalidateAppreciationMemoryTxWithProof(ctx, tx, request.Lease.PersonID, request.Brief, false, true, true, true)
 			if err != nil {
 				return fmt.Errorf("revalidate person brief appreciations: %w", err)
 			}
 			if err := peoplesweep.FilterBriefAppreciations(request.Brief, current); err != nil {
 				return fmt.Errorf("filter person brief appreciations: %w", err)
 			}
-			briefEvidence, err = preparePersonSweepBriefEvidence(ctx, request, aligner)
-			if err != nil {
-				return err
-			}
 			if strings.TrimSpace(request.Brief.Rendered.Text) == "" {
 				request.Brief = nil
+			} else {
+				briefEvidence, err = preparePersonSweepBriefEvidence(ctx, request, aligner)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if request.Brief != nil {

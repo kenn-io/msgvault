@@ -17,6 +17,10 @@ import (
 // dismissal seen here wins over the in-flight model result; missing owner
 // proof downgrades the surviving contribution to unknown.
 func (s *Store) revalidateAppreciationMemoryTx(ctx context.Context, tx *loggedTx, personID int64, brief *peoplesweep.BriefResult, includeDismissed, validateOwner, lock bool) (map[string]peoplesweep.BriefAppreciationMemory, error) {
+	return s.revalidateAppreciationMemoryTxWithProof(ctx, tx, personID, brief, includeDismissed, validateOwner, lock, false)
+}
+
+func (s *Store) revalidateAppreciationMemoryTxWithProof(ctx context.Context, tx *loggedTx, personID int64, brief *peoplesweep.BriefResult, includeDismissed, validateOwner, lock, resolveProof bool) (map[string]peoplesweep.BriefAppreciationMemory, error) {
 	var messageIDs []int64
 	for _, memory := range brief.Boundary.AppreciationMemory {
 		messageIDs = append(messageIDs, memory.PeerRef.MessageID)
@@ -65,6 +69,17 @@ func (s *Store) revalidateAppreciationMemoryTx(ctx context.Context, tx *loggedTx
 			ownerValid, err = s.appreciationOwnerCurrentTx(ctx, tx, personID, memory, brief.ValidationProfile, peerTime, lock)
 			if err != nil {
 				return nil, err
+			}
+			if !ownerValid && resolveProof && states[memory.Suggestion.Key].ThanksBriefID != nil {
+				proof, valid, err := s.validAppreciationProofTx(ctx, tx, personID, memory.Suggestion.Key, *states[memory.Suggestion.Key].ThanksBriefID, brief.ValidationProfile, lock)
+				if err != nil {
+					return nil, err
+				}
+				if valid && proof.Suggestion.Quote == memory.Suggestion.Quote {
+					memory.Suggestion.Thanked = proof.Suggestion.Thanked
+					memory.OwnerRef, memory.OwnerRawSHA256 = proof.OwnerRef, proof.OwnerRawSHA256
+					ownerValid = true
+				}
 			}
 		}
 		if ownerValid {
