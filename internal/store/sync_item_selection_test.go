@@ -268,3 +268,23 @@ func TestSummarizeUnresolvedItems(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, groups)
 }
+
+func TestSummarizeDiscordLegacySkips(t *testing.T) {
+	f := storetest.New(t)
+	run, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-discord-package")
+	require.NoError(t, err)
+	item := store.SyncRunItem{SyncRunID: run, SourceMessageID: "123", Phase: "messages.json", Status: "skipped", ErrorKind: "empty_record", ErrorMessage: "record 1"}
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), run, ""))
+	other, err := f.Store.StartSyncContext(t.Context(), f.Source.ID, "import-other")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: other, SourceMessageID: "123", Phase: "ingest", Status: "resolved"}))
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.EqualValues(t, 1, groups[0].Count)
+	assert.Equal(t, []string{"messages.json · record 1: empty record"}, groups[0].Examples)
+	found, err := f.Store.HasUnresolvedSyncItems(t.Context(), f.Source.ID, run, true)
+	require.NoError(t, err)
+	assert.True(t, found)
+}

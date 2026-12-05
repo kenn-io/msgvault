@@ -148,11 +148,11 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			if reason != "" {
 				summary.MessagesSkipped++
 				summary.SkipReasons[reason]++
-				diagnostic := fmt.Sprintf("record %d", record.Ordinal)
+				diagnostic := fmt.Sprintf("%s · record %d: %s", record.Path, record.Ordinal, SkipLabel(reason))
 				if record.InvalidReason != "" {
 					diagnostic += ": " + record.InvalidReason
 				}
-				return st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: record.ID, Phase: record.Path, Status: store.SyncRunItemStatusSkipped, ErrorKind: reason, ErrorMessage: diagnostic})
+				return st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: strings.TrimSpace(record.ID), Phase: "ingest", Status: store.SyncRunItemStatusSkipped, ErrorKind: reason, ErrorMessage: diagnostic})
 			}
 			sent, timeSource := packageSentTime(record.Timestamp, record.ID)
 			messageMeta, err := json.Marshal(map[string]any{
@@ -166,9 +166,18 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			if err != nil {
 				return err
 			}
+			unresolved, err := st.HasUnresolvedDiscordSkip(ctx, source.ID, record.ID)
+			if err != nil {
+				return err
+			}
+			var resolution *store.SyncRunItem
+			if unresolved {
+				resolution = &store.SyncRunItem{SyncRunID: syncID, SourceMessageID: record.ID, Phase: "ingest", Status: store.SyncRunItemStatusResolved}
+			}
 			_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
-				Message:  &store.Message{SourceID: source.ID, ConversationID: conversationID, SourceMessageID: record.ID, MessageType: "discord", SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: true, SentAt: sent, Snippet: sql.NullString{String: textutil.PrefixRunes(record.Contents, 200), Valid: record.Contents != ""}, SizeEstimate: int64(len(record.Contents))},
-				BodyText: sql.NullString{String: record.Contents, Valid: true}, Metadata: &sql.NullString{String: string(messageMeta), Valid: true}, RawMIME: record.Raw, RawFormat: "discord_package_" + record.Format,
+				SyncRunItem: resolution,
+				Message:     &store.Message{SourceID: source.ID, ConversationID: conversationID, SourceMessageID: record.ID, MessageType: "discord", SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: true, SentAt: sent, Snippet: sql.NullString{String: textutil.PrefixRunes(record.Contents, 200), Valid: record.Contents != ""}, SizeEstimate: int64(len(record.Contents))},
+				BodyText:    sql.NullString{String: record.Contents, Valid: true}, Metadata: &sql.NullString{String: string(messageMeta), Valid: true}, RawMIME: record.Raw, RawFormat: "discord_package_" + record.Format,
 				Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}}, {Type: "to", ParticipantIDs: to}}, MIMEAttachmentReplacement: &writes, FTS: &store.FTSDoc{Body: record.Contents}, PreserveLabels: true,
 			})
 			if err != nil {
@@ -239,4 +248,20 @@ func packageDirectCounterpart(raw jsontext.Value, owner string) string {
 		peer = id
 	}
 	return peer
+}
+
+// SkipLabel describes a rejected package row.
+func SkipLabel(reason string) string {
+	switch reason {
+	case "malformed_record":
+		return "invalid message"
+	case "missing_id":
+		return "missing ID"
+	case "empty_record":
+		return "empty message"
+	case "unsupported_attachment_only":
+		return "unsupported attachment"
+	default:
+		return reason
+	}
 }

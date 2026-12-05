@@ -54,17 +54,7 @@ func runImportDiscordPackage(cmd *cobra.Command, directory string, noDefaultIden
 	}
 	sort.Strings(reasons)
 	for _, reason := range reasons {
-		label := reason
-		switch reason {
-		case "malformed_record":
-			label = "invalid message"
-		case "missing_id":
-			label = "missing ID"
-		case "empty_record":
-			label = "empty message"
-		case "unsupported_attachment_only":
-			label = "unsupported attachment"
-		}
+		label := discord.SkipLabel(reason)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Skipped %s: %d\n", label, summary.SkipReasons[reason])
 	}
 	migrationErr := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, noDefaultIdentity, state)

@@ -68,6 +68,7 @@
     const parts = [`${run.messages_processed.toLocaleString()} processed`, `${run.messages_added.toLocaleString()} added`];
     const skipped = run.skipped_count ?? 0;
     if (sourceType === 'slackdump' && skipped > 0) parts.push(`${skipped.toLocaleString()} ${skipped === 1 ? 'conversation' : 'conversations'} without a folder`);
+    if (sourceType === 'discord_package' && skipped > 0) parts.push(`${skipped.toLocaleString()} skipped`);
     if (run.errors_count > 0) parts.push(`${run.errors_count.toLocaleString()} ${run.errors_count === 1 ? 'error' : 'errors'}`);
     return parts.join(' · ');
   }
@@ -80,6 +81,7 @@
   }
   function causeLine(cause: string, n: number, attachmentPath?: string): string {
     switch (cause) {
+      case 'discord_skipped_rows': return `${count(n, 'row')} skipped in the Discord package.`;
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
       case 'gmail_refused': return `Gmail refused access to ${count(n, 'message')}. Check your account permissions.`;

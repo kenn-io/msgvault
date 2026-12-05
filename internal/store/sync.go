@@ -1279,6 +1279,23 @@ type UnresolvedItemGroup struct {
 	RetryPath   string
 }
 
+// discordSkipUnresolved selects the latest copy of each package row until a later successful import resolves its ID.
+const discordSkipUnresolved = `r.sync_type = 'import-discord-package' AND i.status = 'skipped'
+ AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id
+  WHERE lr.source_id = r.source_id AND lr.sync_type = r.sync_type AND later.source_message_id = i.source_message_id AND later.id > i.id
+  AND ((later.status = 'resolved' AND i.source_message_id <> '')
+   OR (later.status = 'skipped' AND (i.source_message_id <> ''
+    OR (later.phase = i.phase AND COALESCE(later.error_kind, '') = COALESCE(i.error_kind, '') AND COALESCE(later.error_message, '') = COALESCE(i.error_message, ''))))))`
+
+// HasUnresolvedDiscordSkip checks whether saving this message should resolve a package skip.
+func (s *Store) HasUnresolvedDiscordSkip(ctx context.Context, sourceID int64, messageID string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sync_runs r JOIN sync_run_items i ON i.sync_run_id = r.id WHERE r.source_id = ? AND i.source_message_id = ? AND `+discordSkipUnresolved+`)`, sourceID, messageID).Scan(&found)
+	return found, err
+}
+
+// SummarizeUnresolvedItems counts outstanding acquisition failures and retains
+// up to three identifiable examples for each cause and retry operation.
 func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, importOnly bool) ([]UnresolvedItemGroup, error) {
 	runFilter := ""
 	if importOnly {
@@ -1287,6 +1304,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	rows, err := s.db.QueryContext(ctx, `WITH selected AS (
  SELECT i.*, r.cursor_before, CASE WHEN r.sync_type IN ('import-mbox', 'import-eml', 'import-maildir') THEN r.sync_type ELSE 'sync' END AS retry,
  CASE
+  WHEN r.sync_type = 'import-discord-package' THEN 'discord_skipped_rows'
   WHEN i.error_kind LIKE '%:disk_full' THEN 'disk_full'
   WHEN i.error_kind LIKE '%:attachment_permission' THEN 'attachment_permission'
   WHEN i.error_kind LIKE '%:permission' THEN 'permission'
@@ -1301,7 +1319,10 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause
  FROM sync_runs r CROSS JOIN sync_run_items i
- WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+ WHERE i.sync_run_id = r.id AND r.source_id = ?`+runFilter+` AND (
+  (`+discordSkipUnresolved+`)
+  OR (r.sync_type <> 'import-discord-package'
+   AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
  AND i.status IN ('error', 'skipped')
  AND (i.status = 'error' OR (i.status = 'skipped' AND COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
  AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id) AND NOT EXISTS (SELECT 1 FROM sync_run_items later JOIN sync_runs lr ON lr.id = later.sync_run_id WHERE lr.source_id = r.source_id AND later.phase = 'delete' AND later.source_message_id = i.source_message_id AND later.id > i.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
@@ -1309,11 +1330,13 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
    WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
    AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
  ))))
+  )
+ )
 ), unresolved AS (
  SELECT selected.*, MAX(sync_run_id) OVER () AS latest_run_id, COUNT(*) OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END) AS cause_count,
  ROW_NUMBER() OVER (PARTITION BY cause, retry, CASE WHEN retry LIKE 'import-%' THEN cursor_before ELSE NULL END ORDER BY id DESC) AS rank FROM selected
 )
- SELECT COALESCE(i.error_kind, ''), i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before,
+ SELECT COALESCE(i.error_kind, ''), i.phase, i.cause, i.retry, i.cause_count, i.latest_run_id, i.source_message_id, COALESCE(i.error_message, ''), i.cursor_before,
   COALESCE(m.subject, ''), COALESCE(NULLIF(p.display_name, ''), p.email_address, ''), m.sent_at
  FROM unresolved i
  LEFT JOIN messages m ON m.id = (SELECT candidate.id FROM messages candidate
@@ -1330,11 +1353,11 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 	indexes := make(map[[3]string]int)
 	partitions := make(map[[4]string]bool)
 	for rows.Next() {
-		var kind, cause, retry, id, location, subject, sender string
+		var kind, phase, cause, retry, id, location, subject, sender string
 		var count, latestRunID int64
 		var sent sql.NullTime
 		var cursor sql.NullString
-		if err := rows.Scan(&kind, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &subject, &sender, &sent); err != nil {
+		if err := rows.Scan(&kind, &phase, &cause, &retry, &count, &latestRunID, &id, &location, &cursor, &subject, &sender, &sent); err != nil {
 			return nil, fmt.Errorf("scan unresolved item: %w", err)
 		}
 		var retryPath string
@@ -1378,6 +1401,12 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			parts = append(parts, sent.Time.UTC().Format("2006-01-02"))
 		}
 		example := strings.Join(parts, " · ")
+		if cause == "discord_skipped_rows" {
+			example = location
+			if phase != "ingest" {
+				example = phase + " · " + location + ": " + strings.ReplaceAll(kind, "_", " ")
+			}
+		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
 			example = id
@@ -1410,7 +1439,10 @@ func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int6
 	var found bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM sync_runs r CROSS JOIN sync_run_items i
- WHERE i.sync_run_id = r.id AND r.source_id = ? AND r.id = ?`+runFilter+` AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
+ WHERE i.sync_run_id = r.id AND r.source_id = ? AND r.id = ?`+runFilter+` AND (
+  (`+discordSkipUnresolved+`)
+  OR (r.sync_type <> 'import-discord-package'
+   AND (i.phase IN ('fetch', 'ingest') OR (i.phase = 'delete' AND i.error_kind = 'delete_error'))
  AND i.status IN ('error', 'skipped')
  AND (i.status = 'error' OR (COALESCE(i.error_kind, '') NOT IN (`+unresolvedSkippedKinds+`) AND NOT (`+classifiedSyncItemKind+`)))
  AND ((i.phase = 'delete' AND NOT EXISTS (SELECT 1 FROM sync_runs done WHERE done.source_id = r.source_id AND done.sync_type = 'incremental' AND done.status = 'completed' AND done.id > r.id)) OR (i.phase IN ('fetch', 'ingest') AND (i.source_message_id = '(unknown)' OR NOT EXISTS (
@@ -1418,6 +1450,8 @@ func (s *Store) HasUnresolvedSyncItems(ctx context.Context, sourceID, runID int6
   WHERE r.source_id = ?`+runFilter+` AND later.source_message_id = i.source_message_id
   AND later.id > i.id AND later.phase IN ('fetch', 'ingest')
  ))))
+  )
+ )
  )`, sourceID, runID, sourceID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("check unresolved sync items: %w", err)
