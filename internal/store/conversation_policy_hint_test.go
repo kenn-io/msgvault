@@ -302,64 +302,23 @@ func TestConversationPolicyReplayWithSubMicrosecondTimestampLeavesNoHint(t *test
 	assert.Empty(t, activityHint(t, f.s, f.room))
 }
 
-// A Beeper self proof binds only the room type it was observed in, so a type
-// change must rescan the room. A title change must not.
-func TestConversationPolicyTypeChangeRescansRoom(t *testing.T) {
+// newBeeperProofFixture builds a Beeper group room with a valid self proof
+// and one own message an hour before now, refreshed at now. It returns the
+// proof so a test can change it, and the message time.
+func newBeeperProofFixture(t *testing.T, now time.Time) (activityFixture, store.MessagingRouteEvidence, time.Time) {
+	t.Helper()
 	requirements := require.New(t)
 	s := testutil.NewTestStore(t)
-	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), activityNow)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), now)
 	requirements.NoError(err)
-	src, err := s.GetOrCreateSource("beeper", "acct-type")
-	requirements.NoError(err)
-	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
-	requirements.NoError(err)
-	room, err := s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Room")
-	requirements.NoError(err)
-	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{
-		ChatID: "!r:example.test", AccountID: "acct-type", Network: "signal",
-		ProviderType: "group", ObservedAt: activityNow.Add(-2 * time.Minute), MembershipComplete: true,
-		ParticipantIDs: []int64{self}, SelfParticipantIDs: []int64{self},
-	}))
-	at := activityNow.Add(-time.Hour)
-	_, err = s.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "$m1",
-		MessageType: "matrix", SenderID: sql.NullInt64{Int64: self, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true}})
-	requirements.NoError(err)
-	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
-	requirements.NoError(err)
-	f := activityFixture{s: s, source: src.ID, room: room}
-	requirements.Equal(at, f.stored(t))
-
-	_, err = s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Renamed")
-	requirements.NoError(err)
-	assert.Empty(t, activityHint(t, s, room), "a title change leaves activity as it was")
-
-	_, err = s.EnsureConversationWithType(src.ID, "!r:example.test", "channel", "Renamed")
-	requirements.NoError(err)
-	assert.Equal(t, "full", activityHint(t, s, room))
-	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, activityNow)
-	requirements.NoError(err)
-	assert.True(t, f.stored(t).IsZero(), "a group proof no longer binds a channel")
-}
-
-// A self proof observed ahead of the clock counts once the clock reaches it.
-// Its revisit time must survive the full rescan its arrival triggers, and the
-// daemon's refresh must act on it.
-func TestConversationPolicyFutureSelfProofRevisitsRoom(t *testing.T) {
-	requirements := require.New(t)
-	s := testutil.NewTestStore(t)
-	// The metadata write judges "ahead of the clock" by the wall clock.
-	now := time.Now().UTC().Truncate(time.Second)
-	settings := conversationpolicy.RecommendedSettings()
-	_, err := s.ConfigureConversationPolicy(t.Context(), settings, now)
-	requirements.NoError(err)
-	src, err := s.GetOrCreateSource("beeper", "acct-future")
+	src, err := s.GetOrCreateSource("beeper", "acct-proof")
 	requirements.NoError(err)
 	self, err := s.EnsureParticipant("self@example.test", "Self", "example.test")
 	requirements.NoError(err)
 	room, err := s.EnsureConversationWithType(src.ID, "!r:example.test", "group_chat", "Room")
 	requirements.NoError(err)
 	proof := store.MessagingRouteEvidence{
-		ChatID: "!r:example.test", AccountID: "acct-future", Network: "signal",
+		ChatID: "!r:example.test", AccountID: "acct-proof", Network: "signal",
 		ProviderType: "group", ObservedAt: now.Add(-2 * time.Minute), MembershipComplete: true,
 		ParticipantIDs: []int64{self}, SelfParticipantIDs: []int64{self},
 	}
@@ -370,23 +329,53 @@ func TestConversationPolicyFutureSelfProofRevisitsRoom(t *testing.T) {
 	requirements.NoError(err)
 	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
 	requirements.NoError(err)
-	f := activityFixture{s: s, source: src.ID, room: room}
+	f := activityFixture{s: s, source: src.ID, room: room, self: self}
 	requirements.Equal(at, f.stored(t))
+	return f, proof, at
+}
+
+// A Beeper self proof binds only the room type it was observed in, so a type
+// change must rescan the room. A title change must not.
+func TestConversationPolicyTypeChangeRescansRoom(t *testing.T) {
+	requirements := require.New(t)
+	f, _, _ := newBeeperProofFixture(t, activityNow)
+
+	_, err := f.s.EnsureConversationWithType(f.source, "!r:example.test", "group_chat", "Renamed")
+	requirements.NoError(err)
+	assert.Empty(t, activityHint(t, f.s, f.room), "a title change leaves activity as it was")
+
+	_, err = f.s.EnsureConversationWithType(f.source, "!r:example.test", "channel", "Renamed")
+	requirements.NoError(err)
+	assert.Equal(t, "full", activityHint(t, f.s, f.room))
+	_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, activityNow)
+	requirements.NoError(err)
+	assert.True(t, f.stored(t).IsZero(), "a group proof no longer binds a channel")
+}
+
+// A self proof observed ahead of the clock counts once the clock reaches it.
+// Its revisit time must survive the full rescan its arrival triggers, and the
+// daemon's refresh must act on it.
+func TestConversationPolicyFutureSelfProofRevisitsRoom(t *testing.T) {
+	requirements := require.New(t)
+	// The metadata write judges "ahead of the clock" by the wall clock.
+	now := time.Now().UTC().Truncate(time.Second)
+	settings := conversationpolicy.RecommendedSettings()
+	f, proof, at := newBeeperProofFixture(t, now)
 
 	proof.ObservedAt = now.Add(time.Hour)
-	requirements.NoError(s.SetConversationMessagingRouteEvidence(t.Context(), room, proof))
-	_, err = s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{room}, now)
+	requirements.NoError(f.s.SetConversationMessagingRouteEvidence(t.Context(), f.room, proof))
+	_, err := f.s.RefreshConversationPolicyIfNeeded(t.Context(), []int64{f.room}, now)
 	requirements.NoError(err)
 	requirements.True(f.stored(t).IsZero(), "the proof does not count before its time")
 
 	eligible := now.Add(time.Hour)
-	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
+	due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
 	requirements.NoError(err)
 	assert.True(t, due, "the daemon refresh is due once the proof counts")
-	_, err = s.ExpireConversationPolicy(t.Context(), eligible)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), eligible)
 	requirements.NoError(err)
 	assert.Equal(t, at, f.stored(t))
-	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
+	due, err = f.s.ConversationPolicyRefreshDue(t.Context(), settings, eligible)
 	requirements.NoError(err)
 	assert.False(t, due, "the revisit is consumed")
 }

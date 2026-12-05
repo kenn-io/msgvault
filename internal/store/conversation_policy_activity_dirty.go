@@ -200,6 +200,8 @@ func routeHasSelfProof(e *MessagingRouteEvidence) bool {
 func markConversationPolicyMetadataDirtyWith(q querier, conversationID int64, oldRaw, newRaw string) error {
 	oldRoute := decodeRouteActivityProof(oldRaw)
 	newRoute := decodeRouteActivityProof(newRaw)
+	var proofChanged bool
+	var eligible time.Time
 	if routeHasSelfProof(oldRoute) || routeHasSelfProof(newRoute) {
 		room := conversationPolicyActivityRoom{id: conversationID}
 		err := q.QueryRow(`SELECT c.source_id,src.source_type,src.identifier,COALESCE(c.source_conversation_id,''),c.conversation_type,COALESCE(srf.failure,'')
@@ -214,21 +216,24 @@ func markConversationPolicyMetadataDirtyWith(q querier, conversationID int64, ol
 		now := time.Now()
 		oldRoom, newRoom := room, room
 		oldRoom.metadata, newRoom.metadata = oldRaw, newRaw
+		proofChanged = !slices.Equal(roomSelfProofIDs(oldRoom, now), roomSelfProofIDs(newRoom, now))
 		// A proof observed ahead of the clock is rejected until the clock
 		// reaches it. Revisit the room then, even if no later write arrives.
-		if eligible := roomSelfProofEligibleAt(newRoom, now); !eligible.IsZero() {
-			if err := recordConversationPolicyFutureActivityWith(q, conversationID, eligible); err != nil {
-				return err
-			}
-		}
-		if !slices.Equal(roomSelfProofIDs(oldRoom, now), roomSelfProofIDs(newRoom, now)) {
-			return markConversationPolicyActivityDirtyWith(q, conversationID)
-		}
+		eligible = roomSelfProofEligibleAt(newRoom, now)
 	}
-	if decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw) {
-		return markConversationPolicyTierDirtyWith(q, conversationID)
+	// Write the hint before the revisit time. A refresh locks hints first and
+	// revisit times later, so the opposite order can deadlock on PostgreSQL.
+	var err error
+	switch {
+	case proofChanged:
+		err = markConversationPolicyActivityDirtyWith(q, conversationID)
+	case decodeMembershipRecord(oldRaw) != decodeMembershipRecord(newRaw):
+		err = markConversationPolicyTierDirtyWith(q, conversationID)
 	}
-	return nil
+	if err != nil || eligible.IsZero() {
+		return err
+	}
+	return recordConversationPolicyFutureActivityWith(q, conversationID, eligible)
 }
 
 // recordConversationPolicyFutureActivityWith keeps the earliest time at which a
