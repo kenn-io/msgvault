@@ -1421,10 +1421,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 		}
 		example := strings.Join(parts, " · ")
 		if cause == "discord_skipped_rows" {
-			example = location
-			if phase != "ingest" {
-				example = phase + " · " + location + ": " + strings.ReplaceAll(kind, "_", " ")
-			}
+			example = phase + " · " + location + ": " + strings.ReplaceAll(kind, "_", " ")
 		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
 		case "directory_read_error", "directory_ingest_error", "directory_too_large":
