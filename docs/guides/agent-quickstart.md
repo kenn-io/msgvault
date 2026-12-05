@@ -242,14 +242,11 @@ backend checks for action permissions, source scope, and sender identity, and
 <!-- BEGIN GENERATED tools -->
 | Tool | Class | Opt-in flag | Delegated access |
 | --- | --- | --- | --- |
-
-
 | `clear_person_attribute` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `create_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `delete_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `patch_attribute_definition` | attribute_write | `--allow-attribute-writes` | owner-only |
 | `set_person_attribute` | attribute_write | `--allow-attribute-writes` | owner-only |
-
 | `set_person_brief_enrollment` | brief_write | `--allow-brief-writes` | owner-only |
 | `calendar_create` | calendar_write | `--allow-calendar-writes` | backend-dependent |
 | `calendar_delete` | calendar_write | `--allow-calendar-writes` | backend-dependent |
@@ -332,10 +329,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_meeting_action_items` | read | — | owner-only |
 | `list_messages` | read | — | search.read |
 | `list_open_loops` | read | — | owner-only |
-
 | `list_operation_runs` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
-
 | `list_person_brief_versions` | read | — | owner-only |
 | `list_saved_views` | read | — | owner-only |
 | `list_source_status` | read | — | owner-only |
