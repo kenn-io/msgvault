@@ -1353,6 +1353,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			return fmt.Errorf("find migrated message id: %w", err)
 		}
 		if err == nil {
+			rooms := []int64{conversationID}
 			if _, err = tx.ExecContext(
 				ctx,
 				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
@@ -1362,6 +1363,18 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 			}
 
 			if legacyErr == nil {
+				replyRows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM messages WHERE reply_to_message_id = ? AND conversation_id IS NOT NULL`, legacyID)
+				if err != nil {
+					return fmt.Errorf("find legacy reply rooms: %w", err)
+				}
+				rooms, err = scanInt64Rows(replyRows)
+				if closeErr := replyRows.Close(); err == nil {
+					err = closeErr
+				}
+				if err != nil {
+					return fmt.Errorf("find legacy reply rooms: %w", err)
+				}
+				rooms = append(rooms, conversationID)
 				if _, err = tx.ExecContext(
 					ctx,
 					`UPDATE messages SET reply_to_message_id = ?
@@ -1406,7 +1419,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 					return fmt.Errorf("record deleted legacy message: %w", err)
 				}
 			}
-			return nil
+			return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, rooms)
 		}
 
 		_, err = tx.ExecContext(
@@ -1428,7 +1441,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 				return err
 			}
 		}
-		return nil
+		return markConversationPolicyActivitiesDirtyWith(boundQuerier{ctx: ctx, q: tx}, []int64{conversationID})
 	})
 	return err
 }
