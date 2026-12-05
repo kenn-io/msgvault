@@ -3,6 +3,7 @@
  */
 
 export interface UnresolvedGroup {
+  attachment_path?: string;
   cause: string;
   count: number;
   examples: string[];

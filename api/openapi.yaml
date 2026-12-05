@@ -17808,6 +17808,8 @@ components:
     UnresolvedGroup:
       additionalProperties: true
       properties:
+        attachment_path:
+          type: string
         cause:
           type: string
         count:

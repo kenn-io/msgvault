@@ -17716,11 +17716,12 @@ func (t TriggerSyncResponse) Validate() error {
 }
 
 type UnresolvedGroup struct {
-	Cause     string   `json:"cause" validate:"required"`
-	Count     int64    `json:"count"`
-	Examples  []string `json:"examples" validate:"required"`
-	Retry     string   `json:"retry" validate:"required"`
-	RetryPath *string  `json:"retry_path,omitzero"`
+	AttachmentPath *string  `json:"attachment_path,omitzero"`
+	Cause          string   `json:"cause" validate:"required"`
+	Count          int64    `json:"count"`
+	Examples       []string `json:"examples" validate:"required"`
+	Retry          string   `json:"retry" validate:"required"`
+	RetryPath      *string  `json:"retry_path,omitzero"`
 }
 
 func (u UnresolvedGroup) Validate() error {
