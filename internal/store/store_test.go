@@ -1934,6 +1934,39 @@ func TestStore_PersistMessage_Atomicity(t *testing.T) {
 	assert.Empty(t, existing, "message should not exist after failed PersistMessage")
 }
 
+func TestStore_PersistMessageContext_ResolutionStaysAtomicOnInsertFailure(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), "discord_package", "100000000000000001")
+	require.NoError(t, err)
+	skippedRun, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+		SyncRunID: skippedRun, SourceMessageID: "persist-atomic",
+		Phase: "Messages/c200000000000000001/messages.json", Status: "skipped",
+		ErrorKind: "empty_record", ErrorMessage: "record 1",
+	}))
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), skippedRun, ""))
+	resolveRun, err := f.Store.StartSyncContext(t.Context(), source.ID, "import-discord-package")
+	require.NoError(t, err)
+	message := storetest.NewMessage(source.ID, -1).WithSourceMessageID("persist-atomic").Build()
+	message.MessageType = "discord"
+	_, err = f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: message,
+		SyncRunItem: &store.SyncRunItem{
+			SyncRunID: resolveRun, SourceMessageID: "persist-atomic", Phase: "ingest", Status: "resolved",
+		},
+	})
+	require.Error(t, err)
+	require.NoError(t, f.Store.CompleteSyncContext(t.Context(), resolveRun, ""))
+	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), source.ID, true)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	assert.EqualValues(t, 1, groups[0].Count)
+	found, err := f.Store.HasUnresolvedSyncItems(t.Context(), source.ID, skippedRun, true)
+	require.NoError(t, err)
+	assert.True(t, found)
+}
+
 func TestStore_PersistMessageContext_CancellationRollsBack(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite trigger and registered function to pause persistence")
 	require := require.New(t)
