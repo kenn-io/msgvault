@@ -38,9 +38,10 @@ func FilterBriefAppreciations(result *BriefResult, current map[string]BriefAppre
 	result.Evidence = briefKeptEvidence(before, result.Evidence, output)
 	parsed := ParsedBrief{Output: output}
 	rendered, err := RenderBrief(parsed, BriefWindow{})
-	if errors.Is(err, ErrEmptyBrief) {
-		rendered = RenderedBrief{Policy: BriefRendererPolicyV3, Sentences: []RenderedSentence{}}
-	} else if err != nil {
+	if err != nil {
+		if errors.Is(err, ErrEmptyBrief) {
+			return fmt.Errorf("%w: %w", ErrInvalidStructuredOutput, err)
+		}
 		return err
 	}
 	if len(rendered.Sentences) > 0 && rendered.Sentences[0].Kind == BriefSentenceLastInteraction &&
