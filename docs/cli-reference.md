@@ -17,7 +17,7 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-imazing-csv](#import-imazing-csv), [text imports](usage/text-messages.md) |
+| Import local exports | [import-ics](#import-ics), [import-eml](#import-eml), [import-mbox](#import-mbox), [import-maildir](#import-maildir), [import-emlx](#import-emlx), [import-pst](#import-pst), [import-slackdump](#import-slackdump), [import-telegram](#import-telegram), [import-reddit](#import-reddit), [import-discord-package](#import-discord-package), [import-linkedin](#import-linkedin), [import-tiktok](#import-tiktok), [import-x](#import-x), [import-imazing-csv](#import-imazing-csv), [text imports](usage/text-messages.md) |
 | Search and browse | [search](#search), [find-chat](#find-chat), [tui](#tui), [show-message](#show-message), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
@@ -3008,6 +3008,26 @@ This importer archives DMs along with your own posts and comments, while
 `Connections.csv` adds people without creating messages. Attachment URLs are
 stored as links. Reuse the same identifier when importing newer exports. See
 [LinkedIn import](usage/linkedin.md) for supported files and limits.
+
+## import-reddit
+
+Unreleased: import an extracted Reddit account-data CSV directory.
+
+```bash
+msgvault import-reddit <export-dir>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--me` | from `statistics.csv` | Reddit handle fallback; conflicts are refused |
+| `--no-default-identity` | `false` | Skip default identity creation |
+
+Prints per-file coverage and partial results on failure. See
+[Reddit imports](usage/text-messages.md#import-reddit) for supported files,
+read limits, failure and retry behavior, original retention, live browsing,
+and unknown-value and media coverage.
+
+---
 
 ## import-telegram
 

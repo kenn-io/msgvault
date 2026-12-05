@@ -73,6 +73,11 @@ describe('explore labels', () => {
 describe('entryKindPresentation', () => {
   it.each([
     ['imessage', 'Conversation'],
+    ['reddit_chat', 'Conversation'],
+    ['reddit_pm', 'Conversation'],
+    ['reddit_post', 'Item'],
+    ['reddit_comment', 'Item'],
+    ['chat', 'Conversation'],
     ['meeting_transcript', 'Meeting'],
     ['calendar_event', 'Calendar event'],
     ['email', 'Email'],

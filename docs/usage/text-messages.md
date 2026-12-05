@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-05"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -19,6 +19,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [iMessage](#import-imessage) | macOS `chat.db` |
 | [iMazing Messages](#import-imazing-csv) | CSV export root or `csv/` directory |
 | [Google Voice](#import-gvoice) | Google Takeout Voice directory |
+| [Reddit](#import-reddit) | Extracted account-data CSV export (unreleased) |
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [X DMs](#import-x) | Extracted X account archive |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
@@ -558,6 +559,60 @@ If an import is interrupted, rerunning it resumes after the last completed chat
 as long as `result.json` is in the same directory and its contents have not changed.
 Pass `--no-resume` to scan every chat again, or `--limit N`
 to cap how many messages one run adds.
+
+## import-reddit
+
+Unreleased: import an extracted Reddit account-data export to search Chat,
+legacy private messages, and your own posts and comments:
+
+```bash
+msgvault import-reddit /path/to/reddit-export
+msgvault import-reddit --me fictional_owner /path/to/reddit-export
+msgvault search lantern --message-type reddit_pm
+```
+
+The importer reads your handle from `statistics.csv` (`account name`). Pass
+`--me` if that value is missing; a `--me` handle that disagrees with
+`statistics.csv` stops the run before writing to the archive. Handles are
+case insensitive, accept a `u/` or `/u/` prefix, and must use ASCII letters,
+digits, underscores, or hyphens after removing that prefix. Pass
+`--no-default-identity` to skip default identity creation.
+
+The importer reads top-level regular `chat_history.csv`, `messages.csv`,
+`messages_archive.csv`, `posts.csv`, and `comments.csv`, plus numbered splits
+(`_N.csv`), in filename order. Extract ZIP archives first. Empty and
+header-only CSV files are valid, and unsupported top-level files are listed in
+the summary. Essential columns are `message_id` and `message` for Chat, and
+`id` for private messages, posts, and comments. Missing essential columns,
+empty or duplicate headers, invalid UTF-8, quoting errors, and CSV records
+over 8 MiB (including line breaks inside quoted fields) stop the run and name
+the failing file. Rows completed before an error stay archived, and later files
+are not read. Malformed `statistics.csv` rows stop preflight before any writes
+and report the file and record number.
+
+Re-run the same directory after an interruption or after fixing a bad file.
+Already archived records keep their original text and dates, new records are
+added, and missing rows never delete archived messages. Chat (`reddit_chat`)
+and legacy private messages (`reddit_pm`) join chat discovery using the generic
+`chat` conversation type without guessing whether a thread is direct or group.
+Chat rows with a `channel_url` group together under `channel_name`; rows
+without one stay isolated. Posts (`reddit_post`) and comments (`reddit_comment`)
+stay outside chat analytics and Texts mode, appear as Archive items in the Web
+UI's Explore view, and normalize subreddit titles to `r/<subreddit>`. Original
+CSV columns (including IP addresses, filenames, and record numbers) stay in raw
+message evidence, and unknown dates or senders remain unknown.
+
+Permalinks (expanded to `https://www.reddit.com/...` when relative), post URLs,
+and comment media URLs are appended to the message body for display and search.
+The per-file summary counts each eligible comment row with a nonblank `media`
+cell as a missing media reference, without downloading remote files. Undated
+records appear in live search, message details, and SQL browsing, while
+date-based cache views omit them; set
+[`[analytics].engine = "sql"`](../configuration.md#analytics) for live
+browsing. Coverage reflects only what Reddit included in the export, and format
+support is based on the
+[fixture provenance](https://github.com/kenn-io/msgvault/tree/main/internal/reddit/testdata/export)
+rather than a real user export.
 
 ## import-x
 
