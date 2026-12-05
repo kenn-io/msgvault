@@ -918,7 +918,7 @@ type ListOrganizationsQuery struct {
 	// IncludeRetired Include retired organizations
 	IncludeRetired *bool `json:"include_retired,omitempty"`
 
-	// Q Canonical name or current saved name alias prefix; wildcard characters are literal
+	// Q Canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal
 	Q *string `json:"q,omitempty"`
 }
 

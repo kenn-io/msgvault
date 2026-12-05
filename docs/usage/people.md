@@ -438,8 +438,9 @@ msgvault person directory --organization-id 3 --category colleague --json
 msgvault person directory --organization-id 3 --query "Alex Example" --json
 ```
 
-The organization list matches canonical names and current saved name aliases by
-prefix, including searches in the browser. Multiple organizations can share an alias; select the intended ID
+The organization list matches canonical names and current saved names (aliases,
+former names, legal names, and abbreviations) by prefix, including searches in
+the browser. Multiple organizations can share a saved name; select the intended ID
 rather than the first result. `--organization-id` selects only saved people
 with current curated employment at that active organization. An unknown,
 retired, or merged organization ID returns no members. Ended employment is
@@ -457,9 +458,8 @@ In MCP, call `list_organizations` with `query`, then `list_directory_people`
 with the chosen `organization_id`. Follow organization `has_more`/`offset`
 and directory `next_cursor`; pages reflect live data between requests. Read a
 selected person's current fields with `get_person_profile`. Attribute values
-retain their `source` and `active_from` provenance. A current profile value is
-not a report of competing claims, resolution decisions, or source evidence.
-Private Notes remain in the separate `get_person_notes` tool.
+retain their `source` and `active_from` provenance. Private Notes remain in the
+separate `get_person_notes` tool.
 
 ## Keep private notes
 
@@ -555,8 +555,7 @@ Semantic ranking is non-exhaustive, even when the index covers every supported
 current profile document. It excludes observations, private Notes, sensitive
 attributes, historical values, and unsupported attribute types. Use the exact
 directory for membership enumeration and `get_person_profile` for current
-values and provenance. Observation and contested-ledger readers are separate
-work; semantic profile search does not provide them.
+values and provenance.
 
 ## Find files related to a person
 

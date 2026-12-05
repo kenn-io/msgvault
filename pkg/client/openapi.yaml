@@ -27477,7 +27477,7 @@ paths:
           name: include_retired
           schema:
             type: boolean
-        - description: Canonical name or current saved name alias prefix; wildcard characters are literal
+        - description: Canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal
           in: query
           name: q
           schema:

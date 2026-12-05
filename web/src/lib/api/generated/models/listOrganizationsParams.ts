@@ -16,7 +16,7 @@ export type ListOrganizationsParams = {
    */
   include_retired?: boolean;
   /**
-   * Canonical name or current saved name alias prefix; wildcard characters are literal
+   * Canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal
    */
   q?: string;
 };

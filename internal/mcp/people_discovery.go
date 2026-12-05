@@ -33,9 +33,9 @@ func searchSemanticPeopleDefinition() toolDefinition {
 
 func listOrganizationsDefinition() toolDefinition {
 	d := readDefinition(ToolListOrganizations,
-		"Find active organizations by canonical name or current saved name alias prefix. Returns canonical IDs and names; ambiguous names remain separate organizations. Follow has_more with offset + limit and the same query; pages reflect live data. Use the chosen ID with list_directory_people or search_semantic_people. "+contactRouteHandling,
+		"Find active organizations by canonical name or current saved name (alias, former, legal, or abbreviation) prefix. Returns canonical IDs and names; ambiguous names remain separate organizations. Follow has_more with offset + limit and the same query; pages reflect live data. Use the chosen ID with list_directory_people or search_semantic_people. "+contactRouteHandling,
 		closedObject(map[string]*jsonschema.Schema{
-			"query":      stringSchema("Optional canonical name or current saved name alias prefix; wildcard characters are literal"),
+			"query":      stringSchema("Optional canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal"),
 			toolArgLimit: boundedIntegerWithDefault("Maximum organizations", 1, 100, 20),
 			"offset":     boundedIntegerSchema("Rows to skip from the previous page", 0, maxJSONSafeInteger),
 		}), outputSchemaFor[peoplebrowser.OrganizationPage](), (*handlers).listOrganizations)
