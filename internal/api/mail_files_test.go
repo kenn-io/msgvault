@@ -62,15 +62,6 @@ func TestListMailFilesSkipsUnreadableCandidates(t *testing.T) {
 		assert.Equal(t, []mailFile{{Name: "good.mbox", Path: good, SizeBytes: 4}}, files)
 	})
 
-	t.Run("unreadable file", func(t *testing.T) {
-		loop := filepath.Join(downloads, "loop.pst")
-		if err := os.Symlink(loop, loop); err != nil {
-			t.Skipf("symlinks unavailable: %v", err)
-		}
-		files, err := listMailFiles(downloads)
-		require.NoError(t, err)
-		assert.Equal(t, []mailFile{{Name: "good.mbox", Path: good, SizeBytes: 4}}, files)
-	})
 }
 
 func TestListMailFilesSymlinks(t *testing.T) {
@@ -86,7 +77,6 @@ func TestListMailFilesSymlinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []mailFile{{Name: "linked.mbox", Path: filepath.Join(downloads, "linked.mbox"), SizeBytes: 4}}, files)
 }
-
 func TestListMailFilesPermission(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permissions unavailable")

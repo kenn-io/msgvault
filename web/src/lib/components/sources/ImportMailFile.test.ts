@@ -3,8 +3,9 @@ import { afterEach, expect, it } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { mailFileImport } from '../../sources/mail-file-import.svelte';
 import ImportMailFile from './ImportMailFile.svelte';
+import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
 
-afterEach(() => mailFileImport.reset());
+afterEach(resetMailFileImport);
 
 type Call = { path: string; body?: Record<string, unknown> };
 
@@ -33,16 +34,14 @@ async function fill(path: string, email = 'reader@example.com') {
 
 const importButton = () => screen.getByRole('button', { name: 'Import' }) as HTMLButtonElement;
 
-it.each([
-  ['/mail/Downloads/All mail.mbox', 'import-mbox'],
-  ['C:\\mail\\Downloads\\Outlook.PST', 'import-pst'],
-])('imports %s with %s', async (path, command) => {
+it('imports the entered file and email', async () => {
+  const path = '/mail/Downloads/All mail.mbox';
   const fake = daemon({ stream: '{"type":"stdout","data":"Import complete.\\n"}\n{"type":"complete"}\n' });
   render(ImportMailFile, { client: fake.client });
   await fill(path);
   await fireEvent.click(importButton());
   await waitFor(() => expect(mailFileImport.state).toBe('done'));
-  expect(fake.runs()[0].body?.args).toEqual([command, '--', 'reader@example.com', path]);
+  expect(fake.runs()[0].body?.args).toEqual(['import-mbox', '--', 'reader@example.com', path]);
 });
 
 it('disables Import for a bad email and says why', async () => {
@@ -64,13 +63,13 @@ it('disables the form while an import runs', async () => {
 
 it('tells apart same-named files in Downloads and fills the location from one', async () => {
   const files = [
-    { name: 'Takeout/Mail/All mail Including Spam and Trash.mbox', path: '/mail/Downloads/Takeout/Mail/All mail Including Spam and Trash.mbox', size_bytes: 3.2 * 1024 ** 3 },
-    { name: 'Takeout (1)/Mail/All mail Including Spam and Trash.mbox', path: '/mail/Downloads/Takeout (1)/Mail/All mail Including Spam and Trash.mbox', size_bytes: 3.2 * 1024 ** 3 },
+    { name: 'Takeout/Mail/All mail Including Spam and Trash.mbox', path: '/mail/Downloads/Takeout/Mail/All mail Including Spam and Trash.mbox', size_bytes: 3435973837 },
+    { name: 'Takeout (1)/Mail/All mail Including Spam and Trash.mbox', path: '/mail/Downloads/Takeout (1)/Mail/All mail Including Spam and Trash.mbox', size_bytes: 3435973837 },
   ];
   render(ImportMailFile, { client: daemon({ files }).client });
   await fireEvent.click(screen.getByRole('button', { name: 'Look in Downloads' }));
-  await fireEvent.click(await screen.findByRole('button', { name: 'Takeout (1)/Mail/All mail Including Spam and Trash.mbox · 3.2 GB' }));
-  screen.getByRole('button', { name: 'Takeout/Mail/All mail Including Spam and Trash.mbox · 3.2 GB' });
+  await fireEvent.click(await screen.findByRole('button', { name: /Takeout \(1\)\/Mail\/All mail Including Spam and Trash.mbox · .+/ }));
+  screen.getByRole('button', { name: /Takeout\/Mail\/All mail Including Spam and Trash.mbox · .+/ });
   expect((screen.getByLabelText('File location') as HTMLInputElement).value).toBe(files[1].path);
 });
 

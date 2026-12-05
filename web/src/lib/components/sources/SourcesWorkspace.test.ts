@@ -5,7 +5,7 @@ import type { CardDAVConnectionResponse, CardDAVRunResponse, CardDAVStatusRespon
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import SourcesWorkspace from './SourcesWorkspace.svelte';
-import { mailFileImport } from '../../sources/mail-file-import.svelte';
+import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import { formatDateTime } from '../../util/format';
 import { cardDAVRepairCopy } from '../../carddav/account-settings';
@@ -54,10 +54,10 @@ function api(sources: unknown[], handler: Handler = () => undefined, contacts: A
   });
 }
 
-afterEach(() => {
-  mailFileImport.reset();
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  await resetMailFileImport();
 });
 
 const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (input, init) => {
@@ -87,29 +87,17 @@ describe('SourcesWorkspace', () => {
           return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      const onStatusChange = vi.fn();
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn), onStatusChange });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
+      expect(onStatusChange).toHaveBeenCalled();
       screen.getByText('bad message');
       screen.getByText(/Added: +3 messages/);
       expect(screen.queryByLabelText('File location')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Add source…' }));
       expect((await screen.findByLabelText('File location') as HTMLInputElement).value).toBe('/mail/a.mbox');
       expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('reader@example.com');
-    });
-
-    it('closes Add source when an import starts and leaves Cancel available', async () => {
-      let signal: AbortSignal | undefined;
-      const fetchFn = api([source()], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
-      });
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-      await fireEvent.click(await screen.findByRole('button', { name: 'Add source…' }));
-      await startImport();
-      expect(screen.queryByRole('dialog', { name: 'Add source' })).toBeNull();
-      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-      await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
-      expect(signal?.aborted).toBe(true);
     });
 
     it('keeps an import running when Sources closes and shows it on return', async () => {

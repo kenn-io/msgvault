@@ -1,8 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import AddSourceDialog from './AddSourceDialog.svelte';
+import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+
+afterEach(resetMailFileImport);
 
 const kind = (id: string) => ADD_SOURCE_KINDS.find(item => item.id === id) as CommandSourceKind;
 const encoder = new TextEncoder();
@@ -309,7 +312,11 @@ it.each([
   if (provider === 'microsoft' && redirectURI.startsWith('https:')) expect(screen.getByText(/self-signed certificate/)).toBeDefined();
 });
 
-it('offers a mail file import among the Add source choices', () => {
-  render(AddSourceDialog, { client: daemon().client, onOpenSettings: () => {} });
-  screen.getByRole('heading', { name: 'Import a mail file' });
+it('closes when a mail file import starts', async () => {
+  const onclose = vi.fn();
+  render(AddSourceDialog, { client: daemon().client, onOpenSettings: () => {}, onclose });
+  await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: '/mail/a.mbox' } });
+  await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+  expect(onclose).toHaveBeenCalledOnce();
 });
