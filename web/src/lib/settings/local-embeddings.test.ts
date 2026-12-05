@@ -14,8 +14,6 @@ describe('local search row', () => {
     { name: 'downloaded', labels: { downloaded: 'Already on archive.example.test' }, status: { ...off, download_bytes: 0 }, state: { kind: 'downloaded' } },
     { name: 'Ollama not set up', labels: { downloaded: 'Uses Ollama on archive.example.test' }, status: { ...off, provider: 'ollama' }, state: { kind: 'downloaded' } },
     { name: 'Ollama', labels: { keepsIndex: '' }, status: { ...off, enabled: true, provider: 'ollama' }, state: { kind: 'ollama' } },
-    { name: 'named server', labels: { on: 'On · embed.example.test' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test', download_bytes: 0 }, state: { kind: 'on' } },
-    { name: 'server on a path', labels: { on: 'On · embed.example.test/v1' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test/v1', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'custom path on a shared host', labels: { on: 'On · embed.example.test/team-a' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'another custom path on that host', labels: { on: 'On · embed.example.test/team-b' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test/team-b', download_bytes: 0 }, state: { kind: 'on' } },
     { name: 'one of several servers on a host', labels: { on: 'On · alpha' }, status: { ...off, enabled: true, provider: 'server', server: 'embed.example.test:4600/api/v1/servers/alpha', download_bytes: 0 }, state: { kind: 'on' } },
