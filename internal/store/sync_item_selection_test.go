@@ -296,7 +296,8 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.Store.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: `{"file":"/exports/mail.pst"}`}))
 	for _, item := range []store.SyncRunItem{
-		{SourceMessageID: "message#attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_omitted", ErrorMessage: `Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`},
+		{SourceMessageID: "message#attachment", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_budget", ErrorMessage: `Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`},
+		{SourceMessageID: "message#read", Phase: "ingest", Status: "error", ErrorKind: "pst_attachment_unreadable", ErrorMessage: `Message "Hello" in Inbox: attachment "file.txt" could not be read`},
 		{SourceMessageID: "pst-folder-archive-fingerprint-Inbox/2026-Work", Phase: "ingest", Status: "error", ErrorKind: "pst_subfolders_unreadable"},
 		{SourceMessageID: "pst-folder-messages-archive-fingerprint-Inbox/Old-Mail", Phase: "ingest", Status: "error", ErrorKind: "pst_messages_unreadable"},
 		{SourceMessageID: "large", Phase: "ingest", Status: "error", ErrorKind: "pst_message_oversized", ErrorMessage: `Message "Large" in Inbox: size exceeds the limit`},
@@ -306,9 +307,9 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 	}
 	groups, err := f.Store.SummarizeUnresolvedItems(t.Context(), f.Source.ID, true)
 	require.NoError(t, err)
-	require.Len(t, groups, 3)
+	require.Len(t, groups, 4)
 	for _, group := range groups {
-		assert.Contains(t, []string{"pst_attachments", "pst_folder", "too_large"}, group.Cause)
+		assert.Contains(t, []string{"pst_attachment_budget", "pst_attachments", "pst_folder", "too_large"}, group.Cause)
 		assert.Equal(t, "import-pst", group.Retry)
 		assert.Equal(t, "/exports/mail.pst", group.RetryPath)
 		if group.Cause == "pst_folder" {
@@ -316,8 +317,10 @@ func TestSummarizePSTImportWarnings(t *testing.T) {
 			assert.ElementsMatch(t, []string{"Inbox/2026-Work", "Inbox/Old-Mail"}, group.Examples)
 		} else {
 			assert.Equal(t, int64(1), group.Count)
-			if group.Cause == "pst_attachments" {
+			if group.Cause == "pst_attachment_budget" {
 				assert.Equal(t, []string{`Message "Hello" in Inbox: attachment "photo.jpg" (129 MiB) left out (attachment budget exhausted)`}, group.Examples)
+			} else if group.Cause == "pst_attachments" {
+				assert.Equal(t, []string{`Message "Hello" in Inbox: attachment "file.txt" could not be read`}, group.Examples)
 			} else {
 				assert.Equal(t, []string{`Message "Large" in Inbox: size exceeds the limit`}, group.Examples)
 			}

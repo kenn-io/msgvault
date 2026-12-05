@@ -712,14 +712,14 @@ func TestImportPst_OmittedAttachments(t *testing.T) {
 		assert.Zero(t, summary.MessagesAdded)
 		assert.False(t, summary.HardErrors)
 		for _, item := range warnings {
-			assert.Equal(t, "pst_attachment_omitted", item.ErrorKind)
+			assert.Equal(t, "pst_attachment_budget", item.ErrorKind)
 			assert.Contains(t, item.ErrorMessage, subject)
 			assert.Regexp(t, `attachment "[^"]+"`, item.ErrorMessage)
 		}
 		groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID, true)
 		require.NoError(t, err)
 		require.Len(t, groups, 1)
-		assert.Equal(t, "pst_attachments", groups[0].Cause)
+		assert.Equal(t, "pst_attachment_budget", groups[0].Cause)
 		require.NotEmpty(t, groups[0].Examples)
 		assert.Contains(t, groups[0].Examples[0], subject)
 		assert.Contains(t, warnings[0].ErrorMessage+warnings[1].ErrorMessage, humanize.IBytes(3287))

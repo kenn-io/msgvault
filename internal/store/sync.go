@@ -1306,6 +1306,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
   WHEN i.error_kind IN ('mbox_too_large', 'directory_too_large', 'pst_message_oversized') THEN 'too_large'
   WHEN i.error_kind IN ('ingest_error', 'mbox_ingest', 'directory_ingest_error', 'pst_ingest_failed', 'pst_build_failed') THEN 'not_stored'
   WHEN i.error_kind IN ('fetch_error', 'batch_fetch_error', 'msmail_download') THEN 'download_failed'
+  WHEN i.error_kind = 'pst_attachment_budget' THEN 'pst_attachment_budget'
   WHEN i.error_kind IN ('pst_attachment_omitted', 'pst_attachment_unreadable', 'pst_attachments_unreadable') THEN 'pst_attachments'
   WHEN i.error_kind IN ('attachment_error', 'msmail_attachment', 'remote_image_error', 'attachment_remote_image_error') THEN 'attachments'
   ELSE 'unknown' END AS cause`+unresolvedItemsFrom(importOnly)+`
@@ -1373,7 +1374,7 @@ func (s *Store) SummarizeUnresolvedItems(ctx context.Context, sourceID int64, im
 			}
 		}
 		switch baseKind, _, _ := strings.Cut(kind, ":"); baseKind {
-		case "pst_message_oversized", "pst_ingest_failed", "pst_build_failed", "pst_attachment_omitted", "pst_attachment_unreadable", "pst_attachments_unreadable":
+		case "pst_message_oversized", "pst_ingest_failed", "pst_build_failed", "pst_attachment_omitted", "pst_attachment_budget", "pst_attachment_unreadable", "pst_attachments_unreadable":
 			if location != "" {
 				example = location
 			}
