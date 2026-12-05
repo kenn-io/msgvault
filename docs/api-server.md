@@ -179,7 +179,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.57.0**.
+it is separate from the binary release version. The current schema is **5.58.0**.
+
+Schema 5.58.0 keeps saved CardDAV books and sync runs readable after a connection is removed from configuration, accepts configured connections before discovery, and preserves provider-specific authorization errors for CardDAV writes.
 
 Schema 5.57.0 lets agents with `search.read` read the
 [message change feed](#get-apiv1messageschanges) for their granted sources.

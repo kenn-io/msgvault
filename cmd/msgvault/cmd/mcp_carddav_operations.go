@@ -141,7 +141,7 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVBookResponse](ctx, b.client, "PATCH", "/api/v1/carddav/books/{id}", &generated.UpdateCardDAVBookRolesRequestOptions{PathParams: &generated.UpdateCardDAVBookRolesPath{ID: a.BookID}, Body: &generated.UpdateCardDAVBookRolesBody{WriteTarget: a.WriteTarget, Subscribed: a.Subscribed, LookupSource: a.LookupSource, Expected: a.Expected}}, cardDAVRoleRefusal, []string{"not_found"}, 200)
 	case "resolve_carddav_conflict":
 		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVConflictResolutionResponse](ctx, b.client, "POST", "/api/v1/carddav/conflicts/{id}/resolve", &generated.ResolveCardDAVConflictRequestOptions{PathParams: &generated.ResolveCardDAVConflictPath{ID: a.ConflictID}, Body: &generated.ResolveCardDAVConflictBody{Choice: generated.CardDAVResolveRequestChoice(a.Choice), ExpectedReviewRevision: a.ExpectedReviewRevision}}, func(code string) bool {
-			if code == "carddav_unavailable" || code == "server_busy" {
+			if code == "carddav_unavailable" || code == "server_busy" || code == "google_authorization_required" || code == "microsoft_authorization_required" {
 				return true
 			}
 			if a.Choice == "keep_remote" {
@@ -153,7 +153,9 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 			return false
 		}, cardDAVUncertainRefusals(a.Choice == "keep_local"), 200)
 	case "unpublish_carddav_person":
-		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool { return code == "carddav_unavailable" || code == "server_busy" }, cardDAVUncertainRefusals(true), 200)
+		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool {
+			return code == "carddav_unavailable" || code == "server_busy" || code == "google_authorization_required" || code == "microsoft_authorization_required"
+		}, cardDAVUncertainRefusals(true), 200)
 	}
 	return result, true, err
 }
