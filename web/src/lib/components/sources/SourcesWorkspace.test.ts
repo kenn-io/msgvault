@@ -90,11 +90,11 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(['sync', 'sync', 'sync-full'].map(op => `Run msgvault ${op} --source-id 1 to retry.`));
   });
-  it('keeps full sync guidance when Sync now is available', async () => {
-    const fetchFn = api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })]);
-    render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+  it('keeps full sync guidance before Sync now', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: true, unresolved: { total: 1, groups: [{ cause: 'download_failed', retry: 'sync-full', count: 1, examples: [] }] } })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
-    expect((await screen.findByText("Couldn't download 1 message.")).textContent).toContain('Run msgvault sync-full --source-id 1 to retry.');
+    const retry = (await screen.findByText("Couldn't download 1 message.")).querySelector('.retry');
+    expect([retry?.textContent, retry?.compareDocumentPosition(screen.getByRole('button', { name: 'Sync now' }))]).toEqual(['Run msgvault sync-full --source-id 1 to retry.', Node.DOCUMENT_POSITION_FOLLOWING]);
   });
   it('shows a scheduler handoff as queued without concealing a real failure', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ sources: [
