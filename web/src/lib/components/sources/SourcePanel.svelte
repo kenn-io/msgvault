@@ -42,7 +42,7 @@
   const lastGood = $derived(source.last_successful_sync?.completed_at);
   const latest = $derived(source.latest_sync);
   const unresolved = $derived(source.unresolved);
-  const runs = $derived([latest, source.last_successful_sync, source.unresolved_sync]
+  const runs = $derived([latest, source.last_successful_sync, mailSummary ? source.unresolved_sync : undefined]
     .filter((run, index, all): run is NonNullable<typeof run> => Boolean(run) && all.findIndex(other => other?.id === run?.id) === index));
   const attachments = $derived(ATTACHMENTS.flatMap(([suffix, label]) => {
     const setting = settings.find(setting => setting.key === `${prefix}.${suffix}`);
@@ -162,7 +162,7 @@
         <h3>Runs</h3>
         <ul class="runs" class:mail-runs={mailSummary}>
           {#each runs as run (run.id)}
-            {@const runChip = operationStateChip((run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
+            {@const runChip = operationStateChip((mailSummary && run.status === 'completed' ? source.unresolved_run_ids.includes(run.id) ? 'partial' : 'succeeded' : sourceRunState({ latest_sync: run, active_sync: null })) ?? run.status)}
             <li><Chip size="sm" tone={runChip.tone} dot uppercase={false}>{runChip.label}</Chip><time datetime={run.started_at}>{formatDateTime(run.started_at)}</time><span class="muted">{runLine(run, source.source_type)}</span></li>
           {/each}
         </ul>
