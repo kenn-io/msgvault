@@ -132,6 +132,10 @@ type labelSnapshotCompleteness interface {
 	LabelsSnapshotComplete() bool
 }
 
+type filteredDeletionReconciler interface {
+	ReconcilesFilteredDeletions() bool
+}
+
 type authoritativeLabelReconciliationDeferrer interface {
 	DefersAuthoritativeLabelReconciliation() bool
 }
@@ -257,6 +261,11 @@ func (s *Syncer) WithProgress(p gmail.SyncProgress) *Syncer {
 func (s *Syncer) labelsSnapshotComplete() bool {
 	completeness, ok := s.client.(labelSnapshotCompleteness)
 	return !ok || completeness.LabelsSnapshotComplete()
+}
+
+func (s *Syncer) scannedSnapshotComplete() bool {
+	reconciler, ok := s.client.(filteredDeletionReconciler)
+	return ok && reconciler.ReconcilesFilteredDeletions()
 }
 
 // defersAuthoritativeLabelReconciliation reports whether client leaves
@@ -2400,8 +2409,9 @@ func (s *Syncer) ingestMessage(
 			canonicalOrigin := s.imapContentOrigin(oldSourceMessageID)
 
 			complete := s.labelsSnapshotComplete()
+			scopedComplete := s.scannedSnapshotComplete()
 			if matches {
-				if complete && oldSourceMessageID != data.message.SourceMessageID {
+				if (complete || scopedComplete) && oldSourceMessageID != data.message.SourceMessageID {
 					if destinationOrigin.canRefresh(savedOrigin, true) && destinationOrigin.canRefresh(canonicalOrigin, true) {
 						storedRaw, err := s.store.GetMessageRawContext(ctx, existingID)
 						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
@@ -2427,25 +2437,27 @@ func (s *Syncer) ingestMessage(
 							return false, fmt.Errorf("record identical IMAP content origin: %w", err)
 						}
 					}
-					if preferred, ok := s.client.(preferredIMAPSourceID); ok &&
-						preferred.IsPreferredSourceMessageID(data.message.SourceMessageID) {
-						// The preferred copy sits where the provider also files
-						// received mail (\All or unadvertised), so its content is
-						// not trusted: adopt the stable canonical ID and keep the
-						// archived snapshot. Rekey and label reconciliation share
-						// one guarded transaction so a late failure or
-						// cancellation cannot consume the old composite key
-						// without the labels the adoption intended.
-						adopted, err := s.store.AdoptMessageSourceIDContext(
-							ctx,
-							existingID, oldSourceMessageID, data.message.SourceMessageID,
-							!deferLabels, labelIDs, complete)
-						if err != nil {
-							return false, fmt.Errorf(
-								"adopt preferred IMAP source ID: %w", err)
+					if complete {
+						if preferred, ok := s.client.(preferredIMAPSourceID); ok &&
+							preferred.IsPreferredSourceMessageID(data.message.SourceMessageID) {
+							// The preferred copy sits where the provider also files
+							// received mail (\All or unadvertised), so its content is
+							// not trusted: adopt the stable canonical ID and keep the
+							// archived snapshot. Rekey and label reconciliation share
+							// one guarded transaction so a late failure or
+							// cancellation cannot consume the old composite key
+							// without the labels the adoption intended.
+							adopted, err := s.store.AdoptMessageSourceIDContext(
+								ctx,
+								existingID, oldSourceMessageID, data.message.SourceMessageID,
+								!deferLabels, labelIDs, complete)
+							if err != nil {
+								return false, fmt.Errorf(
+									"adopt preferred IMAP source ID: %w", err)
+							}
+							return dedupMutationResult(
+								adopted, "adopt preferred IMAP source ID", nil)
 						}
-						return dedupMutationResult(
-							adopted, "adopt preferred IMAP source ID", nil)
 					}
 				}
 				changed := false
