@@ -19,7 +19,7 @@ func TestCleartextMarkerIsOrdinaryMessage(t *testing.T) {
 			src, err := f.Store.GetOrCreateSource("matrix", "@owner:example.com")
 			requirements.NoError(err)
 			requirements.NoError(f.Store.AddAccountIdentity(src.ID, "owner@example.com", "manual"))
-			conv, err := f.Store.EnsureConversation(src.ID, "!room:example.com", "Room")
+			conv, err := f.Store.EnsureConversation(t.Context(), src.ID, "!room:example.com", "Room")
 			requirements.NoError(err)
 			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), conv)
 			requirements.NoError(err)

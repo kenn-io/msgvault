@@ -21,7 +21,7 @@ func TestMessageDisplayCarriesHiddenTextAndEncrypted(t *testing.T) {
 	requirements.NoError(err)
 	matrix, err := f.Store.GetOrCreateSource("matrix", "matrix-test")
 	requirements.NoError(err)
-	conv, err := f.Store.EnsureConversation(matrix.ID, "matrix-thread", "Matrix")
+	conv, err := f.Store.EnsureConversation(t.Context(), matrix.ID, "matrix-thread", "Matrix")
 	requirements.NoError(err)
 	undatedMessage := f.NewMessage().Build()
 	undatedMessage.SentAt, undatedMessage.ReceivedAt, undatedMessage.InternalDate = sql.NullTime{}, sql.NullTime{}, sql.NullTime{}

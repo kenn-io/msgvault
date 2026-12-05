@@ -146,7 +146,7 @@ func TestActivityReadersChatAudienceUsesEnvelopeOrRoster(t *testing.T) {
 			src, err := f.Store.GetOrCreateSource("beeper", "synthetic-account")
 			requirements.NoError(err)
 			requirements.NoError(f.Store.AddAccountIdentity(src.ID, "owner@example.com", "manual"))
-			conv, err := f.Store.EnsureConversation(src.ID, "audience-room", "Room")
+			conv, err := f.Store.EnsureConversation(t.Context(), src.ID, "audience-room", "Room")
 			requirements.NoError(err)
 			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE conversations SET conversation_type='group_chat' WHERE id=?`), conv)
 			requirements.NoError(err)

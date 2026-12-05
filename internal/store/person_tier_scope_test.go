@@ -27,7 +27,7 @@ func TestPersonTiersScopeSignalsAndOwnerBindings(t *testing.T) {
 			require.NoError(err)
 			require.NoError(f.Store.AddAccountIdentity(hidden.ID, ownerAddress, "manual"))
 			seed := func(sourceID int64, first, count int) {
-				conv, err := f.Store.EnsureConversation(sourceID, "tier-scope", "Tier scope")
+				conv, err := f.Store.EnsureConversation(t.Context(), sourceID, "tier-scope", "Tier scope")
 				require.NoError(err)
 				for i := first; i < first+count; i++ {
 					sender, recipient := peer, owner

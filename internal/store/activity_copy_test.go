@@ -112,7 +112,7 @@ func TestActivityEmailCopyWinnerStableWhenEndDateWidens(t *testing.T) {
 		other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
 		requirements.NoError(err)
 		requirements.NoError(f.Store.AddAccountIdentity(other.ID, "owner@example.com", "manual"))
-		conv, err := f.Store.EnsureConversation(other.ID, "other-thread", "Other")
+		conv, err := f.Store.EnsureConversation(t.Context(), other.ID, "other-thread", "Other")
 		requirements.NoError(err)
 		f.add(t, conv, other.ID, day, false, "<shared@example.com>")
 		f.add(t, conv, other.ID, day.Add(time.Hour), true, "<other@example.com>")

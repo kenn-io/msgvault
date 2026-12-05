@@ -31,7 +31,7 @@ func TestActivityProjectionStateIsScoped(t *testing.T) {
 			}
 			hidden, err := f.Store.GetOrCreateSource("gmail", "hidden@example.com")
 			requirements.NoError(err)
-			conv, err := f.Store.EnsureConversation(hidden.ID, "hidden", "Hidden")
+			conv, err := f.Store.EnsureConversation(t.Context(), hidden.ID, "hidden", "Hidden")
 			requirements.NoError(err)
 			f.add(t, conv, hidden.ID, q.Now, false, "")
 			if trigger != "message" {

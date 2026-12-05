@@ -210,7 +210,7 @@ func TestBurstsAggregateLargeConversationDayExactly(t *testing.T) {
 	}
 	requirements.NoError(tx.Commit())
 	for i := range 3 {
-		conv, err := f.Store.EnsureConversation(f.Source.ID, fmt.Sprintf("interleave-%d", i), "Other")
+		conv, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, fmt.Sprintf("interleave-%d", i), "Other")
 		requirements.NoError(err)
 		f.add(t, conv, f.Source.ID, at.Add(time.Duration(i)*time.Minute), false, "")
 	}

@@ -47,7 +47,7 @@ func TestResolvePersonReferenceHiddenMatchesDoNotChangeResult(t *testing.T) {
 	requirements.NoError(err)
 	hiddenSource, err := f.Store.GetOrCreateSource("gmail", "hidden-source@example.com")
 	requirements.NoError(err)
-	hiddenConv, err := f.Store.EnsureConversation(hiddenSource.ID, "hidden-thread", "Hidden")
+	hiddenConv, err := f.Store.EnsureConversation(t.Context(), hiddenSource.ID, "hidden-thread", "Hidden")
 	requirements.NoError(err)
 	message := f.NewMessage().Build()
 	message.SourceID = hiddenSource.ID

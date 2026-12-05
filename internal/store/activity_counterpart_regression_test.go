@@ -32,7 +32,7 @@ func TestCalendarInvitationsFromExcludedSender(t *testing.T) {
 				src, err := f.Store.GetOrCreateSource("gcal", "owner@example.com")
 				require.NoError(err)
 				require.NoError(f.Store.AddAccountIdentity(src.ID, "owner@example.com", "manual"))
-				require.NoError(f.Store.UpdateSourceSyncConfig(src.ID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
+				require.NoError(f.Store.UpdateSourceSyncConfig(t.Context(), src.ID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
 				message := f.NewMessage().WithSentAt(tierAsOf).Build()
 				message.SourceID, message.ConversationID = src.ID, 0
 				message.MessageType = "calendar_event"
@@ -71,7 +71,7 @@ func TestCalendarInvitationsFromExcludedSender(t *testing.T) {
 				raw := []byte(listHeader + "From: Calendar sender <" + tc.sender + ">\r\n" +
 					"To: Owner <owner@example.com>\r\nDate: Sat, 17 Oct 2026 12:00:00 +0000\r\n" +
 					"Message-ID: <invitation@example.com>\r\nSubject: Planning invitation\r\nMIME-Version: 1.0\r\n" + body)
-				require.NoError(importer.IngestRawMessage(t.Context(), f.Store, f.Source.ID, "owner@example.com", t.TempDir(), nil, "invitation", "invitation-hash", raw, tierAsOf, slog.Default()))
+				require.NoError(importer.IngestRawMessage(t.Context(), f.Store, f.Source.ID, "owner@example.com", t.TempDir(), nil, "invitation", "invitation-hash", raw, tierAsOf, slog.Default(), nil))
 				var messageType string
 				require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT id,message_type FROM messages WHERE source_id=? AND source_message_id='invitation'`), f.Source.ID).Scan(&id, &messageType))
 				require.Equal("email", messageType)
