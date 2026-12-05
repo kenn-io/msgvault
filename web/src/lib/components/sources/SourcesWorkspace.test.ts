@@ -79,8 +79,8 @@ describe('SourcesWorkspace', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }));
     expect(await screen.findByRole('button', { name: 'Sync now Archive' }, { timeout: 5000 })).toBeDefined();
   });
-  it('gives a retry command when sync is unavailable', async () => {
-    const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, latest_sync: run('completed', 1),
+  it('shows the sync command once when sync is unavailable', async () => {
+    const fetchFn = api([source({ source_type: 'gmail', identifier: 'you@example.com', can_sync: false, sync_unavailable_reason: 'sync_not_configured', latest_sync: run('completed', 1),
       unresolved: { total: 3, groups: [{ cause: 'gmail_rate_limited', retry: 'sync', count: 1, examples: [] }, { cause: 'disk_full', retry: 'sync', count: 1, examples: ['Example subject'] }, { cause: 'delete_failed', retry: 'sync-full', count: 1, examples: [] }] } })]);
     render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
     expect(within(await screen.findByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
@@ -88,7 +88,16 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByRole('region', { name: 'Not imported' });
     expect(within(summary).getByRole('heading', { name: '3 messages need attention' })).toBeDefined();
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
-    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(['sync', 'sync', 'sync-full'].map(op => `Run msgvault ${op} --source-id 1 to retry.`));
+    expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(Array(3).fill('Sync again to retry.'));
+    const panel = screen.getByRole('dialog', { name: 'Archive' });
+    expect(within(panel).getByRole('region', { name: 'Sync' }).textContent).toContain('Sync not set up');
+    expect(within(panel).getAllByText('msgvault sync-full --source-id 1')).toHaveLength(1);
+  });
+  it('names the file when retrying an import', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'mbox', can_sync: false,
+      unresolved: { total: 1, groups: [{ cause: 'unreadable', retry: 'import-mbox', retry_path: '/exports/mail.mbox', count: 1, examples: [] }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(screen.getByText('Import /exports/mail.mbox again to retry.')).toBeDefined();
   });
   it('shows the attachment folder when saving is denied', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 1, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }] } })])) });

@@ -75,7 +75,7 @@
     return `${n.toLocaleString()} ${n === 1 ? noun : `${noun}s`}`;
   }
   function retryCommand(operation: string): string[] | undefined {
-    if (!operation.startsWith('sync') || operation === 'sync' && source.can_sync) return undefined;
+    if (!operation.startsWith('sync') || mail && !source.can_sync || operation === 'sync' && source.can_sync) return undefined;
     return ['msgvault', operation, `--source-id ${source.id}`];
   }
   function causeLine(cause: string, n: number, attachmentPath?: string): string {
