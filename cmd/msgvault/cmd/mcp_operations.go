@@ -58,6 +58,7 @@ func newDaemonMCPOperations(client *daemonclient.Client, capabilities *apiprotoc
 	}
 	backend.supported = append(backend.supported, loopMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, sourceMCPCapabilities(hasRoute, capabilities)...)
+	backend.supported = append(backend.supported, enrichmentMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, personRecordCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, recordAttributeMCPCapabilities(hasRoute, capabilities)...)
 	backend.supported = append(backend.supported, operationRunMCPCapabilities(hasRoute)...)
@@ -104,6 +105,9 @@ func (b *daemonMCPOperations) ExecuteOperation(ctx context.Context, name string,
 		if result, handled, err := b.executeLoopOperation(ctx, name, args); handled {
 			return result, err
 		}
+		if result, handled, err := b.executeEnrichmentOperation(ctx, name, args); handled {
+			return result, err
+		}
 		if result, handled, err := b.executeSourceOperation(ctx, name, args); handled {
 			return result, err
 		}
@@ -123,6 +127,9 @@ func (b *daemonMCPOperations) OperationDisclosure(ctx context.Context, name stri
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.loopOperationDisclosure(name, args); handled {
+			return disclosure, err
+		}
+		if disclosure, handled, err := b.enrichmentOperationDisclosure(ctx, name, args); handled {
 			return disclosure, err
 		}
 		if disclosure, handled, err := b.sourceOperationDisclosure(ctx, name, args); handled {
