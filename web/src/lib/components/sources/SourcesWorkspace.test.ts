@@ -205,7 +205,7 @@ describe('SourcesWorkspace', () => {
     expect(screen.queryByText('Warning')).toBeNull();
     expect(screen.queryByRole('note')).toBeNull();
     expect(screen.queryByText('To resume an interrupted import, omit --no-resume.')).toBeNull();
-    expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: 'Not imported' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('No good sync yet').compareDocumentPosition(screen.getByRole('region', { name: '2 attachments not imported' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it('shows PST warnings on a custom source', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'custom-pst', unresolved: { total: 1, groups: [{ cause: 'pst_folder', retry: 'import-pst', retry_path: '/exports/mail.pst', count: 1, examples: [] }] } })])) });
