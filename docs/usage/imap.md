@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-05"
+last_edited: "2026-12-05"
 title: IMAP Sync and Repair
 description: Archive IMAP mail efficiently, choose folders, and repair stored labels.
 ---
@@ -192,18 +192,37 @@ A folder filter limits which remote IMAP folders msgvault scans during that run.
 It never deletes messages from the server or removes messages already stored in
 your local archive.
 
-An email can live in more than one IMAP folder. During a filtered scan, msgvault
-keeps the stable identity and folder labels learned from earlier, broader scans
-while adding details from the selected folders. A later sync without folder
-filters scans the full account again. Filtered scans preserve existing archive
-membership and leave each message's source-deleted status unchanged.
+An email can live in more than one IMAP folder. When your only filter is a saved
+exclusion in `sync.imap_skip_folders` that skips only Trash or Junk mailboxes, a
+clean unlimited sync keeps deletion tracking active for the folders it scans.
+msgvault matches Trash and Junk by IMAP special-use role (`\Trash` or `\Junk`),
+and falls back to common folder names (`Trash`, `[Gmail]/Trash`,
+`Deleted Items`, `Deleted Messages` for Trash; `Spam`, `[Gmail]/Spam`, `Junk`,
+`Junk Email`, `Junk E-mail` for Junk) only when no mailbox on the server
+advertises that role:
 
-Saved exclusions pause deletion tracking even in folders that are still being
-scanned, and they also pause folder cursor advancement. Expunged messages keep
-their prior deletion markers, and messages previously marked present stay
-ineligible for `gc` until you remove the exclusions and a complete sync resumes
-tracking. Changed mailboxes can be listed again on later runs while exclusions
-remain active.
+- Stored memberships, labels, and folder cursors update only for the scanned
+  folders. Memberships and labels from skipped folders, and from folders deleted
+  or renamed on the server while exclusions remain active, stay untouched until
+  a full sync without exclusions.
+- A message is marked deleted once no stored membership or skipped-folder label
+  remains, which makes it eligible for `gc`.
+- A deletion mark clears only when a sync finds the message in a scanned folder
+  other than Trash and in no scanned Trash folder. Saved memberships in skipped
+  folders never clear a mark.
+- If the server recreates a scanned folder before a reconciling sync records
+  memberships there, messages archived before that reset can stay live until a
+  sync without exclusions.
+
+Deletion tracking and folder cursor advancement stay paused whenever saved
+exclusions skip any other folder, when a `folders` allow list is configured, or
+when a run uses `--folder`, `--skip-folder`, date filters, or `--limit`. Those
+filtered scans keep the stable identity, folder labels, archive membership, and
+source-deleted status learned by earlier scans while adding details from the
+selected folders. Expunged messages keep their prior deletion markers and stay
+ineligible for `gc` until a full sync or Trash/Junk-only exclusion sync resumes
+tracking. Changed mailboxes can be listed again on later runs while those
+filters remain active.
 
 Folder filtering behaves the same way whether the CLI talks to a local daemon or
 a configured remote msgvault server.

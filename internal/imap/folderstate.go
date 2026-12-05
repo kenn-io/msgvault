@@ -370,3 +370,41 @@ func (c *Client) statusFolder(ctx context.Context, mailbox string) (FolderState,
 		NumMessages:   data.NumMessages,
 	}, nil
 }
+
+// ReconcilesFilteredDeletions reports whether this session has complete
+// evidence for the scanned mailboxes of a sync whose only filter is saved
+// Trash or Junk exclusions.
+func (c *Client) ReconcilesFilteredDeletions() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.labelMapComplete && c.scannedMailboxSnapshotLocked()
+}
+
+func (c *Client) scannedMailboxSnapshotLocked() bool {
+	if !c.savedFolderExclusions || !c.since.IsZero() || !c.before.IsZero() ||
+		c.config == nil || c.mailboxCache == nil ||
+		len(c.effectiveFolderIncludeLocked()) > 0 || len(c.folderFilterExclude) == 0 {
+		return false
+	}
+	for _, mailbox := range filterMailboxes(c.mailboxCache, c.folderFilterExclude, nil) {
+		if !c.isDiscardMailboxLocked(mailbox) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasNonDiscardRole(attrs []imap.MailboxAttr) bool {
+	return hasAttr(attrs, imap.MailboxAttrAll) ||
+		hasAttr(attrs, imap.MailboxAttrArchive) ||
+		hasAttr(attrs, imap.MailboxAttrSent) ||
+		hasAttr(attrs, imap.MailboxAttrDrafts)
+}
+
+func (c *Client) isDiscardMailboxLocked(mailbox string) bool {
+	if hasNonDiscardRole(c.mailboxAttrs[mailbox]) {
+		return false
+	}
+	return c.trashMailboxes[mailbox] || c.junkMailboxes[mailbox] ||
+		(mailbox != "" && (mailbox == c.trashMailbox || mailbox == c.junkMailbox))
+}

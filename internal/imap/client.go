@@ -81,6 +81,18 @@ func WithFolderFilter(include, exclude []string) Option {
 	return func(c *Client) {
 		c.folderFilterInclude = include
 		c.folderFilterExclude = exclude
+		c.savedFolderExclusions = false
+	}
+}
+
+// WithSavedFolderExclusions excludes the account's saved imap_skip_folders.
+// Unlike a --skip-folder override, saved exclusions that skip only Trash or
+// Junk still let the sync reconcile deletions in the folders it scans.
+func WithSavedFolderExclusions(exclude []string) Option {
+	return func(c *Client) {
+		c.folderFilterInclude = nil
+		c.folderFilterExclude = exclude
+		c.savedFolderExclusions = true
 	}
 }
 
@@ -116,9 +128,10 @@ type Client struct {
 	selectedNumMessages         uint32               // EXISTS count from the last SELECT
 	mailboxCache                []string             // cached list of selectable mailboxes
 	messageListCache            []gmailapi.MessageID // full message ID list, built once per session
-	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or the fallback Trash
-	trashMailbox                string               // cached trash mailbox name
-	junkMailbox                 string               // cached junk/spam mailbox name
+	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or fallback Trash names
+	trashMailbox                string               // cached primary trash mailbox name
+	junkMailboxes               map[string]bool      // LIST-advertised \Junk mailboxes, or fallback Junk names
+	junkMailbox                 string               // cached primary junk/spam mailbox name
 	allMailFolder               string               // mailbox with \All attribute (empty if not detected)
 	advertisedOutgoingMailboxes map[string]bool      // unambiguous LIST-advertised \Sent or \Drafts placement
 	advertisedSentMailboxes     map[string]bool      // unambiguous LIST-advertised \Sent placement
@@ -136,6 +149,8 @@ type Client struct {
 	since                       time.Time            // IMAP SINCE date filter (zero = no filter)
 	before                      time.Time            // IMAP BEFORE date filter (zero = no filter)
 
+	mailboxAttrs map[string][]imap.MailboxAttr // LIST attributes by selectable mailbox
+
 	relocationCandidateLoader func(context.Context, []string) ([]RelocationCandidate, error)
 	relocationTargets         map[string]gmailapi.MessageRelocationTarget
 
@@ -152,6 +167,10 @@ type Client struct {
 	// folderFilter overrides which mailboxes are included in the sync.
 	// Zero-valued (empty include and exclude) means "all mailboxes".
 	folderFilterInclude, folderFilterExclude []string
+
+	// savedFolderExclusions marks folderFilterExclude as the account's saved
+	// imap_skip_folders list rather than a one-run --skip-folder override.
+	savedFolderExclusions bool
 
 	forceFullEnumeration  bool
 	priorFolderStates     map[string]FolderState // saved states from the last completed sync
@@ -212,14 +231,6 @@ func (c *Client) LabelsSnapshotComplete() bool {
 	return c.labelMapComplete &&
 		c.config != nil &&
 		!c.labelsSnapshotFilteredLocked()
-}
-
-// LabelsSnapshotFiltered reports whether folder or date filters explicitly
-// constrain the mailbox membership view.
-func (c *Client) LabelsSnapshotFiltered() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.labelsSnapshotFilteredLocked()
 }
 
 func (c *Client) labelsSnapshotFilteredLocked() bool {
@@ -653,6 +664,11 @@ func (c *Client) listOptionsLocked() *imap.ListOptions {
 	return &imap.ListOptions{ReturnSpecialUse: true}
 }
 
+var (
+	commonJunkMailboxes  = []string{"Spam", "[Gmail]/Spam", "Junk", "Junk Email", "Junk E-mail"}
+	commonTrashMailboxes = []string{Trash, "[Gmail]/Trash", "Deleted Items", "Deleted Messages"}
+)
+
 // listMailboxesLocked returns all selectable mailboxes, caching the result.
 // Also detects special-use attributes (\Trash, \All) for later use.
 // Caller must hold mu.
@@ -667,11 +683,13 @@ func (c *Client) listMailboxesLocked(ctx context.Context) ([]string, error) {
 	}
 
 	var names []string
+	c.mailboxAttrs = make(map[string][]imap.MailboxAttr, len(items))
 	for _, item := range items {
 		if hasAttr(item.Attrs, imap.MailboxAttrNoSelect) {
 			continue
 		}
 		names = append(names, item.Mailbox)
+		c.mailboxAttrs[item.Mailbox] = item.Attrs
 		// Received-mail roles deny outgoing trust regardless of how the
 		// mailbox is advertised or configured. RFC 6154 roles describe
 		// intended use, not authorship proof, so this records every LIST
@@ -728,41 +746,49 @@ func (c *Client) listMailboxesLocked(ctx context.Context) ([]string, error) {
 		if c.allMailFolder == "" && hasAttr(item.Attrs, imap.MailboxAttrAll) {
 			c.allMailFolder = item.Mailbox
 		}
-		if c.junkMailbox == "" && hasAttr(item.Attrs, imap.MailboxAttrJunk) {
-			c.junkMailbox = item.Mailbox
-		}
-	}
-
-	// Fallback: look for common junk/spam folder names
-	if c.junkMailbox == "" {
-		for _, candidate := range []string{
-			"Spam", "[Gmail]/Spam",
-			"Junk", "Junk Email", "Junk E-mail",
-		} {
-			for _, mb := range names {
-				if strings.EqualFold(mb, candidate) {
-					c.junkMailbox = mb
-					break
-				}
+		if hasAttr(item.Attrs, imap.MailboxAttrJunk) {
+			if c.junkMailboxes == nil {
+				c.junkMailboxes = make(map[string]bool)
 			}
-			if c.junkMailbox != "" {
-				break
+			c.junkMailboxes[item.Mailbox] = true
+			if c.junkMailbox == "" {
+				c.junkMailbox = item.Mailbox
 			}
 		}
 	}
 
-	// Fallback: look for common trash folder names
-	if c.trashMailbox == "" {
-		for _, candidate := range []string{Trash, "[Gmail]/Trash", "Deleted Items", "Deleted Messages"} {
+	// Fallback: look for common junk/spam folder names when no mailbox
+	// advertises \Junk, skipping folders with non-discard special-use roles.
+	if len(c.junkMailboxes) == 0 {
+		for _, candidate := range commonJunkMailboxes {
 			for _, mb := range names {
-				if strings.EqualFold(mb, candidate) {
-					c.trashMailbox = mb
-					c.trashMailboxes = map[string]bool{mb: true}
-					break
+				if strings.EqualFold(mb, candidate) && !hasNonDiscardRole(c.mailboxAttrs[mb]) {
+					if c.junkMailboxes == nil {
+						c.junkMailboxes = make(map[string]bool)
+					}
+					c.junkMailboxes[mb] = true
+					if c.junkMailbox == "" {
+						c.junkMailbox = mb
+					}
 				}
 			}
-			if c.trashMailbox != "" {
-				break
+		}
+	}
+
+	// Fallback: look for common trash folder names when no mailbox
+	// advertises \Trash, skipping folders with non-discard special-use roles.
+	if len(c.trashMailboxes) == 0 {
+		for _, candidate := range commonTrashMailboxes {
+			for _, mb := range names {
+				if strings.EqualFold(mb, candidate) && !hasNonDiscardRole(c.mailboxAttrs[mb]) {
+					if c.trashMailboxes == nil {
+						c.trashMailboxes = make(map[string]bool)
+					}
+					c.trashMailboxes[mb] = true
+					if c.trashMailbox == "" {
+						c.trashMailbox = mb
+					}
+				}
 			}
 		}
 	}
@@ -777,9 +803,11 @@ func (c *Client) listMailboxesLocked(ctx context.Context) ([]string, error) {
 // QRESYNC connection.
 func (c *Client) clearMailboxDiscoveryLocked() {
 	c.mailboxCache = nil
+	c.mailboxAttrs = nil
 	c.trashMailbox = ""
 	c.trashMailboxes = nil
 	c.junkMailbox = ""
+	c.junkMailboxes = nil
 	c.allMailFolder = ""
 	c.advertisedOutgoingMailboxes = nil
 	c.advertisedSentMailboxes = nil
@@ -1290,13 +1318,12 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 				// Gmail's All Mail contains every message except Trash
 				// and Spam. Enumerate those alongside All Mail to catch
 				// messages only in those folders, but only when each
-				// canonical mailbox remains in the effective folder filter.
+				// mailbox remains in the effective folder filter.
 				listMailboxes = []string{c.allMailFolder}
-				if slices.Contains(allMailboxes, c.trashMailbox) {
-					listMailboxes = append(listMailboxes, c.trashMailbox)
-				}
-				if slices.Contains(allMailboxes, c.junkMailbox) {
-					listMailboxes = append(listMailboxes, c.junkMailbox)
+				for _, mailbox := range allMailboxes {
+					if mailbox != c.allMailFolder && (c.trashMailboxes[mailbox] || c.junkMailboxes[mailbox]) {
+						listMailboxes = append(listMailboxes, mailbox)
+					}
 				}
 			}
 		}
@@ -1374,10 +1401,11 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 			return c.finalizeMessageListLocked(ctx, allMailboxes, qresyncMessages)
 		}
 	}
-	if trackFolders && !c.labelsSnapshotFilteredLocked() {
-		// A clean full scan publishes the complete current topology. Keep a
-		// non-nil empty slice so zero current mailboxes still reaches the
-		// authoritative store apply and retires the prior topology.
+	scopedSnapshot := c.scannedMailboxSnapshotLocked()
+	authoritativeSnapshot := trackFolders && (!c.labelsSnapshotFilteredLocked() || scopedSnapshot)
+	if authoritativeSnapshot {
+		// Publish every selected mailbox, including a non-nil empty set.
+		// Scoped applies preserve every mailbox outside this set.
 		c.observedMailboxDeltas = make([]MailboxDelta, 0, len(allMailboxes))
 	}
 
@@ -1396,7 +1424,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		len(c.config.Folders) == 0 &&
 		len(c.folderFilterInclude) == 0 &&
 		len(c.folderFilterExclude) == 0
-	buildMembershipMap := c.allMailFolder != "" || fullScanWithoutAll
+	buildMembershipMap := c.allMailFolder != "" || fullScanWithoutAll || scopedSnapshot
 
 	// Resolve every mailbox's enumeration plan up front so the label map and
 	// the listing below agree. Only the no-\All path takes shortcuts; with an
@@ -1566,7 +1594,6 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		}
 	}
 	statusesComplete := folderStatusesCoverMailboxes(allMailboxes, folderStatuses)
-	authoritativeSnapshot := trackFolders && !c.labelsSnapshotFilteredLocked()
 	if authoritativeSnapshot && (!statusesComplete || !labelMapComplete || !enumerationComplete) {
 		labelMapComplete = false
 		c.observedFolderStates = nil
