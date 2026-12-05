@@ -17341,6 +17341,8 @@ components:
       type: object
     UnresolvedGroup:
       properties:
+        attachment_path:
+          type: string
         cause:
           type: string
         count:

@@ -829,11 +829,12 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 		}
 		_, markedGmail := markedGmailMessageIDs[id]
-		if refreshAllExistingLabels || (markedGmail && hasLabelReader) {
+		_, pending := s.pendingAcquisitions[id]
+		if (refreshAllExistingLabels || (markedGmail && hasLabelReader)) && (s.opts.SourceType != sourceTypeIMAP || !pending) {
 			labelRefreshIDs = append(labelRefreshIDs, id)
 			continue
 		}
-		if snapshotComplete {
+		if snapshotComplete && (s.opts.SourceType != sourceTypeIMAP || !pending) {
 			result.acknowledged = append(result.acknowledged, id)
 			continue
 		}
@@ -1646,6 +1647,16 @@ func (s *Syncer) full(
 	firstPage := true
 	pageToken := state.pageToken
 	seen := map[string]bool{}
+	var absentAcquisitions map[string]bool
+	if s.opts.SourceType == sourceTypeIMAP && s.opts.Query == "" && s.opts.Limit == 0 && !state.wasResumed && len(s.pendingAcquisitions) > 0 {
+		if forcer, ok := s.client.(limitedFullEnumerationForcer); ok {
+			forcer.ForceFullEnumerationForLimitedSync()
+			absentAcquisitions = make(map[string]bool, len(s.pendingAcquisitions))
+			for id := range s.pendingAcquisitions {
+				absentAcquisitions[id] = true
+			}
+		}
+	}
 
 	for !reconcilePresence || state.recoveryPhase == recoveryEnumerate {
 		seen[pageToken] = true
@@ -1659,6 +1670,9 @@ func (s *Syncer) full(
 			err = fmt.Errorf("list messages: page token repeated %q", listResp.NextPageToken)
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
+		}
+		for _, message := range listResp.Messages {
+			delete(absentAcquisitions, message.ID)
 		}
 
 		if firstPage {
@@ -1762,6 +1776,16 @@ func (s *Syncer) full(
 		}
 	}
 
+	if absentAcquisitions != nil && s.labelsSnapshotComplete() {
+		for id := range absentAcquisitions {
+			if s.pendingAttachmentRepairs[id] == 0 {
+				if err := s.resolveAcquisition(id); err != nil {
+					s.failStoppedSync(state.syncID, err)
+					return nil, err
+				}
+			}
+		}
+	}
 	if reconcilePresence && state.recoveryPhase == recoveryEnumerate {
 		state.recoveryPhase = recoveryReconcile
 		state.checkpoint.PageToken = ""

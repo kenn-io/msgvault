@@ -1712,6 +1712,42 @@ func TestIncrementalSyncFiltersFetchReplayCandidates(t *testing.T) {
 	assert.Equal(1, presentResolutions, "present row settles debt without adding or fetching it")
 }
 
+type failingIMAPClient struct{ *imapclient.Client }
+
+func (c *failingIMAPClient) GetMessagesRawBatchWithErrors(_ context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	results := make([]gmail.RawMessageBatchResult, len(ids))
+	for i, id := range ids {
+		results[i] = gmail.RawMessageBatchResult{ID: id, Err: errors.New("fetch failed")}
+	}
+	return results, nil
+}
+
+func TestIMAPFullSyncResolvesOnlyAbsentAcquisitions(t *testing.T) {
+	env := newTestEnv(t)
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	testutil.AppendIMAPMessageWithMessageID(t, user, "INBOX", "present@example.com")
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	client := newSyncTestIMAPClient(t, addr)
+	env.Syncer = New(client, env.Store, opts)
+	runFullSync(t, env)
+	saved := client.ObservedFolderStates()
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+	require.NoError(t, err)
+	recordIncrementalSyncRunItems(t, env, source.ID,
+		store.SyncRunItem{SourceMessageID: "INBOX|99", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+		store.SyncRunItem{SourceMessageID: "INBOX|98", Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindAttachmentError},
+		store.SyncRunItem{SourceMessageID: "INBOX|1", Phase: syncItemPhaseFetch, Status: store.SyncRunItemStatusError, ErrorKind: syncItemKindFetchError},
+	)
+	require.NoError(t, client.Close())
+	env.Syncer = New(&failingIMAPClient{newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved)).Client}, env.Store, opts)
+	runFullSync(t, env)
+	items, err := env.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.ElementsMatch(t, []string{"INBOX|98", "INBOX|1"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+}
+
 func TestIncrementalSyncFetchReplayPreservesCursorAndFence(t *testing.T) {
 	t.Parallel()
 	t.Run("cancellation", func(t *testing.T) {

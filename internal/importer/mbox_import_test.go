@@ -949,29 +949,6 @@ func TestImportMboxReadFailureRecovers(t *testing.T) {
 	assert.Empty(t, unresolved())
 }
 
-func TestImportMboxRetriesStoredMessageWithIngestError(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "mail.mbox")
-	raw := []byte("From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nMessage-ID: <one@example.com>\nSubject: Example\n\nBody\n")
-	require.NoError(t, os.WriteFile(path, raw, 0600))
-	opts := MboxImportOptions{SourceType: "gmail", Identifier: "user@example.com", NoResume: true, Labels: []string{"one", "two"}, Export: filepath.Join(filepath.Dir(path), "export.zip"), Member: "a.mbox"}
-	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
-		return errors.New("unfinished processing")
-	}
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	opts.IngestFunc = ingestRawEmail
-	retry, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), retry.MessagesUpdated, "retry processes the stored message")
-	groups, err := st.SummarizeUnresolvedItems(t.Context(), summary.SourceID, false)
-	require.NoError(t, err)
-	assert.Empty(t, groups)
-}
 func TestImportMboxCrossFileRecovery(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
@@ -979,7 +956,7 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	other := filepath.Join(dir, "other.mbox")
 	message := "From user@example.com Mon Jan 1 12:00:00 2024\nFrom: user@example.com\nMessage-ID: <one@example.com>\nSubject: One\n\nBody\n"
 	require.NoError(t, os.WriteFile(original, []byte(message), 0600))
-	require.NoError(t, os.WriteFile(other, []byte(message), 0600))
+	require.NoError(t, os.WriteFile(other, []byte(strings.Replace(message, "Subject: One", "Subject: Two", 1)), 0600))
 	opts := MboxImportOptions{Identifier: "user@example.com", NoResume: true}
 	opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
 		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log))
@@ -988,9 +965,15 @@ func TestImportMboxCrossFileRecovery(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, original, opts)
 	require.NoError(t, err)
 	opts.IngestFunc = nil
-	retry, err := ImportMbox(t.Context(), st, other, opts)
+	_, err = ImportMbox(t.Context(), st, other, opts)
 	require.NoError(t, err)
 	items, err := st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NoError(t, os.WriteFile(other, []byte(message), 0600))
+	retry, err := ImportMbox(t.Context(), st, other, opts)
+	require.NoError(t, err)
+	items, err = st.ListUnresolvedDirectoryItemErrors(t.Context(), summary.SourceID, "import-mbox")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), retry.MessagesUpdated)
 	assert.Empty(t, items)

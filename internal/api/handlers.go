@@ -127,11 +127,12 @@ type UnresolvedSummary struct {
 }
 
 type UnresolvedGroup struct {
-	Cause     string   `json:"cause"`
-	Retry     string   `json:"retry"`
-	RetryPath string   `json:"retry_path,omitempty"`
-	Count     int64    `json:"count"`
-	Examples  []string `json:"examples"`
+	Cause          string   `json:"cause"`
+	Retry          string   `json:"retry"`
+	RetryPath      string   `json:"retry_path,omitempty"`
+	AttachmentPath string   `json:"attachment_path,omitempty"`
+	Count          int64    `json:"count"`
+	Examples       []string `json:"examples"`
 }
 
 // SourceStatus represents one source and its read-only sync status.
@@ -2168,7 +2169,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
-	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir"}, source.SourceType)
+	mailSource := slices.Contains([]string{sourceTypeGmail, "msmail", "imap", "mbox", "eml", "maildir", "hey", "google-groups"}, source.SourceType)
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync, mailSource && (source.SourceType == "gmail" || source.SourceType == "msmail" || latest != nil && strings.HasPrefix(latest.SyncType, "import-"))); err != nil {
 		return SourceStatus{}, err
 	}
@@ -2236,7 +2237,11 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		if group.Retry == "sync" && source.SourceType == "gmail" && (!source.SyncCursor.Valid || source.SyncCursor.String == "") {
 			group.Retry = "sync-full"
 		}
-		status.Unresolved.Groups = append(status.Unresolved.Groups, UnresolvedGroup{Cause: group.Cause, Retry: group.Retry, RetryPath: group.RetryPath, Count: group.Count, Examples: group.Examples})
+		entry := UnresolvedGroup{Cause: group.Cause, Retry: group.Retry, RetryPath: group.RetryPath, Count: group.Count, Examples: group.Examples}
+		if group.Cause == "attachment_permission" {
+			entry.AttachmentPath = s.cfg.AttachmentsDir()
+		}
+		status.Unresolved.Groups = append(status.Unresolved.Groups, entry)
 		status.Unresolved.Total += group.Count
 	}
 	return status, nil

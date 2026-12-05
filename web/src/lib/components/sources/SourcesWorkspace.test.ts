@@ -90,6 +90,11 @@ describe('SourcesWorkspace', () => {
     expect(within(summary).getByText("Couldn't save 1 message because the disk is full. Free up space.")).toBeDefined();
     expect([...summary.querySelectorAll('.retry')].map(line => line.textContent)).toEqual(['sync', 'sync', 'sync-full'].map(op => `Run msgvault ${op} --source-id 1 to retry.`));
   });
+  it('shows the attachment folder when saving is denied', async () => {
+    render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'hey', unresolved: { total: 1, groups: [{ cause: 'attachment_permission', retry: 'import-mbox', count: 1, examples: [], attachment_path: '/archive/attachments' }] } })])) });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));
+    expect(await screen.findByText("Can't write to /archive/attachments. Check that it's a folder you can write to.")).toBeDefined();
+  });
   it('shows a manual command without failures', async () => {
     render(SourcesWorkspace, { client: createAPIClient(api([source({ source_type: 'gmail', can_sync: false, sync_unavailable_reason: 'sync_not_configured' })])) });
     await fireEvent.click(await screen.findByRole('button', { name: 'Details for Archive' }));

@@ -33,7 +33,7 @@
   let controller: AbortController | undefined;
   const prefix = $derived(SOURCE_SETTING_PREFIX[source.source_type]);
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
-  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir'].includes(source.source_type));
+  const mailSummary = $derived(mail || ['mbox', 'eml', 'maildir', 'hey', 'google-groups'].includes(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
   const failure = $derived(sourceFailure(source));
@@ -78,7 +78,7 @@
     if (!operation.startsWith('sync') || operation === 'sync' && source.can_sync) return undefined;
     return ['msgvault', operation, `--source-id ${source.id}`];
   }
-  function causeLine(cause: string, n: number): string {
+  function causeLine(cause: string, n: number, attachmentPath?: string): string {
     switch (cause) {
       case 'too_large': return `${count(n, 'message')} ${n === 1 ? 'exceeds' : 'exceed'} the 128 MiB import limit and can't be imported.`;
       case 'unreadable': return `Couldn't read ${count(n, 'message')} from the export. Check that the files are complete and msgvault can read them.`;
@@ -86,7 +86,7 @@
       case 'gmail_rate_limited': return `Gmail temporarily limited requests for ${count(n, 'message')}.`;
       case 'disk_full': return `Couldn't save ${count(n, 'message')} because the disk is full. Free up space.`;
       case 'permission': return `Couldn't save ${count(n, 'message')} because permission was denied.`;
-      case 'attachment_permission': return `Couldn't save attachments for ${count(n, 'message')}. Check permission to write the attachment folder.`;
+      case 'attachment_permission': return `Can't write to ${attachmentPath}. Check that it's a folder you can write to.`;
       case 'parse_failed': return `Couldn't parse ${count(n, 'message')}.`;
       case 'delete_failed': return `Couldn't record deletion for ${count(n, 'message')}.`;
       case 'download_failed': return `Couldn't download ${count(n, 'message')}.`;
@@ -111,7 +111,7 @@
         <ul class="causes">
           {#each unresolved.groups as group (`${group.cause}:${group.retry}:${group.retry_path ?? ""}`)}
             <li>
-              {causeLine(group.cause, group.count)}
+              {causeLine(group.cause, group.count, group.attachment_path)}
               {#if group.cause !== 'too_large'}
                 {@const command = retryCommand(group.retry)}
                 <div class="retry">{#if command}Run <code>{#each command as part, index (index)}{index ? ' ' : ''}<span>{part}</span>{/each}</code> to retry.{:else}{group.retry.startsWith('sync') ? 'Sync again' : importPath(group) ? `Import ${importPath(group)} again` : 'Run the import again'} to retry.{/if}</div>
