@@ -17,5 +17,8 @@ for (const hosted of [false, true]) {
     await expect(page.locator('aside.sidebar')).toHaveCSS('background-color', 'rgb(12, 13, 16)');
     const surface = await page.locator('html').evaluate((element) => getComputedStyle(element).getPropertyValue('--bg-surface').trim());
     expect(surface).toBe('#14151a');
+    await expect(page.getByRole('button', { name: 'Filter' })).toHaveCSS('background-color', 'rgb(20, 21, 26)');
+    await expect(page.locator('.kit-select-dropdown__trigger').first()).toHaveCSS('border-top-color', 'rgb(42, 44, 53)');
+    await expect(page.locator('.kit-segmented').first()).toHaveCSS('background-color', 'rgb(20, 21, 26)');
   });
 }

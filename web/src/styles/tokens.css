@@ -240,6 +240,9 @@ body :is(.kit-button.kit-button, .kit-menu__trigger.kit-menu__trigger) {
 }
 
 :root:root .kit-button {
+  /* The side padding above already balances the rounded ends. */
+  --kit-button-curve-start: 0px;
+  --kit-button-curve-end: 0px;
   padding-inline: var(--control-pad-x);
 }
 
@@ -306,6 +309,21 @@ body .kit-disclosure.kit-disclosure--plain.fold > .kit-disclosure__content {
   border-color: color-mix(in srgb, var(--accent-blue) 80%, var(--bg-primary));
 }
 
+/* In the default and Quiet dark palettes the inset well is darker than the
+ * page, and Kit fills controls with the hover gray. Keep controls flat and
+ * outlined on the panel color, and the segmented track on it too. */
+:root:root.dark:is(:not([data-kit-theme]), [data-kit-theme='quiet']) {
+  --bg-raised: var(--bg-surface);
+}
+
+:root:root.dark:is(:not([data-kit-theme]), [data-kit-theme='quiet']) .kit-select-dropdown__trigger {
+  --border-muted: var(--border-default);
+}
+
+:root:root.dark:is(:not([data-kit-theme]), [data-kit-theme='quiet']) .kit-segmented:not(.kit-segmented--borderless) {
+  background: var(--bg-surface);
+}
+
 /* Kit fades unchecked filter-menu items to half opacity, which drops their
  * labels below AA contrast. The dot and check mark already show the state. */
 :root .kit-filter-dropdown__panel .kit-filter-dropdown__item:not(.active) {
@@ -342,6 +360,7 @@ body .kit-segmented .kit-segmented__btn.kit-segmented__btn {
 
 /* A toolbar select or picker is a 28 control with Body text. */
 body .kit-select-dropdown__trigger.kit-select-dropdown__trigger {
+  --kit-select-dropdown-curve: 0px;
   height: var(--control-h);
   padding: 0 var(--field-pad-x);
   font-size: var(--type-body-size);
