@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -2633,4 +2634,209 @@ func TestImporterIncrementalReconcileSkipsUnchangedMessagesAndRefreshesChanges(t
 	assert.Zero(third.MessagesAdded)
 	assert.Zero(third.MessagesUpdated)
 	assert.Zero(third.MessagesProcessed)
+}
+
+func TestImporterContinuesAfterPartialChannelPageFailure(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "readable"))
+	for id := 101; id <= 105; id++ {
+		api.messages["300"] = append(api.messages["300"], importerTestMessage(strconv.Itoa(id), "300", "message"))
+	}
+	api.messages["301"] = []Message{importerTestMessage("201", "301", "later channel")}
+	api.failBefore["300"] = map[string]error{"104": &APIError{Operation: "channel messages", StatusCode: http.StatusInternalServerError}}
+	importer := newTestImporter(st, api)
+	first, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, first.Errors)
+	assert.EqualValues(t, 3, first.MessagesAdded)
+	assert.EqualValues(t, 1, first.ContainersProcessed)
+	run, err := st.GetLastSuccessfulSync(first.SourceID)
+	require.NoError(t, err)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	require.NoError(t, err)
+	assert.Equal(t, "104", state.Containers["300"].BackfillBefore)
+}
+
+func TestImporterContinuesAfterChannelAPIError(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "first"), importerTestChannel("301", "failed"), importerTestChannel("302", "last"))
+			for i, channel := range []string{"300", "301", "302"} {
+				id := importerTestSnowflake(t, time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC), uint64(i+1))
+				api.messages[channel] = []Message{importerTestMessage(id, channel, "message")}
+			}
+			api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+				if channel == "301" {
+					return nil, &APIError{Operation: "channel messages", StatusCode: status, Code: 50035}, true
+				}
+				return nil, nil, false
+			}
+			importer := newTestImporter(st, api)
+			summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), summary.Errors)
+			assert.Equal(t, int64(2), summary.ContainersProcessed)
+			assert.Equal(t, []ContainerIssue{{ContainerID: "301", Name: "failed", Kind: ContainerIssueAPI, StatusCode: status, DiscordCode: 50035}}, summary.ContainerIssues)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
+			assert.Equal(t, 2, count)
+			run, err := st.GetLastSuccessfulSync(summary.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), run.ErrorsCount)
+			items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, "301", items[0].SourceMessageID)
+			assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (301):")
+			assert.Contains(t, items[0].ErrorMessage, fmt.Sprintf("HTTP %d", status))
+			api.messageHook = nil
+			summary, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+			require.NoError(t, err)
+			assert.Zero(t, summary.Errors)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
+			assert.Equal(t, 3, count)
+		})
+	}
+	t.Run("stored thread name", func(t *testing.T) {
+		st := testutil.NewSQLiteTestStore(t)
+		api := newImporterFakeAPI(importerTestChannel("301", "parent"))
+		fail := false
+		api.archiveHook = func(_ string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+			if private {
+				return ThreadPage{}, nil
+			}
+			if fail {
+				return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
+			}
+			return ThreadPage{Threads: []Channel{{ID: "400", ParentID: "301", Type: channelTypePublicThread, Name: "thread", ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
+		}
+		api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+			if channel == "400" {
+				return nil, &APIError{Operation: "channel messages", StatusCode: http.StatusBadRequest}, true
+			}
+			return nil, nil, false
+		}
+		importer := newTestImporter(st, api)
+		_, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+		require.NoError(t, err)
+		fail = true
+		summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+		require.NoError(t, err)
+		assert.Equal(t, []ContainerIssue{{ContainerID: "400", Name: "thread", Kind: ContainerIssueAPI, StatusCode: http.StatusBadRequest}}, summary.ContainerIssues)
+	})
+}
+
+func TestImporterStopsAfterFatalChannelAPIError(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("301", "failed"), importerTestChannel("302", "last"))
+			api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+				if channel == "301" {
+					return nil, &APIError{Operation: "channel messages", StatusCode: status}, true
+				}
+				return nil, nil, false
+			}
+			_, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, status, apiErr.StatusCode)
+			assert.Empty(t, api.queries["302"])
+		})
+	}
+}
+
+func TestImporterIgnoresUnselectedArchiveFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		config       config.DiscordGuildConfig
+		threadParent string
+		stored       bool
+	}{
+		{name: "excluded parent", config: config.DiscordGuildConfig{Exclude: []string{"301"}}},
+		{name: "parent known from storage", config: config.DiscordGuildConfig{Include: []string{"400"}}, threadParent: "300", stored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "selected"), importerTestChannel("301", "failed"))
+			firstRun := tc.stored
+			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+				if channel == "301" && !private && !firstRun {
+					return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
+				}
+				if channel == tc.threadParent && private && (firstRun || !tc.stored) {
+					return ThreadPage{Threads: []Channel{{ID: "400", ParentID: channel, Type: channelTypePrivateThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
+				}
+				return ThreadPage{}, nil
+			}
+			importer := newTestImporter(st, api)
+			if firstRun {
+				_, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+				require.NoError(t, err)
+				firstRun = false
+			}
+			summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200", GuildConfig: tc.config})
+			require.NoError(t, err)
+			assert.Zero(t, summary.Errors)
+		})
+	}
+}
+
+func TestImporterCountsOneFailurePerChannel(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "readable"))
+	api.archiveHook = func(channel string, _ bool, _ ArchiveCursor) (ThreadPage, error) {
+		if channel == "300" {
+			return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
+		}
+		return ThreadPage{}, nil
+	}
+	id := importerTestSnowflake(t, time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC), 1)
+	api.messages["300"] = []Message{importerTestMessage(id, "300", "message")}
+	importer := newTestImporter(st, api)
+	summary, err := importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Errors)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	assert.EqualValues(t, 2, summary.ContainersProcessed)
+	api.messageHook = func(channel string, _ MessageQuery) ([]Message, error, bool) {
+		if channel == "300" {
+			return nil, &APIError{Operation: "channel messages", StatusCode: http.StatusInternalServerError}, true
+		}
+		return nil, nil, false
+	}
+	summary, err = importer.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.Errors)
+	run, err := st.GetLastSuccessfulSync(summary.SourceID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "300", items[0].SourceMessageID)
+}
+
+func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "failed"), importerTestChannel("301", "fatal"))
+	api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+		if !private && channel == "300" {
+			return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
+		}
+		if !private && channel == "301" {
+			return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusUnauthorized}
+		}
+		return ThreadPage{}, nil
+	}
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.Error(t, err)
+	assert.Equal(t, int64(1), summary.Errors)
+	run, err := st.GetLatestCheckpointedSync(summary.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), run.ErrorsCount)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (300):")
 }
