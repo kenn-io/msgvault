@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -20,6 +22,7 @@ type enrichmentProvider struct {
 	PollEndpoint          *string                       `json:"poll_endpoint"`
 	Mode                  *string                       `json:"mode"`
 	Tier                  *string                       `json:"tier"`
+	NumResults            *int64                        `json:"num_results"`
 	AllowedIdentifiers    *[]string                     `json:"allowed_identifiers"`
 	TargetKeys            *[]string                     `json:"target_keys"`
 	AllowSensitiveTargets *bool                         `json:"allow_sensitive_targets"`
@@ -72,6 +75,10 @@ func mcpEnrichmentPropertiesExact(capabilities *apiprotocol.MCPCapabilities, pro
 }
 
 func enrichmentReplacement(p enrichmentProvider) (*generated.PersonEnrichmentProviderUpdate, bool) {
+	// Reject names that native PUT cannot safely address in its path parameter.
+	if p.Name != strings.TrimSpace(p.Name) || p.Name == "." || p.Name == ".." || providercredentials.ValidateID(providercredentials.PersonEnrichmentID(p.Name)) != nil {
+		return nil, false
+	}
 	// A missing or empty primary endpoint may be redacted and cannot be reconstructed safely.
 	if p.Credential == nil || p.Kind == nil || p.Enabled == nil || p.Endpoint == nil || *p.Endpoint == "" || p.AllowedIdentifiers == nil || p.TargetKeys == nil || p.AllowSensitiveTargets == nil || p.RetentionPosture == nil || p.TrainingPosture == nil || p.RefreshInterval == nil || p.RequestTimeout == nil || p.PollInterval == nil || p.MaxJobAge == nil || p.MaxRetries == nil || p.MaxRequestsPerRun == nil || p.MaxRequestsPerDay == nil {
 		return nil, false
@@ -93,7 +100,7 @@ func enrichmentReplacement(p enrichmentProvider) (*generated.PersonEnrichmentPro
 	} else if pollEndpoint == nil || *pollEndpoint == "" {
 		return nil, false
 	}
-	return &generated.PersonEnrichmentProviderUpdate{Kind: generated.PersonEnrichmentProviderUpdateKind(*p.Kind), Enabled: *p.Enabled, Endpoint: *p.Endpoint, PollEndpoint: pollEndpoint, Mode: p.Mode, Tier: p.Tier, NumResults: nil, AllowedIdentifiers: *p.AllowedIdentifiers, TargetKeys: *p.TargetKeys, AllowSensitiveTargets: *p.AllowSensitiveTargets, RetentionPosture: *p.RetentionPosture, TrainingPosture: *p.TrainingPosture, RefreshInterval: *p.RefreshInterval, RequestTimeout: *p.RequestTimeout, PollInterval: p.PollInterval, MaxJobAge: p.MaxJobAge, MaxRetries: *p.MaxRetries, MaxRequestsPerRun: *p.MaxRequestsPerRun, MaxRequestsPerDay: *p.MaxRequestsPerDay}, true
+	return &generated.PersonEnrichmentProviderUpdate{Kind: generated.PersonEnrichmentProviderUpdateKind(*p.Kind), Enabled: *p.Enabled, Endpoint: *p.Endpoint, PollEndpoint: pollEndpoint, Mode: p.Mode, Tier: p.Tier, NumResults: p.NumResults, AllowedIdentifiers: *p.AllowedIdentifiers, TargetKeys: *p.TargetKeys, AllowSensitiveTargets: *p.AllowSensitiveTargets, RetentionPosture: *p.RetentionPosture, TrainingPosture: *p.TrainingPosture, RefreshInterval: *p.RefreshInterval, RequestTimeout: *p.RequestTimeout, PollInterval: p.PollInterval, MaxJobAge: p.MaxJobAge, MaxRetries: *p.MaxRetries, MaxRequestsPerRun: *p.MaxRequestsPerRun, MaxRequestsPerDay: *p.MaxRequestsPerDay}, true
 }
 
 func enrichmentProjection(result *mcpserver.OperationResult, writes bool) *mcpserver.OperationResult {
@@ -182,7 +189,7 @@ func (b *daemonMCPOperations) executeEnrichmentOperation(ctx context.Context, na
 		if refusal != "" {
 			return operationFailure(refusal, false), true, nil
 		}
-		result, err := readMCPOperationJSONWithClassifier[enrichmentSettings](ctx, b.client, http.MethodPut, "/api/v1/settings/person-enrichment/providers/{name}", &generated.PutSettingsPersonEnrichmentProviderRequestOptions{PathParams: &generated.PutSettingsPersonEnrichmentProviderPath{Name: a.Name}, Header: &generated.PutSettingsPersonEnrichmentProviderHeaders{IfMatch: a.ETag}, Body: replacement}, func(code string) bool { return code == "provider_kind_conflict" || code == "invalid_provider_name" }, http.StatusOK)
+		result, err := readMCPOperationJSONWithClassifier[enrichmentSettings](ctx, b.client, http.MethodPut, "/api/v1/settings/person-enrichment/providers/{name}", &generated.PutSettingsPersonEnrichmentProviderRequestOptions{PathParams: &generated.PutSettingsPersonEnrichmentProviderPath{Name: url.PathEscape(a.Name)}, Header: &generated.PutSettingsPersonEnrichmentProviderHeaders{IfMatch: a.ETag}, Body: replacement}, func(code string) bool { return code == "provider_kind_conflict" || code == "invalid_provider_name" }, http.StatusOK)
 		return enrichmentProjection(result, true), true, err
 	default:
 		return nil, false, nil
