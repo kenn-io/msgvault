@@ -53,3 +53,13 @@ func TestImportRedditRejectsClientFilesOnRemote(t *testing.T) {
 	require.ErrorContains(command.Execute(), "run it on the daemon host with --local")
 	assert.Zero(requests.Load())
 }
+
+func TestImportRedditPreflightFailureOmitsTotalLine(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	cmd := &cobra.Command{Use: "import-reddit"}
+	cmd.SetContext(withStoreResolverConfig(t, cfg))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	require.ErrorContains(t, runImportReddit(cmd, t.TempDir(), redditCLIOptions{Me: "fictional_owner"}), "recognized")
+	assert.NotContains(t, out.String(), "Total:")
+}

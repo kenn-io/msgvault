@@ -61,7 +61,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 			if len(batch) == 0 {
 				return nil
 			}
-			err := importBatch(ctx, st, source.ID, reader.owner, file.kind, batch, stats)
+			err := importBatch(ctx, st, source.ID, reader.owner, reader.ownerDisplay, file.kind, batch, stats)
 			batch = batch[:0]
 			bytes = 0
 			return err
@@ -113,7 +113,7 @@ func appendBodyLink(body, link string) string {
 	return body + "\n" + link
 }
 
-func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, kind string, rows []csvRow, stats *FileSummary) error {
+func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, ownerDisplay, kind string, rows []csvRow, stats *FileSummary) error {
 	keys := make([]string, len(rows))
 	for i, row := range rows {
 		keys[i] = rowKey(kind, row)
@@ -128,7 +128,7 @@ func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, ki
 		}
 		key := keys[i]
 		c := row.Columns
-		body, subject, sender, to, conv, title, convType := c["body"], "", owner, "", "", "", ""
+		body, subject, sender, to, conv, title, convType := c["body"], "", ownerDisplay, "", "", "", ""
 		date := c["date"]
 		switch kind {
 		case "chat":
@@ -154,7 +154,7 @@ func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, ki
 			}
 		case "post", "comment":
 			conv = kind + ":item:" + c["id"]
-			sub := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c["subreddit"])), "r/")
+			sub := strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c["subreddit"])), "/"), "r/")
 			if sub != "" {
 				title = "r/" + sub
 			}

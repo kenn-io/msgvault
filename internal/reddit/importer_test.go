@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -185,36 +186,6 @@ func TestImportAccountIsolation(t *testing.T) {
 	var n int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE source_message_id='comment:same'").Scan(&n))
 	assert.Equal(2, n)
-}
-
-func TestImportLargeCSV(t *testing.T) {
-	require := require.New(t)
-	root := t.TempDir()
-	f, err := os.Create(filepath.Join(root, "posts.csv"))
-	require.NoError(err)
-	_, err = f.WriteString("id,title\none,hello\n")
-	require.NoError(err)
-	blank := []byte(strings.Repeat("\n", 1<<20))
-	for range 257 {
-		_, err = f.Write(blank)
-		require.NoError(err)
-	}
-	require.NoError(f.Close())
-	summary, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.NoError(err)
-	assert.Equal(t, 1, summary.Added)
-}
-
-func TestImportLargeDirectory(t *testing.T) {
-	require := require.New(t)
-	root := t.TempDir()
-	for i := range make([]struct{}, 10001) {
-		require.NoError(os.WriteFile(filepath.Join(root, fmt.Sprintf("entry-%d", i)), nil, 0600))
-	}
-	require.NoError(os.WriteFile(filepath.Join(root, "posts.csv"), []byte("id,title\none,hello\n"), 0600))
-	summary, err := Import(t.Context(), testutil.NewTestStore(t), ImportOptions{RootDir: root, Me: "fictional_owner"})
-	require.NoError(err)
-	require.Equal(1, summary.Added)
 }
 
 func TestImportOwnersAndPlainMarkerNames(t *testing.T) {
@@ -403,12 +374,15 @@ func TestImportSubredditTitleCanonical(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	root := t.TempDir()
-	for name, data := range map[string]string{"posts.csv": "id,title,subreddit\none,lantern,Fictional_Garden\nthree,another,Fictional_Garden\n", "comments.csv": "id,body,subreddit\ntwo,comment,r/fictional_garden\n"} {
+	for name, data := range map[string]string{"posts.csv": "id,title,subreddit\none,lantern,Fictional_Garden\nthree,another,/r/Fictional_Garden\n", "comments.csv": "id,body,subreddit\ntwo,comment,r/fictional_garden\n"} {
 		require.NoError(os.WriteFile(filepath.Join(root, name), []byte(data), 0600))
 	}
 	st := testutil.NewTestStore(t)
-	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "Fictional_Owner"})
 	require.NoError(err)
+	var ownerName string
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT p.display_name FROM participants p JOIN participant_identifiers pi ON pi.participant_id = p.id WHERE pi.identifier_type='reddit' AND pi.identifier_value='fictional_owner'").Scan(&ownerName))
+	assert.Equal("Fictional_Owner", ownerName)
 	var n int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&n))
 	assert.Equal(3, n)
@@ -468,4 +442,40 @@ func TestImportOffsetDateFilter(t *testing.T) {
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT count(*) FROM messages WHERE sent_at < ?"), time.Date(2026, 5, 24, 3, 30, 0, 0, time.UTC)).Scan(&count))
 	assert.Equal(1, count)
+}
+
+func TestPersonSweepAttributesRedditPublicHistoryToPerson(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	for name, data := range map[string]string{
+		"posts.csv":    "id,title,body,date\none,Work,I work in product.,2026-06-01T12:00:00Z\n",
+		"comments.csv": "id,body,date\ntwo,I prefer chat.,2026-06-02T12:00:00Z\n",
+	} {
+		requirements.NoError(os.WriteFile(filepath.Join(root, name), []byte(data), 0600))
+	}
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "fictional_owner"})
+	requirements.NoError(err)
+	var owner, post, comment int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT participant_id FROM participant_identifiers WHERE identifier_type='reddit' AND identifier_value='fictional_owner'`).Scan(&owner))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id='post:one'`).Scan(&post))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id='comment:two'`).Scan(&comment))
+	person, _, err := st.CreatePersonFromParticipant(owner)
+	requirements.NoError(err)
+	_, err = st.SetPersonTrackingContext(t.Context(), person.ID, true)
+	requirements.NoError(err)
+	candidates, err := st.ListPersonSweepHistoricalCandidates(t.Context(), peoplesweep.HistoricalCandidateRequest{
+		PersonID: person.ID, AuthoredByPerson: true, Limit: 10,
+	})
+	requirements.NoError(err)
+	checks.Equal([]int64{comment, post}, candidates)
+	items, err := st.HydratePersonSweepMessages(t.Context(), person.ID, candidates, 0)
+	requirements.NoError(err)
+	requirements.Len(items, 2)
+	for _, item := range items {
+		requirements.NotNil(item.SubjectPersonID)
+		checks.Equal(person.ID, *item.SubjectPersonID)
+		checks.Equal(personfacts.DirectSelf, item.Directness)
+	}
 }

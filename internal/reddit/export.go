@@ -27,9 +27,10 @@ type csvRow struct {
 }
 
 type exportReader struct {
-	root  *os.Root
-	files []csvFile
-	owner string
+	root         *os.Root
+	files        []csvFile
+	owner        string
+	ownerDisplay string
 }
 
 func displayHandle(s string) string {
@@ -51,7 +52,8 @@ func displayHandle(s string) string {
 }
 
 func openExport(ctx context.Context, dir, me string, summary *ImportSummary) (*exportReader, error) {
-	owner := strings.ToLower(displayHandle(me))
+	ownerDisplay := displayHandle(me)
+	owner := strings.ToLower(ownerDisplay)
 	if me != "" && owner == "" {
 		return nil, errors.New("reddit: invalid --me handle")
 	}
@@ -59,7 +61,7 @@ func openExport(ctx context.Context, dir, me string, summary *ImportSummary) (*e
 	if err != nil {
 		return nil, err
 	}
-	r := &exportReader{root: root, owner: owner}
+	r := &exportReader{root: root, owner: owner, ownerDisplay: ownerDisplay}
 	fail := func(err error) (*exportReader, error) { _ = root.Close(); return nil, err }
 	// Directory order must not decide which original wins an overlap; fs.ReadDir sorts by name.
 	entries, err := fs.ReadDir(root.FS(), ".")
@@ -92,15 +94,19 @@ func openExport(ctx context.Context, dir, me string, summary *ImportSummary) (*e
 				value := row.Columns["value"]
 				switch row.Columns["statistic"] {
 				case "account name":
-					owner := strings.ToLower(displayHandle(value))
+					display := displayHandle(value)
+					owner := strings.ToLower(display)
 					if value != "" && owner == "" {
 						return errors.New("invalid statistics account name")
 					}
 					if owner != "" {
 						if r.owner != "" && owner != r.owner {
-							return errors.New("reddit: account name conflicts with --me or statistics account")
+							return errors.New("account name conflicts with --me or statistics account")
 						}
 						r.owner = owner
+						if r.ownerDisplay == "" {
+							r.ownerDisplay = display
+						}
 					}
 				}
 				return nil

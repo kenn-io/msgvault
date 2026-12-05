@@ -1784,7 +1784,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, error) 
 	if err := enqueueActivityProjectionMessage(q, d, id); err != nil {
 		return 0, false, err
 	}
-	if err := enqueueChatMembersForMessage(q, id); err != nil {
+	if err := enqueueChatMembers(q, msg.ConversationID); err != nil {
 		return 0, false, err
 	}
 	if journalCandidate && !prior.found && d.DriverName() != postgresDriverName {

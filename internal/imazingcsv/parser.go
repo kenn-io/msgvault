@@ -1,7 +1,6 @@
 package imazingcsv
 
 import (
-	"bufio"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/transform"
 )
@@ -103,7 +103,7 @@ func parseFile(ctx context.Context, path string, loc *time.Location) ([]Row, err
 	}
 	defer func() { _ = file.Close() }()
 
-	reader := csv.NewReader(withoutBOM(transform.NewReader(file, encoding.UTF8Validator)))
+	reader := csv.NewReader(textutil.WithoutUTF8BOM(transform.NewReader(file, encoding.UTF8Validator)))
 	reader.Comma = delimiter
 	reader.FieldsPerRecord = -1
 	header, err := reader.Read()
@@ -143,7 +143,7 @@ func detectDelimiter(path string) (rune, error) {
 		if err != nil {
 			return 0, fmt.Errorf("open %s: %w", filepath.Base(path), err)
 		}
-		reader := csv.NewReader(withoutBOM(transform.NewReader(file, encoding.UTF8Validator)))
+		reader := csv.NewReader(textutil.WithoutUTF8BOM(transform.NewReader(file, encoding.UTF8Validator)))
 		reader.Comma = delimiter
 		reader.FieldsPerRecord = -1
 		header, readErr := reader.Read()
@@ -383,12 +383,4 @@ func ParseWallTime(value string, loc *time.Location) (time.Time, error) {
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Before(candidates[j]) })
 	return candidates[0], nil
-}
-
-func withoutBOM(reader io.Reader) io.Reader {
-	buffered := bufio.NewReader(reader)
-	if prefix, err := buffered.Peek(3); err == nil && string(prefix) == "\ufeff" {
-		_, _ = buffered.Discard(3)
-	}
-	return buffered
 }

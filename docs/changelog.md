@@ -8,8 +8,6 @@ All notable changes to msgvault, grouped by release.
 
 ## Unreleased
 
-- [Import Reddit account-data exports](usage/text-messages.md#import-reddit) to search Chat, legacy PMs, and your own posts/comments. Repeated imports retain originals and add missing records; media links are preserved without downloading files.
-
 ### New features
 
 - Read the order, delivery, invoice and reservation details an email carries as schema.org markup with the MCP tool `get_message_records`, without sending the message anywhere.

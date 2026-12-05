@@ -68,7 +68,7 @@ func runImportReddit(cmd *cobra.Command, dir string, opts redditCLIOptions) erro
 	for _, name := range summary.Unsupported {
 		_, _ = fmt.Fprintf(out, "Unsupported: %s\n", name)
 	}
-	if len(summary.Files) != 1 {
+	if len(summary.Files) > 1 {
 		_, _ = fmt.Fprintf(out, "Total: %d added, %d already archived; %d malformed, %d missing IDs\n", summary.Added, summary.Unchanged, summary.Malformed, summary.MissingIDs)
 	}
 	if summary.SourceID != 0 {
