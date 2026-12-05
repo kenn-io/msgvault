@@ -22,17 +22,14 @@ class MailFileImport {
     this.#controller = controller;
     this.state = 'running';
     this.output = ''; this.error = '';
-    let state: State = 'done', output = '', error = '';
     try {
-      output = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
+      this.output = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
+      this.state = 'done';
     } catch (err) {
-      state = controller.signal.aborted ? 'stopped' : 'failed';
-      if (err instanceof CLIRunError) output = err.stdout;
-      error = err instanceof Error ? err.message : String(err);
+      if (err instanceof CLIRunError) this.output = err.stdout;
+      this.error = err instanceof Error ? err.message : String(err);
+      this.state = controller.signal.aborted ? 'stopped' : 'failed';
     }
-    if (this.#controller !== controller) return;
-    this.#controller = undefined;
-    this.state = state; this.output = output; this.error = error;
     this.ended++;
   }
 
@@ -42,14 +39,7 @@ class MailFileImport {
   }
 
   dismiss(): void {
-    if (this.state !== 'running') { this.state = 'idle'; this.output = ''; this.error = ''; }
-  }
-
-  /** Test hook: forgets the import and its fields. */
-  reset(): void {
-    this.cancel();
-    this.#controller = undefined;
-    this.path = ''; this.email = ''; this.state = 'idle'; this.output = ''; this.error = ''; this.ended = 0;
+    this.state = 'idle'; this.output = ''; this.error = '';
   }
 }
 

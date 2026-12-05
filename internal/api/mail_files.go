@@ -45,8 +45,8 @@ func writeMailFiles(w http.ResponseWriter, downloads string) {
 func listMailFiles(downloads string) ([]mailFile, error) {
 	files := []mailFile{}
 	var readDir func(string, bool) error
-	readDir = func(dir string, takeouts bool) error {
-		entries, err := os.ReadDir(dir)
+	readDir = func(rel string, takeouts bool) error {
+		entries, err := os.ReadDir(filepath.Join(downloads, rel))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -54,9 +54,10 @@ func listMailFiles(downloads string) ([]mailFile, error) {
 			return err
 		}
 		for _, entry := range entries {
-			path := filepath.Join(dir, entry.Name())
+			name := filepath.Join(rel, entry.Name())
+			path := filepath.Join(downloads, name)
 			if takeouts && entry.IsDir() && strings.HasPrefix(entry.Name(), "Takeout") {
-				_ = readDir(filepath.Join(path, "Mail"), false)
+				_ = readDir(filepath.Join(name, "Mail"), false)
 				continue
 			}
 			ext := filepath.Ext(entry.Name())
@@ -70,15 +71,11 @@ func listMailFiles(downloads string) ([]mailFile, error) {
 			if !info.Mode().IsRegular() {
 				continue
 			}
-			name, err := filepath.Rel(downloads, path)
-			if err != nil {
-				return err
-			}
 			files = append(files, mailFile{Name: name, Path: path, SizeBytes: info.Size()})
 		}
 		return nil
 	}
-	if err := readDir(downloads, true); err != nil {
+	if err := readDir("", true); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(files, func(a, b mailFile) int { return strings.Compare(a.Path, b.Path) })
